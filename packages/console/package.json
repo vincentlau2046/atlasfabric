@@ -1,6 +1,6 @@
 {
   "name": "@atlaswork/atlasfabric-console",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "InferFabric 网关控制台（AtlasFabric console）——构建产物经 dist-sync 由网关静态伺服",
   "type": "module",
@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && npm run build:islands",
-    "build:islands": "vite build --config vite.islands.config.ts",
+    "build:islands": "node scripts/build-islands.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",

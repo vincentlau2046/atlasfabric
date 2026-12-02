@@ -4,6 +4,22 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.3] - 2026-12-02
+
+### Added（P2 槽位1：anomaly 页岛迁移，plan §5 smallest-first）
+
+- anomaly feature（`src/features/anomaly/`）：AnomalyPanel——服务端
+  category/severity 过滤（query 参数重取，legacy `/api/anomalies` 同款）+
+  汇总 tile（服务端过滤结果的严重度分布，点击切换过滤）+ 客户端全文搜索
+  （200ms debounce，匹配 message/model/category，不触发重取）+ 防御性 ts
+  降序 + 严重度双编码（SVG 图标 + 文字，零 emoji）+ critical 行低透明度
+  tint + 双空态分立（被滤空 ≠ 真的没有）；
+- `/api/anomalies` 类型化客户端（since=0&limit=100 默认载荷，可选过滤参数）；
+- 岛入口 `src/islands/anomaly.tsx`（挂载点 `#af-island-anomaly`）+ legacy
+  头部刷新按钮桥接 `window.doAnomRefresh`（invalidateQueries）；
+- 岛构建清单扩至两岛（`build-islands.mjs` ISLANDS = security + anomaly），
+  逐岛独立 bundle 契约不变（dist/islands/{security,anomaly}.{js,css}）。
+
 ## [0.1.2] - 2026-12-02
 
 ### Added（P1b：security 页全链路——接缝首例，plan §5.1）

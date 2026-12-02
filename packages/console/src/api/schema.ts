@@ -879,6 +879,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/anomalies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 异常事件查询（结构化环缓冲）
+         * @description 返回结构化异常事件（时间倒序）。category/severity 为服务端过滤；
+         *     客户端全文搜索不做在本端点（消费方自行过滤）。
+         */
+        get: operations["getAnomalies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/security/status": {
         parameters: {
             query?: never;
@@ -1523,6 +1544,28 @@ export interface components {
             running?: boolean;
         };
         HistoryResponse: Record<string, never>[];
+        AnomalyEvent: {
+            /** @description 事件唯一 id */
+            id: string;
+            /** @description 事件时间（epoch 秒，浮点）；服务端按时间倒序返回 */
+            ts: number;
+            /** @enum {string} */
+            category: "routing" | "model" | "auth" | "config" | "cloud";
+            /** @enum {string} */
+            severity: "info" | "warning" | "error" | "critical";
+            /** @description 关联模型（如有） */
+            model?: string | null;
+            message: string;
+            /** @description 关联 HTTP 状态码（如有） */
+            status_code?: number | null;
+            possible_cause?: string | null;
+            detail?: string | null;
+        };
+        AnomaliesResponse: {
+            events: components["schemas"]["AnomalyEvent"][];
+            /** @description 本页事件数（= events 长度） */
+            count: number;
+        };
         SecurityKeyEntry: {
             /** @description 密钥 id（吊销用） */
             id: string;
@@ -2738,6 +2781,34 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+        };
+    };
+    getAnomalies: {
+        parameters: {
+            query?: {
+                /** @description 只返回 ts > since 的事件（epoch 秒） */
+                since?: number;
+                /** @description 返回条数上限（服务端封顶 500） */
+                limit?: number;
+                category?: "routing" | "model" | "auth" | "config" | "cloud";
+                severity?: "info" | "warning" | "error" | "critical";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 事件列表 + 计数 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnomaliesResponse"];
+                };
+            };
+            500: components["responses"]["ServerError"];
         };
     };
     getSecurityStatus: {
