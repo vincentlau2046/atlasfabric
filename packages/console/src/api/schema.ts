@@ -4361,6 +4361,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description security init failed（console-password 首设顺带初始化密钥库失败） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description security store 不可用 */
             503: {
                 headers: {
@@ -4421,6 +4430,24 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description 请求体过大（request too large） */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 登录限流（60s 内 ≥5 次失败）或会话总数超上限（128） */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description security store 不可用 */
             503: {
                 headers: {
@@ -4474,6 +4501,15 @@ export interface operations {
             };
             /** @description 对端/Host/Origin 门禁拒绝 */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 请求体过大（request too large） */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -34,6 +34,9 @@ const STATUS_ACTIVE_OFF: StatusT = {
 const STATUS_INACTIVE: StatusT = {
   active: false, policy: "off", enforced: false, key_count: 0, keys: [], password_set: false,
 };
+const STATUS_POOLS: StatusT = {
+  active: true, policy: "pools", enforced: true, key_count: 2, keys: [], password_set: true,
+};
 
 type Route = (path: string, init?: RequestInit) => Response | Promise<Response>;
 
@@ -302,6 +305,44 @@ describe("SettingsPanel（P2 槽位5 授权设置）", () => {
     renderPanel();
     expect(await screen.findByText(/状态加载失败：boom（请刷新页面重试；或在本机用 CLI 管理）/)).toBeInTheDocument();
     expect(screen.getByText(/恢复路径：健康库在网关本机运行/)).toBeInTheDocument();
+  });
+
+  it("policy=pools（审查 Important-1：fec5325 的目的字面量）——部分生效徽章 + 双按钮并存态", async () => {
+    // pools 是唯一 policy∉{all,off} 分支：开启鉴权（policy!=='all'）与
+    // 关闭新策略（policy!=='off'）同时在场，两条恢复 hint 同条件并存。
+    vi.stubGlobal("fetch", fetchRouter(statusRoute(STATUS_POOLS)));
+    stubStore();
+    renderPanel();
+    expect(await screen.findByText("pools — 仅池化模型要求 key")).toBeInTheDocument();
+    expect(screen.getByText("实际鉴权：部分生效（仅池化模型要求 key）")).toBeInTheDocument();
+    expect(screen.getByText(/有效密钥：2 把/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "开启鉴权" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "关闭新策略" })).toBeInTheDocument();
+    expect(screen.getByText(/开启后所有客户端请求需携带 API key（未携带将 401）。/)).toBeInTheDocument();
+    expect(screen.getByText(/关闭仅回到迁移宽限，保留全部已建 key/)).toBeInTheDocument();
+  });
+
+  it("一次性明文：迟到响应按代次丢弃（确认后 Esc → enable 迟到返回 key 不回显）", async () => {
+    let statusCalls = 0;
+    let releaseEnable: ((r: Response) => void) | null = null;
+    const enableGate = new Promise<Response>((res) => { releaseEnable = res; });
+    vi.stubGlobal("fetch", fetchRouter((path) => {
+      if (path === "/admin/security/status") { statusCalls += 1; return jsonResponse(STATUS_ACTIVE_OFF); }
+      if (path === "/admin/security/enable") return enableGate;
+      return new Response(null, { status: 404 });
+    }));
+    stubStore();
+    const user = userEvent.setup();
+    renderPanel();
+    await screen.findByText("off — 迁移宽限（不等于免鉴权）");
+    await user.click(screen.getByRole("button", { name: "开启鉴权" }));
+    await user.click(await screen.findByRole("button", { name: "确认" }));
+    // 弹窗已关、enable 在途 → Esc 清空（gen 自增）→ 迟到响应携 key 到达
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    releaseEnable!(jsonResponse({ status: "ok", key: "fabric-late-key" }));
+    await waitFor(() => expect(statusCalls).toBeGreaterThan(1)); // invalidateStatus 仍发生
+    expect(screen.queryByText(/fabric-late-key/)).toBeNull();   // 代次不匹配 → 不回显
   });
 
   it("sync_meta 事件 → 网关控制卡重渲染（cache_stats 实时字段）", async () => {
