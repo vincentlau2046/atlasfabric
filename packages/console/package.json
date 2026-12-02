@@ -1,6 +1,6 @@
 {
   "name": "@atlaswork/atlasfabric-console",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "description": "InferFabric 网关控制台（AtlasFabric console）——构建产物经 dist-sync 由网关静态伺服",
   "type": "module",

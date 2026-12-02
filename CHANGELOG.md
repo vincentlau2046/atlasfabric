@@ -4,6 +4,31 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.8] - 2026-12-02
+
+### Added（P2 槽位6：用量页整页岛接管——首个 view 级岛，plan §5 smallest-first 第六槽）
+
+- 用量页岛（`src/islands/usage.tsx`，挂载点 `#af-island-usage`）：首个
+  **view 级岛**（无 data-sub，根节 tab-content，哈希 `#/usage`，组键
+  `tab-monitor.usage`）；legacy usage.js 整页换装——窗口分段（1h/24h/
+  7d/30d）驱动 monitor-report + device_power 双源两路落定渲染；
+- KPI 语义（不冒认）：无计价证据 → 「未计价」徽章不画 ¥0；partial →
+  「部分未计价 · 下界」；cache_share 无分母 → 「暂无数据」不画 0%；
+  加载态 → 「—」占位；截断横幅如实标注扫描上限；
+- 趋势堆叠图：自包含 SVG（岛 bundle 不依赖全局图表库），本地 #2563eb /
+  云端 #b45309（IFCharts 固定序 hex 钉死，dark/light 同值）；7d 4 桶/组
+  合成日图；unknown 不入图、另作覆盖说明；悬停逐桶读数 + 分桶读数表；
+- 模型分解：location=unknown 不进表（2026-11-29 裁决）；客户端分解：
+  unknown=待认领（识别按钮 data-claim="unknown"——认领流 document 级
+  委托与 iff-agents-changed 派发由在役 legacy monitor.js 承载，岛监听
+  强制重取）、unidentified=历史只标注；
+- 电费卡：GPU 板卡功耗估算（非整机电费）；来源/聚合覆盖区间披露（与
+  所选报告窗口系统性错位）；缺测桶如实标注；云费与电费单列不求和；
+- report 失败 → 整页失效（上一窗口数据不挂新窗口名下）；power 失败
+  单独降级不拖垮整页；M1 同窗在途去重（30s 兜底）+ seq 迟到丢弃；
+- 用量数据端点类型化客户端（`src/api/usage.ts`，契约源 InferFabric
+  api-spec「用量数据」段）。
+
 ## [0.1.7] - 2026-12-02
 
 ### Added（P2 槽位5：授权设置页整页岛接管，plan §5 smallest-first 第五槽）
