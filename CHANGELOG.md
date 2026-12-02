@@ -31,7 +31,10 @@
 - 请求日志端点类型化客户端（`src/api/requests.ts`，契约源 InferFabric
   api-spec /api/request_log window 模式 + /api/anomalies 有界环；查询串
   拼装与 legacy buildQuery 逐一同形）；
-- `window.ifRequests` 公共 API 保留（expand/collapseAll/refresh）。
+- `window.ifRequests` 公共 API 保留（expand/collapseAll/refresh）；
+- 状态徽章复用 legacy 全局 `.badge` 类（岛样式零全局类名重定义——岛 link
+  全局生效会改写无岛页面的同名牌）；搜索提交走原生 change（Enter/失焦，
+  legacy 同款），逐键输入不触发 navigate。
 
 ### Changed
 

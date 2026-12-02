@@ -149,12 +149,19 @@ describe("RequestsPanel（P2 槽位7 请求工作台）", () => {
       st.dispatchEvent(new Event("change", { bubbles: true }));
     });
     expect(router.navigate).toHaveBeenCalledWith("requests", null, { window: "24h", status: "5xx" });
-    // 搜索 q（change 触发；React 文本框 onChange 走 input 事件 + 值追踪，
-    // 直接赋值派发原生 change 不触发——fireEvent.change 走原生 setter）
+    // 搜索 q：提交语义 = 原生 change（Enter/失焦，legacy requests.js:586 同款）；
+    // 逐键 input 事件不触发 navigate（审查 Important-1：React onChange 逐键
+    // navigate = 哈希历史 + 逐键重取）
     const se = screen.getByLabelText("搜索") as HTMLInputElement;
+    const navCalls0 = router.navigate.mock.calls.length;
+    await act(async () => {
+      fireEvent.input(se, { target: { value: "partial" } });
+    });
+    expect(router.navigate).toHaveBeenCalledTimes(navCalls0);
     await act(async () => {
       fireEvent.change(se, { target: { value: "a=b&c" } });
     });
+    expect(router.navigate).toHaveBeenCalledTimes(navCalls0 + 1);
     expect(router.navigate).toHaveBeenLastCalledWith("requests", null, { window: "24h", q: "a=b&c" });
     // route_params 回流（router 发布）→ applyParams + 重取（页 1 + until 清）
     const calls0 = (fetch as ReturnType<typeof vi.fn>).mock.calls.length;
@@ -166,17 +173,19 @@ describe("RequestsPanel（P2 槽位7 请求工作台）", () => {
     });
   });
 
-  it("深链初始参数：parseHash params → 初始取数带筛选", async () => {
+  it("深链初始参数：parseHash params → 初始取数带筛选 + 搜索框回填", async () => {
     vi.stubGlobal("fetch", fetchRouter((path) => {
-      if (path === "/api/request_log?window=7d&model=m%20a&limit=50&offset=0") return jsonResponse(PAGE_OK);
+      if (path === "/api/request_log?window=7d&model=m%20a&q=abc&limit=50&offset=0") return jsonResponse(PAGE_OK);
       if (path.startsWith("/api/anomalies")) return jsonResponse({ events: [] });
       return new Response(null, { status: 404 });
     }));
     stubStore();
-    stubRouter({ window: "7d", model: "m a" });
+    stubRouter({ window: "7d", model: "m a", q: "abc" });
     renderPanel();
     await screen.findByText(/共 120 条/);
     expect((fetch as ReturnType<typeof vi.fn>).mock.calls.some((c) => String(c[0]).includes("window=7d&model=m%20a"))).toBe(true);
+    // 搜索框与深链 q 同步（defaultValue 先于 applyParams 渲染——审查 Minor-3）
+    expect((screen.getByLabelText("搜索") as HTMLInputElement).value).toBe("abc");
   });
 
   it("翻页：until 锚定自 page-1 响应，深页携带；计数行固定窗口标注；边界 disabled", async () => {

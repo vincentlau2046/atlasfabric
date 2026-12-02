@@ -1,5 +1,5 @@
-/* P2 槽位7 — 请求工作台岛样式（af-req__* 前缀；沿用 usage 岛的浅变量体系，
- * 与 legacy requests.js 渲染类（badge ok/warn/crit）兼容命名）。 */
+/* P2 槽位7 — 请求工作台岛样式（af-req__* 前缀；沿用 usage 岛的浅变量体系；
+ * 状态徽章直接复用 legacy 全局 .badge 类——岛样式零全局类名重定义）。 */
 
 .af-req__toolbar {
   display: flex;
@@ -140,18 +140,10 @@
   vertical-align: bottom;
 }
 
-.badge {
-  display: inline-block;
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--af-surface-muted, #f6f8fa);
-  color: var(--af-text-muted, #57606a);
-}
-.badge.ok { background: #e8f5ec; color: #15803d; }
-.badge.warn { background: #fdf3e0; color: #b45309; }
-.badge.crit { background: #fdeaea; color: #b91c1c; }
+/* 状态徽章复用 legacy 全局 .badge（style.css）——岛模式壳 CSS 常驻（K4），
+ * 岛样式重定义全局类名会随 <link> 全局生效、改写无岛页面的同名牌
+ * （审查 Important-2：.badge 被 overview/monitor/models 等全台使用）。
+ * 壳收尾（导航壳 slot）时一并归仓。 */
 
 .af-req__detail td {
   white-space: normal;

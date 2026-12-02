@@ -30,8 +30,9 @@ import "./requests.css";
  *   异常关联（模型+状态码+±300s 最近推断，标注「按模型/时间推断」）；
  * - 窄屏 ≤720px 恒渲染优先级三列（时间/状态/模型）；键盘 Enter/Space
  *   翻转展开。
- * 有意 delta：计数行/详情字段以纯文本节点渲染（legacy 用 <b>/<mono> 内联
- * 标记）——岛样式统一走 af-req__* 类，行为与可读文案不变。 */
+ * 有意 delta：计数行/详情字段以纯文本节点渲染（legacy <b>/<mono> 内联标记
+ * → af-req__* 类样式）；字段间 " · " 分隔符与可读文案保留；搜索提交语义走
+ * 原生 change（Enter/失焦，legacy 同款），状态徽章复用 legacy 全局 .badge 类。 */
 
 const POLL_MS = 5000;
 const CORRELATION_WINDOW_S = 300;
@@ -129,7 +130,8 @@ function correlateAnomaly(l: RequestLogRow, anomalies: AnomalyEvent[]): AnomalyE
 function DetailRow({ l, colsLen, anomalies }: {
   l: RequestLogRow; colsLen: number; anomalies: AnomalyEvent[];
 }) {
-  // 纯文本节点片段（RTL getNodeText 单元素匹配；样式走 part 类）
+  // 纯文本节点片段（RTL getNodeText 单元素匹配；样式走 part 类）；
+  // 字段间 " · " 分隔符保留（legacy requests.js:382 join 同款）
   const parts: string[] = [
     `req ${l.req_id || "—"}`,
     `模型 ${l.model || "—"}`,
@@ -152,11 +154,19 @@ function DetailRow({ l, colsLen, anomalies }: {
   parts.push(a
     ? `异常关联（按模型/时间推断）：${a.message || a.category || "—"}`
     : "异常关联 —");
+  const items = parts.map((text) => ({ text, bad: false }));
+  if (l.error) items.push({ text: l.error, bad: true });
   return (
     <tr className="af-req__detail">
       <td colSpan={colsLen}>
-        {parts.map((p, i) => <span key={i} className="af-req__detail-part">{p}</span>)}
-        {l.error && <span className="af-req__detail-part af-req__bad">{l.error}</span>}
+        {items.map((it, i) => (
+          <Fragment key={i}>
+            {i > 0 && " · "}
+            <span className={it.bad ? "af-req__detail-part af-req__bad" : "af-req__detail-part"}>
+              {it.text}
+            </span>
+          </Fragment>
+        ))}
       </td>
     </tr>
   );
@@ -239,6 +249,7 @@ export function RequestsPanel({ active = true, activeSeq = 0, refreshSeq = 0 }: 
   activeRef.current = active;
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const anomaliesInflightRef = useRef(false);
+  const searchRef = useRef<HTMLInputElement | null>(null);
 
   const isActive = useCallback(() => activeRef.current, []);
   // 事件时刻的组现值（legacy isActive 同款：store.isGroupActive 优先，
@@ -339,6 +350,21 @@ export function RequestsPanel({ active = true, activeSeq = 0, refreshSeq = 0 }: 
     untilRef.current = null;
   }
 
+  const navWith = useCallback((patch: Partial<RequestLogParams>) => {
+    // 单源 ifRouter：从当前参数构造全量非空集，空 patch 值删参
+    const cur = paramsRef.current;
+    const p: Record<string, string> = {};
+    if (cur.window) p.window = cur.window;
+    if (cur.status) p.status = cur.status;
+    if (cur.model) p.model = cur.model;
+    if (cur.agent) p.agent = cur.agent;
+    if (cur.q) p.q = cur.q;
+    for (const [k, v] of Object.entries(patch)) {
+      if (v) p[k] = v; else delete p[k];
+    }
+    window.ifRouter?.navigate?.("requests", null, p);
+  }, []);
+
   // 挂载：深链初始参数（initFromHash）先于取数；激活才取
   // （legacy store.on('tab_active') 回放 + isActive 门）。
   useEffect(() => {
@@ -393,31 +419,26 @@ export function RequestsPanel({ active = true, activeSeq = 0, refreshSeq = 0 }: 
       refresh: () => fetchPage(true),
     };
   }, [fetchPage]);
-
-  function navWith(patch: Partial<RequestLogParams>) {
-    // 单源 ifRouter：从当前参数构造全量非空集，空 patch 值删参
-    const cur = paramsRef.current;
-    const p: Record<string, string> = {};
-    if (cur.window) p.window = cur.window;
-    if (cur.status) p.status = cur.status;
-    if (cur.model) p.model = cur.model;
-    if (cur.agent) p.agent = cur.agent;
-    if (cur.q) p.q = cur.q;
-    for (const [k, v] of Object.entries(patch)) {
-      if (v) p[k] = v; else delete p[k];
-    }
-    window.ifRouter?.navigate?.("requests", null, p);
-  }
+  // 搜索提交语义 = legacy 原生 change（Enter/失焦提交）——React onChange 会
+  // 逐键触发 navigate（哈希历史 + 逐键重取），legacy 一个查询一次。
+  useEffect(() => {
+    const el = searchRef.current;
+    if (!el) return;
+    const onCommit = () => navWith({ q: el.value });
+    el.addEventListener("change", onCommit);
+    return () => el.removeEventListener("change", onCommit);
+  }, [navWith]);
+  // 深链/回流同步搜索框（未聚焦时）——legacy renderControls 同款；聚焦不抢光标
+  useEffect(() => {
+    const el = searchRef.current;
+    if (el && document.activeElement !== el) el.value = params.q ?? "";
+  }, [params.q]);
 
   function toggleCol(k: string) {
-    setCols((prev) => {
-      let next = prev.includes(k)
-        ? prev.filter((c) => c !== k)
-        : [...prev, k];
-      if (!next.length) next = [k];       // 至少保留一列
-      try { localStorage.setItem("iff_req_cols", JSON.stringify(next)); } catch { /* 忽略 */ }
-      return next;
-    });
+    const next = cols.includes(k) ? cols.filter((c) => c !== k) : [...cols, k];
+    const guarded = next.length ? next : [k];       // 至少保留一列
+    try { localStorage.setItem("iff_req_cols", JSON.stringify(guarded)); } catch { /* 忽略 */ }
+    setCols(guarded);
   }
 
   function toggleLive() {
@@ -506,9 +527,8 @@ export function RequestsPanel({ active = true, activeSeq = 0, refreshSeq = 0 }: 
           <option value="">全部客户端</option>
           {agentNames.map((n) => <option key={n} value={n}>{n}</option>)}
         </select>
-        <input className="af-req__search" type="search" aria-label="搜索" maxLength={64}
-          placeholder="搜索 req_id / 模型 / 客户端" defaultValue={params.q}
-          onChange={(e) => navWith({ q: e.target.value })} />
+        <input ref={searchRef} className="af-req__search" type="search" aria-label="搜索"
+          maxLength={64} placeholder="搜索 req_id / 模型 / 客户端" defaultValue={params.q} />
         <span className="af-req__colswrap">
           <button type="button" className={`af-req__ghost${colsOpen ? " af-req__ghost--on" : ""}`}
             aria-haspopup="true" onClick={() => setColsOpen((o) => !o)}>列 ▾</button>
