@@ -32,13 +32,16 @@ afterEach(() => {
 const T = 1700000000; // 2023-11-14 UTC 桶起点
 
 function bucket(start: number, local: number, cloud: number, unknown = 0) {
+  // series 三路子桶 = 契约五键（内部 cost/priced 剥离，计价走 cost_estimate）
+  const side = (n: number) => ({
+    requests: n, tokens_in: n * 10, tokens_out: n * 5, tokens_in_cached: 0,
+    cost_estimate: n > 0 ? n * 0.01 : null,
+  });
   return {
     bucket_start: start, bucket_end: start + 3600,
     requests: local + cloud + unknown, success: local + cloud,
     tokens_in: (local + cloud) * 10, tokens_out: (local + cloud) * 5,
-    local: { requests: local, tokens_in: local * 10, tokens_out: local * 5, tokens_in_cached: 0, cost: 0, priced: false },
-    cloud: { requests: cloud, tokens_in: cloud * 10, tokens_out: cloud * 5, tokens_in_cached: 0, cost: 0, priced: false },
-    unknown: { requests: unknown, tokens_in: unknown * 10, tokens_out: unknown * 5, tokens_in_cached: 0, cost: 0, priced: false },
+    local: side(local), cloud: side(cloud), unknown: side(unknown),
   };
 }
 

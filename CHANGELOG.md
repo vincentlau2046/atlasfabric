@@ -24,10 +24,19 @@
   强制重取）、unidentified=历史只标注；
 - 电费卡：GPU 板卡功耗估算（非整机电费）；来源/聚合覆盖区间披露（与
   所选报告窗口系统性错位）；缺测桶如实标注；云费与电费单列不求和；
+  有意偏差：电价 sub 仅覆盖可用时展示（legacy 有价即示——覆盖不足旁挂
+  电价易被误读为有效计费）；
 - report 失败 → 整页失效（上一窗口数据不挂新窗口名下）；power 失败
   单独降级不拖垮整页；M1 同窗在途去重（30s 兜底）+ seq 迟到丢弃；
 - 用量数据端点类型化客户端（`src/api/usage.ts`，契约源 InferFabric
   api-spec「用量数据」段）。
+
+### Fixed
+
+- openapi `MonitorReportSeriesSide` 定稿为对外五键：内部 `cost`/`priced`
+  出报告前已剥离（spec 误记会使下游按 undefined 读成必填 number），
+  计价统一走 `cost_estimate`（number|null，unpriced 桶为 null 不归 0）；
+  schema.ts 重生成同步。
 
 ## [0.1.7] - 2026-12-02
 

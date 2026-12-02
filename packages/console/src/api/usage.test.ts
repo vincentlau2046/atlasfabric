@@ -36,7 +36,7 @@ describe("/api/* 用量数据类型化客户端", () => {
     expect(r.coverage.truncated).toBe(false);
   });
 
-  it("monitor-report：scope=all 缺省省略查询串段（legacy URL 同形）", async () => {
+  it("monitor-report：7d 同形查询串（window+scope 全量拼装，无省略分支）", async () => {
     const mock = vi.fn(async (url: string) => {
       expect(url).toBe("/api/monitor-report?window=7d&scope=all");
       return jsonResponse(REPORT);

@@ -2417,8 +2417,7 @@ export interface components {
             tokens_in: number;
             tokens_out: number;
             tokens_in_cached: number;
-            cost: number;
-            priced: boolean;
+            cost_estimate: number | null;
         };
         MonitorReportSeriesBucket: {
             /** @description 桶起点（epoch 秒；UI 按窗口派生标签 1h=HH:MM / 24h=HH:00 / 7d,30d=MM-DD） */

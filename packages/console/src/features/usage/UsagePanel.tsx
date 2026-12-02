@@ -92,11 +92,14 @@ function buildTrend(report: MonitorReportResponse | null, win: UsageWindow): {
   const groups: TrendGroup[] = [];
   let unkReq = 0;
   let unkTok = 0;
-  const series = report?.series ?? [];
-  const acc = (b: Parameters<typeof Array.prototype.forEach.call>[0] extends never ? never : MonitorReportResponse["series"][number]) => {
-    unkReq += b.unknown.requests || 0;
-    unkTok += b.unknown.tokens_in || 0;
-    return { lo: b.local.requests || 0, cl: b.cloud.requests || 0, uk: b.unknown.requests || 0 };
+  // 形状偏离防御（legacy 同款）：版本错位的 200 可能缺子桶/字段——按
+  // Partial 读、缺视为 0，不让一次坏响应把整岛 React 卸载成白页。
+  type Side = Partial<MonitorReportResponse["series"][number]>;
+  const series = (report?.series ?? []) as Side[];
+  const acc = (b: Side | undefined) => {
+    unkReq += b?.unknown?.requests ?? 0;
+    unkTok += b?.unknown?.tokens_in ?? 0;
+    return { lo: b?.local?.requests ?? 0, cl: b?.cloud?.requests ?? 0, uk: b?.unknown?.requests ?? 0 };
   };
   if (win === "7d") {
     for (let i = 0; i < series.length; i += 4) {
@@ -111,7 +114,10 @@ function buildTrend(report: MonitorReportResponse | null, win: UsageWindow): {
   } else {
     for (const b of series) {
       const v = acc(b);
-      groups.push({ label: timeLabel(b.bucket_start, win), local: v.lo, cloud: v.cl, unknown: v.uk });
+      groups.push({
+        label: timeLabel(b?.bucket_start, win),
+        local: v.lo, cloud: v.cl, unknown: v.uk,
+      });
     }
   }
   return { groups, unkReq, unkTok };
@@ -280,6 +286,9 @@ export function UsagePanel({ active = true, activeSeq = 0 }: {
 
   const loading = !report && !error;
   const t = report?.totals ?? null;
+  // 形状偏离防御：coverage 缺失时按缺省渲染（meta 0 行、无截断横幅），
+  // 不抛错卸岛（legacy `_report.coverage && ...` 同款）
+  const cov = report ? report.coverage : undefined;
   const cost = t ? fmtYuan(t.cost_estimate) : null;
   const cache = t ? fmtPct(t.cache_share) : null;
   const { groups, unkReq, unkTok } = buildTrend(report, win);
@@ -306,11 +315,11 @@ export function UsagePanel({ active = true, activeSeq = 0 }: {
                 <Button variant="ghost" onClick={() => fetchAll()}>重试</Button>
               </>
             ) : loading ? `${WIN_LABEL[win]} · 正在读取…`
-              : `${WIN_LABEL[win]} · 请求 ${fmtNum(report?.coverage.rows_scanned)} 行 · 报告 ` +
+              : `${WIN_LABEL[win]} · 请求 ${fmtNum(cov?.rows_scanned)} 行 · 报告 ` +
                 new Date((report?.collected_at ?? 0) * 1000).toLocaleTimeString("zh-CN", { hour12: false })}
           </span>
         </div>
-        {report?.coverage.truncated && (
+        {cov?.truncated && (
           <p className="af-use__bad af-use__trunc">
             报告不完整：达到扫描安全上限，统计可能少于实际（如实标注，不冒认完整）
           </p>
@@ -410,6 +419,8 @@ export function UsagePanel({ active = true, activeSeq = 0 }: {
       </Card>
 
       <Card title="设备电费估算" actions={<span className="af-use__sub" id="af-use-power-sub">
+        {/* 电价 sub 仅覆盖可用时展示（legacy usage.js:466 有价即示——岛侧
+            有意偏差：覆盖不足旁挂电价易被误读为有效计费；CHANGELOG 已记） */}
         {power && power.available && power.price_yuan_per_kwh != null ? `¥${power.price_yuan_per_kwh}/度` : ""}
       </span>}>
         <PowerCard report={report} power={power} error={error} loading={loading} win={win} />
