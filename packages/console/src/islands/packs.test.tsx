@@ -177,6 +177,18 @@ describe("packs 岛入口（legacy 触发器接管）", () => {
     }
   });
 
+  it("槽位4：切离子页 → 向导关闭（legacy tab_active resetWizard 同款，停轮询）", async () => {
+    const { listeners, state } = stubStore();
+    stubFetch();
+    await mountIsland();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "部署向导" }));
+    await screen.findByRole("button", { name: "对话 / 文本" });
+    state.active = false;
+    await act(async () => { listeners.tab_active![0]!("tab-requests"); });
+    expect(screen.queryByRole("button", { name: "对话 / 文本" })).toBeNull();
+  });
+
   it("槽位4：装载成功 → onInstalled → packs-status 重取（装机状态即时反映）", async () => {
     stubStore();
     const calls = stubFetch();

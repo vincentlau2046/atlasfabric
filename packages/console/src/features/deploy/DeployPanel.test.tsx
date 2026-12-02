@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeployPanel } from "./DeployPanel";
@@ -34,7 +34,8 @@ describe("DeployPanel（P2 槽位4 旧版部署表单）", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     const switchTab = vi.fn();
-    (window as unknown as { store?: { switchTab?: (t: string) => void; forceRefresh?: () => void } }).store = { switchTab };
+    const forceRefresh = vi.fn();
+    (window as unknown as { store?: { switchTab?: (t: string) => void; forceRefresh?: () => void } }).store = { switchTab, forceRefresh };
     const user = userEvent.setup();
     render(<DeployPanel />);
     await user.type(screen.getByLabelText("模型名称", { selector: "#af-dep-name" }), "qwen2.5:7b");
@@ -47,6 +48,7 @@ describe("DeployPanel（P2 槽位4 旧版部署表单）", () => {
     await user.click(screen.getByRole("button", { name: "部署并切换" }));
     await user.click(await screen.findByRole("button", { name: "确认部署" }));
     expect((await screen.findAllByText("qwen2.5:7b 部署完成")).length).toBeGreaterThan(0);
+    expect(forceRefresh).toHaveBeenCalledTimes(1); // legacy：先 forceRefresh 再切页
     expect(switchTab).toHaveBeenCalledWith("tab-inference");
     // 进度卡保留可见（legacy showResult 保留可见）
     expect(screen.getByText("任务进度")).toBeInTheDocument();
@@ -122,6 +124,19 @@ describe("DeployPanel（P2 槽位4 旧版部署表单）", () => {
     expect(await screen.findByText("正在部署 m4…")).toBeInTheDocument();
     release!(jsonResponse({ status: "switched" }));
     await waitFor(() => expect(screen.getAllByText("m4 部署完成").length).toBeGreaterThan(0));
+  });
+
+  it("槽位4 审查：确认弹窗 Esc → 取消（零请求，legacy ui.js 同款）", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    render(<DeployPanel />);
+    await user.type(screen.getByLabelText("模型名称", { selector: "#af-dep-name" }), "m9");
+    await user.click(screen.getByRole("button", { name: "部署并切换" }));
+    expect(await screen.findByRole("dialog", { name: "部署模型" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "部署模型" })).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("HTTP 非 2xx → 部署失败（error/message 提取）", async () => {

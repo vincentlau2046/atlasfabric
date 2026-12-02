@@ -91,6 +91,9 @@ export function WizardPanel({ onClose, onGoCatalog, onInstalled }: WizardPanelPr
   const [searchState, setSearchState] = useState<"" | "empty" | "failed">("");
   const searchSeq = useRef(0);
   const searchPage = useRef(1);
+  // 合并后条数镜像（审查 Minor-4：doSearch 是 useCallback([])——直接读
+  // searchItems 永远是首帧 0，死守卫；以 ref 承载合并结果判空态）
+  const searchItemsRef = useRef<DeploySearchModel[]>([]);
 
   // 在途序列 token（评审 F4 同款）：重置/关闭即失效旧回调
   const runSeq = useRef(0);
@@ -122,6 +125,7 @@ export function WizardPanel({ onClose, onGoCatalog, onInstalled }: WizardPanelPr
     const t = setTimeout(() => {
       setSearchQ(q);
       searchPage.current = 1;
+      searchItemsRef.current = [];
       setSearchItems([]);
       setSearchTotal(0);
       if (q) void doSearch(q, 1);
@@ -137,15 +141,16 @@ export function WizardPanel({ onClose, onGoCatalog, onInstalled }: WizardPanelPr
       const j = await searchDeployModels(q, page);
       if (seq !== searchSeq.current) return;   // 陈旧回调不写状态
       const models = j.models ?? [];
+      const merged = page > 1 ? [...searchItemsRef.current, ...models] : models;
+      searchItemsRef.current = merged;
+      setSearchItems(merged);
       setSearchTotal(j.total ?? 0);
-      setSearchItems((prev) => (page > 1 ? [...prev, ...models] : models));
-      setSearchState(models.length || (page > 1 && searchItems.length) ? "" : "empty");
+      setSearchState(merged.length ? "" : "empty");
     } catch (err) {
       if (seq !== searchSeq.current) return;
       setSearchState("failed");
       setNote(`搜索失败：${wizardErrorInfo(err).message}`);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function pick(cap: Partial<WizState> & { step: WizState["step"] }) {

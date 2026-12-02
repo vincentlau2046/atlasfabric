@@ -47,6 +47,7 @@ function PacksIsland() {
         : tabId === "tab-packs";
       setTab((s) => ({ active: on, seq: s.seq + 1 }));
       if (on) refetch();
+      else setWizOpen(false); // legacy tab_active resetWizard 同款——切离即关停（审查 Important-1：岛仅被 CSS 隐藏，必须显式关）
     };
     window.store?.on?.("tab_active", onTabActive);
     return () => {

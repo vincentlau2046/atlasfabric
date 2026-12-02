@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button, Card } from "@atlaswork/atlasfabric";
 import { deployModel, pullModel, wizardErrorInfo } from "../../api/wizard";
 import "../packs/packs.css";
@@ -48,6 +48,16 @@ export function DeployPanel() {
   const [progress, setProgress] = useState<ProgressState | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState>(null);
 
+  // 确认弹窗 Esc 取消（legacy ui.js 同款；打开期间挂监听）
+  useEffect(() => {
+    if (!confirmState) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setConfirmState(null);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [confirmState]);
+
   async function runDeploy() {
     const name = depName.trim();
     setConfirmState(null);
@@ -63,6 +73,8 @@ export function DeployPanel() {
       }
       setProgress({ kind: "result", text: `${name} 部署完成`, detail: ENGINE_LABELS[depType] ?? depType, ok: true });
       setNote(`${name} 部署完成`);
+      // legacy 顺序：先 forceRefresh（推理页快照含新模型）再切页
+      storeApi().forceRefresh?.();
       storeApi().switchTab?.("tab-inference");
     } catch (err) {
       // HTTP 非 2xx：wizardErrorInfo 提取 body.error||message（legacy 同序）

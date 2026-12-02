@@ -225,7 +225,7 @@ describe("WizardPanel（P2 槽位4 部署向导）", () => {
     await user.click(await screen.findByRole("button", { name: /Qwen/ }));
     await screen.findByText(/模型：org\/qwen/);
     await user.click(screen.getByRole("button", { name: "一键部署" }));
-    expect(await screen.getAllByText(/已配置，可直接切换（未重复装载）/).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/已配置，可直接切换（未重复装载）/)).length).toBeGreaterThan(0);
   });
 
   it("select_file 变体：400 → 步骤⑤出现量化 picker，重提交带 path", async () => {
