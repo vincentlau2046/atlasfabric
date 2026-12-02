@@ -8,6 +8,11 @@ import react from "@vitejs/plugin-react";
 // emptyOutDir=false：整页构建先行产 index.html，岛构建不得清场。
 export default defineConfig({
   plugins: [react()],
+  // 岛 bundle 由浏览器直接消费（无下游打包器）——lib 模式不注入
+  // process.env.NODE_ENV，须显式 define（否则 React 生产入口崩在 process 引用）。
+  define: {
+    "process.env.NODE_ENV": JSON.stringify("production"),
+  },
   build: {
     outDir: "dist/islands",
     emptyOutDir: false,
