@@ -83,10 +83,12 @@ const CAPABILITY_LABELS: Record<string, string> = {
   asr: "asr", tts: "tts", ocr: "ocr",
 };
 
-export function PacksPanel({ active = true, activeSeq = 0 }: {
+export function PacksPanel({ active = true, activeSeq = 0, onOpenWizard }: {
   active?: boolean;
   /** 岛侧 tab_active 事件序号——切离（同值也）触发一次清理。 */
   activeSeq?: number;
+  /** 槽位4：头部「部署向导」入口——岛入口打开 WizardPanel（条件渲染）。 */
+  onOpenWizard?: () => void;
 }) {
   const qc = useQueryClient();
   const statusQ = useQuery({
@@ -261,7 +263,14 @@ export function PacksPanel({ active = true, activeSeq = 0 }: {
 
   return (
     <>
-      <Card title="能力包" actions={<span className="af-packs__count">下载 · 装机 · 卸载 · 进度（不显示下载字节数）</span>}>
+      <Card title="能力包" actions={
+        <>
+          {onOpenWizard && (
+            <Button variant="primary" onClick={onOpenWizard}>部署向导</Button>
+          )}
+          <span className="af-packs__count">下载 · 装机 · 卸载 · 进度（不显示下载字节数）</span>
+        </>
+      }>
         <p className="af-packs__note" role="status" aria-live="polite">{note}</p>
 
         <h3 className="af-packs__subtitle">装机状态</h3>
@@ -300,7 +309,8 @@ export function PacksPanel({ active = true, activeSeq = 0 }: {
           })}
         </ul>
 
-        <h3 className="af-packs__subtitle">目录</h3>
+        {/* 槽位4：pkCatalog 锚点——向导 packs-catalog 方式经岛入口滚动至此 */}
+        <h3 className="af-packs__subtitle" id="pkCatalog">目录</h3>
         {catalogQ.isPending && (
           <div className="af-packs__skeleton"><div className="af-packs__skeleton-row" /></div>
         )}

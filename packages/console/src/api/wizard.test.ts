@@ -135,11 +135,14 @@ describe("wizard 类型化客户端（P2 槽位4）", () => {
     expect(data.status).toBe("pulled");
   });
 
-  it("wizardErrorInfo：{error} 人话透出；非 JSON/非 ApiError 兜底；无 error 键 → HTTP 短语", () => {
+  it("wizardErrorInfo：{error} 人话透出；install legacy 流 {message} 兜底；非 JSON/非 ApiError → HTTP 短语", () => {
     expect(wizardErrorInfo(new ApiError(502, "API 502: x", JSON.stringify({ error: "search_failed: timeout", code: "search_failed" }))))
       .toMatchObject({ message: "search_failed: timeout", code: "search_failed" });
     expect(wizardErrorInfo(new ApiError(400, "API 400", JSON.stringify({ error: "bad" }))))
       .toMatchObject({ message: "bad" });
+    // /admin/packs/install legacy 流（{name,type}）失败载荷：{status:"error", message}——无 error 键
+    expect(wizardErrorInfo(new ApiError(400, "API 400", JSON.stringify({ status: "error", message: "engine missing" }))))
+      .toMatchObject({ message: "engine missing" });
     expect(wizardErrorInfo(new ApiError(409, "API 409", JSON.stringify({ affected: 1 }))).message).toBe("HTTP 409");
     expect(wizardErrorInfo(new ApiError(500, "boom", "boom")).message).toBe("boom");
     expect(wizardErrorInfo(new Error("net")).message).toBe("net");

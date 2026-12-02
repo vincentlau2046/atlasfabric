@@ -50,12 +50,12 @@ function defaultRoute(path: string, init?: RequestInit): Response {
   return new Response(null, { status: 404 });
 }
 
-function renderPanel(active = true) {
+function renderPanel(active = true, panelProps: { onOpenWizard?: () => void } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let seq = 0;
   const utils = render(
     <QueryClientProvider client={qc}>
-      <PacksPanel active={active} activeSeq={seq} />
+      <PacksPanel active={active} activeSeq={seq} {...panelProps} />
     </QueryClientProvider>,
   );
   return {
@@ -65,7 +65,7 @@ function renderPanel(active = true) {
       act(() => {
         utils.rerender(
           <QueryClientProvider client={qc}>
-            <PacksPanel active={next} activeSeq={seq} />
+            <PacksPanel active={next} activeSeq={seq} {...panelProps} />
           </QueryClientProvider>,
         );
       });
@@ -342,5 +342,16 @@ describe("PacksPanel（P2 槽位3 packs 岛）", () => {
     renderPanel();
     expect(await screen.findByText("暂无装机记录。")).toBeInTheDocument();
     expect(screen.getByText("目录为空。")).toBeInTheDocument();
+  });
+
+  it("槽位4：目录锚点 #pkCatalog + 「部署向导」按钮 → onOpenWizard", async () => {
+    stubDefault();
+    const onOpenWizard = vi.fn();
+    const user = userEvent.setup();
+    renderPanel(true, { onOpenWizard });
+    // 岛入口 onGoCatalog 以 getElementById('pkCatalog') 滚动定位
+    expect(document.getElementById("pkCatalog")).not.toBeNull();
+    await user.click(await screen.findByRole("button", { name: "部署向导" }));
+    expect(onOpenWizard).toHaveBeenCalledTimes(1);
   });
 });

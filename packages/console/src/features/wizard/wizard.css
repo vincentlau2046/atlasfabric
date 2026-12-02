@@ -1,0 +1,64 @@
+/* 部署向导样式（P2 槽位4）——af-wiz__ BEM-lite；af-packs__ 基础
+ * （input/hint/badge/note/modal）经 WizardPanel 对 packs.css 的导入复用，
+ * 此处只补向导自身布局。 */
+
+.af-wiz__steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: var(--space-3, 12px);
+}
+
+.af-wiz__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  margin: var(--space-2, 8px) 0;
+}
+
+.af-wiz__search {
+  width: 60%;
+  min-width: 240px;
+  margin-bottom: var(--space-2, 8px);
+}
+
+.af-wiz__results {
+  margin-top: var(--space-2, 8px);
+}
+
+.af-wiz__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  margin: var(--space-2, 8px) 0;
+}
+
+.af-wiz__params {
+  margin-top: var(--space-3, 12px);
+}
+
+.af-wiz__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-1, #202124);
+}
+
+.af-wiz__actions {
+  display: flex;
+  gap: var(--space-2, 8px);
+  margin-top: var(--space-3, 12px);
+}
+
+.af-wiz__result {
+  margin: var(--space-2, 8px) 0;
+  font-size: 14px;
+}
+
+.af-wiz__progress {
+  margin: var(--space-3, 12px) 0;
+  font-size: 13px;
+  color: var(--text-2, #5f6368);
+}

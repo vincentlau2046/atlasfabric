@@ -86,7 +86,9 @@ export function pullModel(input: { name: string; framework: string }): Promise<P
 }
 
 /** 向导错误形态 {error, code?, choices?} 结构化透出（legacy wizard.js _fetch
- * 回调签名等价：err.message / err.code / err.choices）。 */
+ * 回调签名等价：err.message / err.code / err.choices）。install 的 legacy 流
+ * （{name, type}，400 失败）载荷是 {status:"error", message}——error 优先、
+ * message 兜底，与 legacy `j.error || j.message` 同序。 */
 export interface WizardErrorInfo {
   message: string;
   code?: string;
@@ -104,6 +106,7 @@ export function wizardErrorInfo(err: unknown): WizardErrorInfo {
     if (raw !== null && typeof raw === "object") parsed = raw as Record<string, unknown>;
   } catch { /* 非 JSON body：回退原文 */ }
   const message = (parsed && typeof parsed.error === "string" && parsed.error)
+    || (parsed && typeof parsed.message === "string" && parsed.message)
     || (parsed ? `HTTP ${err.status}` : err.message.replace(/^API \d+:\s*/, ""));
   const info: WizardErrorInfo = { message };
   if (parsed) {

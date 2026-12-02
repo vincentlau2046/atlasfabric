@@ -4,6 +4,44 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.6] - 2026-12-02
+
+### Added（P2 槽位4：部署向导 + 旧版部署表单随 packs 岛接管，plan §5 smallest-first 第四槽）
+
+- 部署向导五步流（`src/features/wizard/`）：能力 → 框架 → 部署方式 →
+  搜索 → 参数一键。引擎/部署方式按本机平台收窄（服务端 options 为
+  Python 侧不可绕过事实源）；未安装引擎禁用并指向「能力包」；
+  local-dir 本版本未接线——禁用并明示，不出走不通的通道；
+- 搜索：ModelScope GGUF 300ms debounce + 陈旧回调不写状态 + 分页
+  （加载更多）；失败可见提示不崩；
+- 一键装载：装载名默认 `org__name`（与下载落盘目录一一对应，install_yaml
+  glob 恰命中产物）、NAME_RE 校验（拒 `..`）；/local-models 判重（已配置
+  跳过下载）→ 下载（select_file 量化变体 picker）→ 2s 轮询 →
+  /admin/packs/install（legacy 流 = install_model：装载不启动服务，不走
+  /deploy）→ 可选开机自启（显式勾选，默认关）；在途序列 token——重置/
+  关闭/切出即失效旧回调并停轮询；
+- 旧版部署表单（`src/features/deploy/`，`<details>` 折叠区承载）：
+  /deploy 与 /pull 后端对逻辑失败也返回 HTTP 200——必须判 status
+  （deploy 成功仅 {switched, already_active}；pull 成功仅 {pulled}）；
+  重型操作显式确认（GPU 资源承诺 / 网络磁盘密集），取消零请求；
+  in-flight 不定进度消息（不伪造百分比）；成功 deploy →
+  store.switchTab('tab-inference')，pull 成功 → forceRefresh；
+- 部署向导契约端点类型化客户端（`src/api/wizard.ts`，7 端点 +
+  wizardErrorInfo 错误提取——body.error ‖ body.message ‖ HTTP 短语，
+  select_file choices 结构化透出）；
+- packs feature 扩展：`#pkCatalog` 目录锚点 + 头部「部署向导」入口
+  （onOpenWizard 回调）；
+- 岛入口组合（`src/islands/packs.tsx`）：WizardPanel 条件渲染
+  （open=false 即卸载 = resetWizard，切出子页即停轮询）；packs-catalog
+  方式 → 关闭并滚动到 #pkCatalog；装载成功 → 重取 packs-status；
+  DeployPanel 静态恒渲染（无 snapshot 依赖——legacy deploy.js 同款）。
+
+### 备注
+
+- InferFabric 服务端配套（packs 岛 js_suppressed=["deploy","wizard"] +
+  部署向导 5 路径/11 schema 入 openapi）随 InferFabric 仓库同槽位分支
+  落地，见其 PR 说明。
+
 ## [0.1.5] - 2026-12-02
 
 ### Added（P2 槽位3：packs 页岛迁移，plan §5 smallest-first 第三槽）

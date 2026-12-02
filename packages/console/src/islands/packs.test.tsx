@@ -22,6 +22,14 @@ const STATUS = {
 };
 const POLICY = { max_model_parameters_b: 32, system_reserved_memory_mb: 4096 };
 
+/* 槽位4：岛内 WizardPanel/DeployPanel 组合——options 收窄到 llama.cpp 可用 */
+const WIZ_OPTIONS = {
+  capabilities: ["llm"],
+  engines: [{ id: "llama_cpp", label: "llama.cpp", available: true }],
+  platform: { os: "darwin", arch: "arm64", nvidia: false },
+  deployment_modes: { llama_cpp: ["local-gguf", "packs-catalog", "local-dir"] },
+};
+
 type Listener = (tab: string) => void;
 
 function stubStore(opts: { active?: boolean } = {}) {
@@ -44,6 +52,13 @@ function stubFetch() {
     if (path === "/admin/packs/catalog") return jsonResponse(CATALOG);
     if (path === "/admin/packs/policy") return jsonResponse(POLICY);
     if (path === "/admin/packs/uninstall-preview") return jsonResponse({ affected_pools: [] });
+    // 槽位4：向导链路（开向导/搜索/判重已配置直装）
+    if (path === "/admin/deploy/options") return jsonResponse(WIZ_OPTIONS);
+    if (path.startsWith("/admin/deploy/search")) {
+      return jsonResponse({ models: [{ id: "org/qwen", name: "Qwen", downloads: 1, capability_guess: "llm", pipeline: null }], total: 1 });
+    }
+    if (path === "/local-models") return jsonResponse({ discovered: [], configured: ["org__qwen"] });
+    if (path === "/admin/packs/install") return jsonResponse({ pack_id: "org__qwen", status: "installed" });
     return new Response(null, { status: 404 });
   }));
   return calls;
@@ -125,4 +140,62 @@ describe("packs 岛入口（legacy 触发器接管）", () => {
     expect(window.tabRenderers?.["tab-packs"]).toBeUndefined();
     expect(calls).toHaveLength(0);
   });
+
+  it("槽位4：部署向导入口 → WizardPanel 条件渲染；关闭即卸载（重置语义）", async () => {
+    stubStore();
+    stubFetch();
+    await mountIsland();
+    // DeployPanel（旧版表单折叠区）静态在岛内
+    expect(screen.getByText("扩展 · 部署（旧版表单）")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "对话 / 文本" })).toBeNull();
+    await userEvent.click(await screen.findByRole("button", { name: "部署向导" }));
+    expect(await screen.findByRole("button", { name: "对话 / 文本" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("button", { name: "对话 / 文本" })).toBeNull();
+    expect(screen.getByText("扩展 · 部署（旧版表单）")).toBeInTheDocument();
+  });
+
+  it("槽位4：向导 packs-catalog → 关闭并滚动到 #pkCatalog 锚点", async () => {
+    stubStore();
+    stubFetch();
+    const scrollSpy = vi.fn();
+    const proto = Element.prototype as unknown as { scrollIntoView?: () => void };
+    const prevScroll = proto.scrollIntoView;
+    proto.scrollIntoView = scrollSpy;
+    try {
+      await mountIsland();
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "部署向导" }));
+      await user.click(await screen.findByRole("button", { name: "对话 / 文本" }));
+      await user.click(screen.getByRole("button", { name: "llama.cpp" }));
+      await user.click(screen.getByRole("button", { name: "能力包目录（packs 一键装机）" }));
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("button", { name: "对话 / 文本" })).toBeNull();
+    } finally {
+      if (prevScroll) proto.scrollIntoView = prevScroll;
+      else delete proto.scrollIntoView;
+    }
+  });
+
+  it("槽位4：装载成功 → onInstalled → packs-status 重取（装机状态即时反映）", async () => {
+    stubStore();
+    const calls = stubFetch();
+    await mountIsland();
+    await waitFor(() =>
+      expect(calls.filter((u) => u === "/admin/packs/status")).toHaveLength(1));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "部署向导" }));
+    await user.click(await screen.findByRole("button", { name: "对话 / 文本" }));
+    await user.click(screen.getByRole("button", { name: "llama.cpp" }));
+    await user.click(screen.getByRole("button", { name: "本地 GGUF（下载权重 → 装载）" }));
+    const input = await screen.findByPlaceholderText("在 ModelScope 搜索 GGUF 模型…");
+    await user.type(input, "qwen");
+    await user.click(await screen.findByRole("button", { name: /Qwen/ }, { timeout: 3000 }));
+    await screen.findByText(/模型：org\/qwen/);
+    await user.click(screen.getByRole("button", { name: "一键部署" }));
+    // configured 已含 org__qwen → 跳过下载直装 → onInstalled → status 重取
+    await waitFor(() =>
+      expect(calls.filter((u) => u === "/admin/packs/status")).toHaveLength(2), { timeout: 5000 });
+    expect((await screen.findAllByText(/已装载（未启动服务/)).length).toBeGreaterThan(0);
+  }, 15000);
 });
