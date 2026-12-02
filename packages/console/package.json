@@ -1,6 +1,6 @@
 {
   "name": "@atlaswork/atlasfabric-console",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "InferFabric 网关控制台（AtlasFabric console）——构建产物经 dist-sync 由网关静态伺服",
   "type": "module",
@@ -9,7 +9,8 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && npm run build:islands",
+    "build:islands": "vite build --config vite.islands.config.ts",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
@@ -17,6 +18,7 @@
     "gen:api": "openapi-typescript ../../../InferFabric/api-spec/openapi.yaml -o src/api/schema.ts"
   },
   "dependencies": {
+    "@atlaswork/atlasfabric": "*",
     "@tanstack/react-query": "^5.90.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
@@ -24,6 +26,7 @@
   "devDependencies": {
     "@testing-library/jest-dom": "^6.6.0",
     "@testing-library/react": "^16.1.0",
+    "@testing-library/user-event": "^14.5.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.0",

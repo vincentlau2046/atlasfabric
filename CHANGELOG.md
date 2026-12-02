@@ -4,6 +4,21 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.2] - 2026-12-02
+
+### Added（P1b：security 页全链路——接缝首例，plan §5.1）
+
+- security feature（K2 `src/features/security/`）：三态分立徽章（active/policy/
+  enforced，off 恒标注「迁移宽限，非无需鉴权」）/ 密钥清单 + 吊销（最后一把
+  confirm 警告）/ 创建密钥 + 一次性明文回显（关闭即从 DOM 清除，不入存储）/
+  401 统一提示；变更后一律重读 status（不凭变更响应推断实际鉴权）；
+- `/admin/security/*` 类型化客户端（apiFetch + openapi 生成 schema 类型）；
+- 岛入口 `src/islands/security.tsx`（挂载点 `#af-island-security`，岛内自持
+  QueryClient）+ 岛构建 `vite.islands.config.ts`（ES 自包含 bundle →
+  `dist/islands/security.js(+css)`，emptyOutDir=false 与整页构建并存）；
+- console 依赖 `@atlaswork/atlasfabric` workspace 接线（shared Badge/Button/Card
+  首个真实消费方）。
+
 ## [0.1.1] - 2026-12-02
 
 ### Added（P1a：F1–F5 共享层骨架，plan §4）

@@ -879,6 +879,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/security/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 鉴权状态 + 密钥清单（无明文）
+         * @description 三态分立：`active`=密钥存储可用（SecurityAuth）；`policy`=新策略
+         *     （all/off）；`enforced`=实际拦截。policy off 是迁移宽限，不等于
+         *     无需鉴权。密钥列表只含有效 key（吊销即硬删）。
+         */
+        get: operations["getSecurityStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 一键鉴权开关（enforce=true 初始化 + 首个 key）
+         * @description enforce=true：security.db 缺失时按启动同源路径初始化并热替换 auth；
+         *     policy → all；无任何有效 key 时自动生成首个（明文仅本次响应返回一次）。
+         *     enforce=false：policy → off（迁移宽限，不删除已建 key）。
+         *     策略变更后客户端应重读 status，不凭本响应推断实际鉴权。
+         */
+        post: operations["postSecurityEnable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 新建 API key（明文仅本次回显一次） */
+        post: operations["postSecurityCreateKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/keys/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 撤销指定 key（吊销即硬删） */
+        post: operations["postSecurityRevokeKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/dist/islands/{file}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Island 静态 bundle（js/css）
+         * @description 伺服 dashboard/dist/islands/ 内顶层的 .js/.css（dist-sync 入库）。
+         *     containment：路径穿越/子目录/其它扩展名一律 404。
+         */
+        get: operations["getIslandAsset"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1423,6 +1523,64 @@ export interface components {
             running?: boolean;
         };
         HistoryResponse: Record<string, never>[];
+        SecurityKeyEntry: {
+            /** @description 密钥 id（吊销用） */
+            id: string;
+            name: string;
+            created_at: string;
+        };
+        SecurityStatusResponse: {
+            /** @description 密钥存储可用（SecurityAuth 就位） */
+            active: boolean;
+            /**
+             * @description 新请求策略；off 是迁移宽限，不等于无需鉴权
+             * @enum {string|null}
+             */
+            policy: "all" | "off" | null;
+            /** @description 实际拦截状态 */
+            enforced: boolean;
+            /** @description 有效 key 数（吊销即硬删，不含已撤销） */
+            key_count: number;
+            /** @description 控制台口令是否已设置（API Key 敏感操作保护） */
+            password_set: boolean;
+            keys: components["schemas"]["SecurityKeyEntry"][];
+        };
+        SecurityEnableRequest: {
+            /** @description true → policy all（无 key 时自动生成首个）；false → policy off（迁移宽限） */
+            enforce: boolean;
+            /** @description 首个 key 的名称（默认 inferfabric-app） */
+            key_name?: string;
+        };
+        SecurityEnableResponse: {
+            /** @enum {string} */
+            status: "ok";
+            /** @enum {string|null} */
+            policy: "all" | "off" | null;
+            enforced: boolean;
+            /** @description 一次性明文 key（仅 enforce=true 且此前无有效 key 时返回；库内只存摘要） */
+            key?: string | null;
+            /** @description 补充说明（如有） */
+            note?: string | null;
+        };
+        SecurityCreateKeyRequest: {
+            /** @description key 名称（默认 inferfabric-app；同名含已吊销冲突 → 400） */
+            name?: string;
+        };
+        SecurityCreateKeyResponse: {
+            /** @enum {string} */
+            status: "ok";
+            /** @description 一次性明文 — 请立即复制保存，关闭后无法找回 */
+            key: string;
+            name: string;
+            note?: string;
+        };
+        SecurityRevokeKeyRequest: {
+            id: string;
+        };
+        SecurityRevokeKeyResponse: {
+            /** @enum {string} */
+            status: "ok";
+        };
         NotFoundResponse: {
             error?: string;
         };
@@ -2580,6 +2738,134 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+        };
+    };
+    getSecurityStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 状态三态 + 有效密钥清单 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityStatusResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    postSecurityEnable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecurityEnableRequest"];
+            };
+        };
+        responses: {
+            /** @description 开关结果（可能携带一次性明文 key，响应头 no-store） */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityEnableResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["ServerError"];
+        };
+    };
+    postSecurityCreateKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecurityCreateKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description 创建成功（含一次性明文，响应头 no-store） */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityCreateKeyResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    postSecurityRevokeKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecurityRevokeKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description 撤销成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityRevokeKeyResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getIslandAsset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 顶层文件名（如 security.js） */
+                file: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 岛 bundle（application/javascript 或 text/css） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/javascript": string;
+                    "text/css": string;
+                };
+            };
+            404: components["responses"]["NotFound"];
         };
     };
 }
