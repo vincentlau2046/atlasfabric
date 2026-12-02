@@ -4,6 +4,41 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.12] - 2026-12-03
+
+### Added（P2 槽位10：云端岛迁移——首个双挂载共享 bundle，plan §5 smallest-first 第十槽）
+
+- 云端岛 bundle（`src/islands/cloud.tsx`，单文件双挂载、共享一个
+  QueryClient）：region A = config 页云端厂商面板（挂载点
+  `#af-island-cloud-main`，legacy cloud.js 全量接管，js_suppressed:
+  ["cloud"]）；region B = models 页云端模型组（挂载点
+  `#af-island-cloud-models`，legacy cloudRenderModels + inference.js
+  cpm-toggle 委托收编）——两区共用 `['cloud-providers']` 缓存，任一侧
+  策展动作 invalidate 后两侧同刷（行为测试锁定：region A 重取一次
+  同时更新 region B）；
+- region A（CloudPanel，26 测试）：Provider 表 + 预设/手动双添加表单
+  （test-gate 门禁 + 字段变更失效纯更新）、发现/重载、策展面板（发现
+  候选勾选、已声明管理、视觉标签、调用名复制）、属性/别名/编辑三模态
+  （M2-T4 diff 语义：空值→显式 null、探针确认文案 verbatim、冲突分
+  窄/宽两路）、删除确认；UI.toast 有意 delta → 页内 note 条堆栈
+  （role=status，上限 5）；
+- region B（CloudModelsGroup，12 测试）：厂商分组卡（已连接/未连接
+  徽章 + 前往连接与密钥）、行集 = enabled_models ∪ model_specs ∪ 注册
+  表（候选不进行集）、勾选非受控（重取不回滚点击）、#103 详情降级
+  （身份只放名称行，池/协议证据进 details）、P1a 厂商 chips（>1 厂商
+  才出，roving 键盘，持久化 iff_cloud_provider）、计数徽章
+  #cloudModelCount 壳接缝命令式写（缺失 fail-soft）；
+- 触发接线（legacy 同形）：region A tabRenderers['tab-cloud'] + store
+  tab_active（isGroupActive 主路径 / tabId 内容 id 兜底）；region B 无
+  tabRenderer 槽，tab_active（isGroupActive('tab-inference') 主路径 /
+  tab-models 壳 id 兜底）；进入视图重取带缓存守卫（首次挂载由 enabled
+  翻转自然取数，不双发）；
+- typed client 扩展（`src/api/cloud.ts`）：provider-models/alias/update
+  三端点 + 冲突分类（窄/宽）+ 探针错误族 + buildCloudPoolIndex /
+  unionCloudModelIds / summarizeProviderTest 纯函数（34 测试，前序提交）；
+- `cloud.css` 仅含岛自有 .af-cloud-note* 类（cp-/cpm-/if- 全复用 shell
+  全局，零全局类名重定义）；`build-islands.mjs` 岛清单 +1。
+
 ## [0.1.11] - 2026-12-03
 
 ### Added（P2 槽位9：状态总览岛接管——第二个裸岛，plan §5 smallest-first 第九槽）
