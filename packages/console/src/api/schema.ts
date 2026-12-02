@@ -1211,6 +1211,116 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/security/console-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 首次网页设密（Key 保护口令，本机零凭证）
+         * @description {new_password}。口令规则 12–1024 UTF-8 字节（任何落盘之前校验）；
+         *     已设口令 → 409（更改走 /admin/keys/* 会话两跳或本机
+         *     "iff keys set-password"）；并发竞态条件写入（expect='unset'）。
+         *     不置 policy、不建 key——鉴权开关是独立的用户主动动作。
+         */
+        post: operations["setConsolePassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/keys/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 控制台会话登录（当前密码换会话 + CSRF）
+         * @description {password}。成功签发 HttpOnly 会话 cookie（Path=/admin/keys，
+         *     SameSite=Strict）并返回 {csrf, expires_in}——改密第二跳携
+         *     X-CSRF-Token。当前密码错误 → 401（LoginError）。
+         */
+        post: operations["consoleLogin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/keys/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 会话改密（两跳第二跳）
+         * @description {current_password, new_password}，需 /admin/keys/login 会话
+         *     cookie + X-CSRF-Token 头。改毕既有会话全部失效。
+         *     当前密码不正确/竞态 → 400（error 人话 + 恢复路径提示）。
+         */
+        post: operations["changeConsolePassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/cache/toggle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 切换响应缓存开关（即时生效）
+         * @description 无请求体；返回切换后的新状态。设置页「网关控制」卡消费。
+         */
+        post: operations["toggleCache"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/auto-switch/toggle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 切换自动切换开关（立即生效，无需重启 proxy）
+         * @description 无请求体。返回 {auto_switch, source, env_locked, hint}：
+         *     source ∈ {env, file, default} = 启动时取值来源；env_locked=显式
+         *     EDGE_AUTO_SWITCH 环境变量存在（UI 写入只作用于当前进程，重启回
+         *     env 值，hint 非 null 说明此事）。
+         */
+        post: operations["toggleAutoSwitch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/anomalies": {
         parameters: {
             query?: never;
@@ -2134,6 +2244,59 @@ export interface components {
             /** @description 热重载状态（ok / skipped / failed: …） */
             reload: string;
         };
+        ConsolePasswordRequest: {
+            /**
+             * Format: password
+             * @description 12–1024 UTF-8 字节（前端以 TextEncoder 字节数同度量校验）
+             */
+            new_password: string;
+        };
+        ConsolePasswordResponse: {
+            /** @enum {string} */
+            status: "ok";
+            /** @description 本次请求是否顺带初始化了密钥库（首次启用路径） */
+            provisioned: boolean;
+        };
+        KeysLoginRequest: {
+            /** Format: password */
+            password: string;
+        };
+        KeysLoginResponse: {
+            /** @description 改密第二跳以 X-CSRF-Token 头回传 */
+            csrf: string;
+            /** @description 会话有效期（秒）；当前实现 900 */
+            expires_in: number;
+        };
+        KeysPasswordRequest: {
+            /** Format: password */
+            current_password: string;
+            /**
+             * Format: password
+             * @description 12–1024 UTF-8 字节
+             */
+            new_password: string;
+        };
+        KeysPasswordResponse: {
+            /** @enum {string} */
+            status: "ok";
+        };
+        CacheToggleResponse: {
+            /** @description 切换后的新状态 */
+            cache_enabled: boolean;
+        };
+        AutoSwitchToggleResponse: {
+            /** @description 切换后的新状态 */
+            auto_switch: boolean;
+            /**
+             * @description 启动时 auto_switch 的取值来源
+             * @enum {string}
+             */
+            source: "env" | "file" | "default";
+            /** @description 显式 EDGE_AUTO_SWITCH 环境变量存在（UI 写入只作用于当前进程） */
+            env_locked: boolean;
+            /** @description env 锁定时的提示语（非锁定为 null） */
+            hint?: string | null;
+        };
         AnomalyEvent: {
             /** @description 事件唯一 id */
             id: string;
@@ -2166,10 +2329,10 @@ export interface components {
             /** @description 密钥存储可用（SecurityAuth 就位） */
             active: boolean;
             /**
-             * @description 新请求策略；off 是迁移宽限，不等于无需鉴权
+             * @description 新请求策略；off 是迁移宽限，不等于无需鉴权；pools 仅池化模型要求 key
              * @enum {string|null}
              */
-            policy: "all" | "off" | null;
+            policy: "all" | "off" | "pools" | null;
             /** @description 实际拦截状态 */
             enforced: boolean;
             /** @description 有效 key 数（吊销即硬删，不含已撤销） */
@@ -2188,7 +2351,7 @@ export interface components {
             /** @enum {string} */
             status: "ok";
             /** @enum {string|null} */
-            policy: "all" | "off" | null;
+            policy: "all" | "off" | "pools" | null;
             enforced: boolean;
             /** @description 一次性明文 key（仅 enforce=true 且此前无有效 key 时返回；库内只存摘要） */
             key?: string | null;
@@ -4145,6 +4308,244 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeployWizardError"];
+                };
+            };
+        };
+    };
+    setConsolePassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConsolePasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description 已设置（provisioned = 本次是否顺带初始化了密钥库） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsolePasswordResponse"];
+                };
+            };
+            /** @description 体非 JSON 对象 / 口令 <12B / origins 校验不过 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 口令已设置或并发竞态（后写不得静默覆盖） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description security store 不可用 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    consoleLogin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeysLoginRequest"];
+            };
+        };
+        responses: {
+            /** @description 会话已建立（cookie + CSRF token） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeysLoginResponse"];
+                };
+            };
+            /** @description 请求体非法 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 当前密码验证失败（LoginError） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description security store 不可用 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    changeConsolePassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeysPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description 已修改（status ok；既有会话失效） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeysPasswordResponse"];
+                };
+            };
+            /** @description 当前密码不正确 / 记录竞态已变 / 请求体非法 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description console login required（会话缺失/过期或 CSRF 不符） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description security store 不可用 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    toggleCache: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 新状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CacheToggleResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    toggleAutoSwitch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 新状态 + 来源 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoSwitchToggleResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
         };
