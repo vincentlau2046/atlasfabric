@@ -1098,6 +1098,119 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/deploy/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 向导首屏选项（能力×引擎×平台收窄；Python 侧收窄不可绕过）
+         * @description darwin → llama_cpp；nvidia-smi -L 探测到 GPU → vllm/sglang/
+         *     llama_cpp；探测失败按无 NVIDIA 收窄（绝不出 vllm 选项）。引擎
+         *     available 仅探测不安装（未装引擎去能力包安装）。deployment_modes
+         *     为引擎→部署方式全集（local-dir 本版本未接线，前端禁用并明示）。
+         */
+        get: operations["getDeployOptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/deploy/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * ModelScope 搜索代理（归一化 + 错误归一）
+         * @description q 必填（≤200 字符，拒 ..）；page ∈ [1,100]。单行 schema 垃圾
+         *     跳过、整页不崩；invalid_request → 400，search_failed（网络/
+         *     超时/上游响应畸形）→ 502。capability_guess 仅 UI 提示。
+         */
+        get: operations["searchDeployModels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/deploy/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 启动 ModelScope GGUF 下载（校验 → files 清单 → daemon 落盘）
+         * @description {model_id, path?}。repo 有多个量化变体且未指定 path → 400
+         *     code=select_file + choices（前端渲染变体 picker）；split 分片
+         *     必须成族完整（半套拒绝）；落盘 <ws>/models/org__name/。下载
+         *     进度经 /admin/deploy/download/status 轮询，切页不中断下载。
+         */
+        post: operations["startDeployDownload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/deploy/download/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 下载进度轮询（?download_id=）
+         * @description stage ∈ {listing, downloading, done, error}；error 带原因。
+         *     消费方 2s 轮询、切出即停（下载继续，本页不再跟踪）。
+         *     未知 download_id → 404。
+         */
+        get: operations["getDeployDownloadStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/models/set-autostart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 改 models.d YAML autostart 字段 + 热重载
+         * @description {name, enabled}（enabled 严格 bool，缺 key/字符串一律 400）。
+         *     行级编辑保持 YAML 可读；原子写（tmp 0600 + 写前验证 +
+         *     os.replace，失败原文件分毫未动）；响应带热重载状态
+         *     reload ∈ {ok, skipped, failed: …}。
+         */
+        post: operations["setModelAutostart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/anomalies": {
         parameters: {
             query?: never;
@@ -1932,6 +2045,94 @@ export interface components {
             /** @enum {string} */
             status: "removed";
             affected_pools: components["schemas"]["AffectedPool"][];
+        };
+        DeployEngineOption: {
+            /** @enum {string} */
+            id: "llama_cpp" | "vllm" | "sglang";
+            label: string;
+            /** @description 仅探测不安装；false → 前端禁用并提示去能力包安装 */
+            available: boolean;
+        };
+        DeployOptionsResponse: {
+            /** @description 能力全集（llm/embedding/tts/asr/ocr） */
+            capabilities: string[];
+            engines: components["schemas"]["DeployEngineOption"][];
+            platform: {
+                os: string;
+                arch: string;
+                nvidia: boolean;
+            };
+            /** @description 引擎 id → 部署方式清单（local-gguf/packs-catalog/local-dir；local-dir 本版本未接线） */
+            deployment_modes: {
+                [key: string]: string[];
+            };
+        };
+        DeployWizardError: {
+            /** @description 机器短语（门禁=untrusted host/origin；业务=归一化错误消息） */
+            error: string;
+            /**
+             * @description select_file 时前端渲染量化变体 picker
+             * @enum {string}
+             */
+            code?: "invalid_request" | "search_failed" | "select_file";
+            /** @description select_file 变体清单（repo 内 .gguf path 全集） */
+            choices?: string[];
+        };
+        DeploySearchModel: {
+            /** @description org/name 两段形态（拒 .. 穿越，pull_model 白名单同源） */
+            id: string;
+            name: string;
+            downloads: number;
+            /** @description 仅 UI 提示（embedding/llm）；最终能力由用户在步骤①声明 */
+            capability_guess?: string;
+            pipeline?: string | null;
+        };
+        DeploySearchResponse: {
+            models: components["schemas"]["DeploySearchModel"][];
+            total: number;
+        };
+        DeployDownloadRequest: {
+            /** @description org/name 形态 */
+            model_id: string;
+            /** @description repo 多量化变体时必填（select_file choices 之一）；缺省且唯一变体自动选中 */
+            path?: string;
+        };
+        DeployDownloadFile: {
+            path: string;
+            size: number;
+            /** @description ModelScope resolve 直链（302 → CDN，Range 断点续传） */
+            source: string;
+        };
+        DeployDownloadResponse: {
+            download_id: string;
+            model_id: string;
+            /** @description 落盘目录 <ws>/models/org__name/（装载默认名同源） */
+            dest_dir: string;
+            total_bytes: number;
+            files: components["schemas"]["DeployDownloadFile"][];
+        };
+        DeployDownloadStatusResponse: {
+            /** @enum {string} */
+            stage: "listing" | "downloading" | "done" | "error";
+            model_id: string;
+            files_total: number;
+            files_done: number;
+            current_file: string | null;
+            error: string | null;
+            dest_dir: string;
+        };
+        SetAutostartRequest: {
+            name: string;
+            /** @description 严格 bool——缺 key/字符串一律 400 */
+            enabled: boolean;
+        };
+        SetAutostartResponse: {
+            /** @enum {string} */
+            status: "ok";
+            model: string;
+            autostart: boolean;
+            /** @description 热重载状态（ok / skipped / failed: …） */
+            reload: string;
         };
         AnomalyEvent: {
             /** @description 事件唯一 id */
@@ -3714,6 +3915,236 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+        };
+    };
+    getDeployOptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 收窄后的选项 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployOptionsResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployWizardError"];
+                };
+            };
+        };
+    };
+    searchDeployModels: {
+        parameters: {
+            query: {
+                q: string;
+                page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 归一化结果（models + total） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploySearchResponse"];
+                };
+            };
+            /** @description invalid_request（q/page 本地参数非法） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployWizardError"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployWizardError"];
+                };
+            };
+            /** @description search_failed（网络/超时/上游响应畸形） */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployWizardError"];
+                };
+            };
+        };
+    };
+    startDeployDownload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeployDownloadRequest"];
+            };
+        };
+        responses: {
+            /** @description 已受理（download_id + files 清单 + total_bytes） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployDownloadResponse"];
+                };
+            };
+            /** @description 校验失败（select_file 变体选择 / model_id 非法 / 无 .gguf / staging 冲突） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployWizardError"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployWizardError"];
+                };
+            };
+            /** @description listing_failed（files API 网络失败） */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployWizardError"];
+                };
+            };
+        };
+    };
+    getDeployDownloadStatus: {
+        parameters: {
+            query: {
+                download_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 下载状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployDownloadStatusResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployWizardError"];
+                };
+            };
+            /** @description 未知 download_id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployWizardError"];
+                };
+            };
+        };
+    };
+    setModelAutostart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAutostartRequest"];
+            };
+        };
+        responses: {
+            /** @description 已写入 + 热重载状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetAutostartResponse"];
+                };
+            };
+            /** @description name 缺失或 enabled 非 bool */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployWizardError"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployWizardError"];
+                };
+            };
+            /** @description 未知模型或 YAML 缺失 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployWizardError"];
+                };
+            };
+            /** @description YAML 写前验证失败或写盘失败（原文件未被破坏） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeployWizardError"];
                 };
             };
         };
