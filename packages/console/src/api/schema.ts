@@ -1321,6 +1321,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/monitor-report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 同快照用量报告（键集分页全量扫描）
+         * @description window=1h|24h|7d|30d（默认 24h），scope=all|local|cloud（默认 all）。
+         *     30d 桶为 24h 粒度等分合成（不冒称本地自然日对齐）。短 TTL 单飞缓存；
+         *     改价后指纹失配即重建（M2）。cost_coverage：priced=全计价 /
+         *     partial=部分未计价（金额为下界）/ unpriced=无计价证据（金额 null，
+         *     不冒认 ¥0）。cache_share 分母无数据为 null（不画 0%）。
+         */
+        get: operations["getMonitorReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/device_power": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 设备功耗分桶序列（当前聚合流，GPU 板卡估算）
+         * @description gran=hour|day|week|month（缺省 hour；用量页按窗口映射 1h→hour、
+         *     24h→day、7d→week、30d→month）。5min TTL 单飞缓存。桶缺测
+         *     avg_w=null（不计入合计，不把缺测当免费）。聚合覆盖区间与报告
+         *     窗口系统性错位——金额旁必须披露来源区间。
+         */
+        get: operations["getDevicePower"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/anomalies": {
         parameters: {
             query?: never;
@@ -2296,6 +2343,149 @@ export interface components {
             env_locked: boolean;
             /** @description env 锁定时的提示语（非锁定为 null） */
             hint?: string | null;
+        };
+        MonitorReportCoverage: {
+            /** @description 扫描的请求日志行数 */
+            rows_scanned: number;
+            /** @description 池汇总行数 */
+            pool_summary_rows?: number;
+            /** @description 触及扫描安全页数上限（True=统计可能少于实际，UI 必须如实标注） */
+            truncated: boolean;
+        };
+        MonitorReportTotals: {
+            requests: number;
+            success?: number;
+            /** @description 0–1（UI ×100 保留 1 位） */
+            success_rate: number;
+            tokens_in: number;
+            tokens_out: number;
+            tokens_in_cached: number;
+            /** @description 路由归属未知行数 */
+            usage_unknown_rows?: number;
+            /** @description 估算成本（元）；null=无计价证据（UI 显「未计价」，不冒认 ¥0） */
+            cost_estimate?: number | null;
+            /**
+             * @description partial=部分未计价（金额为下界，UI 标注）；unpriced=金额必为 null
+             * @enum {string}
+             */
+            cost_coverage: "priced" | "partial" | "unpriced";
+            /** @description KV 前缀缓存命中 token 份额（0–1）；分母无数据 null（≠0%） */
+            cache_share?: number | null;
+        };
+        MonitorReportModelRow: {
+            /** @description 目标模型名（缺失行 UI 显 —） */
+            model: string | null;
+            /**
+             * @description unknown=路由未知（2026-11-29 裁决：不进模型分解）
+             * @enum {string}
+             */
+            location: "local" | "cloud" | "unknown";
+            /** @description 云供应商（本地行为 null） */
+            provider?: string | null;
+            requests: number;
+            success?: number;
+            success_rate?: number;
+            tokens_in: number;
+            tokens_out: number;
+            tokens_in_cached?: number;
+            cache_share?: number | null;
+            cost_estimate?: number | null;
+            /** @enum {string} */
+            cost_coverage?: "priced" | "partial" | "unpriced";
+            /** @description TTFT P50（毫秒；无样本 null） */
+            p50_ttft_ms?: number | null;
+            p95_ttft_ms?: number | null;
+        };
+        MonitorReportAgentRow: {
+            /** @description 客户端标识；"unknown"=分类器未命中（可认领，monitor.js 预填 unassigned 真 UA）；"unidentified"=agent 空串历史/漏点行（只标注不出按钮） */
+            agent: string;
+            requests: number;
+            success?: number;
+            success_rate?: number;
+            tokens_in: number;
+            tokens_out: number;
+            tokens_in_cached?: number;
+            cache_share?: number | null;
+            cost_estimate?: number | null;
+            /** @enum {string} */
+            cost_coverage?: "priced" | "partial" | "unpriced";
+            p50_ttft_ms?: number | null;
+            p95_ttft_ms?: number | null;
+        };
+        MonitorReportSeriesSide: {
+            requests: number;
+            tokens_in: number;
+            tokens_out: number;
+            tokens_in_cached: number;
+            cost: number;
+            priced: boolean;
+        };
+        MonitorReportSeriesBucket: {
+            /** @description 桶起点（epoch 秒；UI 按窗口派生标签 1h=HH:MM / 24h=HH:00 / 7d,30d=MM-DD） */
+            bucket_start: number;
+            bucket_end: number;
+            requests?: number;
+            success?: number;
+            tokens_in?: number;
+            tokens_out?: number;
+            local: components["schemas"]["MonitorReportSeriesSide"];
+            cloud: components["schemas"]["MonitorReportSeriesSide"];
+            unknown: components["schemas"]["MonitorReportSeriesSide"];
+        };
+        MonitorReportResponse: {
+            /** @enum {string} */
+            window: "1h" | "24h" | "7d" | "30d";
+            /** @enum {string} */
+            scope: "all" | "local" | "cloud";
+            /** @description 窗口起点（epoch 秒） */
+            since?: number;
+            /** @description 窗口终点（epoch 秒） */
+            until?: number;
+            /** @description 报告生成时刻（epoch 秒；meta 行 toLocaleTimeString 消费） */
+            collected_at: number;
+            coverage: components["schemas"]["MonitorReportCoverage"];
+            totals: components["schemas"]["MonitorReportTotals"];
+            models: components["schemas"]["MonitorReportModelRow"][];
+            agents: components["schemas"]["MonitorReportAgentRow"][];
+            series: components["schemas"]["MonitorReportSeriesBucket"][];
+            /** @description 池汇总行（用量页不消费，形状随池契约演进） */
+            pools?: {
+                [key: string]: unknown;
+            }[];
+            /** @description 扫描期错误行（如实透出；空数组=无错） */
+            errors?: {
+                [key: string]: unknown;
+            }[];
+        };
+        DevicePowerBucket: {
+            /** @description 桶起点（epoch 秒） */
+            t: number;
+            /** @description 桶均功率（瓦）；缺测 null（UI 计「缺测 N 桶」） */
+            avg_w: number | null;
+            kwh: number;
+            cum_kwh: number;
+            cum_yuan: number;
+        };
+        DevicePowerTotals: {
+            kwh: number;
+            /** @description 估算电费（元）；available=false 时不代表 0，UI 显 — */
+            yuan: number;
+            /** @description 全区间平均功率；无有效桶 null */
+            avg_w: number | null;
+            /** @description 参与聚合的采样条数 */
+            count: number;
+        };
+        DevicePowerResponse: {
+            /** @enum {string} */
+            gran: "hour" | "day" | "week" | "month";
+            /** @description 电价（元/度） */
+            price_yuan_per_kwh: number;
+            buckets: components["schemas"]["DevicePowerBucket"][];
+            totals: components["schemas"]["DevicePowerTotals"];
+            /** @description 有样本才 true；false=覆盖不足（UI 显「暂不可用」，不计入合计） */
+            available: boolean;
+            /** @description 采样流标识（aggregate=当前聚合流） */
+            stream: string;
         };
         AnomalyEvent: {
             /** @description 事件唯一 id */
@@ -4577,6 +4767,81 @@ export interface operations {
             };
             /** @description 对端/Host/Origin 门禁拒绝（issue */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getMonitorReport: {
+        parameters: {
+            query?: {
+                /** @description 统计窗口（缺省 24h） */
+                window?: "1h" | "24h" | "7d" | "30d";
+                /** @description 路由范围（缺省 all） */
+                scope?: "all" | "local" | "cloud";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 用量报告 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MonitorReportResponse"];
+                };
+            };
+            /** @description window/scope 非法 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description monitor report unavailable */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getDevicePower: {
+        parameters: {
+            query?: {
+                /** @description 聚合粒度（缺省 hour） */
+                gran?: "hour" | "day" | "week" | "month";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 功耗序列 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DevicePowerResponse"];
+                };
+            };
+            /** @description device power series unavailable */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
