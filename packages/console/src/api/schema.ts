@@ -1468,6 +1468,99 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/tune/scenarios": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 场景选择集 + 当前生效场景（D5：后端直读应用层文件）
+         * @description choices = ["default"] + 已定义场景（default = 模型 YAML 当前值，
+         *     永远存在）。active 直读应用层 active_scenarios.yaml（≡ 容器实际值）。
+         *     模型页「场景」弹窗阶段 1 消费。
+         */
+        get: operations["getTuneScenarios"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/tune/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 场景差异预览（不写盘）
+         * @description before/after 逐键 diff（键 = after 键集）+ 校验 issues（❌ 前缀 =
+         *     阻断项）+ clamp_notes（越界收敛说明）。模型页「场景」弹窗阶段 2
+         *     消费；apply 前必经。
+         */
+        get: operations["getTunePreview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/tune": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 应用场景并重启（默认 restart=true）
+         * @description 写应用层 + 触发引擎重启（NInfer 约 3-6s，在途请求短暂 503）；
+         *     启动失败自动回滚到上一状态。status 全集：
+         *     applied / restarted / rolled_back / already_default /
+         *     applied_restart_pending / rolled_back_pending（均 200）；
+         *     failed_rolled_back / failed_rollback_failed / failed_rollback_error
+         *     （HTTP 500，body 仍为完整结果含 error 说明）。
+         */
+        post: operations["applyTune"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/model-pools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 模型池定义视图（GET 有损视图 + raw 编辑基底）
+         * @description pools → candidates[{kind,target,priority}] 是模型页「在池」提示与
+         *     路由页编辑器的数据源（kind=local 的 target=model_name 进模型页
+         *     索引；kind=cloud 的 target=provider/model_id 进云端卡提示）。
+         *     raw 为 YAML 原文（编辑器读-改-写基底，防丢数据）；revision 与
+         *     raw 同代返回（PUT 时作 expected_revision 基点）。
+         */
+        get: operations["getModelPools"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/dist/islands/{file}": {
         parameters: {
             query?: never;
@@ -1577,11 +1670,24 @@ export interface components {
             profile?: string;
         };
         SwitchResponse: {
+            /** @description switched / already_active / error（受管闸拒绝等） */
             status?: string;
             model?: string;
             gpu_mode?: string;
             elapsed_sec?: number;
             results?: Record<string, never>;
+            /** @description 启动失败自动回滚结果（succeeded / failed）——UI 据此报「已恢复原模型」 */
+            rollback?: string;
+            reason_code?: string;
+            /** @description 失败原文（issue #49 自解释载荷） */
+            message?: string;
+            /** @description 失败原文（legacy 取值链 hint → error → message 的中间位；与 message 并存的历史字段） */
+            error?: string;
+            kind?: string;
+            /** @description 人话说明（issue #49；UI 优先于 message 透出） */
+            hint?: string;
+            /** @description 下一步建议（UI 以「下一步：」前缀附于 hint） */
+            action?: string;
         };
         StopRequest: {
             model: string;
@@ -2144,7 +2250,7 @@ export interface components {
             /** @description Unix 秒 */
             installed_at: number | null;
             affected_pools: components["schemas"]["AffectedPool"][];
-            /** @description issue */
+            /** @description issue #49 自解释——登记过的失败原因码 */
             reason?: string | null;
             /** @description 失败类别（download 等；download 类给重试按钮） */
             kind?: string | null;
@@ -2568,6 +2674,110 @@ export interface components {
         };
         NotFoundResponse: {
             error?: string;
+        };
+        TuneScenariosResponse: {
+            model: string;
+            /** @description 场景名全集（["default"] + 已定义场景；default = 模型 YAML 当前值） */
+            choices: string[];
+            /** @description 当前生效场景（直读应用层文件；"" = default） */
+            active: string;
+        };
+        TunePreviewResponse: {
+            model: string;
+            preset: string;
+            /** @description 应用层当前值（"" = default） */
+            active_preset: string;
+            /** @description 现值（键集 = after 键集；缺失键 UI 按 — 处理） */
+            before: {
+                [key: string]: unknown;
+            };
+            /** @description 目标值（clamp 后） */
+            after: {
+                [key: string]: unknown;
+            };
+            /** @description before→after 有差异的键 → before 值 */
+            changed: {
+                [key: string]: unknown;
+            };
+            /** @description 校验问题（❌ 前缀 = 阻断项，UI 照原文透出） */
+            issues: string[];
+            /** @description 越界收敛说明（UI 以 ⚙ 前缀标注） */
+            clamp_notes: string[];
+        };
+        TuneApplyRequest: {
+            model: string;
+            preset: string;
+            /**
+             * @description false = 仅写应用层（applied_restart_pending），不重启引擎
+             * @default true
+             */
+            restart: boolean;
+        };
+        TuneApplyResponse: {
+            /**
+             * @description applied / restarted / rolled_back / already_default /
+             *     applied_restart_pending / rolled_back_pending（HTTP 200）；
+             *     failed_rolled_back / failed_rollback_failed / failed_rollback_error
+             *     （HTTP 500）。UI 文案映射 legacy msgs 表逐一同形。
+             */
+            status: string;
+            model?: string;
+            preset?: string;
+            /** @description 最终生效场景（"" = default）；UI 据此本地刷新徽标 */
+            active_preset?: string;
+            diff?: {
+                [key: string]: unknown;
+            };
+            /** @description 重启子结果（skipped/子进程状态）；未重启时 null/缺失 */
+            restart?: {
+                [key: string]: unknown;
+            };
+            /** @description 失败说明（failed_* / TuneError 时存在） */
+            error?: string;
+        };
+        ModelPoolCandidateView: {
+            id: string;
+            /** @description 越小越优先，池内唯一 */
+            priority: number;
+            /** @enum {string} */
+            kind: "local" | "cloud";
+            /** @description local = model_name；cloud = provider/model_id */
+            target: string;
+            features: string[];
+            /** @description 协议 → 证据状态（observed/declared/…） */
+            evidence: {
+                [key: string]: string;
+            };
+        };
+        ModelPoolView: {
+            enabled: boolean;
+            /**
+             * @description 组级回退策略（WS2）
+             * @enum {string}
+             */
+            strategy: "priority_failover" | "first_only";
+            /** @description local/cloud 子集；空 = 不启用任何位置 */
+            allowed_locations: string[];
+            accept_declared: boolean;
+            allow_cross_location: boolean;
+            max_attempts: number;
+            deadline_ms: number;
+            /** @description 载入期校验问题（提示性，不阻断只读） */
+            issues: string[];
+            candidates: components["schemas"]["ModelPoolCandidateView"][];
+        };
+        ModelPoolsView: {
+            /** @description 池配置修订号（PUT expected_revision 基点；与 raw 同代返回） */
+            revision: number;
+            pools: {
+                [key: string]: components["schemas"]["ModelPoolView"];
+            };
+            /** @description model_pools.yaml 是否存在（false = 未配置池） */
+            configured: boolean;
+            /** @description 磁盘存量载入失败说明（容忍载入时非 null） */
+            load_error?: string | null;
+            /** @description YAML 原文（编辑器读-改-写基底，防丢数据） */
+            raw?: string;
         };
     };
     responses: {
@@ -3940,7 +4150,7 @@ export interface operations {
                     "application/json": components["schemas"]["PacksCatalogResponse"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3969,7 +4179,7 @@ export interface operations {
                     "application/json": components["schemas"]["PacksStatusResponse"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3998,7 +4208,7 @@ export interface operations {
                     "application/json": components["schemas"]["PacksPolicy"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4040,7 +4250,7 @@ export interface operations {
                     "application/json": components["schemas"]["PacksErrorResponse"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4082,7 +4292,7 @@ export interface operations {
                     "application/json": components["schemas"]["PacksErrorResponse"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4151,7 +4361,7 @@ export interface operations {
                     "application/json": components["schemas"]["PacksErrorResponse"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4191,7 +4401,7 @@ export interface operations {
                     "application/json": components["schemas"]["UninstallPreviewResponse"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4242,7 +4452,7 @@ export interface operations {
                     "application/json": components["schemas"]["PacksErrorResponse"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4289,7 +4499,7 @@ export interface operations {
                     "application/json": components["schemas"]["DeployOptionsResponse"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4330,7 +4540,7 @@ export interface operations {
                     "application/json": components["schemas"]["DeployWizardError"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4381,7 +4591,7 @@ export interface operations {
                     "application/json": components["schemas"]["DeployWizardError"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4421,7 +4631,7 @@ export interface operations {
                     "application/json": components["schemas"]["DeployDownloadStatusResponse"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4472,7 +4682,7 @@ export interface operations {
                     "application/json": components["schemas"]["DeployWizardError"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4532,7 +4742,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4735,7 +4945,7 @@ export interface operations {
                     "application/json": components["schemas"]["CacheToggleResponse"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4764,7 +4974,7 @@ export interface operations {
                     "application/json": components["schemas"]["AutoSwitchToggleResponse"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证；无 API-key 401 路径） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4979,6 +5189,195 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    getTuneScenarios: {
+        parameters: {
+            query: {
+                /** @description 模型名（内部名，非 served_name） */
+                model: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 选择集 + 当前生效 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TuneScenariosResponse"];
+                };
+            };
+            /** @description 缺 model 参数 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 未知模型 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getTunePreview: {
+        parameters: {
+            query: {
+                model: string;
+                preset: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 差异预览 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TunePreviewResponse"];
+                };
+            };
+            /** @description 缺参数或 TuneError（引擎不支持该场景等） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 未知模型 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    applyTune: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TuneApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description 应用结果（status 语义见 description） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TuneApplyResponse"];
+                };
+            };
+            /** @description 缺参数或 TuneError */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 未知模型 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 重启失败（failed_* 状态，body 为完整结果） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TuneApplyResponse"];
+                };
+            };
+        };
+    };
+    getModelPools: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 池定义视图 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPoolsView"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     getIslandAsset: {

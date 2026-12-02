@@ -4,6 +4,65 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.10] - 2026-12-03
+
+### Added（P2 槽位8：模型工作台岛接管——首个裸岛，plan §5 smallest-first 第八槽）
+
+- 模型工作台岛（`src/islands/models.tsx`，挂载点
+  `#af-island-models-main`）：**首个裸岛**（meta.bare——引擎区是常显内联
+  内容，view-sub 需 .on、tab-content 需 .active 的包裹形态都会让它不可见；
+  裸岛 snippet = css link + 裸 div + module script）；legacy inference.js
+  （836 行）整段接管（js_suppressed:["inference"]），bundle 复用 models
+  资源名，monKpis 栏 / 云端组（cloud.js 在役）/ 部署入口留壳；
+- 引擎页内 Tab：固定序 ENGINE_ORDER → 未知引擎字母序 → other → 云端恒
+  末位；默认选中 = 固定序首个含运行/休眠模型的引擎 → 首个存在引擎 →
+  云端；iff_models_tab 持久化 + 会话选中态优先（分类消失回退默认决胜）；
+  切 Tab 零取数；单一分类隐藏 Tab 栏；Arrow/Home/End 键盘导航；
+- 模型卡：主名 = served_name（内部名进 title）；运行/休眠卡 4 槽
+  （端口/uptime/精度/场景）、停止卡塌缩 2 槽（模式/精度）；Sleep 仅
+  vllm；场景徽标 default 灰显、非 default 琥珀；uptime = 客户端会话时长
+  （刷新归零，legacy _startedAt 同款，进入页首渲染锚定、快照重渲染时刻
+  取样——离页挂载不起表）；
+- 建议启动主色纪律：仅 GPU 空闲时推荐独占组首个停止卡（输入序），整页
+  唯一 btn-pri + 「建议」徽标（status 缺失按非空闲处理，宁可少推荐）；
+- 在池提示（E2-B1 同源）：GET /admin/model-pools → kind=local 候选索引
+  （云端候选绝不落本地卡），池 chips（priority null → 「—」）+ 「在池
+  N →」跳路由页；无池零池 UI（避免「不在池 = 异常」误读）；取数失败
+  静默降级（提示性 UI）；
+- 生命周期操作契约（legacy doModelAction 同形）：显式确认弹窗（stop
+  danger，文案 verbatim）；switch 200 内嵌失败不报成功——受管闸 hint
+  优先 + 「。下一步：」后缀、回滚成功/落点不符强制快照；stop/sleep/wake
+  200 内嵌 status:error 不能报成功、body 不可解析 = 结果无法确认；全部
+  失败统一「操作失败: 」前缀（legacy 单一 catch 口径）+ 上游诊断截断；
+  成功 forceRefresh；
+- 场景弹窗三阶段（GET scenarios → GET preview → POST tune）：diff 行
+  （String 相等判 changed）+ issues 原文 + clamp_notes 「⚙ 」前缀 + 重启
+  警告 verbatim；应用成功本地刷新 scenario_active 徽标 + forceRefresh；
+  failed_* 走 HTTP 500 → 「应用失败: 」；UI.toast → 页内 note 条
+  （role=status，aria-live）；
+- 孤儿动作桥：云端组与部署入口的 data-action 委托原属 inference.js——
+  岛在 #tab-inference（缺省 document）补委托：goto-deploy（navigate
+  ('config','packs') + packs 岛 details.af-deploy__ext / legacy
+  .pack-ext-details 双形态轮询展开 + 60ms 滚动）、goto-cloud-connect、
+  cpm-toggle（label 双触发守卫 ev.target===checkbox 同款）；岛内按钮
+  不用 data-action，与桥零交集；
+- 模型操作/在池/场景类型化客户端（`src/api/models.ts`，契约源
+  InferFabric api-spec /switch|/stop|/sleep|/wake + /admin/tune/* +
+  /admin/model-pools GET）；
+- `apiErrorMessage` 共享错误提取（ApiError JSON body error‖message‖HTTP
+  状态短语；非 JSON body → HTTP 状态短语——legacy 同款，不透出 HTML
+  错误页原文）；
+- vite-env.d.ts 补 store.set / forceRefresh / window.doCpmToggle 接缝
+  类型。
+
+### Changed
+
+- api-spec（InferFabric 联动）：/admin/tune/scenarios|preview|tune +
+  /admin/model-pools 四路径与 7 个 schema 入库；SwitchResponse 补
+  rollback/reason_code/message/kind/hint/action/error 全量字段（issue #49
+  自解释载荷 + legacy 取值链 hint→error→message 中间位）；schema.ts
+  重生成同步。
+
 ## [0.1.9] - 2026-12-03
 
 ### Added（P2 槽位7：请求工作台岛接管——嵌套 sub 岛，plan §5 smallest-first 第七槽）

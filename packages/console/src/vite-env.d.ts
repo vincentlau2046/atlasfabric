@@ -7,6 +7,8 @@ declare const __APP_VERSION__: string;
 // anomaly 岛挂载时桥接、卸载时摘除（islands/anomaly.tsx）。
 interface Window {
   doAnomRefresh?: () => void;
+  /** cloud.js cpm-toggle 处理器（models 岛孤儿动作桥的转发目标；cloud.js 在役） */
+  doCpmToggle?: (provider: string, model: string, checked: boolean) => void;
   /** legacy 岛触发器槽（store.js forceRefresh 按 activeGroups 派发；缺席静默跳过） */
   tabRenderers?: Record<string, ((snap?: unknown) => void) | undefined>;
   /** legacy store（store.js）；仅 on 无 off——岛与页面同生命周期 */
@@ -15,6 +17,10 @@ interface Window {
     isGroupActive?(tabId: string): boolean;
     /** store 状态快照读（如 local_models——requests 岛模型下拉目录） */
     get?(key: string): unknown;
+    /** store 局部写（models 岛：场景应用后本地刷新 scenario_active 徽标） */
+    set?(key: string, value: unknown): void;
+    /** 强制快照重取（models 岛：生命周期操作/场景应用成功后刷新全量状态） */
+    forceRefresh?(): void;
   };
   /** legacy router（router.js）：参数单源——岛控件变更 navigate 回流 route_params；
    * parseHash 深链解析（requests 岛 initFromHash 奇偶）。 */

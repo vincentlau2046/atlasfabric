@@ -36,3 +36,24 @@ export async function apiFetch<T>(path: string, init: ApiInit = {}): Promise<Api
   const data = res.status === 204 ? (undefined as T) : ((await res.json()) as T);
   return { data, etag };
 }
+
+/** 错误 → 人话消息（模型工作台控制操作共用；legacy `j.error || j.message ||
+ * 'HTTP ' + status` 同序）：ApiError.body 可解析 JSON 时取 error/message 字段，
+ * 否则回退 HTTP 状态短语（legacy 非 JSON 同款——raw body 通常是整页 HTML，
+ * 原文透出不可读也不可判读）；非 ApiError 原样字符串化。 */
+export function apiErrorMessage(err: unknown): string {
+  if (!(err instanceof ApiError)) {
+    const e = err as Error;
+    return e?.message ? String(e.message) : String(err);
+  }
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const raw = JSON.parse(err.body ?? "") as unknown;
+    if (raw !== null && typeof raw === "object") parsed = raw as Record<string, unknown>;
+  } catch { /* 非 JSON body：走 HTTP 状态短语 */ }
+  if (parsed) {
+    if (typeof parsed.error === "string" && parsed.error) return parsed.error;
+    if (typeof parsed.message === "string" && parsed.message) return parsed.message;
+  }
+  return `HTTP ${err.status}`;
+}
