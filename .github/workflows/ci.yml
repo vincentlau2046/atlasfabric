@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["console-v*"]
+  pull_request:
+
+jobs:
+  test-build:
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24
+      # actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288c
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run typecheck
+      - run: npm run build
+      # 构建产物不在此上传/发布——dist 进 InferFabric 走 scripts/dist-sync.sh
+      # （P0–P2 本地凭证；P3+ 演进 InferFabric 侧 repository_dispatch，§5.2）。
