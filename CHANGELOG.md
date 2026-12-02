@@ -4,6 +4,40 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.9] - 2026-12-03
+
+### Added（P2 槽位7：请求工作台岛接管——嵌套 sub 岛，plan §5 smallest-first 第七槽）
+
+- 请求工作台岛（`src/islands/requests.tsx`，挂载点
+  `#af-island-requests-main`）：**嵌套 sub 岛**（tab-requests 壳内
+  section[data-sub=main] 换装，槽位1 anomaly 同款嵌套配方；ISLANDS
+  bundle="requests" 复用资源名，mount id 独立）；switches 子页留 legacy；
+  legacy requests.js（669 行）整段接管——窗口/状态/模型/客户端/搜索五路
+  过滤经 ifRouter 单源（navigate → route_params 回流），深链 parseHash
+  初始参数；
+- 过滤先于分页契约：total/failed_total 同快照；分页固定首响 until 锚点
+  （翻页/深页同快照，固定窗口标注）；Live 5s 轮询仅第一页、不带 until
+  （滚动窗）、在途单飞；同键在途去重（保留有效性，7.12.17 语义）+ seq
+  迟到丢弃 + 离页守卫 + loadedKey 命中不重发（until 锚定后 tab 重进按
+  固定窗口快照刷新——legacy key 含 _until 同款）；
+- 列选择 iff_req_cols 持久化（至少一列守卫、损坏偏好过滤去重）；Live
+  开关 iff_req_live；窄屏 ≤720px 恒渲染优先级三列（时间/状态/模型）；
+- 行展开：req_id/模型/耗时/Tokens/缓存/客户端 + 池安全投影（name/
+  route_kind/target_port/retry/fallback，无池 → 「池 —」）+ 异常关联
+  （模型+状态码+±300s 最近推断，标注「按模型/时间推断」——anomaly ring
+  无 req_id 直连）；键盘 Enter/Space 翻转、aria-expanded、tabindex；
+- 状态徽章沿用 legacy 三级（ok/warn/crit，未知中性不冒认 2xx）；骨架/
+  空态/错误态 + 重试；
+- 请求日志端点类型化客户端（`src/api/requests.ts`，契约源 InferFabric
+  api-spec /api/request_log window 模式 + /api/anomalies 有界环；查询串
+  拼装与 legacy buildQuery 逐一同形）；
+- `window.ifRequests` 公共 API 保留（expand/collapseAll/refresh）。
+
+### Changed
+
+- `vite-env.d.ts` 补 legacy 接缝全局类型：store.get 快照读（local_models
+  模型目录）与 ifRouter（navigate/parseHash）声明。
+
 ## [0.1.8] - 2026-12-02
 
 ### Added（P2 槽位6：用量页整页岛接管——首个 view 级岛，plan §5 smallest-first 第六槽）

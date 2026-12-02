@@ -10,4 +10,4 @@ export type { CardProps } from "./components/Card";
 export { EChart } from "./charts/EChart";
 export type { EChartProps, EChartTheme } from "./charts/EChart";
 
-export const atlasfabricVersion = "0.1.8";
+export const atlasfabricVersion = "0.1.9";

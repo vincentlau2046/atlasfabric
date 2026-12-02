@@ -13,5 +13,13 @@ interface Window {
   store?: {
     on?(key: string, cb: (tab: string) => void): void;
     isGroupActive?(tabId: string): boolean;
+    /** store 状态快照读（如 local_models——requests 岛模型下拉目录） */
+    get?(key: string): unknown;
+  };
+  /** legacy router（router.js）：参数单源——岛控件变更 navigate 回流 route_params；
+   * parseHash 深链解析（requests 岛 initFromHash 奇偶）。 */
+  ifRouter?: {
+    navigate?(view: string, sub: string | null, params?: Record<string, string>): void;
+    parseHash?(hash: string): { view?: string; sub?: string | null; params?: Record<string, string> } | null;
   };
 }
