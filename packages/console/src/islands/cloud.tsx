@@ -7,7 +7,8 @@ import "../features/cloud/cloud.css";
 
 /* P2 槽位10 — cloud 双挂载共享 bundle 入口（legacy cloud.js 全量退场）：
  * InferFabric ISLANDS["cloud"] = {sub:"cloud", bundle:"cloud", js_suppressed:["cloud"]}
- * → #af-island-cloud-main（config 子页 section 内，region A 厂商策展）；
+ * → #af-island-cloud（config 子页 section 内，region A 厂商策展；mount id
+ * 随 fragment 名——security/anomaly/connect 同款口径）；
  * InferFabric ISLANDS["cloud-models"] = {bare:true, bundle:"cloud", js_suppressed:["cloud"]}
  * → #af-island-cloud-models（models 页 #infCloudGroup 内联清单，region B）。
  *
@@ -79,7 +80,7 @@ function CloudModelsIsland() {
   return <CloudModelsGroup active={tab.active} activeSeq={tab.seq} />;
 }
 
-const mainMount = document.getElementById("af-island-cloud-main");
+const mainMount = document.getElementById("af-island-cloud");
 const modelsMount = document.getElementById("af-island-cloud-models");
 if (mainMount || modelsMount) {
   const queryClient = new QueryClient({

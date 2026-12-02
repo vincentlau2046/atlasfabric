@@ -67,7 +67,7 @@ beforeEach(() => {
     models: [{ provider: "prov-a", model_id: "m-a1", openai_available: true }],
   };
   document.body.innerHTML =
-    '<div id="af-island-cloud-main"></div><div id="af-island-cloud-models"></div>';
+    '<div id="af-island-cloud"></div><div id="af-island-cloud-models"></div>';
   window.location.hash = "#/config/cloud";
 });
 
