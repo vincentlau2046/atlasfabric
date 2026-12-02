@@ -4,6 +4,35 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.5] - 2026-12-02
+
+### Added（P2 槽位3：packs 页岛迁移，plan §5 smallest-first 第三槽）
+
+- packs feature（`src/features/packs/`）：PacksPanel——能力包生命周期
+  （下载 · 装机 · 卸载 · 进度）：装机状态列表（阶段标签 9+1+3 全集，
+  未知阶段中性回退原文；**绝不伪造下载字节数/百分比**；failed 行自解释
+  ——原因 + 下一步动作，kind=download 给重试）+ 目录表（懒加载一次，
+  join status 判操作；能力/标签徽章）+ 装机策略表单（≥1 B 与
+  [1024,65536] MiB 校验；激活期间不回填聚焦中的输入）+ 自定义包安装
+  （capability 服务端只收 llm/vl/embedding——legacy 下拉 7 项与之相悖，
+  按服务端契约收敛，有意 delta；sha256 可选）；
+- 卸载流：预览 → 显式确认弹窗（候选清单 `pool ← model` + 「最终候选
+  引用以服务端执行时重新计算为准」）→ confirmed:true；预览失败绝不
+  提交；409 只报错不自动重试；401 专用提示；在途防双击；
+- 轮询：激活期间 3s 重取 status（legacy POLL_MS=3000 同值，切出即停；
+  legacy 头注释「2s」为注释漂移，以代码为准）；
+- `/admin/packs/*` 类型化客户端（7 端点；issue #49 自解释错误载荷
+  结构化透出——message 人话优先 / kind / reason / action / affected_pools）；
+- 岛入口 `src/islands/packs.tsx`（挂载点 `#af-island-packs`，双触发器
+  同款：forceRefresh 槽 + tab_active——激活重取 status+policy，目录
+  懒加载一次不随刷新重拉）；
+- 岛构建清单扩至四岛（+ packs）。
+
+### Fixed（P2 槽位2 审查收尾，0.1.4 补录）
+
+- connect：close()/Esc 同步清一次性 key 输入的组件态内存；进页双取
+  security 元数据（「鉴权」页新建密钥后切页即可见）。
+
 ## [0.1.4] - 2026-12-02
 
 ### Added（P2 槽位2：connect 页岛迁移，plan §5 smallest-first 第二槽）

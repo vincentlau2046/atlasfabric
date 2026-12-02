@@ -944,6 +944,160 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/packs/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 能力包目录（只读；官方包 + 自定义包同目录）
+         * @description 惰性加载一次即可（目录静态）。官方包带 manifest 准入决策
+         *     （decision 可选）；自定义包带 user_custom:true，校验链未走完的
+         *     失败残项也占位出现（可重试）。
+         */
+        get: operations["getPacksCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/packs/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 装机状态机（阶段实时；无下载字节数/百分比）
+         * @description stage 全集 = INSTALL_STAGES 9 态 + failed + 终态 degraded/removed/
+         *     available；未知值中性回退原文显示，不伪造进度。failed 行自解释
+         *     （reason/kind/message/action）；kind=download 的失败可用 install
+         *     重试（同一校验链）。消费方在页签激活期间轮询，切出即停。
+         */
+        get: operations["getPacksStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/packs/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 装机策略（准入预算与系统保留） */
+        get: operations["getPacksPolicy"];
+        put?: never;
+        /**
+         * 保存装机策略（保存后对后续装机即时生效）
+         * @description max_model_parameters_b ≥1；system_reserved_memory_mb ∈ [1024, 65536] MiB。非法值 400，不部分保存。
+         */
+        post: operations["postPacksPolicy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/packs/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 开始安装能力包（Catalog-only；URL/hash 后端冻结）
+         * @description 202 = 安装事务已入后台线程（进度走 status 轮询）。422 = 安装期
+         *     三维准入拒绝（平台/隔离/资源，decision 附判定细节）；kind=download
+         *     的失败重试复用本端点。同包进行中或已装 → 409（已装包重装须先卸载）。
+         */
+        post: operations["postPacksInstall"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/packs/custom": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 自定义包安装（URL 拉取 → 校验链 → 隔离健康检查）
+         * @description 仅 name/url/capability/sha256?；校验链在后台线程执行，进度与结果
+         *     走 status 状态机。capability 服务端只收 llm/vl/embedding（需复用
+         *     已装 llama.cpp 引擎做试加载；无引擎 → 400 no_llama_cpp_engine）。
+         *     同名已存在（目录或已装）→ 409；上次校验未走完的失败残项可直接
+         *     重新提交覆盖（修正链接后无需先卸载）。
+         */
+        post: operations["postPacksCustom"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/packs/uninstall-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 卸载预览（受影响模型池候选；失败不提交卸载）
+         * @description 预览 200 后客户端显式确认才 POST uninstall；预览失败 一律不提交。最终候选引用以服务端执行时重新计算为准。
+         */
+        get: operations["getPacksUninstallPreview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/packs/uninstall": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 卸载能力包（预览 → 显式确认 → confirmed:true）
+         * @description 停关联服务、删受控配置与包目录（模型权重不删）。confirmed=false
+         *     且有关联候选 → 409 {affected_pools}（引导先预览）；池候选清理被
+         *     校验拒绝 → 400（可操作，零删除副作用）。执行期新请求对该模型 503。
+         */
+        post: operations["postPacksUninstall"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/anomalies": {
         parameters: {
             query?: never;
@@ -1654,6 +1808,130 @@ export interface components {
             expected_revision: string;
             /** @enum {boolean} */
             confirmed: true;
+        };
+        /** @description 目录条目（官方包 + 自定义包统一目录；manifest 为自由形态对象） */
+        PacksCatalogEntry: {
+            pack_id: string;
+            display_name: string;
+            summary: string;
+            tags: string[];
+            /** @enum {string} */
+            capability: "llm" | "vl" | "embedding" | "rerank" | "asr" | "tts" | "ocr";
+            builtin: boolean;
+            risk_level: string;
+            /** @description 能力包 Manifest（自由形态；目录渲染不展开） */
+            manifest: {
+                [key: string]: unknown;
+            };
+            /** @description 安装期准入决策快照（可选附加；渲染目录绝不探测设备） */
+            decision?: {
+                [key: string]: unknown;
+            } | null;
+            /** @description 自定义包标记（校验链未走完的失败残项也占位出现，可重试） */
+            user_custom?: boolean;
+        };
+        PacksCatalogResponse: {
+            packs: components["schemas"]["PacksCatalogEntry"][];
+        };
+        /** @description 卸载将清除的模型池候选（执行时服务端重算，预览仅供参考） */
+        AffectedPool: {
+            pool: string;
+            candidate_id?: string | null;
+            model_name?: string | null;
+        };
+        /** @description 能力包控制面错误（issue #49 自解释载荷）：error 机器短语必出； reason/kind/message/action 按端点与失败类别出现；affected_pools 出现于 卸载 409/400；decision 出现于安装 422 准入拒绝。401 由 _admin 包装层产生。 */
+        PacksErrorResponse: {
+            error: string;
+            reason?: string;
+            kind?: string;
+            /** @description 人话优先（422 时 message 是可读解释，error 是机器短语） */
+            message?: string;
+            action?: string;
+            affected_pools?: components["schemas"]["AffectedPool"][];
+            /** @description 安装准入决策细节（422） */
+            decision?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * @description 装机记录。stage 全集 = preflight/staging/downloading/verifying/
+         *     preparing_runtime/writing_config/isolated_healthcheck/gateway_reload/
+         *     installed + failed + 终态 degraded/removed/available；未知值中性回退。
+         *     failed 行自解释（reason/kind/message/action；kind=download 可重试）。
+         *     无下载字节数、无百分比——消费方不得伪造进度。
+         */
+        PackStatusRecord: {
+            pack_id: string;
+            pack_version: string;
+            /** @description 记录态（installed/failed/…；进行中时被实时 stage 覆盖） */
+            status: string;
+            /** @description 当前阶段（含终态；安装中条目实时推进） */
+            stage: string;
+            error?: string | null;
+            sandbox_degraded: boolean;
+            /** @description 已装包的预设安装位置（仅 installed 态给出） */
+            install_path: string | null;
+            /** @description Unix 秒 */
+            installed_at: number | null;
+            affected_pools: components["schemas"]["AffectedPool"][];
+            /** @description issue */
+            reason?: string | null;
+            /** @description 失败类别（download 等；download 类给重试按钮） */
+            kind?: string | null;
+            /** @description 人话失败原因（回退原文） */
+            message?: string | null;
+            /** @description 建议下一步动作 */
+            action?: string | null;
+        };
+        PacksStatusResponse: {
+            packs: components["schemas"]["PackStatusRecord"][];
+        };
+        /** @description 装机策略（保存后对后续装机即时生效） */
+        PacksPolicy: {
+            /** @description 最大模型参数量（B）；超限不予装机 */
+            max_model_parameters_b: number;
+            /** @description 系统保留内存（MiB）；预算 B = RAM − 保留 */
+            system_reserved_memory_mb: number;
+        };
+        PacksInstallRequest: {
+            pack_id: string;
+            /** @description 可选设备域（数字设备号，如 "0" 或 "0,1"；形态非法 400） */
+            gpu_devices?: string;
+        };
+        /** @description 安装/自定义安装受理（202；进度走 status 状态机） */
+        PacksAcceptedResponse: {
+            pack_id: string;
+            /**
+             * @description 起始阶段（preflight 或 downloading）
+             * @enum {string}
+             */
+            status: "preflight" | "downloading";
+        };
+        /** @description 自定义包安装请求（校验链后台执行；capability 服务端只收 3 种） */
+        PacksCustomRequest: {
+            name: string;
+            url: string;
+            /**
+             * @description 需复用已装 llama.cpp 引擎试加载；无引擎 400
+             * @enum {string}
+             */
+            capability: "llm" | "vl" | "embedding";
+            /** @description 可选；留空跳过强校验 */
+            sha256?: string;
+        };
+        UninstallPreviewResponse: {
+            affected_pools: components["schemas"]["AffectedPool"][];
+        };
+        PacksUninstallRequest: {
+            pack_id: string;
+            /** @description 显式确认；false 且有关联候选 → 409 {affected_pools} */
+            confirmed: boolean;
+        };
+        PacksUninstallResponse: {
+            pack_id: string;
+            /** @enum {string} */
+            status: "removed";
+            affected_pools: components["schemas"]["AffectedPool"][];
         };
         AnomalyEvent: {
             /** @description 事件唯一 id */
@@ -3087,6 +3365,355 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConnectErrorResponse"];
+                };
+            };
+        };
+    };
+    getPacksCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 目录条目集 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksCatalogResponse"];
+                };
+            };
+            /** @description 鉴权拒绝 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+        };
+    };
+    getPacksStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 装机记录集（含进行中条目的实时阶段覆盖） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksStatusResponse"];
+                };
+            };
+            /** @description 鉴权拒绝 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+        };
+    };
+    getPacksPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前策略 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksPolicy"];
+                };
+            };
+            /** @description 鉴权拒绝 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+        };
+    };
+    postPacksPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PacksPolicy"];
+            };
+        };
+        responses: {
+            /** @description 保存后的策略（回显） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksPolicy"];
+                };
+            };
+            /** @description 非整数或越界 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+            /** @description 鉴权拒绝 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+        };
+    };
+    postPacksInstall: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PacksInstallRequest"];
+            };
+        };
+        responses: {
+            /** @description 已受理（preflight 起） */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksAcceptedResponse"];
+                };
+            };
+            /** @description gpu_devices 形态非法（仅数字设备号） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+            /** @description 鉴权拒绝 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+            /** @description 未知 pack_id（自定义失败残项除外——残项可重试） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+            /** @description 已安装（须先卸载）或安装进行中 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+            /** @description 准入拒绝（平台/隔离/资源三维；decision 附细节） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+        };
+    };
+    postPacksCustom: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PacksCustomRequest"];
+            };
+        };
+        responses: {
+            /** @description 已受理（downloading 起） */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksAcceptedResponse"];
+                };
+            };
+            /** @description 请求体非法或无可复用引擎 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+            /** @description 鉴权拒绝 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+            /** @description 同 ID 包已存在或进行中 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+        };
+    };
+    getPacksUninstallPreview: {
+        parameters: {
+            query: {
+                pack_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 受影响候选清单（可为空 = 无关联候选） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UninstallPreviewResponse"];
+                };
+            };
+            /** @description 鉴权拒绝 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+            /** @description 未知 pack_id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+        };
+    };
+    postPacksUninstall: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PacksUninstallRequest"];
+            };
+        };
+        responses: {
+            /** @description 已卸载（status=removed；affected_pools 回显） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksUninstallResponse"];
+                };
+            };
+            /** @description 池候选清理被校验拒绝（零删除副作用） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+            /** @description 鉴权拒绝 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+            /** @description 未知 pack_id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
+                };
+            };
+            /** @description 有关联候选且未确认（confirmed=false） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksErrorResponse"];
                 };
             };
         };
