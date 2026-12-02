@@ -63,7 +63,7 @@ describe("packs 类型化客户端（P2 槽位3）", () => {
       return jsonResponse({ pack_id: "p1", status: "preflight" }, 202);
     });
     vi.stubGlobal("fetch", fetchMock);
-    const { data } = await installPack("p1");
+    const data = await installPack("p1");
     expect(data.status).toBe("preflight");
   });
 
@@ -75,7 +75,7 @@ describe("packs 类型化客户端（P2 槽位3）", () => {
       return jsonResponse({ pack_id: "llm.m", status: "downloading" }, 202);
     });
     vi.stubGlobal("fetch", fetchMock);
-    const { data } = await customInstallPack({ name: "m", url: "https://x/m.gguf", capability: "llm" });
+    const data = await customInstallPack({ name: "m", url: "https://x/m.gguf", capability: "llm" });
     expect(data.pack_id).toBe("llm.m");
   });
 
@@ -105,9 +105,12 @@ describe("packs 类型化客户端（P2 槽位3）", () => {
     expect(info.action).toBe("清理磁盘后重试");
   });
 
-  it("packsErrorInfo：409 卸载载荷带 affected_pools；非 JSON body 回退原文", () => {
+  it("packsErrorInfo：409 卸载真实载荷（无 error 键）→ HTTP 短语兜底，不展原始 JSON", () => {
+    // uninstaller.py:103 实际载荷：409, {"affected_pools": [...]}——无 error/message
     const err409 = new ApiError(409, "API 409", JSON.stringify({ affected_pools: [{ pool: "fast" }] }));
-    expect(packsErrorInfo(err409).affectedPools).toEqual([{ pool: "fast" }]);
+    const info = packsErrorInfo(err409);
+    expect(info.message).toBe("HTTP 409");
+    expect(info.affectedPools).toEqual([{ pool: "fast" }]);
     const raw = new ApiError(500, "boom", "boom");
     expect(packsErrorInfo(raw).message).toBe("boom");
   });

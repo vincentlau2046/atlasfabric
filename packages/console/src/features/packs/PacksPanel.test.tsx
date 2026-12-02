@@ -217,7 +217,8 @@ describe("PacksPanel（P2 槽位3 packs 岛）", () => {
       if (path === "/admin/packs/policy") return jsonResponse(POLICY);
       if (path.startsWith("/admin/packs/uninstall-preview")) return jsonResponse({ affected_pools: [] });
       if (path === "/admin/packs/uninstall" && init?.method === "POST") {
-        return jsonResponse({ error: "changed", affected_pools: [{ pool: "fast", model_name: "m" }] }, 409);
+        // 真实载荷（uninstaller.py:103）：409 仅 {affected_pools}，无 error 键
+        return jsonResponse({ affected_pools: [{ pool: "fast", model_name: "m" }] }, 409);
       }
       return new Response(null, { status: 404 });
     });
@@ -227,7 +228,7 @@ describe("PacksPanel（P2 槽位3 packs 岛）", () => {
     await userEvent.click(screen.getByRole("button", { name: "卸载" }));
     await screen.findByText("卸载能力包 p1");
     await userEvent.click(screen.getByRole("button", { name: "确认卸载" }));
-    expect(await screen.findByText(/卸载未执行：changed（涉及候选：fast ← m）/)).toBeInTheDocument();
+    expect(await screen.findByText(/卸载未执行：HTTP 409（涉及候选：fast ← m）/)).toBeInTheDocument();
     expect(mock.mock.calls.filter((c) => String(c[0]) === "/admin/packs/uninstall")).toHaveLength(1);
   });
 

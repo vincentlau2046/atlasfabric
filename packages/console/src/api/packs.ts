@@ -45,21 +45,21 @@ export interface PacksPolicyInput {
   systemReservedMemoryMb: number;
 }
 
-export function savePacksPolicy(input: PacksPolicyInput) {
+export function savePacksPolicy(input: PacksPolicyInput): Promise<PacksPolicy> {
   return apiFetch<PacksPolicy>("/admin/packs/policy", {
     method: "POST",
     json: {
       max_model_parameters_b: input.maxModelParametersB,
       system_reserved_memory_mb: input.systemReservedMemoryMb,
     },
-  });
+  }).then(({ data }) => data);
 }
 
-export function installPack(packId: string) {
+export function installPack(packId: string): Promise<PacksAcceptedResponse> {
   return apiFetch<PacksAcceptedResponse>("/admin/packs/install", {
     method: "POST",
     json: { pack_id: packId },
-  });
+  }).then(({ data }) => data);
 }
 
 export interface PacksCustomInput {
@@ -69,7 +69,7 @@ export interface PacksCustomInput {
   sha256?: string;
 }
 
-export function customInstallPack(input: PacksCustomInput) {
+export function customInstallPack(input: PacksCustomInput): Promise<PacksAcceptedResponse> {
   const body: Record<string, string> = {
     name: input.name, url: input.url, capability: input.capability,
   };
@@ -77,7 +77,7 @@ export function customInstallPack(input: PacksCustomInput) {
   return apiFetch<PacksAcceptedResponse>("/admin/packs/custom", {
     method: "POST",
     json: body,
-  });
+  }).then(({ data }) => data);
 }
 
 export function previewUninstall(packId: string): Promise<UninstallPreviewResponse> {
@@ -86,11 +86,11 @@ export function previewUninstall(packId: string): Promise<UninstallPreviewRespon
   ).then(({ data }) => data);
 }
 
-export function uninstallPack(packId: string) {
+export function uninstallPack(packId: string): Promise<PacksUninstallResponse> {
   return apiFetch<PacksUninstallResponse>("/admin/packs/uninstall", {
     method: "POST",
     json: { pack_id: packId, confirmed: true },
-  });
+  }).then(({ data }) => data);
 }
 
 /** issue #49 自解释载荷的结构化透出（legacy packs.js _fetch 回调签名等价）。 */
@@ -106,17 +106,22 @@ export interface PacksErrorInfo {
 export function packsErrorInfo(err: unknown): PacksErrorInfo {
   if (!(err instanceof ApiError)) return { message: String(err) };
   const stripped = err.message.replace(/^API \d+:\s*/, "");
-  let parsed: Record<string, unknown> = {};
+  let parsed: Record<string, unknown> | null = null;
   try {
-    parsed = JSON.parse(err.body ?? stripped) as Record<string, unknown>;
+    const raw = JSON.parse(err.body ?? stripped) as unknown;
+    if (raw !== null && typeof raw === "object") parsed = raw as Record<string, unknown>;
   } catch { /* 非 JSON body：回退原文 */ }
-  const message = (typeof parsed.message === "string" && parsed.message)
-    || (typeof parsed.error === "string" && parsed.error)
-    || stripped;
+  // legacy packs.js 同款兜底：载荷无 message/error（如 uninstall 409 仅
+  // {affected_pools}）→ "HTTP <status>" 短语，绝不把原始 JSON 展给用户
+  const message = (parsed && typeof parsed.message === "string" && parsed.message)
+    || (parsed && typeof parsed.error === "string" && parsed.error)
+    || (parsed ? `HTTP ${err.status}` : stripped);
   const info: PacksErrorInfo = { message };
-  if (typeof parsed.reason === "string" && parsed.reason) info.reason = parsed.reason;
-  if (typeof parsed.kind === "string" && parsed.kind) info.kind = parsed.kind;
-  if (typeof parsed.action === "string" && parsed.action) info.action = parsed.action;
-  if (Array.isArray(parsed.affected_pools)) info.affectedPools = parsed.affected_pools as AffectedPool[];
+  if (parsed) {
+    if (typeof parsed.reason === "string" && parsed.reason) info.reason = parsed.reason;
+    if (typeof parsed.kind === "string" && parsed.kind) info.kind = parsed.kind;
+    if (typeof parsed.action === "string" && parsed.action) info.action = parsed.action;
+    if (Array.isArray(parsed.affected_pools)) info.affectedPools = parsed.affected_pools as AffectedPool[];
+  }
   return info;
 }

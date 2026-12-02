@@ -1839,9 +1839,9 @@ export interface components {
             candidate_id?: string | null;
             model_name?: string | null;
         };
-        /** @description 能力包控制面错误（issue #49 自解释载荷）：error 机器短语必出； reason/kind/message/action 按端点与失败类别出现；affected_pools 出现于 卸载 409/400；decision 出现于安装 422 准入拒绝。401 由 _admin 包装层产生。 */
+        /** @description 能力包控制面错误（issue #49 自解释载荷）：error 机器短语通常必出—— 例外：uninstall 409 仅 {affected_pools}（客户端以 HTTP 状态码兜底）。 reason/kind/message/action 按端点与失败类别出现；affected_pools 出现于 卸载 409/400；decision 出现于安装 422 准入拒绝。门禁拒绝为 403 （issue #47 零凭证——untrusted peer/host/origin，经 _admin 包装层）。 */
         PacksErrorResponse: {
-            error: string;
+            error?: string;
             reason?: string;
             kind?: string;
             /** @description 人话优先（422 时 message 是可读解释，error 是机器短语） */
@@ -3387,8 +3387,8 @@ export interface operations {
                     "application/json": components["schemas"]["PacksCatalogResponse"];
                 };
             };
-            /** @description 鉴权拒绝 */
-            401: {
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3416,8 +3416,8 @@ export interface operations {
                     "application/json": components["schemas"]["PacksStatusResponse"];
                 };
             };
-            /** @description 鉴权拒绝 */
-            401: {
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3445,8 +3445,8 @@ export interface operations {
                     "application/json": components["schemas"]["PacksPolicy"];
                 };
             };
-            /** @description 鉴权拒绝 */
-            401: {
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3487,8 +3487,8 @@ export interface operations {
                     "application/json": components["schemas"]["PacksErrorResponse"];
                 };
             };
-            /** @description 鉴权拒绝 */
-            401: {
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3529,8 +3529,8 @@ export interface operations {
                     "application/json": components["schemas"]["PacksErrorResponse"];
                 };
             };
-            /** @description 鉴权拒绝 */
-            401: {
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3598,8 +3598,8 @@ export interface operations {
                     "application/json": components["schemas"]["PacksErrorResponse"];
                 };
             };
-            /** @description 鉴权拒绝 */
-            401: {
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3638,8 +3638,8 @@ export interface operations {
                     "application/json": components["schemas"]["UninstallPreviewResponse"];
                 };
             };
-            /** @description 鉴权拒绝 */
-            401: {
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3689,8 +3689,8 @@ export interface operations {
                     "application/json": components["schemas"]["PacksErrorResponse"];
                 };
             };
-            /** @description 鉴权拒绝 */
-            401: {
+            /** @description 对端/Host/Origin 门禁拒绝（issue */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
