@@ -879,6 +879,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/connect/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 本机客户端接入状态（只读 inspect）
+         * @description 返回 Claude Code / Codex 各自的 {client, state, target, revision}。
+         *     进入页面只 GET 不改配置；revision 留作写回 CAS 的 expected_revision。
+         *     不展示原配置正文或旧 URL。
+         */
+        get: operations["getConnectStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/connect/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 托管客户端配置到本网关（显式确认 + CAS）
+         * @description 把客户端配置指向本网关（保留其余设置；写入前自动备份，可一键回退）。
+         *     key 校验：key_id 必须命中 api_key 且密钥活动（统一 400 invalid_key，
+         *     不区分命中情况）。409=配置已外部变化——重读状态重新确认，不自动重试。
+         *     写入后需重启对应客户端生效。
+         */
+        post: operations["postConnectApply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/connect/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 回退客户端配置到写入前备份（显式确认 + CAS）
+         * @description 409 语义同 apply。无备份/已回退尽 → 422 unavailable。
+         */
+        post: operations["postConnectRollback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/anomalies": {
         parameters: {
             query?: never;
@@ -1544,6 +1609,52 @@ export interface components {
             running?: boolean;
         };
         HistoryResponse: Record<string, never>[];
+        /** @description 单个本机客户端的接入状态（inspect 快照；revision 是 CAS 乐观锁 token） */
+        ConnectClientStatus: {
+            /** @enum {string} */
+            client: "claude" | "codex";
+            /**
+             * @description managed=已托管；unmanaged=未托管（现有配置将保留）；missing_file=未创建
+             *     配置文件；missing_directory=客户端目录不存在（首次接入将创建）；
+             *     conflict=状态冲突（配置被外部修改，需人工处理后重试）
+             * @enum {string}
+             */
+            state: "managed" | "unmanaged" | "missing_file" | "missing_directory" | "conflict";
+            /** @enum {string} */
+            target: "this_gateway" | "other" | "unset" | "unknown";
+            /** @description CAS 乐观锁 token——写回必须原样带 expected_revision */
+            revision: string;
+        };
+        ConnectStatusResponse: {
+            clients: components["schemas"]["ConnectClientStatus"][];
+        };
+        /** @description Connect 控制面错误（{error, code} 形态；409=conflict 不自动重试） */
+        ConnectErrorResponse: {
+            error: string;
+            /** @enum {string} */
+            code: "invalid_request" | "conflict" | "unavailable" | "io_error" | "invalid_key" | "forbidden";
+        };
+        /** @description 托管到本网关（显式确认才写入；api_key 一次性明文，服务端绝不回显） */
+        ConnectApplyRequest: {
+            /** @enum {string} */
+            client: "claude" | "codex";
+            /** @description 来自最近一次 status 的 revision（409=已变化，须重读重确认） */
+            expected_revision: string;
+            /** @enum {boolean} */
+            confirmed: true;
+            /** @description 使用已有 API 密钥的 id（明文不回显，遗失请重建） */
+            key_id: string;
+            /** @description 该密钥的明文（仅本次写入使用） */
+            api_key: string;
+        };
+        /** @description 回退到写入前备份（显式确认才执行） */
+        ConnectRollbackRequest: {
+            /** @enum {string} */
+            client: "claude" | "codex";
+            expected_revision: string;
+            /** @enum {boolean} */
+            confirmed: true;
+        };
         AnomalyEvent: {
             /** @description 事件唯一 id */
             id: string;
@@ -2779,6 +2890,185 @@ export interface operations {
                 };
                 content: {
                     "application/json": Record<string, never>;
+                };
+            };
+        };
+    };
+    getConnectStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 各客户端接入状态 */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectStatusResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（untrusted peer/host/origin） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectErrorResponse"];
+                };
+            };
+            /** @description inspect 不可用（unavailable） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectErrorResponse"];
+                };
+            };
+        };
+    };
+    postConnectApply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description 写入后的客户端状态（no-store） */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectClientStatus"];
+                };
+            };
+            /** @description invalid_request（形态/confirmed/缺 key）或 invalid_key */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectErrorResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectErrorResponse"];
+                };
+            };
+            /** @description conflict——expected_revision 已过期（外部修改） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectErrorResponse"];
+                };
+            };
+            /** @description unavailable（备份/事务不可用） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectErrorResponse"];
+                };
+            };
+            /** @description io_error（事务内部错误，不泄漏细节） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectErrorResponse"];
+                };
+            };
+        };
+    };
+    postConnectRollback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectRollbackRequest"];
+            };
+        };
+        responses: {
+            /** @description 回退后的客户端状态（no-store） */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectClientStatus"];
+                };
+            };
+            /** @description invalid_request（形态/confirmed） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectErrorResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectErrorResponse"];
+                };
+            };
+            /** @description conflict——expected_revision 已过期 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectErrorResponse"];
+                };
+            };
+            /** @description unavailable（无备份可回退） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectErrorResponse"];
+                };
+            };
+            /** @description io_error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectErrorResponse"];
                 };
             };
         };

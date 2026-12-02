@@ -4,6 +4,25 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.4] - 2026-12-02
+
+### Added（P2 槽位2：connect 页岛迁移，plan §5 smallest-first 第二槽）
+
+- connect feature（`src/features/connect/`）：ConnectPanel——本机客户端接入
+  （Claude Code / Codex 配置托管）：只读状态行（managed/unmanaged/
+  missing_file/missing_directory/conflict × target 四态文案）+ 托管/回退
+  显式确认弹窗（expected_revision CAS；key 下拉取 security 元数据首个默认，
+  一次性明文 password 输入——请求发出即清空、关弹窗/切页即清空、绝不回显）+
+  409 专用提示重读重确认（绝不自动重试）+ 401 专用提示不被通用错误覆盖 +
+  写入后提示需重启客户端 + 手动接入示例（origin 派生 Base URL + 剪贴板
+  复制含 selection 回退链）；
+- `/admin/connect/*` 类型化客户端（status/apply/rollback；confirmed:true +
+  snake_case 契约体，契约源 = InferFabric openapi）；
+- 岛入口 `src/islands/connect.tsx`：挂载点 `af-island-connect` + legacy 双
+  触发器接管（forceRefresh 槽 + tab_active：进页重取、切离经 activeSeq
+  事件序号清一次性输入——同值切离事件也不漏）；
+- 岛构建清单扩至三岛（security + anomaly + connect）。
+
 ## [0.1.3] - 2026-12-02
 
 ### Added（P2 槽位1：anomaly 页岛迁移，plan §5 smallest-first）
