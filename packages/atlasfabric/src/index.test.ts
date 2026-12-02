@@ -1,3 +1,4 @@
+// @vitest-environment node —— fs + import.meta.url（file://）语义；jsdom 下 URL scheme 不是 file 会炸。
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

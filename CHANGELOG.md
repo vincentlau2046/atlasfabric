@@ -4,6 +4,23 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.1] - 2026-12-02
+
+### Added（P1a：F1–F5 共享层骨架，plan §4）
+
+- F1 token 单一源：`src/styles/tokens.css`（自 InferFabric fragments/style.css 逐字拷贝 +
+  溯源头，D4 迁移期「新增 token 只进包内单一源」规则）+ 双向 parity 测试
+  （`:root`/`[data-theme="light"]` token 集合与旧 style.css 严格相等）；
+- F2 基础组件：Button（af-btn primary/ghost/danger）/ Badge（ok/warn/crit/info/neutral 语义色调）/
+  Card（head/title/actions/body 结构区）+ BEM-lite components.css（全部 token 驱动，K5）+ 组件测试；
+- F3 类型化客户端（console）：`apiFetch`（ApiError 封套 + ETag 透出）+ `SnapshotClient`
+  （If-None-Match 条件请求 / 304 保持现显示 / 乱序守卫不回写——legacy store.js:48/:130 语义等价）+
+  `useSnapshot()`（TanStack Query，3s 轮询 = legacy 间隔，keepPreviousData）；
+- F5 EChart 封装：实例生命周期归封装所有（K3）——init/dispose/resize/setOption(notMerge)，
+  svg renderer，主题切换重建；
+- 契约代码生成接线：console `gen:api`（openapi-typescript，源 = InferFabric
+  `api-spec/openapi.yaml`，产物 `src/api/schema.ts` 入库，CI 不重生成）。
+
 ## [0.1.0] - 2026-12-02
 
 ### Added
