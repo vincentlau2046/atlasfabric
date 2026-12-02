@@ -133,10 +133,12 @@ describe("AnomalyPanel（P2 槽位1 anomaly 岛）", () => {
     expect(await screen.findByText("无匹配事件 — 清空搜索或调整过滤")).toBeInTheDocument();
   });
 
-  it("加载失败 → 失败行（含服务端 error 透传）", async () => {
+  it("加载失败 → 失败行透传服务端 error 字段（非原始 JSON body）", async () => {
     const { fn } = fetchRouter(() => jsonResponse({ error: "anomalies unavailable" }, 500));
     vi.stubGlobal("fetch", fn);
     renderPanel();
-    expect(await screen.findByText(/加载失败 · /)).toBeInTheDocument();
+    expect(await screen.findByText("加载失败 · anomalies unavailable")).toBeInTheDocument();
+    // 原始 body 不上屏（legacy anomaly.js:169-171 同款语义）
+    expect(screen.queryByText(/加载失败 · \{/)).not.toBeInTheDocument();
   });
 });

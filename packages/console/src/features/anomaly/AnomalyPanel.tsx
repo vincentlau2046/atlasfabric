@@ -20,6 +20,18 @@ import "./anomaly.css";
 
 const SEVERITIES: AnomalySeverity[] = ["critical", "error", "warning", "info"];
 
+/** 失败行文案：透传服务端 error 字段（legacy anomaly.js 同款），非原始 JSON body。 */
+function serverErrorText(err: unknown): string {
+  if (!(err instanceof ApiError)) return String(err);
+  const stripped = err.message.replace(/^API \d+:\s*/, "");
+  try {
+    const parsed: unknown = JSON.parse(err.body ?? stripped);
+    const msg = (parsed as { error?: unknown }).error;
+    if (typeof msg === "string" && msg) return msg;
+  } catch { /* 非 JSON body：保留去前缀原文 */ }
+  return stripped;
+}
+
 function SevIcon({ sev }: { sev: AnomalySeverity }) {
   // 零 emoji：SVG 图标（alert/bolt/message，legacy UI.icon 同形）
   if (sev === "warning") {
@@ -179,9 +191,7 @@ export function AnomalyPanel() {
             {!query.isPending && query.error && (
               <tr><td colSpan={4}>
                 <div className="af-anom__empty">
-                  加载失败 · {query.error instanceof ApiError
-                    ? query.error.message.replace(/^API \d+:\s*/, "")
-                    : String(query.error)}
+                  加载失败 · {serverErrorText(query.error)}
                 </div>
               </td></tr>
             )}
