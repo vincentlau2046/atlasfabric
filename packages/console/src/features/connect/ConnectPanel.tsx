@@ -85,13 +85,15 @@ export function ConnectPanel({ active = true, activeSeq = 0 }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- activeSeq 是事件信号，active 是其时的判定值
   }, [activeSeq]);
 
-  // Esc 关弹窗（legacy 同款）
+  // Esc 关弹窗（legacy 同款；一次性输入随关即清，不留组件态内存）
   useEffect(() => {
     if (!modal) return;
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") {
         setModal(null);
         setModalMsg("");
+        setKeyId("");
+        setKeyPlain("");
       }
     };
     document.addEventListener("keydown", onKey);
@@ -108,6 +110,9 @@ export function ConnectPanel({ active = true, activeSeq = 0 }: {
   function close() {
     setModal(null); // 一次性输入随 state 卸载，不残留
     setModalMsg("");
+    // 内存面也清（legacy 关闭即销毁 DOM input；React 态里不留明文副本）
+    setKeyId("");
+    setKeyPlain("");
   }
 
   async function submit() {

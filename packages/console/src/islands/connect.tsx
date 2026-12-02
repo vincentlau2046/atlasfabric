@@ -24,7 +24,12 @@ function ConnectIsland() {
     seq: 0,
   }));
   useEffect(() => {
-    const refetch = () => { void qc.invalidateQueries({ queryKey: ["connect-status"] }); };
+    const refetch = () => {
+      void qc.invalidateQueries({ queryKey: ["connect-status"] });
+      // legacy connect.js 每次进页同时重取 /admin/security/status——key 下拉
+      // 保持最新（在「鉴权」页新建密钥后切到本页即可见，无需整页刷新）。
+      void qc.invalidateQueries({ queryKey: ["security-status"] });
+    };
     window.tabRenderers = window.tabRenderers ?? {};
     const prev = window.tabRenderers["tab-connect"];
     window.tabRenderers["tab-connect"] = refetch;

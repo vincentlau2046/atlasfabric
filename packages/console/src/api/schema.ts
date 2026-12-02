@@ -2922,8 +2922,26 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectErrorResponse"];
                 };
             };
+            /** @description inspect 读到损坏/不完整的备份记录（conflict）——需人工处理后重试 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectErrorResponse"];
+                };
+            };
             /** @description inspect 不可用（unavailable） */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectErrorResponse"];
+                };
+            };
+            /** @description inspect 内部错误（io_error） */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

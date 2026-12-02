@@ -81,6 +81,20 @@ describe("connect 岛入口（legacy 触发器接管）", () => {
       expect(calls.filter((u) => u === "/admin/connect/status")).toHaveLength(2));
   });
 
+  it("进页/刷新双取：connect-status 与 security 元数据都重取（legacy connect.js 双取同款，key 下拉保持最新）", async () => {
+    stubStore();
+    const calls = stubFetch();
+    await mountIsland();
+    await waitFor(() =>
+      expect(calls.filter((u) => u === "/admin/connect/status")).toHaveLength(1));
+    expect(calls.filter((u) => u === "/admin/security/status")).toHaveLength(1);
+    await act(async () => { window.tabRenderers!["tab-connect"]!({}); });
+    await waitFor(() =>
+      expect(calls.filter((u) => u === "/admin/connect/status")).toHaveLength(2));
+    await waitFor(() =>
+      expect(calls.filter((u) => u === "/admin/security/status")).toHaveLength(2));
+  });
+
   it("tab_active：进入本子页 → 重取；切离 → 不重取", async () => {
     const { listeners, state } = stubStore();
     const calls = stubFetch();

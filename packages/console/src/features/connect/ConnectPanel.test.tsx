@@ -115,7 +115,7 @@ describe("ConnectPanel（P2 槽位2 connect 岛）", () => {
     // key 元数据仅名称/ID（明文永不回显）
     expect(screen.getByLabelText(/使用已有 API 密钥/)).toHaveDisplayValue("inferfabric-app");
     expect(screen.getByLabelText(/粘贴该密钥的明文/)).toHaveAttribute("type", "password");
-    expect(screen.queryByText("sk-")).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/粘贴该密钥的明文/)).toHaveValue("");
     // 取消：弹窗关闭 + 明文从 DOM 清除
     await userEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(screen.queryByText(/托管 Codex 到本网关/)).not.toBeInTheDocument();
