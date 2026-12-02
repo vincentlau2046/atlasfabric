@@ -21,7 +21,12 @@ interface Window {
     set?(key: string, value: unknown): void;
     /** 强制快照重取（models 岛：生命周期操作/场景应用成功后刷新全量状态） */
     forceRefresh?(): void;
-  };
+    /** 设备采样年龄（秒，单调下限锚定 store.js F3；null = 无采样——状态岛新鲜度徽章） */
+    deviceSampleAge?(): number | null;
+  }
+  /** head 烘焙的 token 统计原始状态（overview.js 回退源：store token_stats
+   * 缺失时用；双 scope {local:{date:{model:bucket}}, cloud:{…}}） */
+  __TOKEN_STATS__?: Record<string, Record<string, Record<string, { requests?: unknown }>>>;
   /** legacy router（router.js）：参数单源——岛控件变更 navigate 回流 route_params；
    * parseHash 深链解析（requests 岛 initFromHash 奇偶）。 */
   ifRouter?: {

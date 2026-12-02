@@ -1,0 +1,21 @@
+/* P2 槽位9 — 状态总览岛样式。
+ * 纪律：岛 css 永不重定义全局类名（岛 link 全局生效会改写无岛页面的同名牌，
+ * 槽位7 审查 Important-2）——ov-*、if-card*、spark-*、badge 等全部复用
+ * legacy fragments/style.css 全局类；此处只放岛自有 note 条（toast→inline
+ * note 既定配方，命名空间 af-status-*）。 */
+
+.af-status-note {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: var(--fs-body, 13px);
+  margin-bottom: 12px;
+  border: 1px solid var(--line, #e5e7eb);
+  background: var(--card, #fff);
+}
+.af-status-note--ok { border-color: var(--ok, #16a34a); }
+.af-status-note--error { border-color: var(--crit, #dc2626); color: var(--crit, #dc2626); }
+.af-status-note--info { border-color: var(--accent, #2563eb); }
+
+@media (max-width: 720px) {
+  .af-status-note { margin-bottom: 8px; }
+}

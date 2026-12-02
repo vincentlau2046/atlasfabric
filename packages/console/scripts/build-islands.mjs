@@ -2,7 +2,7 @@
 // 新岛：src/islands/<name>.tsx + 此清单加一行。
 import { spawnSync } from "node:child_process";
 
-const ISLANDS = ["security", "anomaly", "connect", "packs", "settings", "usage", "requests", "models"];
+const ISLANDS = ["security", "anomaly", "connect", "packs", "settings", "usage", "requests", "models", "status"];
 
 for (const name of ISLANDS) {
   const r = spawnSync("vite", ["build", "--config", "vite.islands.config.ts"], {

@@ -4,6 +4,55 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.11] - 2026-12-03
+
+### Added（P2 槽位9：状态总览岛接管——第二个裸岛，plan §5 smallest-first 第九槽）
+
+- 状态总览岛（`src/islands/status.tsx`，挂载点 `#af-island-status-main`）：
+  **第二个裸岛**（meta.bare——section#tab-overview 壳在 fragment 内保留，
+  岛 div 置于其内；非裸形态会生成重复 tab-content 壳，同 models-main
+  配方）；legacy overview.js（884 行）整段接管
+  （js_suppressed:["overview"]），bundle 复用 status 资源名；
+- 遥测带 shell seam：#telemetryRail 是 shell 级全局元素（所有 Tab 可见），
+  面板经 store sync_meta 订阅**无条件命令式刷新**（不随视图 active 门控，
+  legacy renderRail 同款）——设备快照供数（unified/VRAM 标签、预算刻线
+  over-physics、能力门控段显隐、pwr/clock 无额定值不缩放、temp 90°C 分母
+  --visible-tracks）、device 缺失时 legacy gpu 映射回退（行为不变）；
+- 活跃模型卡（§C3 无 uptime）：主名 = served_name（内部名进 title）、
+  引擎徽标/端口/context（fmtCtx）/精度 dl；运行卡 Stop/Sleep/Wake、休眠卡
+  仅 Wake；空态「无活跃模型 + GPU 空闲 + 前往模型」；卡片操作一律引导
+  模型页（read-mostly 纪律，note「在推理页操作」）；
+- 态势卡：今日请求 UTC 累加（local+cloud 双 scope、字符串数字按数不拼接、
+  F12 尾点==UTC 今日才入今日桶）；F-F 已保留警告数（15s TTL、inflight
+  去重、30s 挂死接管、失败 ≥2 muted+title 陈旧标注、缓存值回填不闪
+  「—」）；空闲快捷项（history 成功态 + 在目录去重 ≤3 + served_name 展示，
+  有活跃服务即隐藏）；最近五条（1h 口径空态文案、状态徽章 ≥500 crit /
+  ≥400 warn）；
+- 请求趋势 sparkline（近 7 天，非 24h——后端仅按日聚合）：token_stats
+  store 优先 + window.__TOKEN_STATS__ 回退；F12「req · 今日」尾点口径；
+- 最近异常 top3（15s TTL 缓存、失败展示缓存否则「异常数据暂不可用」、
+  sevClass/sevIcon 级别徽章、zh-CN HH:mm）；
+- 设备遥测卡：能力门控行显隐（未声明能力 → 「未声明可采集的指标」、
+  device 缺失 → 「设备遥测不可用」）、null 值「暂不可用」、新鲜度徽章
+  （F4：1s 本地走表 active 门控、>30s 过期、无采样「新鲜度未确认」）；
+- 系统维护四操作（legacy doSystemOps 严格判定同形）：释放 GPU / 强制
+  重置显式确认（文案 verbatim、取消零请求）；reconcile / reload-config
+  直执行；200 不可解析 = 「操作结果无法确认，请刷新状态核对」；内嵌
+  status:error 链不报成功；release 白名单（switched/already_active）+
+  非 idle 落点「释放未完成（落点）」；reload 部分失败计数 + 仍刷快照；
+  reconcile 状态后缀；全部失败「操作失败: 」前缀 + 上游诊断 120 字截断；
+  toast → 页内 note 条（role=status，aria-live）；
+- 类型化客户端（`src/api/status.ts`）：GET /api/anomalies（top3 与
+  severity=warning 计数）、POST /switch|/reset|/reconcile|/reload-config
+  契约与 SYSTEM_OPS 确认文案单源；
+- vite-env.d.ts 补 store.deviceSampleAge / window.__TOKEN_STATS__ 接缝
+  类型。
+
+### Changed
+
+- api-spec（InferFabric 联动，槽位9）：/reload-config 响应补 `failed`
+  数组字段（部分失败计数口径入契约）。
+
 ## [0.1.10] - 2026-12-03
 
 ### Added（P2 槽位8：模型工作台岛接管——首个裸岛，plan §5 smallest-first 第八槽）
