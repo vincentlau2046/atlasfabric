@@ -15,7 +15,7 @@ AtlasFabric 承接 [InferFabric](https://github.com/vincentlau2046/InferFabric)�
 
 ## 工程约定（摘要）
 
-- npm workspaces monorepo；Vite + React + TypeScript（P0 落地）；
+- npm workspaces monorepo；Vite + React + TypeScript（P0 落地，随 D1 裁决生效）；
 - 版本：`@atlaswork/*` 固定 `0.1.x` 只升 patch 位；
 - 发布：PR 内 bump + CHANGELOG → 合入 → 打 tag → CI build + test + publish；
 - 测试：Vitest 单测 + Playwright 门禁（多视口 × 双主题）；
