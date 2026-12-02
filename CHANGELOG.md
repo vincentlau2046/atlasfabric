@@ -4,6 +4,31 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.7] - 2026-12-02
+
+### Added（P2 槽位5：授权设置页整页岛接管，plan §5 smallest-first 第五槽）
+
+- 设置页岛（`src/islands/settings.tsx`，挂载点 `#af-island-settings`）：
+  legacy settings.js 四卡整页换装——授权设置（active/policy/enforced
+  三态分立徽章 + 按 policy 渲染按钮）、Key 保护密码（首设零凭证 /
+  两跳会话改密）、网关控制（缓存/自动切换开关 + 限流只读徽章）、关于；
+- 授权开关：写前确认弹窗（文案 verbatim）；全吊销守卫（active +
+  key_count=0 拒绝开启，先引导建替换 key）；一次性 key 明文只经文本
+  渲染，代次守卫丢弃迟到响应，Esc/切页/刷新即清空；复制走 clipboard；
+- Key 保护密码：pwBytes 用 TextEncoder（UTF-8 字节，4 个汉字=12B 合法）；
+  首设 `/admin/security/console-password`（issue #47 零门槛）；改密两跳
+  `/admin/keys/login`（换会话+CSRF）→ `/admin/keys/password`
+  （X-CSRF-Token 头）；密码只进三个请求体；
+- legacy 双触发器接管（packs 岛同款）：tabRenderers['tab-settings']
+  （forceRefresh）→ status 重取 + seq 自增清明文；tab_active 进入重取、
+  切离清明文；网关控制卡走 sync_meta 订阅重渲染；
+- 设置页端点类型化客户端（`src/api/settings.ts`，5 端点）。
+
+### Fixed
+
+- openapi `policy` enum 补 `pools`（服务端 key_store CHECK 约束实际
+  三值 off/pools/all，spec 漏第三值；schema.ts 重生成同步）。
+
 ## [0.1.6] - 2026-12-02
 
 ### Added（P2 槽位4：部署向导 + 旧版部署表单随 packs 岛接管，plan §5 smallest-first 第四槽）

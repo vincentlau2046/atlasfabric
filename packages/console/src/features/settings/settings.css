@@ -1,0 +1,56 @@
+/* P2 槽位5 — 设置页岛样式（复用 packs.css 的 af-packs__* 基础类；
+ * 本文件只补设置页专属布局：密码行、网关控制行、一次性回显高亮）。 */
+
+.af-set__pwrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  padding: var(--space-1, 4px) 0;
+}
+
+.af-set__pwrow .af-packs__input {
+  flex: 1 1 180px;
+  min-width: 160px;
+}
+
+.af-set__gwrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+  padding: var(--space-2, 8px) 0;
+  border-bottom: 1px solid var(--border-1, #e8eaed);
+}
+
+.af-set__gwrow:last-child {
+  border-bottom: none;
+}
+
+.af-set__gwtitle {
+  font-weight: 600;
+  margin: 0 0 2px;
+}
+
+.af-set__gwrow .af-packs__hint {
+  margin: 0;
+}
+
+.af-set__link {
+  color: var(--accent, #1a73e8);
+  text-decoration: none;
+}
+
+.af-set__link:hover {
+  text-decoration: underline;
+}
+
+.af-set__reveal .af-set__token {
+  font-size: 1.05em;
+  padding: var(--space-2, 8px) var(--space-3, 12px);
+  border: 1px dashed var(--warn, #b45309);
+  border-radius: 6px;
+  background: var(--surface-2, #f1f3f4);
+  word-break: break-all;
+  user-select: all;
+}
