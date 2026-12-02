@@ -1,0 +1,25 @@
+{
+  "name": "@atlaswork/atlasfabric",
+  "version": "0.1.0",
+  "description": "Atlas 家族 AI 推理底座前端——设计 token、基础组件、数据层 hooks（InferFabric 控制台的复用层）",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./src/index.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vitest": "^3.0.0"
+  }
+}
