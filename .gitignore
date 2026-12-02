@@ -1,0 +1,14 @@
+# Node / build
+node_modules/
+dist/
+coverage/
+*.log
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local state
+.state.db
