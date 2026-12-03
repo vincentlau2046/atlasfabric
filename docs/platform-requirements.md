@@ -50,12 +50,12 @@
 OPEN 代码栈 #3→#19 共 **14 节点**逐节点验收完成（Vitest 全量 + build + 岛清单，每节点 SHA 指纹核验防串场，失败自动重跑一次区分 flake）：
 
 - **13 绿**；岛产物单调 0→11，与 `build-islands` ISLANDS 数组一致；lockfile 仅 #5/#18/#19 变化；
-- **#13 确定性红 ×2**：`StatusPanel.test.tsx`「今日请求 UTC」用例（#14 树上通过——修复意图/时区边界待 Mac 确认）；
-- **#14 flake**（requests 岛入口 2 败→重跑绿）+ 链头 settings 岛同型 flake（`tabRenderers` 注册缺失 + 取数翻倍，A04 订阅退订邻域；vince-pc 三轮证据 A/B/C）——待 Mac 定性；
-- V2：tokens.parity 预期 skipped（不计绿）；gen:api environment-limited（本机无 IF clone）；dist 无旧仓路径类引用（3 处命中均 UI 文案）；
-- V3：`--engine-strict` dry-run=0；`~/.ssh/npmrc-atlas` 就绪；Node 24 npm 11 对锁文件 1 行归一化（无实质依赖变化）；
+- **#13 确定性红 ×2**：`StatusPanel.test.tsx`「今日请求 UTC」用例——Mac 已定性：**用例时间炸弹，#14（fb13e8a）有意修复，非时区问题**（原用例硬编码桶键 `2026-12-03`，组件按运行时 UTC 今日取桶 `StatusPanel.tsx:75`；恰在当日跑还撞趋势尾点 caption 同值双元素）——已闭环，不重开；
+- **#14 flake**（requests 岛）+ 链头 settings 岛同型——Mac 已定性：**测试隔离债**（岛入口用例 `createRoot` 自挂载从不 `unmount()` → 孤儿根携带 5s Live interval / tab_active 订阅 / 在途 fetch 泄入后续用例；`test-setup.ts` 无全局清理；注册断言裸 expect 未包 waitFor）。产品代码仅 A04 一处真实缺陷且段3 已修，prod 无害。处置：**单开 A-ID**（teardown 补 unmount / test-setup 全局清理 / 断言包 waitFor / 修 requests.tsx 过时注释），不回填段3——A-ID 待 Mac 端回填 migration-baseline.md；
+- V2：tokens.parity 预期 skipped（不计绿）；gen:api environment-limited（本机无 IF clone）；dist 无旧仓路径类引用（3 处命中均 UI 文案）——检查口径与 Mac 对齐为正则 `InferFabric[/\\]`；
+- V3：`--engine-strict` dry-run=0；`~/.ssh/npmrc-atlas` 就绪；Node 24 npm 11 对锁文件 1 行归一化（无实质依赖变化）——Mac 建议择机以 npm 11 跑一次 `npm ci` 把归一化 commit 掉，双端归零；
 - size-limit 链头未接线记 N/A；V5/V6 按分工后置；
-- 逐 PR 证据共 14 条评论（#3–#14、#18、#19），链头汇总在 #19。
+- 逐 PR 证据共 14 条评论（#3–#14、#18、#19），链头汇总在 #19；Mac 复核 `7169489` 仍为链头，无增量补验。
 
 ## 原需求项收编（R1–R6 → 现状，2026-12-03）
 
