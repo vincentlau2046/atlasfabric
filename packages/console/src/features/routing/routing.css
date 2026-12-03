@@ -8,6 +8,32 @@
     .mp-view-btn.on { background: var(--accent, #b45a3c); color: var(--accent-ink, #fff); }
     .mp-view-hidden { display: none !important; }
 
+/* ── note 条（段3 岛自带：af-models-note 类名沿用面板已钉的契约；规则复制自
+ * features/models/models.css——岛 bundle 自包含，路由岛不引 models 岛样式）── */
+.af-models-note {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  border: 1px solid var(--af-border, #d9d9e3);
+  background: var(--af-surface-muted, #f6f8fa);
+  color: var(--af-text, #1f2328);
+}
+.af-models-note--ok {
+  border-color: rgba(22, 163, 74, 0.35);
+  background: rgba(22, 163, 74, 0.08);
+  color: #166534;
+}
+.af-models-note--error {
+  border-color: rgba(220, 38, 38, 0.35);
+  background: rgba(220, 38, 38, 0.08);
+  color: #991b1b;
+}
+.af-models-note--info { color: var(--af-text-muted, #57606a); }
+@media (max-width: 720px) {
+  .af-models-note { font-size: 12px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mp-busy::after { animation: none; opacity: .45; }   /* B2：静态半透明 */
   /* B3：状态过渡逐类显式关停（全局一刀切之外的审计性收录） */

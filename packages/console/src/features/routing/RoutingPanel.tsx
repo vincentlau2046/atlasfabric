@@ -172,9 +172,10 @@ export function RoutingPanel(props: { active: boolean; activeSeq: number; refres
     }
   }, []);
 
-  // 挂载即取一次；activeSeq 自增 = 进入视图重取；离页 seq 自增不重取
+  // active 才取（段3 岛隐藏挂载零请求——legacy tabRenderers 仅在视图激活时
+  // 派发，隐藏页不打五端点）；activeSeq 自增 = 进入视图重取；离页不重取
   useEffect(() => {
-    if (activeSeq > 0 && !active) return;
+    if (!active) return;
     void refresh();
   }, [active, activeSeq, refresh]);
 
