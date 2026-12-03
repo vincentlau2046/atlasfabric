@@ -28,6 +28,23 @@
 | Node | v24.22.1（`/usr/bin/node`），满足根 `engines >=22`；nvm 未装——`.nvmrc`(22) 仅作版本基准，本地以系统 Node 24 跑 dev / Vitest | ✅ |
 | 双端验收职责 | vince-pc：Vitest 全量 + Linux 侧验收留证（证据入 PR）；真 GPU / 生产重启类实测按基准另行获准 | 持续 |
 
+## 双端验证分工（2026-12-03，与 Mac 端对齐）
+
+合并门禁 = 双端本地验收。下表为 **vince-pc 承担的验证面**（Mac 端保留：Playwright 4 视口 × 双主题
+门禁、`fabric-reviewer` 方案评审、dashboard_*.cjs 语义对齐）：
+
+| # | vince-pc 必验项 | 依据 | 窗口 |
+|---|---|---|---|
+| V1 | OPEN PR 栈（#3 起）逐节点 Vitest 全量（Node 24 / Linux x86），输出留 PR——双端证据的 Linux 半边 | §6 矩阵、R5 | 当前栈 |
+| V2 | **无相邻 IF 环境验收**：vince-pc 无 InferFabric clone——关键检查不得静默跳过（tokens.parity、类型再生成、产物构建不依赖旧仓路径） | A09 | 当前栈 + 壳/发布阶段 |
+| V3 | Linux / Node 24 差异面：路径与大小写、系统工具依赖、engines 拦截行为、`~/.ssh/npmrc-atlas` 就绪性（只验存在，不触内容） | A06、发布流红线 | 逐 PR 触及即验 |
+| V4 | Linux 侧构建产物验收：`npm run build` 岛构建清单完整性、size-limit 门禁 | §5.2、A01 | 逐 PR |
+| V5 | 阶段 3 后端吸收的 Linux 运行依赖矩阵 + 阶段 4 发布验收 Linux 用例（干净机 tarball 起网关） | A06/A07、决策顺序 3–4 | 后续窗口 |
+| V6 | RTX 5090D 真机签收（无 GPU 冒烟之外的真机证明） | A09、决策顺序 4 | **须用户另行获准** |
+
+回填纪律（migration-review §3）：验收结果回填对应 PR 与 A-ID 原行（实现 PR/SHA｜平台与证据｜结果｜遗留）；
+方案、合并、生产生效三件事分开记录。
+
 ## 原需求项收编（R1–R6 → 现状，2026-12-03）
 
 | 原 ID | 现状 |
