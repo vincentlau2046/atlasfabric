@@ -27,10 +27,12 @@ import "../features/cloud/cloud.css";
 
 function CloudConfigIsland() {
   const qc = useQueryClient();
-  const [tab, setTab] = useState(() => ({
-    active: window.location.hash.startsWith("#/config/cloud"),
-    seq: 0,
-  }));
+  const [tab, setTab] = useState(() => {
+    // #/config 落地时 cloud 是默认子页（store.js VIEW_DEFAULT_SUB.config=cloud）
+    // ——panel 可见；router boot 的 tab_active 先于岛模块注册，等不来纠正事件
+    const h = window.location.hash;
+    return { active: h === "#/config" || h.startsWith("#/config/cloud"), seq: 0 };
+  });
   useEffect(() => {
     const refetch = () => {
       void qc.invalidateQueries({ queryKey: ["cloud-presets"] });

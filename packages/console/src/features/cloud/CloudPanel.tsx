@@ -183,15 +183,16 @@ export function CloudPanel({ active, activeSeq }: { active: boolean; activeSeq: 
     : providersQ.data?.error || null;
 
   /* 进入视图（tabRenderer / tab_active）→ 已有缓存才重取（legacy renderCloud
-   * 同款重取；首次挂载由 enabled 翻转自然取数，避免双发） */
+   * 同款重取；首次挂载由 enabled 翻转自然取数）。enabled 翻转已在途的取数
+   * 不叠加 invalidate（staleTime 0 下重入恒有一次 mount 重取，effect 再
+   * invalidate 即双发——legacy 每次进入只取一遍，评审 M1） */
   useEffect(() => {
     if (!active) return;
-    const hasCache =
-      qc.getQueryData(["cloud-presets"]) !== undefined ||
-      qc.getQueryData(["cloud-providers"]) !== undefined;
-    if (!hasCache) return;
-    void qc.invalidateQueries({ queryKey: ["cloud-presets"] });
-    void qc.invalidateQueries({ queryKey: ["cloud-providers"] });
+    for (const key of [["cloud-presets"], ["cloud-providers"]]) {
+      if (qc.getQueryData(key) === undefined) continue;
+      if (qc.getQueryState(key)?.fetchStatus === "fetching") continue;
+      void qc.invalidateQueries({ queryKey: key });
+    }
   }, [active, activeSeq, qc]);
 
   /* 刷新失败：策展面板不得带旧清单继续可写 → 收起清空（legacy fail() 同款） */
@@ -877,7 +878,7 @@ export function CloudPanel({ active, activeSeq }: { active: boolean; activeSeq: 
                 className="if-field-input mono"
                 id="cpProbeModel"
                 type="text"
-                placeholder="可选，如 glm-5.3-flash"
+                placeholder="可选，如 m-x1"
                 autoComplete="off"
                 spellCheck={false}
                 value={mProbe}
@@ -1221,8 +1222,11 @@ function CurationPanel(props: {
           return (
             <div className="cpm-item" key={mid}>
               <label className="cpm-identity">
-                {/* 非受控：勾选态随点击即时生效，重取不回滚（legacy 原生 checkbox 同款） */}
+                {/* 非受控 + key 携带服务端真值：点击即时生效（POST 在途不
+                    回滚）；重取后服务端翻转才重挂载复位——legacy 每次重建
+                    innerHTML 的「重取即对齐服务端」语义（评审 I1） */}
                 <input
+                  key={`${mid}:${checked ? "1" : "0"}`}
                   type="checkbox"
                   className="cpm-check"
                   defaultChecked={checked}
@@ -1319,7 +1323,7 @@ function CurationPanel(props: {
             <input
               type="text"
               className="if-field-input mono cpm-add-input"
-              placeholder="模型名，如 my-glm"
+              placeholder="模型名，如 my-model"
               autoComplete="off"
               spellCheck={false}
               ref={props.addInputRef}
@@ -1548,7 +1552,7 @@ function AliasModal(props: {
               className="if-field-input mono"
               id="cpAliasInput"
               type="text"
-              placeholder="如 glm-5-b；留空提交 = 移除别名"
+              placeholder="如 m-x1；留空提交 = 移除别名"
               autoComplete="off"
               spellCheck={false}
               value={value}

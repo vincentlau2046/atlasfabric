@@ -348,11 +348,11 @@ describe("postProviderAlias（指纹 CAS）", () => {
     const calls = stubFetch([
       { match: "/admin/cloud/provider-alias", handle: () => jsonResponse({ status: "ok" }) },
     ]);
-    await postProviderAlias("prov1", "m-a", "glm-5-b", "fp-1");
+    await postProviderAlias("prov1", "m-a", "m-x1", "fp-1");
     expect(readJson(calls[0]!.init)).toEqual({
       provider: "prov1",
       model_id: "m-a",
-      alias: "glm-5-b",
+      alias: "m-x1",
       expected_config_fingerprint: "fp-1",
     });
   });

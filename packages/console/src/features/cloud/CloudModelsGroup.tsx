@@ -79,15 +79,16 @@ export function CloudModelsGroup({ active, activeSeq }: { active: boolean; activ
   }, [models.length, providersQ.data]);
 
   /* 进入视图 → 已有缓存才重取（legacy tab_active → cloudLoadProviders 同款；
-   * 首次挂载由 enabled 翻转自然取数） */
+   * 首次挂载由 enabled 翻转自然取数）。enabled 翻转已在途的取数不叠加
+   * invalidate（staleTime 0 下重入恒有一次 mount 重取，effect 再 invalidate
+   * 即双发——legacy 每次进入只取一遍，评审 M1） */
   useEffect(() => {
     if (!active) return;
-    const hasCache =
-      qc.getQueryData(["cloud-providers"]) !== undefined ||
-      qc.getQueryData(["cloud-pools"]) !== undefined;
-    if (!hasCache) return;
-    void qc.invalidateQueries({ queryKey: ["cloud-providers"] });
-    void qc.invalidateQueries({ queryKey: ["cloud-pools"] });
+    for (const key of [["cloud-providers"], ["cloud-pools"]]) {
+      if (qc.getQueryData(key) === undefined) continue;
+      if (qc.getQueryState(key)?.fetchStatus === "fetching") continue;
+      void qc.invalidateQueries({ queryKey: key });
+    }
   }, [active, activeSeq, qc]);
 
   /* P1a：chips 选中态（持久化 iff_cloud_provider；组集变化时回落首组） */
@@ -131,7 +132,11 @@ export function CloudModelsGroup({ active, activeSeq }: { active: boolean; activ
       else if (key === "Home") next = 0;
       else next = groupNames.length - 1;
       ev.preventDefault();
-      if (next !== cur) pickProv(groupNames[next]!);
+      if (next !== cur) {
+        pickProv(groupNames[next]!);
+        // 焦点跟随（legacy UITabs.bind 同款 roving 契约）
+        document.getElementById(`cloudprov-tab-${groupNames[next]}`)?.focus();
+      }
     },
     [groupNames, pickProv, provSel],
   );
@@ -317,8 +322,11 @@ function ProviderGroupCard(props: {
                   data-provider={p.name}
                   data-model={id}
                 >
-                  {/* 非受控：勾选态随点击即时生效，重取不回滚（legacy 同款观感） */}
+                  {/* 非受控 + key 携带服务端真值：点击即时生效（POST 在途不回滚）；
+                      重取后服务端翻转才重挂载复位——legacy 每次重建 innerHTML
+                      的「重取即对齐服务端」语义（评审 I1） */}
                   <input
+                    key={`${id}:${inReg ? "1" : "0"}`}
                     type="checkbox"
                     defaultChecked={inReg}
                     onChange={(ev) => void props.onToggle(p.name, id, ev.target.checked)}

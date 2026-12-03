@@ -170,14 +170,17 @@ describe("活跃模型卡（§C3：无 uptime + 引导至模型页）", () => {
 describe("态势卡（F12 累加 / 快捷项 / 最近五条口径）", () => {
   it("今日请求 UTC：local+cloud 同日合并、字符串数字按数累加不拼接", () => {
     vi.stubGlobal("fetch", anomRouter());
+    // 桶键 = UTC 今日（组件口径）——固定日期在 UTC 跨日后会掉桶（时间炸弹）
+    const today = new Date().toISOString().slice(0, 10);
     stubStore(baseSnap({
       token_stats: {
-        local: { "2026-12-03": { a: { requests: 5 }, b: { requests: "3" } } },
-        cloud: { "2026-12-03": { c: { requests: 2.9 } } },
+        local: { [today]: { a: { requests: 5 }, b: { requests: "3" } } },
+        cloud: { [today]: { c: { requests: 2.9 } } },
       },
     }));
     renderPanel();
-    expect(screen.getByText("10")).toBeInTheDocument(); // 5+3+floor(2.9)
+    // 选择器钉 KPI dd（尾点 caption <b> 在尾日==今日时合法同值，裸 getByText 会撞）
+    expect(screen.getByText("10", { selector: "dd.mono" })).toBeInTheDocument(); // 5+3+floor(2.9)
   });
 
   it("切换中指示 switch_target；无 target 为空行", () => {
