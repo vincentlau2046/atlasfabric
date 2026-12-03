@@ -212,6 +212,88 @@ describe("RoutingPanel（P2 槽位11 段2）", () => {
     expect(document.querySelector('[data-mp-cand-card="c2"]')!.textContent).toContain("冷却 1:28 (cooldown)");
   });
 
+  it("冷却环 --p 内联值是无单位数字（routing.css 用 calc(var(--p,100) * 1%) 消费）", async () => {
+    vi.useFakeTimers();
+    const router = buildRouter({ runtime: RUNTIME({ remaining_s: 90, reason: "cooldown", probing: false }) });
+    vi.stubGlobal("fetch", router);
+    render(<RoutingPanel active activeSeq={0} refreshSeq={0} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+    const ring = document.querySelector<HTMLElement>('[data-mp-ring="alpha|c2"]');
+    expect(ring).not.toBeNull();
+    // 首帧可以使用样式表的满环默认值；真实倒计时到 88/90 时应给 CSS 无单位的 98。
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(ring!.style.getPropertyValue("--p")).toBe("98");
+  });
+
+  it("已载入后必需端点失效：显示失败、不让旧状态继续接受写操作，恢复后卡片重现", async () => {
+    vi.useFakeTimers();
+    let unavailable = false;
+    const router = buildRouter({ status: () => unavailable ? jsonResponse({}, 503) : STATUS() });
+    vi.stubGlobal("fetch", router);
+    render(<RoutingPanel active activeSeq={0} refreshSeq={0} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+    expect(document.querySelector('input[data-mp-pool="alpha"]')).not.toBeNull();
+    unavailable = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(document.querySelector('[role="alert"]')?.textContent).toMatch(/拉取失败/);
+    expect(document.querySelector('input[data-mp-pool="alpha"]')).toBeNull();
+    unavailable = false;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(document.querySelector('input[data-mp-pool="alpha"]')).not.toBeNull();
+  });
+
+  it("接入片段可以在弹窗内核对和手动复制，无需剪贴板权限", async () => {
+    await mountPanel(buildRouter());
+    fireEvent.click(document.querySelector('[data-mp-snippet="alpha"]')!);
+    const snippets = Array.from(document.querySelectorAll('[role="dialog"] pre'), (p) => p.textContent);
+    expect(snippets).toHaveLength(2);
+    expect(snippets[0]).toContain("client.chat.completions.create(");
+    expect(snippets[1]).toContain("client.messages.create(");
+    for (const text of snippets) expect(text).toContain('model="fabric-alpha"');
+  });
+
+  it("未配置池只有建议模型时可显式预览，撤销后同一模型可重选，不会自动写配置", async () => {
+    const router = buildRouter({ catalog: { local: [CATALOG.local[0]], cloud: [] } });
+    await mountPanel(router);
+    fireEvent.click(screen_tab("fabric-flash"));
+    const card = document.querySelector('[data-mp-card="flash"]')!;
+    fireEvent.focus(card.querySelector("select")!);
+    await waitFor(() => expect(card.querySelector("select")!.value).toBe("local:m-a"));
+    const previewSuggested = () => {
+      const btn = Array.from(card.querySelectorAll("button")).find((b) => b.textContent === "预览建池");
+      expect(btn).toBeDefined();
+      fireEvent.click(btn!);
+    };
+    expect(posts(router, "/admin/model-pools/validate")).toHaveLength(0);
+    previewSuggested();
+    const enabled = () => expect(card.querySelector<HTMLButtonElement>('[data-mp-inline-apply]')?.disabled).toBe(false);
+    await waitFor(enabled);
+    fireEvent.click(card.querySelector('[data-mp-inline-cancel]')!);
+    expect(card.querySelector('[data-mp-inline-bar]')).toBeNull();
+    previewSuggested();
+    await waitFor(enabled);
+    expect(posts(router, "/admin/model-pools/validate")).toHaveLength(2);
+    expect(posts(router, "/admin/model-pools")).toHaveLength(0);
+  });
+
+  it("撤销建池会话后下拉回到建议项，可以再选刚撤销的非默认模型", async () => {
+    const router = buildRouter();
+    await mountPanel(router);
+    fireEvent.click(screen_tab("fabric-flash"));
+    const card = document.querySelector('[data-mp-card="flash"]')!;
+    const select = card.querySelector("select")!;
+    fireEvent.focus(select);
+    await waitFor(() => expect(select.value).toBe("local:m-a"));
+    fireEvent.change(select, { target: { value: "local:m-b" } });
+    await waitFor(() => expect(card.querySelector('[data-mp-inline-bar]')?.textContent).toContain("m-b"));
+    fireEvent.click(card.querySelector('[data-mp-inline-cancel]')!);
+    expect(select.value).toBe("local:m-a");
+    fireEvent.change(select, { target: { value: "local:m-b" } });
+    await waitFor(() => expect(card.querySelector('[data-mp-inline-bar]')?.textContent).toContain("m-b"));
+    expect(posts(router, "/admin/model-pools")).toHaveLength(0);
+  });
+
   it("开关 CAS：body 仅 {pool, enabled, expected_revision}；ok → note + 无横幅", async () => {
     const router = buildRouter();
     await mountPanel(router);

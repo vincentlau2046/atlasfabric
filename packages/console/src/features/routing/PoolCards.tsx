@@ -3,7 +3,7 @@
  * 三行候选卡结构、在役标记（mp-cand-active + 调用中 pill）、光带、协议灯、
  * 降级/fallback_disabled 引导条、高级参数面板、故障时间线、未配置卡预填、
  * 行内 diff 条（预览结果 + 应用/撤销）—— 布局类与 IF 侧一一对应。 */
-import { useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type {
   ModelPoolCandidateView,
   ModelPoolDef,
@@ -136,7 +136,7 @@ export function CandidateCard(props: {
           <span
             className="mp-ring" data-mp-ring={`${pool}|${c.id}`}
             style={ringPct != null
-              ? ({ "--p": `${Math.max(0, Math.min(100, ringPct))}%` } as React.CSSProperties)
+              ? ({ "--p": Math.max(0, Math.min(100, ringPct)) } as React.CSSProperties)
               : undefined}
           />
         )}
@@ -301,6 +301,14 @@ function UnconfiguredCard(props: {
   const defVal = cardDefault(name, catalog);
   const [val, setVal] = useState("");
   const shown = val || defVal || "";
+  // 会话结束（撤销/冲突重选）→ 下拉回建议项；否则控制值滞留会让同一模型无法再选
+  const hadSessionRef = useRef(false);
+  useEffect(() => {
+    const active = session?.pool === name;
+    if (active) hadSessionRef.current = true;
+    else if (hadSessionRef.current) { hadSessionRef.current = false; setVal(""); }
+  }, [session, name]);
+  const sessionHere = session?.pool === name;
   return (
     <div className="if-card mp-pool mp-unconfigured" data-mp-card={name}>
       <div className="mp-beam mp-beam-dark" />
@@ -318,9 +326,14 @@ function UnconfiguredCard(props: {
           placeholder="选择模型…"
           onChange={(spec) => { setVal(spec); onSelect(name, spec); }}
         />
+        {/* 建议值已预选、change 不再触发 —— 显式按钮让默认建议也能起预览会话 */}
+        {!sessionHere && shown && (
+          <button type="button" className="mp-edit-btn" data-mp-config-preview={name}
+            onClick={() => onSelect(name, shown)}>预览建池</button>
+        )}
       </div>
-      {session && session.pool === name && (
-        <InlineDiffBar session={session} oldCand={null} onApply={props.onSessionApply} onCancel={props.onSessionCancel} />
+      {sessionHere && (
+        <InlineDiffBar session={session!} oldCand={null} onApply={props.onSessionApply} onCancel={props.onSessionCancel} />
       )}
     </div>
   );
@@ -677,21 +690,25 @@ export function TimelineDotsInline(props: { events: PoolEvent[] }) {
   );
 }
 
-/* ── 接入片段弹窗（legacy doMpSnippet :2024-2044 React 化；复制即用代码）── */
+/* ── 接入片段弹窗（legacy doMpSnippet :2024-2044 React 化；可读 <pre> + 复制按钮）── */
 export function SnippetModal(props: {
   pool: string;
+  openaiText: string;
+  anthropicText: string;
   onClose: () => void;
   onCopy: (pool: string, proto: "openai" | "anthropic") => void;
 }) {
-  const { pool, onClose, onCopy } = props;
+  const { pool, openaiText, anthropicText, onClose, onCopy } = props;
   return (
     <div className="if-modal-backdrop" onClick={(ev) => { if (ev.target === ev.currentTarget) onClose(); }}>
       <div className="if-modal mp-editor" role="dialog" aria-modal="true" aria-label={`接入片段 · ${pool}`}>
         <div className="mp-editor-hdr"><b className="mono">fabric-{pool}</b><span>接入片段 — 复制即用，之后换模型无需改客户端</span></div>
         <p className="mp-hint">注意：若 API key 配置了 models ACL，需包含<span className="mono">fabric-{pool}</span>，否则会 401。</p>
         <p className="mp-snippet-title">OpenAI 协议</p>
+        <pre className="mp-snippet mono">{openaiText}</pre>
         <button type="button" data-mp-copy="openai" onClick={() => onCopy(pool, "openai")}>复制 OpenAI 片段</button>
         <p className="mp-snippet-title">Anthropic 协议</p>
+        <pre className="mp-snippet mono">{anthropicText}</pre>
         <button type="button" data-mp-copy="anthropic" onClick={() => onCopy(pool, "anthropic")}>复制 Anthropic 片段</button>
         <p className="mp-hint">OpenAI SDK 的 base_url 要带 /v1；Anthropic SDK 用裸端口 — 再加会叠成 /v1/v1。</p>
         <div className="if-modal-actions">

@@ -162,6 +162,10 @@ export function RoutingPanel(props: { active: boolean; activeSeq: number; refres
       revisionRef.current = s.def.revision;
       rtAtRef.current = Date.now();
     } catch (e) {
+      // def/status 硬失败（legacy :1106-1111,1227-1229）：整页换「拉取失败」，
+      // 不保留旧快照继续接受开关/编辑 —— 陈旧 revision 上的写操作只会制造冲突
+      snapshotRef.current = null;
+      setSnap(null);
       setFetchError(`拉取失败 · ${apiErrorMessage(e)}`);
     } finally {
       loadingRef.current = false;
@@ -690,7 +694,7 @@ export function RoutingPanel(props: { active: boolean; activeSeq: number; refres
       onFocus={primeGesture}
     >
       {note && <div className={`af-models-note af-models-note--${note.kind}`} role="status">{note.text}</div>}
-      {fetchError && !def && <p className="mp-empty">{fetchError}</p>}
+      {fetchError && !def && <p className="mp-empty" role="alert">{fetchError}</p>}
       {def && (
         <>
           {def.load_error && (
@@ -767,7 +771,13 @@ export function RoutingPanel(props: { active: boolean; activeSeq: number; refres
         </>
       )}
       {snippetPool && (
-        <SnippetModal pool={snippetPool} onClose={() => setSnippetPool(null)} onCopy={(p, proto) => void doSnippetCopy(p, proto)} />
+        <SnippetModal
+          pool={snippetPool}
+          openaiText={snippetText(snippetPool, "openai")}
+          anthropicText={snippetText(snippetPool, "anthropic")}
+          onClose={() => setSnippetPool(null)}
+          onCopy={(p, proto) => void doSnippetCopy(p, proto)}
+        />
       )}
     </div>
   );
