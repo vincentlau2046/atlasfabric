@@ -379,17 +379,27 @@ export function PoolCards(props: {
   const stPools = status || {};
   const rtPools = runtime || {};
 
-  // 选中解析（legacy cardsHtml :317-355）：存储命中 → 沿用；消失 → 默认决胜；
-  // 行内会话锚点卡在未选中池 → 自动切到该池（恢复操作上下文）
+  // 选中解析（legacy cardsHtml :317-355）：显式选择（本会话）→ 存储命中 →
+  // 默认决胜；行内会话锚点卡在未选中池 → 自动切到该池（恢复操作上下文）。
+  // 段3评审 F4：pickTab 只写存储不触发重渲染——点击后要等无关更新（≤1s 节拍）
+  // 才生效、存储禁用时永不生效；React 态持有显式选择，点击即时切换。
+  const [picked, setPicked] = useState<string | null>(null);
   const stored = readLS("iff_routing_pool") || "";
-  let sel = order.includes(stored) ? stored : poolDefaultSel(pools, order) ?? order[0];
+  let sel = picked && order.includes(picked)
+    ? picked
+    : order.includes(stored)
+      ? stored
+      : poolDefaultSel(pools, order) ?? order[0];
   if (session && order.includes(session.pool) && sel !== session.pool) sel = session.pool;
 
   const tabs = order.map((n) => ({
     id: n, label: `fabric-${n}`, unconfigured: !pools[n],
   }));
 
-  const pickTab = (id: string) => writeLS("iff_routing_pool", id);
+  const pickTab = (id: string) => {
+    writeLS("iff_routing_pool", id);
+    setPicked(id);
+  };
   const tablistKeyDown = (ev: ReactKeyboardEvent) => {
     const key = ev.key;
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) return;
@@ -401,7 +411,12 @@ export function PoolCards(props: {
     else if (key === "Home") next = 0;
     else next = order.length - 1;
     ev.preventDefault();
-    if (next !== cur) pickTab(order[next]!);
+    if (next !== cur) {
+      pickTab(order[next]!);
+      // roving tabindex：新选中 tab 编程聚焦（tabindex=-1 也可程序聚焦，
+      // 重渲染后归位 tabIndex=0）
+      document.getElementById(`rpool-tab-${order[next]}`)?.focus();
+    }
   };
 
   return (
@@ -489,6 +504,41 @@ export function PoolCards(props: {
   );
 }
 
+/* 高级参数表单（legacy paramsHtml 内联段 React 化）。每次打开（paramsOpen
+ * 翻真）才挂载 → useState 初值读当前快照；挂载期间快照轮询不回写表单
+ * （草稿保留），关闭即销毁。修复段3评审 F2：面板级常驻 state 在轮询更新
+ * 后携带陈旧字段，apply 以新 revision 提交陈旧值覆写他人修改且无 CAS 冲突。 */
+function ParamsForm(props: {
+  name: string;
+  defPool: ModelPoolDef;
+  onPreview: (inputs: ParamsInput) => void;
+}) {
+  const { name, defPool: d, onPreview } = props;
+  const [ma, setMa] = useState(d.max_attempts != null ? String(d.max_attempts) : "");
+  const [dm, setDm] = useState(d.deadline_ms != null ? String(d.deadline_ms) : "");
+  const [ad, setAd] = useState(d.accept_declared);
+  return (
+    <div className="mp-params" data-mp-params={name}>
+      <label className="mp-param-item">max_attempts
+        <input type="number" className="mp-param-in" data-mp-param="max_attempts"
+          value={ma} onChange={(ev) => setMa(ev.target.value)} />
+      </label>
+      <label className="mp-param-item">deadline_ms
+        <input type="number" className="mp-param-in" data-mp-param="deadline_ms"
+          value={dm} onChange={(ev) => setDm(ev.target.value)} />
+      </label>
+      <label className="mp-param-item mp-param-check">
+        <input type="checkbox" data-mp-param="accept_declared"
+          checked={ad} onChange={(ev) => setAd(ev.target.checked)} /> accept_declared
+      </label>
+      <button type="button" className="mp-edit-btn"
+        onClick={() => onPreview({ max_attempts: ma, deadline_ms: dm, accept_declared: ad })}>
+        预览
+      </button>
+    </div>
+  );
+}
+
 function PoolCard(props: {
   name: string;
   poolDef: ModelPoolDef;
@@ -524,9 +574,6 @@ function PoolCard(props: {
     name, poolDef: defPool, st, rt, latency, events, catalog, session,
     paramsOpen, timelineOpen, degradeDismissed, busyPool, optLamp, highlightPool, ringPct,
   } = props;
-  const [ma, setMa] = useState(defPool.max_attempts != null ? String(defPool.max_attempts) : "");
-  const [dm, setDm] = useState(defPool.deadline_ms != null ? String(defPool.deadline_ms) : "");
-  const [ad, setAd] = useState(defPool.accept_declared);
   const checked = defPool.enabled;
   const fallbackOn = defPool.strategy !== "first_only";
   const protocols: Record<string, SelectionView> = (st && st.protocols) || {};
@@ -633,24 +680,11 @@ function PoolCard(props: {
         <InlineDiffBar session={session} oldCand={null} onApply={props.onSessionApply} onCancel={props.onSessionCancel} />
       )}
       {paramsOpen && (
-        <div className="mp-params" data-mp-params={name}>
-          <label className="mp-param-item">max_attempts
-            <input type="number" className="mp-param-in" data-mp-param="max_attempts"
-              value={ma} onChange={(ev) => setMa(ev.target.value)} />
-          </label>
-          <label className="mp-param-item">deadline_ms
-            <input type="number" className="mp-param-in" data-mp-param="deadline_ms"
-              value={dm} onChange={(ev) => setDm(ev.target.value)} />
-          </label>
-          <label className="mp-param-item mp-param-check">
-            <input type="checkbox" data-mp-param="accept_declared"
-              checked={ad} onChange={(ev) => setAd(ev.target.checked)} /> accept_declared
-          </label>
-          <button type="button" className="mp-edit-btn"
-            onClick={() => props.onParamsPreview(name, { max_attempts: ma, deadline_ms: dm, accept_declared: ad })}>
-            预览
-          </button>
-        </div>
+        <ParamsForm
+          name={name}
+          defPool={defPool}
+          onPreview={(inputs) => props.onParamsPreview(name, inputs)}
+        />
       )}
       {(defPool.issues || []).map((i, idx) => (
         <p key={idx} className="mp-issue">注意：{i}</p>

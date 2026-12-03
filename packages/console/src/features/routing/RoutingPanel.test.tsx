@@ -493,3 +493,164 @@ function screen_tab(label: string): HTMLElement {
   if (!t) throw new Error(`tab not found: ${label}`);
   return t;
 }
+
+describe("RoutingPanel 段3 评审修复（F1/F2/F4/F6）", () => {
+  const RAW_BETA = (deadline: number, attempts = 3) => ({
+    enabled: true, strategy: "priority_failover", accept_declared: true,
+    allow_cross_location: false, max_attempts: attempts, deadline_ms: deadline,
+    candidates: [
+      { id: "d1", kind: "local", model_name: "m-a", priority: 1, declared_protocols: ["openai"] },
+    ],
+  });
+  const DEF2 = () => ({
+    revision: 7, configured: true, load_error: null,
+    raw: { ...RAW_POOLS(), pools: { ...RAW_POOLS().pools, beta: RAW_BETA(45000) } },
+    pools: {
+      ...DEF().pools,
+      beta: {
+        enabled: true, strategy: "priority_failover", allowed_locations: ["local"],
+        accept_declared: true, allow_cross_location: false, max_attempts: 3, deadline_ms: 45000,
+        issues: [],
+        candidates: [VIEW_CAND("d1", "m-a", 1)],
+      },
+    },
+  });
+  const STATUS2 = () => ({
+    revision: 7,
+    pools: {
+      ...STATUS().pools,
+      beta: { enabled: true, issues: [], protocols: {
+        openai: { chosen: "d1", error: null, decisions: [] },
+        anthropic: { chosen: null, error: null, decisions: [] },
+      } },
+    },
+  });
+  const RUNTIME2 = () => ({
+    pools: {
+      ...RUNTIME().pools,
+      beta: { candidates: [
+        { id: "d1", kind: "local", target: "m-a", fingerprint: "fd", active: true, vision: false,
+          cooling: null, last_attempt: null },
+      ] },
+    },
+  });
+  const c1Cooling = () => ({ pools: { alpha: { candidates: [
+    { id: "c1", kind: "local", target: "m-a", fingerprint: "fa", active: false, vision: false,
+      cooling: { remaining_s: 120, reason: "cooldown", probing: false }, last_attempt: null },
+    { id: "c2", kind: "local", target: "m-b", fingerprint: "fb", active: true, vision: false,
+      cooling: null, last_attempt: null },
+  ] } } });
+  const c1Healthy = () => ({ pools: { alpha: { candidates: [
+    { id: "c1", kind: "local", target: "m-a", fingerprint: "fa", active: true, vision: false,
+      cooling: null, last_attempt: null },
+    { id: "c2", kind: "local", target: "m-b", fingerprint: "fb", active: false, vision: false,
+      cooling: null, last_attempt: null },
+  ] } } });
+
+  it("F4 池 tab 点击立即切换选中（不经下一次渲染节拍），存储禁用仍可切", async () => {
+    const router = buildRouter({ def: DEF2, status: STATUS2, runtime: RUNTIME2 });
+    vi.stubGlobal("fetch", router);
+    render(<RoutingPanel active activeSeq={0} refreshSeq={0} />);
+    await waitFor(() => expect(document.querySelector('[data-mp-card="alpha"]')).not.toBeNull());
+    const selTab = document.querySelector('[role="tab"][aria-selected="true"]') as HTMLElement;
+    const other = selTab.textContent!.includes("alpha") ? "beta" : "alpha";
+    const setErr = vi.spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => { throw new Error("blocked"); });
+    fireEvent.click(screen_tab(`fabric-${other}`));
+    setErr.mockRestore();
+    expect(document.querySelector(`[data-tab-id="${other}"]`)!.getAttribute("hidden")).toBeNull();
+    expect(screen_tab(`fabric-${other}`).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("F4 键盘 ArrowRight 切换选中并移动 roving 焦点", async () => {
+    const router = buildRouter({ def: DEF2, status: STATUS2, runtime: RUNTIME2 });
+    vi.stubGlobal("fetch", router);
+    render(<RoutingPanel active activeSeq={0} refreshSeq={0} />);
+    await waitFor(() => expect(document.querySelector('[data-mp-card="alpha"]')).not.toBeNull());
+    const tabs = [...document.querySelectorAll('[role="tab"]')] as HTMLElement[];
+    expect(tabs.length).toBeGreaterThanOrEqual(2);
+    const cur = tabs.findIndex((t) => t.getAttribute("aria-selected") === "true");
+    const nxt = Math.min(cur + 1, tabs.length - 1);
+    tabs[cur]!.focus();
+    fireEvent.keyDown(tabs[cur]!, { key: "ArrowRight" });
+    expect(tabs[nxt]!.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tabs[nxt]);
+  });
+
+  it("F2 高级面板每次打开从当前快照取值——轮询后打开不带陈旧字段，预览不覆写他人修改", async () => {
+    let defNow: () => unknown = DEF2;
+    const router = buildRouter({ def: () => defNow(), status: STATUS2, runtime: RUNTIME2 });
+    vi.stubGlobal("fetch", router);
+    const utils = render(<RoutingPanel active activeSeq={0} refreshSeq={0} />);
+    await waitFor(() => expect(document.querySelector('[data-mp-card="alpha"]')).not.toBeNull());
+    // 下一轮快照：另一编辑者把 beta deadline 改为 90000（revision 8，raw 同步）
+    defNow = () => {
+      const d = DEF2();
+      return { ...d, revision: 8,
+        raw: { ...RAW_POOLS(), pools: { ...RAW_POOLS().pools, beta: RAW_BETA(90000) } },
+        pools: { ...d.pools, beta: { ...d.pools.beta!, deadline_ms: 90000 } } };
+    };
+    utils.rerender(<RoutingPanel active activeSeq={1} refreshSeq={0} />);
+    await waitFor(() => expect(snapshotGets(router)).toBeGreaterThanOrEqual(10));
+    fireEvent.click(document.querySelector('[data-mp-params-toggle="beta"]')!);
+    const dm = document.querySelector('[data-mp-param="deadline_ms"]') as HTMLInputElement;
+    expect(dm.value).toBe("90000");
+    const ma = document.querySelector('[data-mp-param="max_attempts"]') as HTMLInputElement;
+    fireEvent.change(ma, { target: { value: "5" } });
+    fireEvent.click([...document.querySelectorAll("button")].find((b) => b.textContent === "预览")!);
+    await waitFor(() => expect(document.querySelector('[data-mp-inline-bar="beta|"]')).not.toBeNull());
+    const applyBtn = [...document.querySelectorAll("button")]
+      .find((b) => b.textContent === "应用") as HTMLButtonElement;
+    await waitFor(() => expect(applyBtn.disabled).toBe(false));
+    fireEvent.click(applyBtn);
+    await waitFor(() => expect(posts(router, "/admin/model-pools")).toHaveLength(1));
+    const upd = posts(router, "/admin/model-pools")[0]!;
+    expect(upd.expected_revision).toBe(8);
+    expect(upd.pools.beta.deadline_ms).toBe(90000);
+    expect(upd.pools.beta.max_attempts).toBe(5);
+  });
+
+  it("F6 降级 dismiss 在异常态结束后重臂——恢复后再复发横幅重新可见", async () => {
+    let rtNow: () => unknown = c1Cooling;
+    const router = buildRouter({ runtime: () => rtNow() });
+    vi.stubGlobal("fetch", router);
+    const utils = render(<RoutingPanel active activeSeq={0} refreshSeq={0} />);
+    await waitFor(() => expect(document.querySelector('[data-mp-card="alpha"] .mp-degrade')).not.toBeNull());
+    fireEvent.click(document.querySelector('[data-mp-card="alpha"] .mp-degrade-x')!);
+    expect(document.querySelector('[data-mp-card="alpha"] .mp-degrade')).toBeNull();
+    rtNow = c1Healthy;
+    utils.rerender(<RoutingPanel active activeSeq={1} refreshSeq={0} />);
+    await waitFor(() => expect(snapshotGets(router)).toBeGreaterThanOrEqual(10));
+    expect(document.querySelector('[data-mp-card="alpha"] .mp-degrade')).toBeNull();
+    rtNow = c1Cooling;
+    utils.rerender(<RoutingPanel active activeSeq={2} refreshSeq={0} />);
+    await waitFor(() => expect(snapshotGets(router)).toBeGreaterThanOrEqual(15));
+    expect(document.querySelector('[data-mp-card="alpha"] .mp-degrade')).not.toBeNull();
+  });
+
+  it("F1 首快照在途时离页：中止剩余端点、不为隐藏页写状态", async () => {
+    let releaseDef: (() => void) | null = null;
+    const defGate = new Promise<Response>((res) => {
+      releaseDef = () => res(jsonResponse(DEF()));
+    });
+    const router = vi.fn(async (url: string | URL) => {
+      const path = typeof url === "string" ? url : url.pathname;
+      if (path === "/admin/model-pools") return defGate;
+      if (path === "/admin/model-pools/status") return jsonResponse(STATUS());
+      if (path === "/admin/model-pools/runtime") return jsonResponse(RUNTIME());
+      if (path === "/admin/model-pools/latency") return jsonResponse(LATENCY);
+      if (path === "/admin/model-pools/events") return jsonResponse(EVENTS);
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", router);
+    const utils = render(<RoutingPanel active activeSeq={0} refreshSeq={0} />);
+    await waitFor(() => expect(router.mock.calls
+      .filter(([u]) => String(u) === "/admin/model-pools")).toHaveLength(1));
+    const calls = (p: string) => router.mock.calls.filter(([u]) => String(u) === p).length;
+    expect(calls("/admin/model-pools/status")).toBe(0);
+    utils.rerender(<RoutingPanel active={false} activeSeq={1} refreshSeq={0} />);
+    await act(async () => { releaseDef!(); });
+    expect(calls("/admin/model-pools/status")).toBe(0);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+  });
+});

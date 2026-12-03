@@ -44,12 +44,12 @@ import {
 import { apiErrorMessage } from "../../api/client";
 import { PoolCards, SnippetModal } from "./PoolCards";
 import { PoolTree } from "./PoolTree";
-import { deepCopy, mintCandidateId, candFromCatalogValue, candidateTarget, newPoolSkeleton } from "./poolLogic";
+import { deepCopy, mintCandidateId, candFromCatalogValue, candidateTarget, isDegraded, newPoolSkeleton } from "./poolLogic";
 import { runPreviewGate, type PreviewDeps } from "./previewGate";
 import type { InlineSession, ParamsInput } from "./routingTypes";
 import "./routing.css";
 
-type Snapshot = Awaited<ReturnType<typeof fetchRoutingSnapshot>>;
+type Snapshot = NonNullable<Awaited<ReturnType<typeof fetchRoutingSnapshot>>>;
 type RuntimeView = NonNullable<Snapshot["runtime"]>;
 
 type Note = { kind: "ok" | "error" | "info"; text: string };
@@ -155,13 +155,18 @@ export function RoutingPanel(props: { active: boolean; activeSeq: number; refres
     if (loadingRef.current) return;
     loadingRef.current = true;
     try {
-      const s = await fetchRoutingSnapshot();
-      snapshotRef.current = s;
-      setSnap(s);
-      setFetchError(null);
-      revisionRef.current = s.def.revision;
-      rtAtRef.current = Date.now();
+      // 段3评审 F1：每段 await 后检查活跃态——首快照在途时离页，剩余端点
+      // 中止（null 丢弃），不为隐藏页写快照/错误状态（重进视图会重取）。
+      const s = await fetchRoutingSnapshot(() => !activeRef.current);
+      if (s) {
+        snapshotRef.current = s;
+        setSnap(s);
+        setFetchError(null);
+        revisionRef.current = s.def.revision;
+        rtAtRef.current = Date.now();
+      }
     } catch (e) {
+      if (!activeRef.current) return;   // 离页后的硬失败同样不写隐藏页
       // def/status 硬失败（legacy :1106-1111,1227-1229）：整页换「拉取失败」，
       // 不保留旧快照继续接受开关/编辑 —— 陈旧 revision 上的写操作只会制造冲突
       snapshotRef.current = null;
@@ -207,6 +212,31 @@ export function RoutingPanel(props: { active: boolean; activeSeq: number; refres
     // eslint-disable-next-line react-hooks/exhaustive-deps -- rtAt/totals 为 ref 锚点；tick = 1s 倒计时重算节拍
     [snap, tick],
   );
+
+  // 段3评审 F6：dismiss 只压制当前这次异常态；异常态真实结束（恢复/回退
+  // 关闭解除）即清除 dismiss——legacy :1143-1149 降级结束清 flag 同款，
+  // 否则恢复后再复发横幅永久失明。池消失同样解除。
+  useEffect(() => {
+    setDegradeDismissed((prev) => {
+      const names = Object.keys(prev);
+      if (!names.length || !snap) return prev;
+      let changed = false;
+      const next = { ...prev };
+      for (const name of names) {
+        const pd = snap.def.pools?.[name];
+        const st = snap.status.pools?.[name];
+        const rt = adjusted.runtime?.pools?.[name];
+        const fbDisabled = (["openai", "anthropic"] as const).some(
+          (p) => st?.protocols?.[p]?.error === "fallback_disabled",
+        );
+        if (!pd || (!isDegraded(pd, st, rt) && !fbDisabled)) {
+          delete next[name];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [snap, adjusted]);
 
   /* ── 三段门 deps（api 客户端装配；ApiError → ok:false 透真实原因）── */
   const previewDeps = useMemo<PreviewDeps>(() => ({

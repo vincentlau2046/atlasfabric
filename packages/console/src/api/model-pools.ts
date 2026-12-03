@@ -68,15 +68,23 @@ async function fetchBestEffort<T>(url: string): Promise<T | null> {
 }
 
 /** def 或 status 失败 → 抛 ApiError（legacy 整页错误分支；
- * deliberate delta：legacy 横幅带双状态「x/y」，AF note 条取首个失败状态）。 */
-export async function fetchRoutingSnapshot(): Promise<RoutingSnapshot> {
+ * deliberate delta：legacy 横幅带双状态「x/y」，AF note 条取首个失败状态）。
+ * shouldAbort（段3评审 F1）：每段 await 落定后检查——视图离页时返回 null
+ * 中止剩余端点，调用方丢弃结果不为隐藏页写状态。 */
+export async function fetchRoutingSnapshot(
+  shouldAbort?: () => boolean,
+): Promise<RoutingSnapshot | null> {
+  const abort = () => shouldAbort?.() ?? false;
   const def = await fetchModelPoolsView();
+  if (abort()) return null;
   const status = await apiFetch<ModelPoolsStatusView>(STATUS_URL).then((r) => r.data);
+  if (abort()) return null;
   const [runtime, latency, events] = await Promise.all([
     fetchBestEffort<ModelPoolsRuntimeView>(RUNTIME_URL),
     fetchBestEffort<ModelPoolsLatencyView>(LATENCY_URL),
     fetchBestEffort<ModelPoolsEventsView>(EVENTS_URL),
   ]);
+  if (abort()) return null;
   return { def, status, runtime, latency, events };
 }
 

@@ -16,7 +16,7 @@ function jsonResponse(body: unknown, status = 200) {
 
 type Listener = (tab: string) => void;
 
-function stubStore(opts: { active?: boolean; noGroup?: boolean; noUnsub?: boolean } = {}) {
+function stubStore(opts: { active?: boolean; noGroup?: boolean; noUnsub?: boolean; deadGroup?: boolean } = {}) {
   const listeners: Record<string, Listener[]> = {};
   const state = { active: opts.active ?? true };
   const offs: ReturnType<typeof vi.fn>[] = [];
@@ -29,7 +29,10 @@ function stubStore(opts: { active?: boolean; noGroup?: boolean; noUnsub?: boolea
   };
   const store: Record<string, unknown> = { get: () => undefined, on, forceRefresh: vi.fn() };
   if (!opts.noGroup) {
-    store.isGroupActive = (id: string) => state.active && id === "tab-model-pools";
+    // deadGroup = router 缺失场景：store.switchTab 存壳 id，组键比较恒假
+    store.isGroupActive = opts.deadGroup
+      ? () => false
+      : (id: string) => state.active && id === "tab-model-pools";
   }
   vi.stubGlobal("store", store);
   return { listeners, state, offs };
@@ -141,6 +144,20 @@ describe("routing 岛入口（legacy 触发器接管，view 级）", () => {
     await mountEntry();
     expect(window.tabRenderers?.["tab-model-pools"]).toBeUndefined();
     expect(calls).toHaveLength(0);
+  });
+
+  it("段3-F3 router 缺失时兜底可达：组键恒假 + 壳 id tab-routing 仍激活（OR 组合）", async () => {
+    document.body.innerHTML = '<div id="af-island-routing"></div>';
+    window.location.hash = "#/models";
+    const { listeners } = stubStore({ deadGroup: true });
+    const calls = stubFetch();
+    await mountEntry();
+    await act(async () => {});
+    expect(nSnap(calls)).toBe(0);
+    await act(async () => { listeners.tab_active![0]!("tab-routing"); });
+    await waitFor(() => expect(nSnap(calls)).toBe(1));
+    await act(async () => { listeners.tab_active![0]!("tab-status"); });
+    expect(nSnap(calls)).toBe(1);
   });
 
   it("A04：消费 store.on 退订——卸载只退订自己，renderer 槽复原；重挂重新注册", async () => {

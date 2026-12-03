@@ -86,11 +86,12 @@ describe("fetchRoutingSnapshot（五端点合并，legacy renderModelPools 拉�
       "/admin/model-pools", "/admin/model-pools/status", "/admin/model-pools/runtime",
       "/admin/model-pools/latency", "/admin/model-pools/events",
     ]);
-    expect(snap.def.revision).toBe(3);
-    expect(snap.status.pools.a!.protocols.openai.chosen).toBe("a-1");
-    expect(snap.runtime?.pools.a).toBeDefined();
-    expect(snap.latency?.pools.a?.["a-1"]).toHaveLength(1);
-    expect(snap.events?.pools.a).toHaveLength(1);
+    expect(snap).not.toBeNull();   // 无 abort 钩子时快照恒成（段3评审 F1 签名）
+    expect(snap!.def.revision).toBe(3);
+    expect(snap!.status.pools.a!.protocols.openai.chosen).toBe("a-1");
+    expect(snap!.runtime?.pools.a).toBeDefined();
+    expect(snap!.latency?.pools.a?.["a-1"]).toHaveLength(1);
+    expect(snap!.events?.pools.a).toHaveLength(1);
   });
 
   it("runtime/latency/events 失败 → best-effort null，不挡面板", async () => {
@@ -100,10 +101,11 @@ describe("fetchRoutingSnapshot（五端点合并，legacy renderModelPools 拉�
       return new Response("boom", { status: 500 });
     }));
     const snap = await fetchRoutingSnapshot();
-    expect(snap.runtime).toBeNull();
-    expect(snap.latency).toBeNull();
-    expect(snap.events).toBeNull();
-    expect(snap.def.revision).toBe(3);
+    expect(snap).not.toBeNull();   // 无 abort 钩子时快照恒成（段3评审 F1 签名）
+    expect(snap!.runtime).toBeNull();
+    expect(snap!.latency).toBeNull();
+    expect(snap!.events).toBeNull();
+    expect(snap!.def.revision).toBe(3);
   });
 
   it("def 失败 → 抛 ApiError（legacy 整页错误分支）", async () => {

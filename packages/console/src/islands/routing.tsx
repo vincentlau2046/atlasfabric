@@ -33,9 +33,13 @@ export function RoutingIsland() {
     const prev = window.tabRenderers["tab-model-pools"];
     window.tabRenderers["tab-model-pools"] = onRenderer;
     const onTabActive = (tabId: string) => {
-      const on = typeof window.store?.isGroupActive === "function"
-        ? window.store.isGroupActive("tab-model-pools")
-        : tabId === "tab-routing";
+      // 组键主路径 OR 壳 id 兜底（段3评审 F3）：router 缺失时 store.switchTab
+      // 存壳 id，isGroupActive('tab-model-pools') 恒假且方法存在——互斥写法
+      // 让兜底永不可达。载荷是壳 id，'tab-routing' 仅在本视图激活时出现，
+      // OR 无误触发面。
+      const groupOn = typeof window.store?.isGroupActive === "function"
+        && window.store.isGroupActive("tab-model-pools") === true;
+      const on = groupOn || tabId === "tab-routing";
       setTab((s) => ({ active: on, seq: s.seq + 1 }));
     };
     const off = window.store?.on?.("tab_active", onTabActive);   // A04：消费退订
