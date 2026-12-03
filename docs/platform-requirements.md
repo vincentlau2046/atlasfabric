@@ -1,26 +1,40 @@
-# 平台侧需求台账（Ubuntu x86+NVIDIA / vince-pc）
+# vince-pc（Ubuntu x86+NVIDIA）环境与验收台账
 
-> 状态口径：`proposed` 待受理 · `accepted` 已受理 · `landed` 已落地 · `dropped` 已撤销
-> 事实源：[InferFabric/steering/atlasfabric-plan.md](https://github.com/vincentlau2046/InferFabric/blob/main/steering/atlasfabric-plan.md)（定稿 v1.1，2026-12-02）
+> 定位：**vince-pc 本机环境事实 + 双端验收职责**的登记处（2026-12-03 用户指示：落本仓）。
+> **不是第二份迁移清单**——迁移/架构项一律以
+> [docs/architecture/migration-baseline.md](./architecture/migration-baseline.md) 的 A-ID 为单一清单
+> （Mac 端审视规则：不另立平行清单），新发现给新 A-ID 回填同一清单。
+> 本机新环境事实随测随记、变更经 PR；不在 InferFabric 仓开需求 issue（IF 已冻结）。
 
-## 流程约定
+## 协同基准（从 Mac 端同步，2026-12-03，PR #15）
 
-- 本台账 = AtlasFabric 线对平台侧（InferFabric / vince-pc 环境）需求的**唯一登记处**
-  （2026-12-03 用户指示：需求落本仓，不在 InferFabric 仓开需求 issue）；
-- **识别即登记，不等阻塞**；具体落地以 InferFabric 侧实现 PR 为准，落地后回填链接与状态；
-- 台账变更一律经 PR。
+- **IF 冻结**（2026-12-03 用户裁决）：InferFabric 仓不再迭代，例外仅契约对账与迁移配套 PR；
+  吸收源 = 冻结时 main（`8c9f490` 起），生产锚定 v7.12.47；
+- **终态**：AtlasFabric = 一个 npm 产品——控制台与有状态网关一起安装、启动，用户不接触 InferFabric；
+  分期吸收旧实现，不做两套长期并行产品；
+- **发布 / 归档分两次验收**：发布 = 干净机装 tarball 起网关跑通请求（双系统 + 获准硬件证明）；
+  归档 = 旧能力逐项替代或有退役裁决 + 升级/回退演练 + 下游脱钩；生产切换与归档由用户另行授权；
+- **先审视，再设计**：每次迁移按 [migration-review.md](./architecture/migration-review.md) 对照
+  A01–A09 活清单逐项落盘裁决，才实施；
+- **评审与门禁**：方案由 Mac 端 `fabric-reviewer` 独立评审，重大 PR fresh-context subagent 交叉；
+  **合并门禁 = 双端本地验收**——vince-pc 负责 Vitest 双端证据 + Linux 侧验收（Playwright 4 视口 × 双主题在 Mac 端跑）。
 
-## 清单
+## vince-pc 环境实测（2026-12-03）
 
-| # | 需求 | 依据（plan §） | 状态 | 落地物 |
-|---|---|---|---|---|
-| R1 | dashboard 伺服路由开关：`get_html()`/`_serve_dashboard` 支持 dist 优先 + fragments 回退（P0 验收前置） | §5.1.3 | proposed | — |
-| R2 | 9180 隔离实例配合：`EDGE_PROXY_PORT=9180` 独立实例伺服候选 dist，金丝雀语义先行；**不为空 dist 单独重启生产** | §5 P0 验收、§2 端口表 | proposed | — |
-| R3 | 端口落位确认：生产 9200 / dev 9173 / preview 9174 / 隔离 9180–9189 在 vince-pc 排查占用（避开 7890 系统代理 · 8007 NInfer · 24678 HMR · 3000/5173/4173/8080 常见默认） | §2 D9/D12 | proposed | — |
-| R4 | Node 版本钉：vince-pc v24.22.1 vs `engines >=22` + `.nvmrc 22` 双钉，本地 dev/单测环境就绪 | §6 风险表 | proposed | — |
-| R5 | Vitest 双端证据口径：vince-pc 侧单测输出留档进 PR（Playwright 门禁按 plan 定 Mac 端跑） | §6 矩阵 | proposed | — |
+| 项 | 结果 | 状态 |
+|---|---|---|
+| 端口 9200 / 9173 / 9174 / 9180–9189 | 全部空闲（`ss -tln`） | ✅ 可用 |
+| 需避开 7890 / 8007 / 24678 | 均未监听 | ✅ |
+| Node | v24.22.1（`/usr/bin/node`），满足根 `engines >=22`；nvm 未装——`.nvmrc`(22) 仅作版本基准，本地以系统 Node 24 跑 dev / Vitest | ✅ |
+| 双端验收职责 | vince-pc：Vitest 全量 + Linux 侧验收留证（证据入 PR）；真 GPU / 生产重启类实测按基准另行获准 | 持续 |
 
-## 备注
+## 原需求项收编（R1–R6 → 现状，2026-12-03）
 
-- CI 的 ubuntu runner（Node 门禁）按 plan §6 落本仓 Actions，不扩 InferFabric workflow——不另立需求项；
-- 后续识别到的 vince-pc / InferFabric 侧依赖**随识别随追加**，保持"及时提、不积压"。
+| 原 ID | 现状 |
+|---|---|
+| R1 伺服路由开关 | **已落地**——IF 侧岛注册已随槽位合至 10（IF #161–164），伺服机制由 IF 承载 |
+| R2 9180 隔离实例 | **待核**——岛已进 IF main，9180 隔离验证记录未见；归入 A09 各槽验收口径复核 |
+| R3 端口落位 | **已落地**——见上表实测 |
+| R4 Node 钉 | **已落地**——根 `engines >=22`（origin/main 实证）+ `.nvmrc` 22；本机无 nvm 不阻塞（见实测） |
+| R5 双端测试口径 | **有效**——并入上表职责行 + migration-review 验收回填纪律（方案、合并、生产生效是三件事） |
+| R6 事实源归属 | **已被冻结裁决覆盖**——过渡期契约单源 = IF `api-spec/openapi.yaml`（A02：过渡期 IF 只留一个可编辑契约源），网关吸收完成后随迁本仓 |
