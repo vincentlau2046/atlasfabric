@@ -51,9 +51,9 @@ OPEN 代码栈 #3→#19 共 **14 节点**逐节点验收完成（Vitest 全量 +
 
 - **13 绿**；岛产物单调 0→11，与 `build-islands` ISLANDS 数组一致；lockfile 仅 #5/#18/#19 变化；
 - **#13 确定性红 ×2**：`StatusPanel.test.tsx`「今日请求 UTC」用例——Mac 已定性：**用例时间炸弹，#14（fb13e8a）有意修复，非时区问题**（原用例硬编码桶键 `2026-12-03`，组件按运行时 UTC 今日取桶 `StatusPanel.tsx:75`；恰在当日跑还撞趋势尾点 caption 同值双元素）——已闭环，不重开；
-- **#14 flake**（requests 岛）+ 链头 settings 岛同型——Mac 已定性：**测试隔离债**（岛入口用例 `createRoot` 自挂载从不 `unmount()` → 孤儿根携带 5s Live interval / tab_active 订阅 / 在途 fetch 泄入后续用例；`test-setup.ts` 无全局清理；注册断言裸 expect 未包 waitFor）。产品代码仅 A04 一处真实缺陷且段3 已修，prod 无害。处置：**单开 A-ID**（teardown 补 unmount / test-setup 全局清理 / 断言包 waitFor / 修 requests.tsx 过时注释），不回填段3——A-ID 待 Mac 端回填 migration-baseline.md；
+- **#14 flake**（requests 岛）+ 链头 settings 岛同型——Mac 已定性：**测试隔离债**（岛入口用例 `createRoot` 自挂载从不 `unmount()` → 孤儿根携带 5s Live interval / tab_active 订阅 / 在途 fetch 泄入后续用例；`test-setup.ts` 无全局清理；注册断言裸 expect 未包 waitFor）。产品代码仅 A04 一处真实缺陷且段3 已修，prod 无害。处置：**单开 A-ID = A10**（Mac 已回填 `ab00018`，PR #15 辖区分支）：teardown 补 unmount / test-setup 全局清理 / 断言包 waitFor / 修 requests.tsx 过时注释。精确形态（Mac 行文核实）：9/10 岛测试文件以 innerHTML 清场但不 unmount（仅段3 `routing.test.tsx` 显式 unmount）+ `test-setup.ts` 无全局兜底；验收门 = ①–④ 合入后全链（单测+e2e）连续三轮绿；
 - V2：tokens.parity 预期 skipped（不计绿）；gen:api environment-limited（本机无 IF clone）；dist 无旧仓路径类引用（3 处命中均 UI 文案）——检查口径与 Mac 对齐为正则 `InferFabric[/\\]`；
-- V3：`--engine-strict` dry-run=0；`~/.ssh/npmrc-atlas` 就绪；Node 24 npm 11 对锁文件 1 行归一化（无实质依赖变化）——Mac 建议择机以 npm 11 跑一次 `npm ci` 把归一化 commit 掉，双端归零；
+- V3：`--engine-strict` dry-run=0；`~/.ssh/npmrc-atlas` 就绪；lockfile 归一化**复验修正**：npm 11 `npm ci` 在 main（4e5ad33）与链头（7169489）全新检出上均**零 diff**（幂等）——首轮记录的「1 行归一化」为一次性事件（内容未捕获、不复现），housekeeping PR 无对象、取消。后续凡见 ci 后 lockfile 出 M，先取 `git diff package-lock.json` 内容再处置；
 - size-limit 链头未接线记 N/A；V5/V6 按分工后置；
 - 逐 PR 证据共 14 条评论（#3–#14、#18、#19），链头汇总在 #19；Mac 复核 `7169489` 仍为链头，无增量补验。
 
