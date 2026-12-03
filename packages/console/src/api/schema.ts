@@ -487,6 +487,82 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/cloud/provider-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 模型策展（enable/disable/add/remove/tag + 能力打标）
+         * @description 模型策展（v6.1 Phase 1；L2b 打标）。action 语义见
+         *     ProviderModelsRequest；每次操作 save_config() 持久化 + 刷新内存
+         *     注册表 + 同步计费价格表（改价后 /api/metrics 与 monitor_report
+         *     不再按旧价计费直至重启）。能力键校验：布尔/整数/有限数字分字段
+         *     400；非有限价格（NaN/Infinity）拒绝（成本字段污染防线）。
+         *     消费方：config 页云端面板（region A 策展面板 + 模型页 region B
+         *     行级开关——cloud 岛双挂载）。
+         */
+        post: operations["curateCloudProviderModels"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/cloud/provider-alias": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 模型调用别名设置/移除（指纹 CAS）
+         * @description 语义见 ProviderAliasRequest。撞名校验集合：本地模型 served_name 与
+         *     name、池逻辑名、云短名、其他别名、退役别名（跨 provider 抢设已删除
+         *     提供方的别名拒绝；同 provider 显式重设放行——unretire 语义）。
+         *     409 = 指纹冲突（外部手改 YAML 或另一处编辑抢先写盘），响应带当前
+         *     指纹；400 = model_not_routable / alias_conflict / invalid_field。
+         */
+        post: operations["setCloudProviderAlias"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/cloud/provider-update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Provider 原地编辑（指纹 CAS + 凭证门禁 + 生成探针）
+         * @description 语义见 ProviderUpdateRequest。CAS 对磁盘现算指纹（缓存≠磁盘先
+         *     reload 拉入外部修改再判定——绝不以旧内存视图覆盖磁盘上的新设置）。
+         *     凭证门禁：换域 + keep → 400 destination_key_unconfirmed；外部托管
+         *     Key → 400 external_key_managed；api_key/base 变更 → 拟应用值发
+         *     1-token 真实生成探针（超时 60s），任一协议失败 → 400 probe_failed
+         *     零写入。放行后 save_config() 成功才写 secrets.env 并覆盖 env 注入
+         *     残留；500 落盘失败时内存以编辑前快照回滚、env 同步还原。
+         */
+        post: operations["updateCloudProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -1549,12 +1625,222 @@ export interface paths {
          * @description pools → candidates[{kind,target,priority}] 是模型页「在池」提示与
          *     路由页编辑器的数据源（kind=local 的 target=model_name 进模型页
          *     索引；kind=cloud 的 target=provider/model_id 进云端卡提示）。
-         *     raw 为 YAML 原文（编辑器读-改-写基底，防丢数据）；revision 与
-         *     raw 同代返回（PUT 时作 expected_revision 基点）。
+         *     raw 为配置对象（编辑器读-改-写基底，防丢数据）；revision 与
+         *     raw 同代返回（POST 更新时作 expected_revision 基点）。
          */
         get: operations["getModelPools"];
         put?: never;
+        /**
+         * 池配置原子全量更新（服务端 CAS；POST 非 PUT）
+         * @description body = 完整池配置（与 GET 的 raw 同构）+ expected_revision。
+         *     服务端整份重解析后原子落盘，内存与磁盘都不落半份配置；非法配置
+         *     400 invalid_config（issues 逐条），修订冲突 409 revision_conflict
+         *     （携 current_revision，重拉后重试）。编辑基底必须是同代 GET 的
+         *     raw + revision — GET 视图有损，禁止以视图重建配置回写。
+         */
+        post: operations["updateModelPools"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/model-pools/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 每池双协议当前选择视图（只读）
+         * @description 对每池分别以 openai / anthropic 两种协议需求各跑一次选择器，
+         *     返回 chosen/decisions 与排除原因（pool_disabled、
+         *     no_ready_target、no_compatible_target、fallback_disabled）。
+         *     零副作用、零出网。
+         */
+        get: operations["getModelPoolsStatus"];
+        put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/model-pools/runtime": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 每池每候选运行态（只读，前端 5s 轮询源）
+         * @description active（本地=已启动/云=已发现）、cooling（冷却/隔离剩余与原因、
+         *     半开探测在途）、last_attempt（最近一次真实传输尝试）。
+         *     registry 未配置时返回空 pools（200，不 500）。
+         */
+        get: operations["getModelPoolsRuntime"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/model-pools/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 池候选目录（只读，运营视图唯一候选元数据总线）
+         * @description local = llm/vl 模型（条目名 = served_name；能力归模型：
+         *     vision = model_type 是 vl），cloud = routable 云模型
+         *     （provider/model_id 前缀键；含 / 的 model_id 不做键拆分）。
+         *     protocols 为声明态（云来自发现结果、本地按引擎映射），非探测
+         *     结论。目录降级不阻塞页面（list_models 失败 → 空列表 200）。
+         */
+        get: operations["getModelPoolsCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/model-pools/latency": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 每池每候选延迟环（只读）
+         * @description 数据源 PoolHistory（成功且含 TTFT 的请求旁录）；每候选最近
+         *     20 点，新在后。未挂 history（旧实例/测试）→ 空 pools（200，
+         *     不 500）。
+         */
+        get: operations["getModelPoolsLatency"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/model-pools/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 每池事件时间线（只读）
+         * @description 数据源 CooldownStore 事件环；孤儿指纹（候选已不在任何池配置）
+         *     丢弃；每池最近 50 条，新在后。
+         */
+        get: operations["getModelPoolsEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/model-pools/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 池配置静态校验（零出网、零副作用）
+         * @description body 为完整池配置 dict（与 raw 同构，不带 expected_revision）。
+         *     纯静态校验：不查运行时、不出网、不改状态；无论 valid 与否都
+         *     200 返回 issues 列表。
+         */
+        post: operations["validateModelPools"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/model-pools/dry-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 选择预览（编辑态 dry-run，零副作用）
+         * @description 给定池名 + 协议/视觉需求 → 选择/排除原因。可选 config（完整池
+         *     配置）预览编辑后而非已发布快照；不传时按已发布快照选择。
+         *     protocol 限 openai|anthropic；池不存在报 404 unknown_pool
+         *     （含 config 合法但池名未知的情况）。
+         */
+        post: operations["dryRunModelPools"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/model-pools/toggle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 单池 enabled 原子开关（服务端字段级 CAS）
+         * @description 服务端字段级修改，非客户端读-改-写（GET 视图有损，经视图重建
+         *     配置会丢数据）。expected_revision CAS；409 时重拉后重试；未知池
+         *     404 unknown_pool；无效配置 400 invalid_config（整份重解析，
+         *     内存与磁盘不落半份）。
+         */
+        post: operations["toggleModelPool"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/model-pools/strategy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 单池回退策略开关（服务端字段级 CAS，WS2）
+         * @description body {pool, strategy: priority_failover|first_only,
+         *     expected_revision}。与 toggle 同一 CAS 字段级路径；无效策略经
+         *     整份重解析报 400 invalid_config（内存与磁盘都不落半份配置）。
+         */
+        post: operations["setModelPoolStrategy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1729,6 +2015,8 @@ export interface components {
         ReloadConfigResponse: {
             /** @enum {string} */
             status?: "reloaded";
+            /** @description 失败域原文清单（reload_all 如实回报，B2）；空缺时无失败域 */
+            failed?: string[];
         };
         CloudProvidersResponse: {
             providers?: {
@@ -1847,6 +2135,87 @@ export interface components {
             results?: components["schemas"]["CloudTestResponse"][];
             /** @description true when every base URL result passed */
             ok?: boolean;
+        };
+        /** @description 模型策展（v6.1 Phase 1；L2b 打标）。能力键仅在 action=add/tag 时生效： supports_vision / supports_tools 必须布尔；context_window / max_output_tokens 必须整数；price_input / price_output / price_cache_hit 必须有限数字（NaN/Infinity 拒绝——非有限价格会污染 成本字段并永久作废报告缓存）。None/空 = 清除属性（update_model_spec 语义）。tag 必须至少带一个能力键（否则 400 空操作）。 */
+        ProviderModelsRequest: {
+            provider: string;
+            /**
+             * @description enable 勾选发现候选（白名单 + 可路由）；disable 取消勾选（隐藏， spec/manual 同名仍在 spec 侧）；add 手填模型名（复用 model_specs 管道，恒可路由）；remove 移除手填模型（不存在 404）；tag 能力打标 （写 model_specs → 重建注册表，spec 不存在则创建——打标即声明）。
+             * @enum {string}
+             */
+            action: "enable" | "disable" | "add" | "remove" | "tag";
+            model: string;
+            supports_vision?: boolean;
+            supports_tools?: boolean;
+            context_window?: number | null;
+            max_output_tokens?: number | null;
+            price_input?: number | null;
+            price_output?: number | null;
+            price_cache_hit?: number | null;
+        };
+        ProviderModelsResponse: {
+            /** @enum {string} */
+            status?: "ok";
+            provider?: string;
+            model?: string;
+            action?: string;
+            /** @description 操作后该 provider 的可路由模型数（注册表重建后计得） */
+            routable_count?: number;
+        };
+        /** @description 模型调用别名设置/移除（指纹 CAS）。alias 非空 = 设置（该 (provider, model_id) 行至多一个别名，重设即让位）；空字符串 = 移除（幂等）。 model_id 必须在提供方可路由集（enabled_models ∪ model_specs）内。 命名与本地名/池逻辑名/云短名/其他别名撞名拒绝且不写入；显式重设与 退役条目同名时从 retired 移除（重建同名连接不自动复活，须显式确认）。 */
+        ProviderAliasRequest: {
+            provider: string;
+            model_id: string;
+            /** @description 设置值；空字符串 = 移除该 model_id 的别名（幂等） */
+            alias: string;
+            /** @description CAS 期望指纹——与磁盘现算指纹不一致 → 409（响应带当前指纹） */
+            expected_config_fingerprint: string;
+        };
+        ProviderAliasResponse: {
+            /**
+             * @description updated = 已设置/重设；removed = 本次移除了既有别名；not_set = 移除调用但本无别名（幂等）
+             * @enum {string}
+             */
+            status?: "updated" | "removed" | "not_set";
+            provider?: string;
+            model_id?: string;
+            /** @description 写盘后的新指纹（下一次 CAS 调用携带此值） */
+            config_fingerprint?: string;
+        };
+        /** @description 指纹 CAS 冲突（provider-update / provider-alias 共用形态） */
+        CloudConfigConflictResponse: {
+            /** @enum {string} */
+            error: "config_conflict";
+            /** @description 磁盘当前指纹——刷新表单后携带此值重试 */
+            config_fingerprint: string;
+        };
+        /** @description 原地编辑（指纹 CAS + 凭证门禁）。缺省 = 不改。key_action: keep（默认）/ replace（需 api_key 非空）/ none（置空）。门禁：换域 + keep → 400 destination_key_unconfirmed（旧 Key 绝不自动发往新域）；外部托管 Key 不可覆盖（external_key_managed）；api_key 或任一 base 变更 → 对每个仍 配置 base 且 provider 启用的协议，用拟应用值发 1-token 真实生成探针 （公共 /models 200 不算鉴权通过；探针超时 60s）；任一失败 → 400 probe_failed，零写入。 */
+        ProviderUpdateRequest: {
+            name: string;
+            /** @description CAS 期望指纹——与磁盘现算指纹不一致 → 409（响应带当前指纹） */
+            expected_config_fingerprint: string;
+            display_name?: string;
+            /** @description 启用/停用该 Provider（缺省不改）。凭证门禁看拟应用值——停用提供方 「启用+换 Key」同样必须探针；当前已启用仍探（验证通过的新值留档）。 */
+            enabled?: boolean;
+            /** @description 请求超时（秒）；整数校验前置（类型错误 400 字段级） */
+            timeout?: number;
+            discovery_enabled?: boolean;
+            discovery_interval?: number;
+            include_pattern?: string;
+            openai_base?: string;
+            anthropic_base?: string;
+            /** @description 仅可随 key_action=replace 提交（否则 400 api_key_required） */
+            api_key?: string;
+            /** @enum {string} */
+            key_action?: "keep" | "replace" | "none";
+            /** @description 可选——探针使用的模型名（缺省走 provider 已知模型） */
+            probe_model?: string;
+        };
+        ProviderUpdateResponse: {
+            /** @enum {string} */
+            status?: "updated";
+            /** @description 写盘后的新指纹（下一次 CAS 调用携带此值） */
+            config_fingerprint?: string;
         };
         HealthResponse: {
             status?: string;
@@ -2767,7 +3136,7 @@ export interface components {
             candidates: components["schemas"]["ModelPoolCandidateView"][];
         };
         ModelPoolsView: {
-            /** @description 池配置修订号（PUT expected_revision 基点；与 raw 同代返回） */
+            /** @description 池配置修订号（POST 更新时作 expected_revision 基点；与 raw 同代返回） */
             revision: number;
             pools: {
                 [key: string]: components["schemas"]["ModelPoolView"];
@@ -2776,13 +3145,234 @@ export interface components {
             configured: boolean;
             /** @description 磁盘存量载入失败说明（容忍载入时非 null） */
             load_error?: string | null;
-            /** @description YAML 原文（编辑器读-改-写基底，防丢数据） */
-            raw?: string;
+            /**
+             * @description 池配置对象（YAML 解析产物；未配置池 configured=false 时 null）。
+             *     编辑器读-改-写基底，防丢数据 — GET 视图有损（悬空候选剔除、
+             *     declared_protocols 不回传），禁止以视图重建配置回写。单锁与
+             *     revision 同代返回（admin.py snapshot_and_raw）。
+             */
+            raw?: Record<string, never> | null;
+        };
+        /**
+         * @description 完整池配置 dict（与 GET 的 raw 同构）+ expected_revision。服务端整份
+         *     重解析后原子落盘（内存与磁盘不落半份配置）；HTTP 动作用 POST
+         *     （模型池族仅 GET/POST，server 无 PUT 路由，不使用 PUT）。
+         */
+        ModelPoolsUpdateRequest: {
+            /** @description CAS 基点 = 同代 GET 的 revision；不匹配报 409 revision_conflict */
+            expected_revision: number;
+        } & {
+            [key: string]: unknown;
+        };
+        ModelPoolsMutationResult: {
+            /** @enum {string} */
+            status: "updated";
+            /** @description 更新后的新修订号 */
+            revision: number;
+        };
+        InvalidConfigResponse: {
+            error: string;
+            /** @enum {string} */
+            status: "invalid_config";
+            /** @description 逐条静态校验问题（服务端整份重解析报错切分） */
+            issues: string[];
+        };
+        RevisionConflictResponse: {
+            error: string;
+            /** @enum {string} */
+            status: "revision_conflict";
+            /** @description 服务端当前修订号；重拉 raw+revision 后重试 */
+            current_revision: number;
+        };
+        PoolSelectionView: {
+            /** @description 入选候选 id；无可用候选时 null */
+            chosen: string | null;
+            /** @description 排除说明（pool_disabled / no_ready_target / no_compatible_target / fallback_disabled） */
+            error: string | null;
+            decisions: {
+                id: string;
+                included: boolean;
+                reason: string;
+            }[];
+        };
+        ModelPoolsStatusView: {
+            revision: number;
+            pools: {
+                [key: string]: {
+                    enabled: boolean;
+                    issues: string[];
+                    protocols: {
+                        openai: components["schemas"]["PoolSelectionView"];
+                        anthropic: components["schemas"]["PoolSelectionView"];
+                    };
+                };
+            };
+        };
+        PoolRuntimeCandidate: {
+            id: string;
+            /** @enum {string} */
+            kind: "local" | "cloud";
+            /** @description local = model_name；cloud = provider/model_id */
+            target: string;
+            /** @description 端点指纹（冷却/事件环的关联键） */
+            fingerprint: string;
+            /** @description 本地 = 已启动；云 = 已发现 */
+            active: boolean;
+            vision: boolean;
+            /** @description 冷却/隔离剩余（null = 不在冷却） */
+            cooling: {
+                remaining_s?: number;
+                /** @description 既有调用未带原因时为 null（CooldownStore 契约 str|None） */
+                reason?: string | null;
+                /** @description 半开探测在途 */
+                probing?: boolean;
+            } | null;
+            /** @description 最近一次真实传输尝试（null = 无记录） */
+            last_attempt: {
+                ok?: boolean;
+                /** @description 上游 HTTP 状态；未收到上游状态（连接失败/未提交即失败）时 null */
+                status?: number | null;
+                age_s?: number;
+            } | null;
+        };
+        ModelPoolsRuntimeView: {
+            revision: number;
+            /** @description registry 未配置时为空对象（200，不 500） */
+            pools: {
+                [key: string]: {
+                    candidates: components["schemas"]["PoolRuntimeCandidate"][];
+                };
+            };
+        };
+        CatalogLocalEntry: {
+            /** @description served_name（池候选引用名；dispatch 评审 */
+            name: string;
+            active: boolean;
+            engine: string;
+            /** @description 保留供编辑器提示展示（能力判定以 vision 为准） */
+            modality?: string | null;
+            context_window?: number | null;
+            /** @description 引擎声明协议（declared 态，非探测结论） */
+            protocols: ("openai" | "anthropic")[];
+            /** @description models.d model_type=vl（能力归模型，7.9.0） */
+            vision: boolean;
+        };
+        CatalogCloudEntry: {
+            provider: string;
+            model_id: string;
+            /** @description 来自发现结果（openai/anthropic available） */
+            protocols: ("openai" | "anthropic")[];
+            /** @description supports_vision is True 才为 true（必须显式声明） */
+            vision: boolean;
+            /** @description 恒 true（在 cloud_models = 已发现即可路由） */
+            active: boolean;
+            context_window?: number | null;
+        };
+        ModelPoolsCatalog: {
+            local: components["schemas"]["CatalogLocalEntry"][];
+            cloud: components["schemas"]["CatalogCloudEntry"][];
+        };
+        /** @description 成功且含 TTFT 的请求旁录样本（age_s/wall_ts 同源） */
+        PoolLatencySample: {
+            age_s: number;
+            wall_ts: number;
+            ttft_ms: number;
+            total_ms: number;
+        };
+        ModelPoolsLatencyView: {
+            /** @description 池 → 候选 → 延迟环；每候选最近 20 点，新在后；未挂 history 时空对象 */
+            pools: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["PoolLatencySample"][];
+                };
+            };
+        };
+        PoolEvent: {
+            age_s: number;
+            wall_ts: number;
+            /** @description 事件类型（冷却进入/恢复、半开探测结果等） */
+            type: string;
+            candidate_id: string;
+            target: string;
+            /** @description 既有事件未带原因时为 null（CooldownStore 契约 str|None） */
+            reason: string | null;
+        };
+        ModelPoolsEventsView: {
+            /** @description 池 → 事件列表；每池最近 50 条，新在后；孤儿指纹丢弃 */
+            pools: {
+                [key: string]: components["schemas"]["PoolEvent"][];
+            };
+        };
+        ModelPoolsValidateResult: {
+            valid: boolean;
+            issues: string[];
+        };
+        ModelPoolsDryRunRequest: {
+            pool: string;
+            /**
+             * @default openai
+             * @enum {string}
+             */
+            protocol: "openai" | "anthropic";
+            /**
+             * @description 7.9.0 起 vision 是唯一请求感知维度
+             * @default false
+             */
+            vision: boolean;
+            /**
+             * @description 可选完整池配置（预览编辑态而非已发布快照）；非法报 400
+             *     invalid_config，池名不存在报 404 unknown_pool
+             */
+            config?: {
+                [key: string]: unknown;
+            };
+        };
+        ModelPoolsDryRunResult: components["schemas"]["PoolSelectionView"] & {
+            pool: string;
+            /** @enum {string} */
+            protocol: "openai" | "anthropic";
+        };
+        ModelPoolsToggleRequest: {
+            pool: string;
+            enabled: boolean;
+            /** @description CAS 基点；409 时重拉后重试 */
+            expected_revision: number;
+        };
+        ModelPoolsToggleResult: {
+            /** @enum {string} */
+            status: "updated";
+            revision: number;
+            pool: string;
+            enabled: boolean;
+        };
+        ModelPoolsStrategyRequest: {
+            pool: string;
+            /** @enum {string} */
+            strategy: "priority_failover" | "first_only";
+            /** @description CAS 基点；409 时重拉后重试 */
+            expected_revision: number;
+        };
+        ModelPoolsStrategyResult: {
+            /** @enum {string} */
+            status: "updated";
+            revision: number;
+            pool: string;
+            /** @enum {string} */
+            strategy: "priority_failover" | "first_only";
         };
     };
     responses: {
         /** @description Bad request */
         BadRequest: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
+        AdminForbidden: {
             headers: {
                 [name: string]: unknown;
             };
@@ -3498,6 +4088,204 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             /** @description Provider not registered */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    curateCloudProviderModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderModelsRequest"];
+            };
+        };
+        responses: {
+            /** @description 操作完成（含操作后可路由数） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderModelsResponse"];
+                };
+            };
+            /** @description 缺参 / 非法 action / 能力键类型或有限性校验失败 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Provider 不存在，或模型不在该 Provider（remove 场景） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 策展或落盘失败（save_config 异常） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    setCloudProviderAlias: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderAliasRequest"];
+            };
+        };
+        responses: {
+            /** @description 设置/移除完成（含新指纹） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderAliasResponse"];
+                };
+            };
+            /** @description model 不在可路由集 / 别名撞名 / 字段缺失 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Provider 不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 指纹 CAS 冲突（响应带当前 config_fingerprint） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudConfigConflictResponse"];
+                };
+            };
+            /** @description 落盘失败（内存以编辑前快照回滚） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    updateCloudProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新完成（含新指纹） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderUpdateResponse"];
+                };
+            };
+            /** @description 字段校验失败（invalid_field / invalid_key_action / api_key_required）/ 凭证门禁（destination_key_unconfirmed / external_key_managed）/ 探针目标缺失（probe_target_missing—— 无 probe_model 且该 Provider 无已启用模型）/ 生成探针失败 （probe_failed，零写入） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Provider 不存在（provider_not_found） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 指纹 CAS 冲突（响应带当前 config_fingerprint） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudConfigConflictResponse"];
+                };
+            };
+            /** @description 落盘失败（save_failed；内存回滚 + env 还原） */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5369,13 +6157,327 @@ export interface operations {
                     "application/json": components["schemas"]["ModelPoolsView"];
                 };
             };
-            /** @description 对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径） */
-            403: {
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    updateModelPools: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelPoolsUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新成功（返回新修订号） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPoolsMutationResult"];
+                };
+            };
+            /** @description expected_revision 缺失/非 int（bad_request）或配置非法（invalid_config + issues） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["InvalidConfigResponse"];
+                };
+            };
+            403: components["responses"]["AdminForbidden"];
+            /** @description 修订冲突（expected_revision 过期） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevisionConflictResponse"];
+                };
+            };
+        };
+    };
+    getModelPoolsStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 双协议选择视图 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPoolsStatusView"];
+                };
+            };
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    getModelPoolsRuntime: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 运行态视图 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPoolsRuntimeView"];
+                };
+            };
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    getModelPoolsCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 候选目录 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPoolsCatalog"];
+                };
+            };
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    getModelPoolsLatency: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 延迟环视图 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPoolsLatencyView"];
+                };
+            };
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    getModelPoolsEvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 事件时间线视图 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPoolsEventsView"];
+                };
+            };
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    validateModelPools: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description 校验结果（valid=false 时 issues 逐条） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPoolsValidateResult"];
+                };
+            };
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    dryRunModelPools: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelPoolsDryRunRequest"];
+            };
+        };
+        responses: {
+            /** @description 选择/排除明细 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPoolsDryRunResult"];
+                };
+            };
+            /** @description protocol 非法（bad_request）或 config 非法（invalid_config + issues） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["InvalidConfigResponse"];
+                };
+            };
+            403: components["responses"]["AdminForbidden"];
+            /** @description 未知池（unknown_pool） */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    toggleModelPool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelPoolsToggleRequest"];
+            };
+        };
+        responses: {
+            /** @description 开关成功（返回新修订号与最终态） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPoolsToggleResult"];
+                };
+            };
+            /** @description 参数缺失/类型错（bad_request）或整份重解析失败（invalid_config + issues） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["InvalidConfigResponse"];
+                };
+            };
+            403: components["responses"]["AdminForbidden"];
+            /** @description 未知池（unknown_pool） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 修订冲突（expected_revision 过期） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevisionConflictResponse"];
+                };
+            };
+        };
+    };
+    setModelPoolStrategy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelPoolsStrategyRequest"];
+            };
+        };
+        responses: {
+            /** @description 策略更新成功（返回新修订号与最终态） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPoolsStrategyResult"];
+                };
+            };
+            /** @description 参数缺失/类型错（bad_request）或整份重解析失败（invalid_config + issues） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["InvalidConfigResponse"];
+                };
+            };
+            403: components["responses"]["AdminForbidden"];
+            /** @description 未知池（unknown_pool） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 修订冲突（expected_revision 过期） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevisionConflictResponse"];
                 };
             };
         };
