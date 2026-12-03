@@ -45,6 +45,18 @@
 回填纪律（migration-review §3）：验收结果回填对应 PR 与 A-ID 原行（实现 PR/SHA｜平台与证据｜结果｜遗留）；
 方案、合并、生产生效三件事分开记录。
 
+## 栈验收记录（2026-12-03，V1 首轮）
+
+OPEN 代码栈 #3→#19 共 **14 节点**逐节点验收完成（Vitest 全量 + build + 岛清单，每节点 SHA 指纹核验防串场，失败自动重跑一次区分 flake）：
+
+- **13 绿**；岛产物单调 0→11，与 `build-islands` ISLANDS 数组一致；lockfile 仅 #5/#18/#19 变化；
+- **#13 确定性红 ×2**：`StatusPanel.test.tsx`「今日请求 UTC」用例（#14 树上通过——修复意图/时区边界待 Mac 确认）；
+- **#14 flake**（requests 岛入口 2 败→重跑绿）+ 链头 settings 岛同型 flake（`tabRenderers` 注册缺失 + 取数翻倍，A04 订阅退订邻域；vince-pc 三轮证据 A/B/C）——待 Mac 定性；
+- V2：tokens.parity 预期 skipped（不计绿）；gen:api environment-limited（本机无 IF clone）；dist 无旧仓路径类引用（3 处命中均 UI 文案）；
+- V3：`--engine-strict` dry-run=0；`~/.ssh/npmrc-atlas` 就绪；Node 24 npm 11 对锁文件 1 行归一化（无实质依赖变化）；
+- size-limit 链头未接线记 N/A；V5/V6 按分工后置；
+- 逐 PR 证据共 14 条评论（#3–#14、#18、#19），链头汇总在 #19。
+
 ## 原需求项收编（R1–R6 → 现状，2026-12-03）
 
 | 原 ID | 现状 |
