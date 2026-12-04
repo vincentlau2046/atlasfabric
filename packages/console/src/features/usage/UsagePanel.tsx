@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Card } from "@atlaswork/atlasfabric";
+import { Button, Card } from "@atlaswork/ui-kit";
 import {
   fetchDevicePower,
   fetchMonitorReport,

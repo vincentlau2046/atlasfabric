@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Button, Card } from "@atlaswork/atlasfabric";
+import { Button, Card } from "@atlaswork/ui-kit";
 import { ApiError } from "../../api/client";
 import {
   fetchConnectStatus,

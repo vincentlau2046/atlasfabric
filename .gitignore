@@ -12,3 +12,9 @@ coverage/
 
 # Local state
 .state.db
+
+# Product packaging artifacts (built, never committed)
+packages/product/vendor/
+packages/product/console/
+.product-cache/
+packages/console/tsconfig.tsbuildinfo

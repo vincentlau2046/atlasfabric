@@ -1,7 +1,8 @@
 {
-  "name": "@atlaswork/atlasfabric",
+  "name": "@atlaswork/ui-kit",
   "version": "0.1.9",
-  "description": "Atlas 家族 AI 推理底座前端——设计 token、基础组件、图表封装（InferFabric 控制台的复用层）",
+  "private": true,
+  "description": "AtlasFabric 控制台内部 UI 层——设计 token、基础组件、图表封装（原 @atlaswork/atlasfabric 组件包，2026-12-04 起让位给同名正式产品包，仅 workspace 内部消费）",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./src/index.ts",

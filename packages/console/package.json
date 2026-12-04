@@ -18,7 +18,7 @@
     "gen:api": "openapi-typescript ../../../InferFabric/api-spec/openapi.yaml -o src/api/schema.ts"
   },
   "dependencies": {
-    "@atlaswork/atlasfabric": "*",
+    "@atlaswork/ui-kit": "*",
     "@tanstack/react-query": "^5.90.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

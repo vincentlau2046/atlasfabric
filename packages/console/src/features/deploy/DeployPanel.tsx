@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button, Card } from "@atlaswork/atlasfabric";
+import { Button, Card } from "@atlaswork/ui-kit";
 import { deployModel, pullModel, wizardErrorInfo } from "../../api/wizard";
 import "../packs/packs.css";
 import "./deploy.css";
