@@ -18,3 +18,7 @@ packages/product/vendor/
 packages/product/console/
 .product-cache/
 packages/console/tsconfig.tsbuildinfo
+
+# Python caches (gateway)
+__pycache__/
+*.pyc
