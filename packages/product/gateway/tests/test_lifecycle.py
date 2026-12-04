@@ -140,7 +140,7 @@ class LifecycleApiTest(unittest.TestCase):
     # ---- switch 语义 ----
     def test_switch_exclusive_swap(self):
         self.put_engines({"e1": engine_spec(fresh_port()),
-                          "e2": engine_spec(fresh_port())})
+                          "e2": engine_spec(fresh_port(), models=["stub-model-2"])})
         code, out, _ = call(f"{self.gw.base_url}/admin/engines/switch", "POST",
                             {"target": "e1"})
         self.assertEqual(out["status"], "started")
@@ -160,7 +160,7 @@ class LifecycleApiTest(unittest.TestCase):
 
     def test_switch_failure_rolls_back_old_engine(self):
         s1 = engine_spec(fresh_port())
-        s2 = engine_spec(fresh_port(), mode="die")
+        s2 = engine_spec(fresh_port(), mode="die", models=["stub-model-2"])
         self.put_engines({"e1": s1, "e2": s2})
         call(f"{self.gw.base_url}/admin/engines/switch", "POST", {"target": "e1"})
         code, out, _ = call(f"{self.gw.base_url}/admin/engines/switch", "POST",
@@ -172,7 +172,8 @@ class LifecycleApiTest(unittest.TestCase):
 
     def test_concurrent_switch_409_idle_escape(self):
         s1 = engine_spec(fresh_port())
-        shang = engine_spec(fresh_port(), mode="hang", ready_timeout=3)
+        shang = engine_spec(fresh_port(), mode="hang", ready_timeout=3,
+                            models=["stub-model-ehang"])
         self.put_engines({"e1": s1, "ehang": shang})
         results = {}
 

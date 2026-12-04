@@ -212,14 +212,14 @@ curl -s -o /dev/null --max-time 15 -X POST "http://127.0.0.1:$GW_PORT/admin/engi
   -H 'Content-Type: application/json' -d '{"target":"e3"}' &
 SW_BG_PID=$!
 sleep 1
-GUARD_CODE="$(curl -s -o /tmp/guard_body_e2e -D /tmp/guard_hdr_e2e -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+GUARD_CODE="$(curl -s -o "$T/guard_body" -D "$T/guard_hdr" -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
   -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"model":"engine-model-2","messages":[]}')"
 set -e
 wait "$SW_BG_PID" 2>/dev/null || true
 expect_eq "$GUARD_CODE" "503" "切换中非目标模型期望 503"
-grep -qi '^retry-after: 30' /tmp/guard_hdr_e2e || fail_exit "503 缺 Retry-After: 30（头：$(head -3 /tmp/guard_hdr_e2e | tr '\n' ' ')）"
-grep -q "switching" /tmp/guard_body_e2e || fail_exit "503 体缺 switching"
+grep -qi '^retry-after: 30' $T/guard_hdr || fail_exit "503 缺 Retry-After: 30（头：$(head -3 $T/guard_hdr | tr '\n' ' ')）"
+grep -q "switching" "$T/guard_body" || fail_exit "503 体缺 switching"
 SW_IDLE="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/switch" -H 'Content-Type: application/json' -d '{"target":"idle"}')"
 echo "$SW_IDLE" | grep -q '"status": "idle"\|"status":"idle"' || fail_exit "switch→idle 异常: $SW_IDLE"
 GPU_IDLE="$(curl -sf "http://127.0.0.1:$GW_PORT/api/gpu" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).mode))")"
@@ -233,9 +233,9 @@ for _ in $(seq 1 50); do
   curl -sf -o /dev/null "http://127.0.0.1:$ENG1_PORT/health" 2>/dev/null && break
   sleep 0.1
 done
-CODE_FOREIGN_START="$(curl -s -o /tmp/foreign_body_e2e -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/admin/engines/e1/start")"
+CODE_FOREIGN_START="$(curl -s -o "$T/foreign_body" -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/admin/engines/e1/start")"
 expect_eq "$CODE_FOREIGN_START" "409" "外部持有端口 start 期望 409"
-grep -q "engine_port_foreign" /tmp/foreign_body_e2e || fail_exit "409 体缺 engine_port_foreign"
+grep -q "engine_port_foreign" "$T/foreign_body" || fail_exit "409 体缺 engine_port_foreign"
 CODE_FOREIGN_INF="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
   -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"model":"engine-model-1","messages":[]}')"
@@ -248,7 +248,7 @@ echo "$RESET" | grep -q "e2" || fail_exit "reset 未停 e2: $RESET"
 GPU_FINAL="$(curl -sf "http://127.0.0.1:$GW_PORT/api/gpu" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).mode))")"
 expect_eq "$GPU_FINAL" "idle" "reset 后 GPU 模式"
 kill "$EXT_PID" 2>/dev/null || true
-rm -f /tmp/guard_body_e2e /tmp/guard_hdr_e2e /tmp/foreign_body_e2e
+rm -f "$T/guard_body" "$T/guard_hdr" "$T/foreign_body"
 pass "14 foreign 零信号 + ops reconcile/reset"
 
 echo "PRODUCT-E2E PASS"

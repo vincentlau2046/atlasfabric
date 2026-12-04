@@ -415,10 +415,13 @@ def _validate_engines(engines) -> list[str]:
         return ["engines must be an object"]
     issues: list[str] = []
     ports: dict[int, str] = {}
+    models_seen: dict[str, str] = {}
     for eid, spec in engines.items():
         if not isinstance(eid, str) or not eid:
             issues.append("engine id must be a non-empty string")
             continue
+        if eid == "idle":
+            issues.append("engine id 'idle' is reserved（switch 逃生保留字）")  # M4
         if not isinstance(spec, dict):
             issues.append(f"{eid}: engine must be an object")
             continue
@@ -428,6 +431,13 @@ def _validate_engines(engines) -> list[str]:
         if not isinstance(models, list) or not models or \
                 not all(isinstance(m, str) and m for m in models):
             issues.append(f"{eid}: models must be a non-empty list of strings")
+        else:
+            for m in models:  # M1：引擎间模型重复 fail-closed（路由不得静默先到者优先）
+                if m in models_seen:
+                    issues.append(f"model_conflict: {m} declared in engines "
+                                  f"{models_seen[m]} and {eid}")
+                else:
+                    models_seen[m] = eid
         port = spec.get("port")
         if isinstance(port, bool) or not isinstance(port, int) or not (1024 <= port <= 65535):
             issues.append(f"{eid}: port must be an integer in [1024, 65535]")
@@ -450,6 +460,9 @@ def _validate_engines(engines) -> list[str]:
         if sleep is not None and \
                 (not isinstance(sleep, dict) or not isinstance(sleep.get("enabled"), bool)):
             issues.append(f"{eid}: sleep must be an object with boolean enabled")
+        rt = spec.get("ready_timeout")  # M3：类型化——非数字会在账本写入后 ValueError 漏杀子进程
+        if rt is not None and (isinstance(rt, bool) or not isinstance(rt, int) or rt < 1):
+            issues.append(f"{eid}: ready_timeout must be a positive integer")
         api_key = spec.get("api_key")
         if api_key is not None and not isinstance(api_key, str):
             issues.append(f"{eid}: api_key must be a string")

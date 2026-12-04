@@ -64,13 +64,28 @@ class EnginesConfigTest(unittest.TestCase):
             ("端口布尔", eng(port=True)),
             ("type 空", eng(type="")),
             ("sleep 非布尔", eng(sleep={"enabled": "yes"})),
+            ("ready_timeout 非数字", eng(ready_timeout="soon")),  # M3：类型化，防账本写入后 ValueError
+            ("引擎 id 保留字 idle", None),  # 单独断言（id 层校验，见下）
         ]
-        for name, spec in cases:
+        for name, spec in cases[:-1]:
             code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",
                              {"expected_revision": 0, "engines": {"e1": spec}})
             self.assertEqual(code, 400, name)
             self.assertEqual(out["error"], "invalid_config", name)
             self.assertTrue(out["issues"], name)
+        # M4：idle 是 switch 逃生保留字，不得作为引擎 id
+        code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",
+                         {"expected_revision": 0, "engines": {"idle": eng()}})
+        self.assertEqual((code, out["error"]), (400, "invalid_config"))
+
+    def test_engine_engine_model_conflict_400(self):
+        # M1：引擎间模型重复 fail-closed（不得静默先到者优先）
+        code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",
+                         {"expected_revision": 0,
+                          "engines": {"e1": eng(models=("dup-model",)),
+                                      "e2": eng(models=("dup-model",))}})
+        self.assertEqual((code, out["error"]), (400, "invalid_config"))
+        self.assertIn("model_conflict", " ".join(out["issues"]))
 
     def test_engine_model_conflicts_upstream(self):
         call(f"{self.gw.base_url}/admin/upstreams", "PUT",

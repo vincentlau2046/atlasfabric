@@ -5,6 +5,7 @@
 #   hang     — 永不监听（就绪超时场景）
 #   stubborn — 监听并忽略 SIGTERM（须 SIGKILL 才退，验证 grace 兜底）
 #   sleepy   — healthy + POST /sleep?level=2 返回 200（睡眠 hook 场景）
+#   slowbind — 1.5s 后才 bind（start 就绪窗内并发读路径的竞态复现场景）
 import http.server
 import signal
 import sys
@@ -62,6 +63,10 @@ if mode == "hang":
 
 if mode == "stubborn":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+if mode == "slowbind":
+    print("stub slow-bind (1.5s)", flush=True)
+    time.sleep(1.5)
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
 if mode == "sleepy":

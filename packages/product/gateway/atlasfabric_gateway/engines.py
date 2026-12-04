@@ -160,17 +160,44 @@ class StateStore:
 
 # ---------- 管理器 ----------
 
+class _LifecycleMutex:
+    """生命周期互斥门（R4 + 评审 F4）：非阻塞获取——被他人持有即 409 concurrent_switch，
+    不排队挂起（否则 switch 就绪等待期间的操作会阻塞到超时）。
+    RLock 同线程重入：switch/wake 内部调用 stop/start 不受影响。"""
+
+    def __init__(self):
+        self._rl = threading.RLock()
+
+    def acquire(self, blocking: bool = True) -> bool:
+        return self._rl.acquire(blocking=blocking)
+
+    def release(self) -> None:
+        self._rl.release()
+
+    def __enter__(self):
+        if not self._rl.acquire(blocking=False):
+            raise EngineOpError("引擎管理操作进行中", code="concurrent_switch", http=409)
+        return self
+
+    def __exit__(self, *exc):
+        self._rl.release()
+        return False
+
+
 class EngineManager:
     def __init__(self, root: Path):
         self.root = Path(root)
         self.store = StateStore(root)
-        self.lock = threading.RLock()  # 生命周期互斥（R4）；跨进程由 gateway.lock 保证
+        self.lock = _LifecycleMutex()  # 生命周期互斥（R4/F4）；跨进程由 gateway.lock 保证
         self.switch_target: str | None = None  # None=空闲；"<id>"|"idle"（R4）
         self._health_fail: dict[str, int] = {}
 
     # ---- 分类 ----
     def classify(self, engine_id: str, spec: dict) -> tuple[str, int | None]:
-        """→ ("owned"|"foreign"|"stopped", pid_or_owner)。探针失败抛 ProbeError。"""
+        """→ ("owned"|"foreign"|"stopped", pid_or_owner)。探针失败抛 ProbeError。
+        纯读（评审 F1）：不做账本清理写副作用——view/推理/derive 并发调用本方法，
+        写副作用会在 start 就绪窗内误清在途账本 → 慢启动引擎降级 foreign 不可管理。
+        清理职责归 stop（本就清账本）与 reconcile（cleared_stale_ledger）。"""
         port = spec["port"]
         entry = self.store.read()["engines"].get(engine_id)
         owner = port_owner(port)
@@ -178,8 +205,6 @@ class EngineManager:
             return "owned", entry["pid"]
         if owner is not None:
             return "foreign", owner
-        if entry:
-            self.store.set_engine(engine_id, None)  # 死账本就地清理
         return "stopped", None
 
     # ---- 启动 ----
@@ -204,6 +229,12 @@ class EngineManager:
             self.store.set_engine(engine_id, entry)
             try:
                 self._wait_ready(spec)
+                # 评审 M2：就绪 ≠ 归属——classify 与 bind 之间外部进程可能抢注端口
+                winner = port_owner(spec["port"])
+                if winner != proc.pid:
+                    raise StartFailed(
+                        f"端口 {spec['port']} 就绪后归属异常（PID {winner} 抢先），已回滚",
+                        owner_pid=winner)
             except EngineOpError:
                 self._kill_process_group(proc.pid, grace=3)
                 self.store.set_engine(engine_id, None)
@@ -428,9 +459,19 @@ class EngineManager:
                     kind, _ = self.classify(eid, s)
                     if kind == "owned":
                         owned_exclusive.append(eid)
-                kind, _ = self.classify(target, spec)
-                if kind == "owned" and not owned_exclusive:
-                    return {"status": "already_active", "engine": target}
+                # 评审 F2/F3：目标态先短路——不得先停自有引擎再回滚
+                kind, owner = self.classify(target, spec)
+                if kind == "foreign":
+                    raise ForeignPort(
+                        f"切换目标端口 {spec['port']} 被 PID {owner} 持有（非 AF 账本）",
+                        owner_pid=owner)
+                if kind == "owned":
+                    # 已激活语义（IF 同款）：目标是自有在跑引擎 → 停其他自有 exclusive 后成功
+                    stopped = []
+                    for old in owned_exclusive:
+                        self.stop(old, engines_cfg[old])
+                        stopped.append(old)
+                    return {"status": "already_active", "engine": target, "stopped": stopped}
                 rolled: list[str] = []
                 for old in owned_exclusive:
                     self.stop(old, engines_cfg[old])
