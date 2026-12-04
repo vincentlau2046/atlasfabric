@@ -21,14 +21,20 @@ from . import config
 
 
 class EngineOpError(Exception):
-    """带 HTTP 错误码契约的管理错误（server 层映射为响应封套）。"""
+    """带 HTTP 错误码契约的管理错误（server 层映射为响应封套）。
+    code/http 为类属性缺省；调用点可用 EngineOpError(msg, code=..., http=...) 覆写。"""
 
     code = "engine_op_failed"
     http = 500
 
-    def __init__(self, detail: str, **extra):
+    def __init__(self, detail: str, *, code: str | None = None,
+                 http: int | None = None, **extra):
         super().__init__(detail)
         self.detail = detail
+        if code is not None:
+            self.code = code
+        if http is not None:
+            self.http = http
         self.extra = extra
 
 
@@ -389,6 +395,77 @@ class EngineManager:
             if kind == "owned":
                 self.stop(engine_id, spec)
             return self.start(engine_id, spec)
+
+    # ---- switch（R4/R5：互斥 + idle 逃生 + exclusive 换血 + 失败回滚） ----
+    def switch(self, target: str, engines_cfg: dict) -> dict:
+        # 互斥检查必须先于锁等待：首个 switch 全程持锁（含就绪等待），
+        # 若先 with lock 再查 switch_target，并发请求只会排队后查到 None，409 永不可达。
+        # 非 idle 目标不排队（锁被占 → 409 concurrent_switch）；idle 永远逃生（阻塞等锁）。
+        if not self.lock.acquire(blocking=(target == "idle")):
+            raise EngineOpError("切换进行中", code="concurrent_switch", http=409)
+        try:
+            if target == "idle":
+                self.switch_target = "idle"
+                try:
+                    stopped = []
+                    for eid, spec in engines_cfg.items():
+                        kind, _ = self.classify(eid, spec)
+                        if kind == "owned":
+                            self.stop(eid, spec)
+                            stopped.append(eid)
+                    return {"status": "idle", "stopped": stopped}
+                finally:
+                    self.switch_target = None
+            spec = engines_cfg.get(target)
+            if spec is None:
+                raise EngineOpError(f"未知引擎 {target}", code="no_such_engine", http=404)
+            self.switch_target = target
+            try:
+                owned_exclusive = []
+                for eid, s in engines_cfg.items():
+                    if eid == target or s["gpu_role"] != "exclusive":
+                        continue
+                    kind, _ = self.classify(eid, s)
+                    if kind == "owned":
+                        owned_exclusive.append(eid)
+                kind, _ = self.classify(target, spec)
+                if kind == "owned" and not owned_exclusive:
+                    return {"status": "already_active", "engine": target}
+                rolled: list[str] = []
+                for old in owned_exclusive:
+                    self.stop(old, engines_cfg[old])
+                    rolled.append(old)
+                try:
+                    out = self.start(target, spec)
+                except EngineOpError as exc:
+                    rollback = []
+                    for old in rolled:
+                        try:
+                            self.start(old, engines_cfg[old])
+                            rollback.append({"engine": old, "status": "succeeded"})
+                        except EngineOpError as exc2:
+                            rollback.append({"engine": old, "status": "failed",
+                                             "detail": str(exc2)})
+                    raise StartFailed(f"切换失败: {exc.detail}",
+                                      rollback=rollback) from exc
+                return {"status": "started", "engine": target, "stopped": rolled,
+                        "pid": out["pid"]}
+            finally:
+                self.switch_target = None
+        finally:
+            self.lock.release()
+
+    # ---- reset（R8 降级语义：停全部自有引擎 + 清账本/睡眠态；无 CUDA 清理） ----
+    def reset(self, engines_cfg: dict) -> dict:
+        with self.lock:
+            stopped = []
+            for eid, spec in engines_cfg.items():
+                kind, _ = self.classify(eid, spec)
+                if kind == "owned":
+                    self.stop(eid, spec)
+                    stopped.append(eid)
+            self.store.set_sleeping(None)
+            return {"status": "reset", "stopped": stopped}
 
     # ---- 视图 ----
     def view(self, engines_cfg: dict) -> dict:
