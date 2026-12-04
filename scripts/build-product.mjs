@@ -63,6 +63,7 @@ console.error("[1/5] console/index.html 就位");
 // ---------- ② 双平台运行时（打包裁定：携带原始 tar.gz——npm pack 丢符号链接，
 // 首启由启动器 tar 解包到 <root>/runtime/ 完整还原；SHA256 在装配时校验） ----------
 fs.mkdirSync(CACHE, { recursive: true });
+const pkgVersion = JSON.parse(fs.readFileSync(path.join(PRODUCT, "package.json"), "utf8")).version;
 for (const rt of RUNTIMES) {
   const tgz = path.join(CACHE, `${PY_TAG}-cpython-${PY_VER}-${rt.name}.tar.gz`);
   if (!fs.existsSync(tgz)) {
@@ -80,6 +81,12 @@ for (const rt of RUNTIMES) {
     path.join(dest, "gateway", "atlasfabric_gateway"),
     { recursive: true },
   );
+  // 版本戳派生（0.1.1 缺陷修复）：vendored 网关 __version__ 与 package.json 同步，
+  // 否则运行时 status/控制台显示陈旧版本串（0.1.1 实测漂移为 0.1.1rc1）。
+  const initPy = path.join(dest, "gateway", "atlasfabric_gateway", "__init__.py");
+  const initSrc = fs.readFileSync(initPy, "utf8");
+  if (!/^__version__ = /m.test(initSrc)) fail(`缺 __version__ 行：${initPy}`);
+  fs.writeFileSync(initPy, initSrc.replace(/^__version__ = .*$/m, `__version__ = ${JSON.stringify(pkgVersion)}`));
   fs.writeFileSync(
     path.join(dest, "VERSION"),
     `${JSON.stringify({ python: PY_VER, tag: PY_TAG, sha256: rt.sha256, built_at: new Date().toISOString() }, null, 2)}\n`,
@@ -113,9 +120,18 @@ const mustHave = [
   `package/vendor/${RUNTIME_PREFIX}-linux-x64/python.tar.gz`,
   "package/vendor/atlasfabric-runtime-darwin-arm64/gateway/atlasfabric_gateway/server.py",
   "package/vendor/atlasfabric-runtime-linux-x64/gateway/atlasfabric_gateway/server.py",
+  "package/vendor/atlasfabric-runtime-darwin-arm64/gateway/atlasfabric_gateway/__init__.py",
+  "package/vendor/atlasfabric-runtime-linux-x64/gateway/atlasfabric_gateway/__init__.py",
 ];
 for (const m of mustHave) {
   if (!entries.includes(m)) fail(`tar 缺必需条目 ${m}`);
+}
+// 版本戳审计：vendored __init__.py 必须与 package.json 版本一致
+for (const rt of ["darwin-arm64", "linux-x64"]) {
+  const initTxt = sh("tar", ["-xzOf", tgzPath, `package/vendor/atlasfabric-runtime-${rt}/gateway/atlasfabric_gateway/__init__.py`], { capture: true });
+  if (!initTxt.includes(`__version__ = ${JSON.stringify(pkgVersion)}`)) {
+    fail(`vendored __version__ 未同步为 ${pkgVersion}（${rt}）`);
+  }
 }
 const banned = [/node_modules\//, /\.state\.db/, /\.pem($|\.)/];
 for (const e of entries) {
