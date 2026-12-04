@@ -63,6 +63,27 @@ describe("RoutingPage", () => {
     expect(screen.getByTestId("route-base-url")).toHaveValue("");
   });
 
+  it("新增 id 不与现存冲突（删除后留 {u2} 时新 id 为 u3，不静默覆盖）", async () => {
+    const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
+      if (path === "/admin/upstreams" && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        expect(Object.keys(body.upstreams)).toContain("u3");
+        expect(body.upstreams.u2).toEqual(VIEW.upstreams.u1); // 现存项原样保留
+        return jsonResponse({ revision: 3 });
+      }
+      return jsonResponse({ revision: 2, upstreams: { u2: VIEW.upstreams.u1 } });
+    });
+    vi.stubGlobal("fetch", f);
+    renderPage();
+    await screen.findByTestId("route-list");
+    await userEvent.setup().type(screen.getByTestId("route-base-url"), "http://127.0.0.1:8003");
+    await userEvent.setup().type(screen.getByTestId("route-api-key"), "sk-new");
+    await userEvent.setup().type(screen.getByTestId("route-models"), "vlm");
+    await userEvent.setup().click(screen.getByTestId("route-save"));
+    await waitFor(() => expect(screen.getByTestId("route-ok")).toHaveTextContent("已保存"));
+  });
+
   it("409 → 冲突提示 + 表单输入保留（不静默覆盖）", async () => {
     const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;

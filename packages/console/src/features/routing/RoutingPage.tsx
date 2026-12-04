@@ -39,7 +39,11 @@ export function RoutingPage() {
         setVerdict({ ok: false, kind: "failed", status: 0, message: "读取当前配置失败" });
         return;
       }
-      const id = `u${Object.keys(latest.upstreams ?? {}).length + 1}`;
+      // id 取未占用最小后缀（数量+1 会在删除后撞名静默覆盖现存上游）
+      const existing = new Set(Object.keys(latest.upstreams ?? {}));
+      let n = existing.size + 1;
+      while (existing.has(`u${n}`)) n += 1;
+      const id = `u${n}`;
       const merged: UpstreamsView = {
         revision: latest.revision,
         upstreams: {
