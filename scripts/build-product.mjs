@@ -1,0 +1,155 @@
+#!/usr/bin/env node
+// 产品候选包装配（实施计划 Task 6）：
+//   ① console 构建 → packages/product/console/index.html
+//   ② 双平台 python-build-standalone 运行时下载（SHA256 校验）+ 网关源拷贝 + VERSION
+//   ③ 清 __pycache__/*.pyc
+//   ④ npm pack 单一候选 tarball → .product-cache/atlasfabric-0.1.1-rc.1.tgz
+//   ⑤ 白名单审计：tar 清单必含/禁含断言 + 自有源密钥形态扫描（命中即失败）
+// 产物不入库（vendor/、console/、.product-cache/ 均已 gitignore）。
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const CACHE = path.join(ROOT, ".product-cache");
+const PRODUCT = path.join(ROOT, "packages", "product");
+const CONSOLE_WS = "@atlaswork/atlasfabric-console";
+const PRODUCT_WS = "@atlaswork/atlasfabric";
+const PY_TAG = "20261026";
+const PY_VER = "3.11.18";
+const RUNTIME_PREFIX = "atlasfabric-runtime";
+
+const RUNTIMES = [
+  {
+    name: "darwin-arm64",
+    url: `https://github.com/astral-sh/python-build-standalone/releases/download/${PY_TAG}/cpython-${PY_VER}+${PY_TAG}-aarch64-apple-darwin-install_only_stripped.tar.gz`,
+    sha256: "f3e1cd83a7f1d70e58b0d69102c18bd6867d2f973068dc5cbfd5822e445c66df",
+  },
+  {
+    name: "linux-x64",
+    url: `https://github.com/astral-sh/python-build-standalone/releases/download/${PY_TAG}/cpython-${PY_VER}+${PY_TAG}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz`,
+    sha256: "17c4978a36c496dc53c08899ef8dad1ad2734f6325f08d6033a1e66419e0af26",
+  },
+];
+
+function sh(cmd, args, opts = {}) {
+  const r = spawnSync(cmd, args, {
+    cwd: opts.cwd ?? ROOT,
+    stdio: ["ignore", opts.capture ? "pipe" : "inherit", "inherit"],
+    encoding: "utf8",
+  });
+  if (r.status !== 0) {
+    console.error(`FAILED: ${cmd} ${args.join(" ")} (exit ${r.status})`);
+    process.exit(1);
+  }
+  return r.stdout ?? "";
+}
+
+function fail(msg) {
+  console.error(`AUDIT FAIL: ${msg}`);
+  process.exit(1);
+}
+
+// ---------- ① console 构建 ----------
+sh("npm", ["run", "build", "-w", CONSOLE_WS]);
+const distIndex = path.join(ROOT, "packages", "console", "dist", "index.html");
+if (!fs.existsSync(distIndex)) fail("console 构建后缺 dist/index.html");
+fs.mkdirSync(path.join(PRODUCT, "console"), { recursive: true });
+fs.copyFileSync(distIndex, path.join(PRODUCT, "console", "index.html"));
+console.error("[1/5] console/index.html 就位");
+
+// ---------- ② 双平台运行时（打包裁定：携带原始 tar.gz——npm pack 丢符号链接，
+// 首启由启动器 tar 解包到 <root>/runtime/ 完整还原；SHA256 在装配时校验） ----------
+fs.mkdirSync(CACHE, { recursive: true });
+for (const rt of RUNTIMES) {
+  const tgz = path.join(CACHE, `${PY_TAG}-cpython-${PY_VER}-${rt.name}.tar.gz`);
+  if (!fs.existsSync(tgz)) {
+    console.error(`downloading ${rt.name} runtime...`);
+    sh("curl", ["-fL", "--retry", "3", "-o", tgz, rt.url]);
+  }
+  const sha = createHash("sha256").update(fs.readFileSync(tgz)).digest("hex");
+  if (sha !== rt.sha256) fail(`${rt.name} SHA256 不匹配：${sha}`);
+  const dest = path.join(PRODUCT, "vendor", `${RUNTIME_PREFIX}-${rt.name}`);
+  fs.rmSync(dest, { recursive: true, force: true });
+  fs.mkdirSync(dest, { recursive: true });
+  fs.copyFileSync(tgz, path.join(dest, "python.tar.gz"));
+  fs.cpSync(
+    path.join(ROOT, "packages", "product", "gateway", "atlasfabric_gateway"),
+    path.join(dest, "gateway", "atlasfabric_gateway"),
+    { recursive: true },
+  );
+  fs.writeFileSync(
+    path.join(dest, "VERSION"),
+    `${JSON.stringify({ python: PY_VER, tag: PY_TAG, sha256: rt.sha256, built_at: new Date().toISOString() }, null, 2)}\n`,
+  );
+  console.error(`[2/5] runtime ${rt.name} 就位（tar.gz + sha256 ok）`);
+}
+
+// ---------- ③ 清缓存 ----------
+sh("find", [path.join(PRODUCT, "vendor"), path.join(PRODUCT, "gateway"),
+  "-name", "__pycache__", "-type", "d", "-exec", "rm", "-rf", "{}", "+"]);
+sh("find", [path.join(PRODUCT, "vendor"), path.join(PRODUCT, "gateway"),
+  "-name", "*.pyc", "-type", "f", "-delete"]);
+console.error("[3/5] __pycache__ 已清");
+
+// ---------- ④ npm pack ----------
+// scoped 包文件名由 npm 决定（@atlaswork/atlasfabric → atlaswork-atlasfabric-<ver>.tgz），
+// 从 --json 输出取实际文件名，不预设。
+const packJson = sh("npm", ["pack", "--json", "--pack-destination", CACHE, "-w", PRODUCT_WS], { capture: true });
+const packed = JSON.parse(packJson)[0];
+if (!packed?.filename) fail(`无法从 npm pack 输出解析文件名：${packJson.slice(0, 200)}`);
+const tgzPath = path.join(CACHE, packed.filename);
+if (!fs.existsSync(tgzPath)) fail(`pack 后缺 ${tgzPath}`);
+
+// ---------- ⑤ 白名单审计 ----------
+const entries = sh("tar", ["-tzf", tgzPath], { capture: true }).split("\n").filter(Boolean);
+const mustHave = [
+  "package/bin/atlasfabric.cjs",
+  "package/bin/lib.cjs",
+  "package/console/index.html",
+  `package/vendor/${RUNTIME_PREFIX}-darwin-arm64/python.tar.gz`,
+  `package/vendor/${RUNTIME_PREFIX}-linux-x64/python.tar.gz`,
+  "package/vendor/atlasfabric-runtime-darwin-arm64/gateway/atlasfabric_gateway/server.py",
+  "package/vendor/atlasfabric-runtime-linux-x64/gateway/atlasfabric_gateway/server.py",
+];
+for (const m of mustHave) {
+  if (!entries.includes(m)) fail(`tar 缺必需条目 ${m}`);
+}
+const banned = [/node_modules\//, /\.state\.db/, /\.pem($|\.)/];
+for (const e of entries) {
+  for (const b of banned) {
+    if (b.test(e)) fail(`tar 含禁入条目 ${e}`);
+  }
+}
+// 密钥形态扫描（自有源：bin/gateway/console/README/CHANGELOG——不含 vendored python）
+const scanDirs = ["bin", "gateway", "console"].map((d) => path.join(PRODUCT, d));
+const scanFiles = ["README.md", "CHANGELOG.md"].map((d) => path.join(PRODUCT, d));
+const keyShape = /sk-[A-Za-z0-9]{20,}/;
+function* walk(p) {
+  const st = fs.statSync(p);
+  if (st.isDirectory()) {
+    for (const name of fs.readdirSync(p)) yield* walk(path.join(p, name));
+  } else if (st.isFile() && st.size < 2_000_000) {
+    yield p;
+  }
+}
+for (const p of [...scanDirs, ...scanFiles]) {
+  if (!fs.existsSync(p)) continue;
+  for (const f of walk(p)) {
+    let text;
+    try {
+      text = fs.readFileSync(f, "utf8");
+    } catch {
+      continue; // 二进制跳过
+    }
+    if (keyShape.test(text)) fail(`密钥形态命中：${path.relative(ROOT, f)}`);
+  }
+}
+const bytes = fs.statSync(tgzPath).size;
+const finalSha = createHash("sha256").update(fs.readFileSync(tgzPath)).digest("hex");
+console.error(`[5/5] 审计通过`);
+console.error(`tarball: ${tgzPath}`);
+console.error(`sha256: ${finalSha}`);
+console.error(`bytes: ${bytes}`);

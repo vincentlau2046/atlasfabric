@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { pickRuntime, buildStartArgs, resolvePython, gatewaySourceDir } = require('./lib.cjs');
+const { pickRuntime, buildStartArgs, resolvePython, describePython, gatewaySourceDir } = require('./lib.cjs');
 
 const HOST = '127.0.0.1';
 const HEALTHZ_TIMEOUT_MS = 15000;
@@ -77,7 +77,12 @@ async function cmdStart(args) {
   }
   const port = Number.isInteger(args.port) ? args.port : 9200;
   const root = path.resolve(args.root || path.join(os.homedir(), '.atlasfabric'));
-  const py = resolvePython({ binDir: __dirname, env: process.env, runtime });
+  let py;
+  try {
+    py = resolvePython({ binDir: __dirname, env: process.env, runtime, root });
+  } catch (e) {
+    fail(2, String(e.message));
+  }
   const gwDir = gatewaySourceDir({ binDir: __dirname, runtime });
 
   const child = spawn(py.path, buildStartArgs({ root, host: HOST, port }), {
@@ -181,7 +186,7 @@ async function cmdDoctor(args) {
   } catch (e) {
     runtimeError = String(e.message);
   }
-  const py = resolvePython({ binDir: __dirname, env: process.env, runtime });
+  const py = describePython({ binDir: __dirname, env: process.env, runtime, root });
   const lock = readJson(path.join(root, 'gateway.lock'));
   const port = Number.isInteger(args.port) ? args.port : 9200;
   process.stdout.write(`${JSON.stringify({

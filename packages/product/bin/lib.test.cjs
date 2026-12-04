@@ -1,8 +1,13 @@
-// 启动器纯函数契约（实施计划 Task 4）：平台映射与子进程参数构造。
+// 启动器纯函数契约（实施计划 Task 4 + Task 6 打包裁定）：平台映射、参数构造、
+// 运行时解包（npm pack 丢符号链接 → python 以原始 tar.gz 随包、首启解包到 root/runtime）。
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { pickRuntime, buildStartArgs } = require('./lib.cjs');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { pickRuntime, buildStartArgs, ensureRuntime, resolvePython } = require('./lib.cjs');
 
 test('test_pick_runtime_known_platforms', () => {
   assert.equal(pickRuntime('darwin', 'arm64'), 'atlasfabric-runtime-darwin-arm64');
@@ -20,4 +25,60 @@ test('test_build_start_args', () => {
     buildStartArgs({ root: '/tmp/r', host: '127.0.0.1', port: 9200 }),
     ['-m', 'atlasfabric_gateway', '--root', '/tmp/r', '--host', '127.0.0.1', '--port', '9200'],
   );
+});
+
+// 合成运行时包：tar.gz 内含 python/bin/python3.11（真实文件，可执行位保留）
+function makeFakeRuntimeTarball(vendorDir, runtime) {
+  const src = fs.mkdtempSync(path.join(os.tmpdir(), 'af-fakepy-'));
+  fs.mkdirSync(path.join(src, 'python', 'bin'), { recursive: true });
+  fs.copyFileSync('/bin/echo', path.join(src, 'python', 'bin', 'python3.11'));
+  fs.chmodSync(path.join(src, 'python', 'bin', 'python3.11'), 0o755);
+  fs.mkdirSync(vendorDir, { recursive: true });
+  const tgz = path.join(vendorDir, runtime, 'python.tar.gz');
+  fs.mkdirSync(path.dirname(tgz), { recursive: true });
+  const r = spawnSync('tar', ['-czf', tgz, '-C', src, 'python']);
+  assert.equal(r.status, 0);
+  fs.rmSync(src, { recursive: true, force: true });
+  return tgz;
+}
+
+test('test_ensure_runtime_extracts_tarball_once', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-ensure-'));
+  try {
+    const runtime = 'atlasfabric-runtime-test';
+    const tgz = makeFakeRuntimeTarball(path.join(tmp, 'bin', '..', 'vendor'), runtime);
+    assert.ok(fs.existsSync(tgz));
+    const root = path.join(tmp, 'root');
+    const binDir = path.join(tmp, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+
+    const first = ensureRuntime({ binDir, runtime, root });
+    const pyPath = path.join(root, 'runtime', runtime, 'python', 'bin', 'python3.11');
+    assert.equal(first.pythonPath, pyPath);
+    assert.ok(first.extracted);
+    assert.ok(fs.existsSync(pyPath));
+
+    const second = ensureRuntime({ binDir, runtime, root });
+    assert.equal(second.pythonPath, pyPath);
+    assert.ok(!second.extracted); // 缓存命中，不重复解包
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('test_ensure_runtime_missing_tarball_throws', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-ensure-miss-'));
+  try {
+    assert.throws(
+      () => ensureRuntime({ binDir: path.join(tmp, 'bin'), runtime: 'atlasfabric-runtime-nope', root: path.join(tmp, 'root') }),
+      /打包运行时缺失/,
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('test_resolve_python_env_bridge_wins', () => {
+  const got = resolvePython({ binDir: '/x', env: { ATLASFABRIC_PYTHON: '/opt/py311' }, runtime: 'atlasfabric-runtime-test', root: '/tmp/root' });
+  assert.deepEqual(got, { path: '/opt/py311', source: 'env:ATLASFABRIC_PYTHON' });
 });

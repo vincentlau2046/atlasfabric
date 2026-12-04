@@ -1,5 +1,7 @@
-// 启动器纯函数层（实施计划 Task 4）：平台映射、子进程参数、python 解析、目录布局。
+// 启动器零依赖函数层（实施计划 Task 4；Task 6 打包裁定：python 运行时以原始
+// tar.gz 随包——npm pack 丢符号链接，首启由 tar 解包到 <root>/runtime/ 完整还原）。
 'use strict';
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -20,16 +22,54 @@ function buildStartArgs({ root, host, port }) {
   return ['-m', 'atlasfabric_gateway', '--root', String(root), '--host', String(host), '--port', String(port)];
 }
 
-// python 解析序：ATLASFABRIC_PYTHON（dev/测试桥）> 打包运行时 > PATH 上的 python3。
-function resolvePython({ binDir, env, runtime }) {
+function packagedRuntimeTarball(binDir, runtime) {
+  return path.join(binDir, '..', 'vendor', runtime, 'python.tar.gz');
+}
+
+function extractedPythonPath(root, runtime) {
+  return path.join(root, 'runtime', runtime, 'python', 'bin', 'python3.11');
+}
+
+// 首启解包（幂等）：python/bin/python3.11 已存在且带标记 → 缓存命中。
+function ensureRuntime({ binDir, runtime, root }) {
+  const src = packagedRuntimeTarball(binDir, runtime);
+  if (!fs.existsSync(src)) {
+    throw new Error(`打包运行时缺失：${src}（安装不完整，请重装 @atlaswork/atlasfabric）`);
+  }
+  const dest = path.join(root, 'runtime', runtime);
+  const py = extractedPythonPath(root, runtime);
+  if (fs.existsSync(py) && fs.existsSync(path.join(dest, '.extracted'))) {
+    return { pythonPath: py, extracted: false };
+  }
+  fs.mkdirSync(dest, { recursive: true });
+  const r = spawnSync('tar', ['-xzf', src, '-C', dest], { stdio: 'ignore' });
+  if (r.status !== 0 || !fs.existsSync(py)) {
+    throw new Error(`运行时解包失败（tar exit ${r.status}）：${src}`);
+  }
+  fs.writeFileSync(path.join(dest, '.extracted'), 'ok\n');
+  return { pythonPath: py, extracted: true };
+}
+
+// python 解析序：ATLASFABRIC_PYTHON（dev/测试桥）> 打包运行时（首启解包）。
+function resolvePython({ binDir, env, runtime, root }) {
   const fromEnv = env && env.ATLASFABRIC_PYTHON;
   if (fromEnv) return { path: fromEnv, source: 'env:ATLASFABRIC_PYTHON' };
-  if (runtime) {
-    const base = path.join(binDir, '..', 'vendor', runtime, 'python', 'bin');
-    for (const name of ['python3', 'python3.11']) {
-      const candidate = path.join(base, name);
-      if (fs.existsSync(candidate)) return { path: candidate, source: `vendor:${runtime}` };
-    }
+  if (runtime && root) {
+    const got = ensureRuntime({ binDir, runtime, root });
+    return { path: got.pythonPath, source: got.extracted ? 'runtime:extracted' : 'runtime:cached' };
+  }
+  return { path: 'python3', source: 'path:python3' };
+}
+
+// doctor 只读版：报告运行时状态，不做解包副作用。
+function describePython({ binDir, env, runtime, root }) {
+  const fromEnv = env && env.ATLASFABRIC_PYTHON;
+  if (fromEnv) return { path: fromEnv, source: 'env:ATLASFABRIC_PYTHON' };
+  if (runtime && root) {
+    const cached = extractedPythonPath(root, runtime);
+    if (fs.existsSync(cached)) return { path: cached, source: 'runtime:cached' };
+    const src = packagedRuntimeTarball(binDir, runtime);
+    return { path: src, source: fs.existsSync(src) ? 'runtime:pending-extract' : 'runtime:missing' };
   }
   return { path: 'python3', source: 'path:python3' };
 }
@@ -43,4 +83,4 @@ function gatewaySourceDir({ binDir, runtime }) {
   return path.join(binDir, '..', 'gateway');
 }
 
-module.exports = { pickRuntime, buildStartArgs, resolvePython, gatewaySourceDir };
+module.exports = { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, describePython, gatewaySourceDir };
