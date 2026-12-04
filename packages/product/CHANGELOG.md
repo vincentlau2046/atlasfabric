@@ -2,6 +2,10 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.2] — 2026-12-04（正式发布）
+
+0.1.2-rc.1 候选经 Mac e2e 14/14、NVIDIA 真机签收（vince-pc 11 步 PASS）、fresh-context 评审 SHIP 后，按同内容转正（仅版本戳与新增 repository 字段差异，字段为 npm provenance 所需）。本次发布经一次性 GitHub Actions run（`.github/workflows/publish.yml`）对已验收 tgz 原件执行 `npm publish --provenance`，SHA256 链不断（§6⑥ 纪律）。
+
 ## [0.1.2-rc.1] — 2026-12-04
 
 ### 新增（③-1 控制台首批）
