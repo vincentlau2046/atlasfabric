@@ -1,32 +1,66 @@
 import { render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 
-// 产品控制台契约（实施计划 Task 5）：heading 改「AtlasFabric Console」，
-// dist 版本 footer 契约保留（§5.2「版本可见」——人眼可辨静默陈旧）。
-// App 组合 ProductPage 会发起网关请求：统一 stub 空 payload，只保骨架断言。
+// 新壳契约（③-1）：heading + dist footer 保留；未知 hash 落状态页；
+// 深链 #/models 直接渲染模型页。
 afterEach(() => {
   vi.unstubAllGlobals();
+  window.location.hash = "";
 });
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status });
 }
 
+function stubGateway() {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
+    if (path === "/api/status") {
+      return jsonResponse({ name: "atlasfabric", version: "0.0.0", started_at: "", root: "", upstreams: 0, requests_total: 0 });
+    }
+    if (path === "/admin/upstreams") return jsonResponse({ revision: 0, upstreams: {} });
+    if (path === "/api/requests") return jsonResponse({ requests: [] });
+    if (path === "/admin/keys") return jsonResponse({ revision: 0, keys: [] });
+    return jsonResponse({}, 404);
+  }));
+}
+
+
+function renderWithProviders(ui: React.ReactElement) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
+}
+
 describe("App", () => {
-  it("renders console shell with dist version footer", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
-      if (path === "/api/status") {
-        return jsonResponse({ name: "atlasfabric", version: "0.0.0", started_at: "", root: "", upstreams: 0, requests_total: 0 });
-      }
-      if (path === "/admin/upstreams") return jsonResponse({ revision: 0, upstreams: {} });
-      if (path === "/admin/keys") return jsonResponse({ revision: 0, keys: [] });
-      return jsonResponse({}, 404);
-    }));
-    render(<App />);
+  it("renders shell with heading and dist version footer", () => {
+    stubGateway();
+    renderWithProviders(<App />);
     expect(screen.getByRole("heading", { name: "AtlasFabric Console" })).toBeInTheDocument();
-    const footer = screen.getByTestId("dist-version");
-    expect(footer).toHaveTextContent(/dist \d+\.\d+\.\d+/);
+    expect(screen.getByTestId("dist-version")).toHaveTextContent(/dist \d+\.\d+\.\d+/);
+  });
+
+  it("未知 hash 落状态页（默认区，不白屏）", () => {
+    stubGateway();
+    window.location.hash = "#/no-such";
+    renderWithProviders(<App />);
+    expect(screen.getByRole("button", { name: "状态" })).toHaveClass("is-active");
+  });
+
+  it("深链 #/models 直接渲染模型页", () => {
+    stubGateway();
+    window.location.hash = "#/models";
+    renderWithProviders(<App />);
+    expect(screen.getByRole("button", { name: "模型" })).toHaveClass("is-active");
+  });
+
+  it("点击导航切换 zone（hash 变更）", async () => {
+    stubGateway();
+    const user = userEvent.setup();
+    renderWithProviders(<App />);
+    await user.click(screen.getByRole("button", { name: "请求" }));
+    expect(window.location.hash).toBe("#/requests");
   });
 });
