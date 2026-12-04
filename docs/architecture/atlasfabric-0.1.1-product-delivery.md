@@ -94,6 +94,7 @@ AF 使用 `~/.atlasfabric/`，可用 `ATLASFABRIC_HOME` 覆盖。`config/`、`se
 - **引擎端点 = 配置复用**：并行期 AF/IF 双网关可同时把引擎端口（8003-8010、11434、58401 等上游端点）当作配置化 upstream 引用——推理 HTTP 无状态，复用无冲突。边界：**端点复用 ≠ 进程所有权**，并行期引擎启停权仍在 IF（生产不动）；阶段③引擎生命周期块迁入 AF 时才触发所有权交接，按 §7 反向交接纪律执行。
 - **观测数据域纳入显式导入**：④ 的导入范围从配置域扩为两域。配置域 = upstreams/keys（手工版已验）；观测数据域 = `request_log.db`（含 `device_power_samples`/`gpu_power_samples` metrics 时序）与 `token-stats.json` 的**转换导入**（AF 为 metadata-only 新 schema，须转换而非文件复制），产品内流程 = 只读快照预览（行数/时间范围）→ 用户确认 → 转换写入 AF 根。`state.db`/`gpu_baseline.json`/logs 等运行时状态不迁（AF 自建自探测）；`security.db` 纳入观测数据域随转换导入迁移（2026-12-04 用户裁定），`image_ledger.json` 随 ComfyUI 能力块。
 - **版本节奏**：完整能力具备前不主动进入 0.2.x——每轮交付在 0.1.x 内 patch+1；minor 提升（0.2.0）保留给「完整工具具备后」的重大功能增加与改造。
+- **控制台形态（2026-12-04 裁决）**：不直接复刻旧 IF dashboard 壳——以新栈（React 19/Vite/TS）优势为主体**重构导航壳与体验**，**逐页吸收**岛链数据逻辑（typed API client、测试等资产复用），每页仍以 `.47` dashboard 逐页映射为能力对照基准；未迁页面显式「建设中/不可用」，不以旧网关或 mock 冒充。
 
 
 顺序：**Mac 与 Ubuntu 发行候选验收 → 用户批准 npm 首发 → Mac 正式上线 → 首次显式导入（只读快照预览 → 确认 → 写入 AF 根；鉴权域每批 agent 切换前重导或核对） → 用户安排 Ubuntu 同步上线 → 按 agent 分批改网关地址 → 稳定后才决定退役 IFF**。Ubuntu 上线在后，Ubuntu 发布前验证不能省。**NVIDIA 真机签收资源待用户裁决**：获批的 vince-pc 停机窗口，或首发对本地引擎生命周期以「未签收」如实标注（默认后者，与 §1 基线承诺的张力由用户裁决消化）。
@@ -104,6 +105,7 @@ AF 使用 `~/.atlasfabric/`，可用 `ATLASFABRIC_HOME` 覆盖。`config/`、`se
 
 ## 修订记录
 
+- v1.1.4（2026-12-04）：控制台形态裁决（2026-12-04 用户裁决）——不直接复刻旧 IF dashboard 壳：以新栈（React 19/Vite/TS）优势为主体重构导航壳与体验，逐页吸收岛链数据逻辑（typed API client、测试等资产复用），每页以 `.47` dashboard 逐页映射为能力对照基准；未迁页面显式「建设中/不可用」，不以旧网关或 mock 冒充。
 - v1.1.3（2026-12-04）：阶段④边界与版本节奏补充裁定——引擎端点=配置复用（所有权边界不变）、观测数据域纳入显式导入（request_log.db 含 metrics 时序 + token-stats.json 转换迁移）、完整能力具备前不进 0.2.x（0.1.x 内 patch+1，minor 留给完整后重大功能）。同日追加：`security.db` 裁定随观测数据域迁移；npm `0.0.0-stage` 占位版本裁定删除（granular token 受限，待用户经 npmjs.com 以 OTP 执行）。
 
 - v1.1.2（2026-12-04）：终审（自审，fabric-max 子代理路由双次 503）修复后复验——CAS 进程内锁（同实例双线程并发同 revision PUT 恰一胜者）+ 非回环 host 拒绝启动（exit 2）。复验制品 SHA256 2640f847…dbf7911，Mac 与 Ubuntu（vince-pc）同一 harness 各 14 步全 PASS。
