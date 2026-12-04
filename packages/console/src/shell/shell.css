@@ -125,3 +125,80 @@
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+/* 产品单页布局（Task 5）：复用 ui-kit 卡片壳，仅补表单/键值排版。 */
+.af-product {
+  display: grid;
+  gap: 16px;
+  max-width: 720px;
+}
+
+.af-product__kv {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 24px;
+  margin: 0;
+}
+
+.af-product__kv dt {
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.af-product__kv dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.af-product__form {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.af-product__form label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.af-product__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.af-product__muted {
+  color: #6b7280;
+  font-size: 13px;
+}
+
+.af-product__warn {
+  color: #b45309;
+  font-size: 13px;
+}
+
+.af-product__output {
+  margin: 8px 0 0;
+  padding: 8px;
+  background: rgba(127, 127, 127, 0.08);
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.af-try-output {
+  white-space: pre-wrap;
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 12px;
+  max-height: 200px;
+  overflow: auto;
+  margin: 8px 0 0;
+}

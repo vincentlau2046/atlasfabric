@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Card } from "@atlaswork/ui-kit";
 import { UnderConstruction } from "../../shell/UnderConstruction";
-import type { GatewayStatus } from "../../api/af/status";
 import { fetchGatewayStatus } from "../../api/af/status";
 
 /** 状态页（③-1 首批）：网关自有状态块可用；引擎生命周期/GPU/运维操作块

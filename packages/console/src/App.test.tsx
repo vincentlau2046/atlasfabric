@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -27,10 +28,16 @@ function stubGateway() {
   }));
 }
 
+
+function renderWithProviders(ui: React.ReactElement) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
+}
+
 describe("App", () => {
   it("renders shell with heading and dist version footer", () => {
     stubGateway();
-    render(<App />);
+    renderWithProviders(<App />);
     expect(screen.getByRole("heading", { name: "AtlasFabric Console" })).toBeInTheDocument();
     expect(screen.getByTestId("dist-version")).toHaveTextContent(/dist \d+\.\d+\.\d+/);
   });
@@ -38,21 +45,21 @@ describe("App", () => {
   it("未知 hash 落状态页（默认区，不白屏）", () => {
     stubGateway();
     window.location.hash = "#/no-such";
-    render(<App />);
+    renderWithProviders(<App />);
     expect(screen.getByRole("button", { name: "状态" })).toHaveClass("is-active");
   });
 
   it("深链 #/models 直接渲染模型页", () => {
     stubGateway();
     window.location.hash = "#/models";
-    render(<App />);
+    renderWithProviders(<App />);
     expect(screen.getByRole("button", { name: "模型" })).toHaveClass("is-active");
   });
 
   it("点击导航切换 zone（hash 变更）", async () => {
     stubGateway();
     const user = userEvent.setup();
-    render(<App />);
+    renderWithProviders(<App />);
     await user.click(screen.getByRole("button", { name: "请求" }));
     expect(window.location.hash).toBe("#/requests");
   });

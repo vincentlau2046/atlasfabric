@@ -1,3 +1,4 @@
+import type { JSX } from "react";
 import { Badge } from "@atlaswork/ui-kit";
 import { UnderConstruction } from "./UnderConstruction";
 import { useHashRoute, DEFAULT_ROUTE } from "./HashRouter";
@@ -72,7 +73,7 @@ export function Shell() {
               className={`af-shell__navbtn${active === z.route ? " is-active" : ""}`}
               onClick={() => navigate(z.route)}
             >
-              {z.label} <Badge tone="muted">建设中</Badge>
+              {z.label} <Badge tone="neutral">建设中</Badge>
             </button>
           ))}
         </nav>

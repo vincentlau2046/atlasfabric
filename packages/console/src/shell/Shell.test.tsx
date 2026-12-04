@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Shell } from "./Shell";
@@ -23,10 +24,16 @@ function stubGateway() {
   }));
 }
 
+
+function renderWithProviders(ui: React.ReactElement) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
+}
+
 describe("Shell", () => {
   it("六区导航渲染（.47 能力对照基准标签）", () => {
     stubGateway();
-    render(<Shell />);
+    renderWithProviders(<Shell />);
     for (const zone of ["状态", "模型", "请求", "用量", "路由", "配置"]) {
       expect(screen.getByRole("button", { name: zone })).toBeInTheDocument();
     }
@@ -35,14 +42,14 @@ describe("Shell", () => {
   it("点击导航切换内容区（hash 深链语义）", async () => {
     stubGateway();
     const user = userEvent.setup();
-    render(<Shell />);
+    renderWithProviders(<Shell />);
     await user.click(screen.getByRole("button", { name: "路由" }));
     expect(window.location.hash).toBe("#/routing");
   });
 
   it("次级区带建设中徽标且不消失（云端/安全/异常/能力包/向导）", () => {
     stubGateway();
-    render(<Shell />);
+    renderWithProviders(<Shell />);
     for (const name of ["云端", "安全", "异常", "能力包", "向导"]) {
       const btn = screen.getByRole("button", { name: new RegExp(name) });
       expect(btn).toHaveTextContent("建设中");
@@ -51,13 +58,13 @@ describe("Shell", () => {
 
   it("dist 版本 footer 契约保留（版本可见）", () => {
     stubGateway();
-    render(<Shell />);
+    renderWithProviders(<Shell />);
     expect(screen.getByTestId("dist-version")).toHaveTextContent(/dist \d+\.\d+\.\d+/);
   });
 
   it("heading 契约保留：AtlasFabric Console", () => {
     stubGateway();
-    render(<Shell />);
+    renderWithProviders(<Shell />);
     expect(screen.getByRole("heading", { name: "AtlasFabric Console" })).toBeInTheDocument();
   });
 });

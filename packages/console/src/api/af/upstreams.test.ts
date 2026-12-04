@@ -43,11 +43,7 @@ describe("putUpstreams CAS verdict", () => {
   it("500 → failed + 状态短语", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({}, 500)));
     const v = await putUpstreams(VIEW, 3);
-    expect(v.ok).toBe(false);
-    if (!v.ok) {
-      expect(v.kind).toBe("failed");
-      expect(v.status).toBe(500);
-    }
+    expect(v).toMatchObject({ ok: false, kind: "failed", status: 500 });
   });
 });
 
