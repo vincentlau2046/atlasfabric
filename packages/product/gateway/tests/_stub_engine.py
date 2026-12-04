@@ -1,0 +1,63 @@
+# 受控 stub 引擎（测试专用）：stdlib http.server，按 argv 控制行为。
+# 用法：python _stub_engine.py <port> <mode> [arg]
+#   healthy  — /health 与 /v1/models 返回 200
+#   die      — 立即退出（spawn 即死场景）
+#   hang     — 永不监听（就绪超时场景）
+#   stubborn — 监听并忽略 SIGTERM（须 SIGKILL 才退，验证 grace 兜底）
+#   sleepy   — healthy + POST /sleep?level=2 返回 200（睡眠 hook 场景）
+import http.server
+import signal
+import sys
+import time
+
+port = int(sys.argv[1])
+mode = sys.argv[2]
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def do_GET(self):
+        if self.path in ("/health", "/v1/models"):
+            body = b'{"ok": true, "models": []}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    def do_POST(self):
+        if mode == "sleepy" and self.path.startswith("/sleep"):
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+
+if mode == "die":
+    print("stub dying immediately", flush=True)
+    sys.exit(3)
+
+if mode == "hang":
+    print("stub hanging (never listens)", flush=True)
+    time.sleep(300)
+    sys.exit(0)
+
+if mode == "stubborn":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+if mode == "sleepy":
+    time.sleep(0.3)  # 模拟启动延迟
+print(f"stub ready on {port}", flush=True)
+server.serve_forever()
