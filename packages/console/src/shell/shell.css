@@ -103,3 +103,25 @@
     padding: 16px;
   }
 }
+
+/* 数据表（③-1 首批页共用）：细边线、表头弱化、数字等宽。 */
+.af-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.af-table th {
+  text-align: left;
+  color: #6b7280;
+  font-weight: 500;
+  padding: 6px 10px;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.af-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid #f3f4f6;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
