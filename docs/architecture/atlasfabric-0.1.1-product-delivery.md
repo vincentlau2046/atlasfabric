@@ -97,5 +97,6 @@ AF 使用 `~/.atlasfabric/`，可用 `ATLASFABRIC_HOME` 覆盖。`config/`、`se
 
 ## 修订记录
 
+- v1.1.2（2026-12-04）：终审（自审，fabric-max 子代理路由双次 503）修复后复验——CAS 进程内锁（同实例双线程并发同 revision PUT 恰一胜者）+ 非回环 host 拒绝启动（exit 2）。复验制品 SHA256 2640f847…dbf7911，Mac 与 Ubuntu（vince-pc）同一 harness 各 14 步全 PASS。
 - v1.1.1（2026-12-04）：阶段② 双端验收证据回填——候选包 `atlaswork-atlasfabric-0.1.1-rc.1.tgz`（SHA256 cee69585…0d85f2a，57,642,654 bytes）经 `scripts/acceptance/product-e2e.sh` 同一 harness：Mac（darwin-arm64，node 22.23.4，2026-12-04）14 步全 PASS ×2 轮；Ubuntu（linux-x64 / vince-pc，node 24.22.1，2026-12-04）14 步全 PASS，日志 `~/tmp/af-product-e2e-linux.log`。打包形态修订：npm pack 丢弃符号链接，运行时改为原始 tar.gz 随包、首启由启动器解包至 `<root>/runtime/`。发布门槛未动：本验收≠发布，npm 首发仍待用户批准。
 - v1.1（2026-12-04）：按 fabric-reviewer 双通道评审（3 结构级 + 6 写明项，事实基座已核）修订——§2 双口径（.47=288758a 锚能力、代码源冻结 main、缺陷修正纳入）+ 控制台基线对照物；§3 随包网关源码策略（AF 仓演进、(AF 提交, 基线 tag) 二元组、构建执行体指认）；§4 端口 9200 写明并关闭 slot-12 Q2；§5 导入时机裁决（共存期快照导入 + 鉴权域每批切换前重导/核对、停写判定）；§6① 能力矩阵缺陷处置列 + 已知缺陷列 + pack→install 保真 PASS 与 chmod 自愈备选；§6⑤ 发布执行体（publish 原件、禁 CI 重 pack、supersession 注记）；§7 顺序插首次显式导入 + NVIDIA 签收资源待用户裁决。

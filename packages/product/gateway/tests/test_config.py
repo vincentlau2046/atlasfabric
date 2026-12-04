@@ -66,6 +66,33 @@ class ConfigTest(unittest.TestCase):
         leftovers = [p.name for p in (self.root / "config").iterdir() if p.name.endswith(".tmp")]
         self.assertEqual(leftovers, [])
 
+    def test_concurrent_cas_exactly_one_winner(self):
+        # 终审修复（Review Focus 6）：同实例双线程并发同 revision PUT——
+        # 契约要求恰一个 200、其余 409，revision 严格单调、无静默丢失。
+        import threading
+        results: list[tuple[str, int]] = []
+        errors: list[str] = []
+
+        def put(tag: str, expected: int, body: dict):
+            try:
+                rev = config.write_upstreams(self.root, body, expected)
+                results.append((tag, rev))
+            except RevisionConflict as exc:
+                errors.append(f"{tag}:{exc.current_revision}")
+
+        threads = [threading.Thread(target=put, args=(t, 0, {"u1": {"base_url": "http://127.0.0.1:9", "api_key": t, "models": ["demo-model"]}}))
+                   for t in ("a", "b")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(results), 1, f"应恰一个胜者，实得 {results}")
+        self.assertEqual(results[0][1], 1)
+        self.assertEqual(len(errors), 1, f"应恰一个 409，实得 {errors}")
+        view = config.read_upstreams(self.root)
+        self.assertEqual(view["revision"], 1)
+        self.assertEqual(view["upstreams"]["u1"]["api_key"], results[0][0])  # 落盘者=胜者
+
 
 if __name__ == "__main__":
     unittest.main()

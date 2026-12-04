@@ -12,12 +12,23 @@ from pathlib import Path
 from . import __version__, config, locking, server
 
 
+def _is_loopback_host(host: str) -> bool:
+    return host in ("127.0.0.1", "localhost", "::1") or host.startswith("127.")
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="atlasfabric-gateway")
     parser.add_argument("--root", default=None, help="数据根目录（默认 ~/.atlasfabric）")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=9200)
     args = parser.parse_args(argv)
+
+    # 0.1.x 本机产品裁定：admin API 无鉴权（回环 + 本机控制台），拒绝非回环绑定。
+    if not _is_loopback_host(args.host):
+        print(json.dumps({"error": "non_loopback_host",
+                          "detail": f"0.1.x 仅支持回环绑定（host={args.host!r} 被拒绝）；admin API 未鉴权，不得暴露到非回环"}),
+              flush=True)
+        return 2
 
     root = config.resolve_root(args.root, os.environ)
     try:

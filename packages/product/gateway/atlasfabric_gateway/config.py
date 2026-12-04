@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
@@ -80,15 +81,21 @@ def _atomic_write(path: Path, payload: dict[str, Any], mode: int = 0o644) -> Non
         raise
 
 
+# 进程内 CAS 串行化（终审修复）：跨进程由 gateway.lock 单写者保证，
+# 同实例多线程（ThreadingHTTPServer）必须在此锁下完成 读-查-写，否则双胜者丢写。
+_cas_lock = threading.Lock()
+
+
 def _cas_write(path: Path, domain: str, body_key: str, next_body: Any, expected_revision: int, mode: int = 0o644) -> int:
-    current_rev = 0
-    if path.exists():
-        data = _read_json(path)
-        current_rev = int(data.get("revision", 0))
-    if current_rev != expected_revision:
-        raise RevisionConflict(current_rev)
-    _atomic_write(path, {"revision": current_rev + 1, domain: next_body}, mode=mode)
-    return current_rev + 1
+    with _cas_lock:
+        current_rev = 0
+        if path.exists():
+            data = _read_json(path)
+            current_rev = int(data.get("revision", 0))
+        if current_rev != expected_revision:
+            raise RevisionConflict(current_rev)
+        _atomic_write(path, {"revision": current_rev + 1, domain: next_body}, mode=mode)
+        return current_rev + 1
 
 
 def upstreams_path(root: Path) -> Path:
