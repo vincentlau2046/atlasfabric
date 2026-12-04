@@ -69,6 +69,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     "name": "atlasfabric",
                     "version": __version__,
                     "started_at": started_at,
+                    "root": str(root),
                     "upstreams": len(view["upstreams"]),
                     "requests_total": log.total(),
                 })
