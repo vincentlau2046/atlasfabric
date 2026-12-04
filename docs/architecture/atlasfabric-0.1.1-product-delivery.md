@@ -97,6 +97,7 @@ AF 使用 `~/.atlasfabric/`，可用 `ATLASFABRIC_HOME` 覆盖。`config/`、`se
 - **控制台形态（2026-12-04 裁决）**：不直接复刻旧 IF dashboard 壳——以新栈（React 19/Vite/TS）优势为主体**重构导航壳与体验**，**逐页吸收**岛链数据逻辑（typed API client、测试等资产复用），每页仍以 `.47` dashboard 逐页映射为能力对照基准；未迁页面显式「建设中/不可用」，不以旧网关或 mock 冒充。
 - **③-1 范围与节奏（2026-12-04 用户裁决）**：0.1.2 = 新栈导航壳（六区 IA：状态/模型/请求/用量/路由/配置；云端/安全/异常/能力包/向导为次级入口显式「建设中」徽标）+ 首批 4 页（**状态、模型、请求、路由**——所需网关端点全部现成；路由页构成阶段②「真实管理闭环」的控制台面，含 CAS 409 冲突显式呈现）。不可用语义为**块级**：状态页网关状态块可用、引擎/GPU/运维操作块显式「建设中（阶段③-2/③-3）」，对齐能力块迁移节奏。
 - **NVIDIA 真机签收窗口（2026-12-04 裁定）**：用户开放 vince-pc GPU 于当日 18:00 后私放——NVIDIA 类验证安排至该窗口执行；非 GPU 类验证不受限。
+- **NVIDIA 真机签收结果（2026-12-04，0.1.2-rc.1）**：**PASS**。vince-pc（Ubuntu x86_64 + RTX 5090D 32GB），制品 `atlaswork-atlasfabric-0.1.2-rc.1.tgz`（SHA256 `841b0569…18d13`），引擎 = Qwen38-27B-TXT 经 IF 启动（Docker NInfer，NVFP4 KV + MTP，127.0.0.1:8007，GPU exclusive）——**引擎所有权保持 IF**，AF 按「引擎端点=配置复用」裁定以其为 upstream。签收脚本 11 步全 PASS：隔离安装、网关启动+healthz、upstream→真实引擎配置、真机非流式推理（AF→引擎→GPU）、真机流式 SSE 收满 `[DONE]`、`/v1/messages` 经引擎转发 HTTP 200（如实记录，转换桥属后续块）、401/404 错误语义、请求日志 rows=5 归属 AF、控制台同源伺服、**AF stop 后引擎不受扰（所有权边界）**。签收后 GPU 已还 idle。范围注记：本签收覆盖 AF 推理路径与共存边界；引擎生命周期（启停/切换/睡眠）属阶段③-2，不在本次范围。
 - **协议转换桥（2026-12-04 用户新增需求，③-1..③-4 全部落地后实施）**：继承 cc switch 血统的 OpenAI↔Anthropic 协议转换能力。IF 语义基线 = `anthropic_translate.py`（请求/响应/SSE 双向转换，329 行）+ `proxy/anthropic_bridge.py`（旁路桥接；`anthropic_native=False` 走转换、双协议原生直通）。AF 侧按 **upstream 粒度**声明协议能力：双协议 upstream 直通不转换；OpenAI-only upstream 将 `/v1/messages` 桥接为 `/v1/chat/completions` 并将响应（含 SSE）转回 Anthropic 协议。
 
 
@@ -108,6 +109,7 @@ AF 使用 `~/.atlasfabric/`，可用 `ATLASFABRIC_HOME` 覆盖。`config/`、`se
 
 ## 修订记录
 
+- v1.1.6（2026-12-04）：③-1 控制台首批落地（PR #28：新壳六区 IA + 首批 4 页 + 配置/用量，console 489 测试 + e2e 14/14 + fresh-context 评审 SHIP）；0.1.2-rc.1 版本冻结（SHA256 `841b0569…18d13`，Mac e2e 全绿 + 本机安装验证）；NVIDIA 真机签收 PASS（vince-pc 实机 11 步，Qwen38-27B-TXT NVFP4 经 IF 引擎，AF 推理路径 + 共存边界全过，GPU 已还 idle）。
 - v1.1.5（2026-12-04）：③-1 范围裁决（新壳六区 IA + 首批 4 页 + 块级建设中）；NVIDIA 真机签收窗口裁定（vince-pc GPU 当日 18:00 后私放）；新增协议转换桥需求（cc switch 血统 OpenAI↔Anthropic 转换，③-1..③-4 全部落地后实施，按 upstream 粒度协议能力声明）。
 - v1.1.4（2026-12-04）：控制台形态裁决（2026-12-04 用户裁决）——不直接复刻旧 IF dashboard 壳：以新栈（React 19/Vite/TS）优势为主体重构导航壳与体验，逐页吸收岛链数据逻辑（typed API client、测试等资产复用），每页以 `.47` dashboard 逐页映射为能力对照基准；未迁页面显式「建设中/不可用」，不以旧网关或 mock 冒充。
 - v1.1.3（2026-12-04）：阶段④边界与版本节奏补充裁定——引擎端点=配置复用（所有权边界不变）、观测数据域纳入显式导入（request_log.db 含 metrics 时序 + token-stats.json 转换迁移）、完整能力具备前不进 0.2.x（0.1.x 内 patch+1，minor 留给完整后重大功能）。同日追加：`security.db` 裁定随观测数据域迁移；npm `0.0.0-stage` 占位版本裁定删除（granular token 受限，待用户经 npmjs.com 以 OTP 执行）。
