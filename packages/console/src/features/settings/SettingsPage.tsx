@@ -8,6 +8,7 @@ import {
   type KeysView,
   type PutVerdict,
 } from "../../api/af/keys";
+import { apiErrorMessage } from "../../api/client";
 
 /** 配置页（③-1 首批）：连接信息 + 访问密钥 CAS 管理 + 请求试验台
  * （TryCard 逻辑吸收）。keys 列表只渲染 id + 掩码，完整值任何路径不出现。 */
@@ -22,6 +23,7 @@ export function SettingsPage() {
   const [newKey, setNewKey] = useState("");
   const [verdict, setVerdict] = useState<PutVerdict | null>(null);
   const [saving, setSaving] = useState(false);
+  const [dupId, setDupId] = useState<string | null>(null);
 
   async function saveWith(mutate: (v: KeysView) => KeysView) {
     if (saving) return; // 在途防抖：双击不产生第二个 CAS 写（重复凭据风险）
@@ -37,7 +39,7 @@ export function SettingsPage() {
         await qc.invalidateQueries({ queryKey: ["af-keys"] });
       }
     } catch (e) {
-      setVerdict({ ok: false, kind: "failed", status: 0, message: e instanceof Error ? e.message : String(e) });
+      setVerdict({ ok: false, kind: "failed", status: 0, message: apiErrorMessage(e) });
     } finally {
       setSaving(false);
     }
@@ -79,7 +81,18 @@ export function SettingsPage() {
                   <td>{k.id}</td>
                   <td>{maskKey(k.key)}</td>
                   <td>
-                    <Button type="button" data-testid={`key-del-${k.id}`} onClick={() => saveWith((v) => ({ ...v, keys: v.keys.filter((x) => x.id !== k.id) }))}>
+                    <Button
+                      type="button"
+                      data-testid={`key-del-${k.id}`}
+                      onClick={() => {
+                        const last = (view?.keys ?? []).length <= 1;
+                        const msg = `确认删除密钥 ${k.id}？`
+                          + (last ? "这是最后一把有效密钥——删除后全部推理请求将 401。" : "");
+                        if (window.confirm(msg)) {
+                          void saveWith((v) => ({ ...v, keys: v.keys.filter((x) => x.id !== k.id) }));
+                        }
+                      }}
+                    >
                       删除
                     </Button>
                   </td>
@@ -92,7 +105,13 @@ export function SettingsPage() {
           className="af-product__form"
           onSubmit={(e) => {
             e.preventDefault();
-            saveWith((v) => ({ ...v, keys: [...v.keys, { id: newId.trim(), key: newKey.trim() }] }));
+            const id = newId.trim();
+            if (id && (view?.keys ?? []).some((k) => k.id === id)) {
+              setDupId(id); // 重复 id：不发请求（CAS 全集替换会静默并存两把同 id）
+              return;
+            }
+            setDupId(null);
+            saveWith((v) => ({ ...v, keys: [...v.keys, { id, key: newKey.trim() }] }));
           }}
         >
           <label>
@@ -107,18 +126,23 @@ export function SettingsPage() {
             {saving ? "保存中…" : "添加密钥"}
           </Button>
         </form>
+        {dupId && (
+          <p className="af-product__warn" data-testid="key-dup" role="alert">
+            密钥 ID「{dupId}」已存在——请换一个 ID（同 id 并存会造成凭据歧义）。
+          </p>
+        )}
         {verdict?.ok && <p data-testid="key-ok">已保存（revision {verdict.revision}）</p>}
         {verdict && !verdict.ok && verdict.kind === "conflict" && (
-          <p className="af-product__warn" data-testid="key-conflict">密钥配置已被他人修改（revision {verdict.current_revision ?? "未知"}），请重试。</p>
+          <p className="af-product__warn" data-testid="key-conflict" role="alert">密钥配置已被他人修改（revision {verdict.current_revision ?? "未知"}），请重试。</p>
         )}
         {verdict && !verdict.ok && verdict.kind === "invalid" && (
-          <div className="af-product__warn" data-testid="key-invalid">
+          <div className="af-product__warn" data-testid="key-invalid" role="alert">
             校验未通过：
             <ul>{verdict.issues.map((s) => <li key={s}>{s}</li>)}</ul>
           </div>
         )}
         {verdict && !verdict.ok && verdict.kind === "failed" && (
-          <p className="af-product__warn" data-testid="key-failed">保存失败：{verdict.message}</p>
+          <p className="af-product__warn" data-testid="key-failed" role="alert">保存失败：{verdict.message}</p>
         )}
       </Card>
 
@@ -160,7 +184,10 @@ function TryCard() {
       const text = body?.choices?.[0]?.message?.content;
       setOutput(typeof text === "string" ? text : JSON.stringify(body));
     } catch (e) {
-      setError(`请求异常：${e instanceof Error ? e.message : String(e)}`);
+      // 网关宕机的 fetch 表现为 TypeError("Failed to fetch")——原文透出既不可读也误导
+      setError(e instanceof TypeError
+        ? "无法连接网关——请确认 AtlasFabric 网关已在本机启动（或地址正确）。"
+        : `请求异常：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -187,7 +214,7 @@ function TryCard() {
           {busy ? "请求中…" : "发送测试请求"}
         </Button>
       </form>
-      {error && <p className="af-product__warn" data-testid="try-error">{error}</p>}
+      {error && <p className="af-product__warn" data-testid="try-error" role="alert">{error}</p>}
       {output !== null && <pre data-testid="try-output" className="af-try-output">{output}</pre>}
     </Card>
   );

@@ -59,7 +59,8 @@ describe("SettingsPage", () => {
     expect(screen.getByTestId("key-new-id")).toHaveValue("");
   });
 
-  it("删除密钥：PUT 去除该行（桩模拟持久化）", async () => {
+  it("删除密钥：PUT 去除该行（桩模拟持久化）；确认文案警示最后一把", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     let stored = KEYS_VIEW;
     let rev = KEYS_VIEW.revision;
     const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -76,7 +77,67 @@ describe("SettingsPage", () => {
     renderPage();
     await screen.findByTestId("key-row-local");
     await userEvent.setup().click(screen.getByTestId("key-del-local"));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(String(confirm.mock.calls[0][0])).toContain("401"); // 最后一把：删除后全部推理请求 401
     await waitFor(() => expect(screen.queryByTestId("key-row-local")).not.toBeInTheDocument(), { timeout: 2000 });
+  });
+
+  it("删除取消 → 不发起 PUT", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const f = vi.fn(async (_i: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "PUT" ? jsonResponse({ revision: 2 }) : jsonResponse(KEYS_VIEW));
+    vi.stubGlobal("fetch", f);
+    renderPage();
+    await screen.findByTestId("key-row-local");
+    await userEvent.setup().click(screen.getByTestId("key-del-local"));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(f.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(0);
+    expect(screen.getByTestId("key-row-local")).toBeInTheDocument();
+  });
+
+  it("重复 id：已存在 id 不发起保存，行内提示", async () => {
+    const f = vi.fn(async (_i: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "PUT" ? jsonResponse({ revision: 2 }) : jsonResponse(KEYS_VIEW));
+    vi.stubGlobal("fetch", f);
+    renderPage();
+    await screen.findByTestId("key-row-local");
+    await userEvent.setup().type(screen.getByTestId("key-new-id"), "local");
+    await userEvent.setup().type(screen.getByTestId("key-new-key"), "sk-x-1234567890123456");
+    await userEvent.setup().click(screen.getByTestId("key-save"));
+    expect(await screen.findByTestId("key-dup")).toBeInTheDocument();
+    expect(f.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(0);
+  });
+
+  it("保存失败：错误体经 apiErrorMessage 呈现（取 error 字段）+ role=alert", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (_i: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "PUT"
+        ? jsonResponse({ revision: 2 })
+        : jsonResponse({ error: "boom-detail" }, 500)));
+    renderPage();
+    await screen.findByTestId("keys-error"); // 初始查询失败也照常可提交（表单独立于表格）
+    await userEvent.setup().type(screen.getByTestId("key-new-id"), "a2");
+    await userEvent.setup().type(screen.getByTestId("key-new-key"), "sk-y-1234567890123456");
+    await userEvent.setup().click(screen.getByTestId("key-save"));
+    const failed = await screen.findByTestId("key-failed");
+    expect(failed.textContent).toBe("保存失败：boom-detail");
+    expect(failed).toHaveAttribute("role", "alert");
+  });
+
+  it("网关宕机 → 试验台友好提示（不透出 Failed to fetch）+ role=alert", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
+      if (path === "/v1/chat/completions") throw new TypeError("Failed to fetch");
+      return jsonResponse(KEYS_VIEW);
+    }));
+    renderPage();
+    await screen.findByTestId("key-row-local");
+    await userEvent.setup().type(screen.getByTestId("try-model"), "demo");
+    await userEvent.setup().type(screen.getByTestId("try-prompt"), "ping");
+    await userEvent.setup().click(screen.getByTestId("try-send"));
+    const err = await screen.findByTestId("try-error");
+    expect(err.textContent).toContain("无法连接网关");
+    expect(err.textContent).not.toContain("Failed to fetch");
+    expect(err).toHaveAttribute("role", "alert");
   });
 
   it("添加密钥有在途防抖：点击后按钮禁用（双击不写重复凭据）", async () => {
