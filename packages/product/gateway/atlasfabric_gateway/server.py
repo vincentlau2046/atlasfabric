@@ -105,6 +105,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(200, config.read_upstreams(root))
             elif path == "/admin/keys":
                 self._json(200, config.read_keys(root))
+            elif path == "/admin/engines":
+                self._json(200, config.read_engines(root))
             elif path == "/api/requests":
                 self._handle_requests_list()
             else:
@@ -117,6 +119,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._handle_put_upstreams(body)
             elif path == "/admin/keys":
                 self._handle_put_keys(body)
+            elif path == "/admin/engines":
+                self._handle_put_engines(body)
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
@@ -140,6 +144,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "issues": ["expected_revision must be an integer"]})
                 return
             issues = _validate_upstreams(payload.get("upstreams"))
+            if not issues:
+                # 模型冲突双向 fail-closed（计划 R1）：upstream 不得与自有引擎声明同一模型。
+                issues = _engine_upstream_model_conflicts(
+                    config.read_engines(root)["engines"], payload.get("upstreams"))
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
@@ -168,6 +176,33 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             try:
                 revision = config.write_keys(root, payload["keys"], expected)
+            except config.RevisionConflict as exc:
+                self._json(409, {"error": "revision_conflict",
+                                 "current_revision": exc.current_revision})
+                return
+            self._json(200, {"revision": revision})
+
+        # ---------- 引擎配置域（③-2 Task 1） ----------
+        def _handle_put_engines(self, body: bytes) -> None:
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid_json"})
+                return
+            expected = payload.get("expected_revision")
+            if not isinstance(expected, int) or isinstance(expected, bool):
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["expected_revision must be an integer"]})
+                return
+            issues = _validate_engines(payload.get("engines"))
+            if not issues:
+                issues = _engine_upstream_model_conflicts(
+                    payload.get("engines"), config.read_upstreams(root)["upstreams"])
+            if issues:
+                self._json(400, {"error": "invalid_config", "issues": issues})
+                return
+            try:
+                revision = config.write_engines(root, payload["engines"], expected)
             except config.RevisionConflict as exc:
                 self._json(409, {"error": "revision_conflict",
                                  "current_revision": exc.current_revision})
@@ -274,6 +309,65 @@ def _validate_upstreams(upstreams) -> list[str]:
         if not isinstance(models, list) or not models or \
                 not all(isinstance(m, str) and m for m in models):
             issues.append(f"{uid}: models must be a non-empty list of strings")
+    return issues
+
+
+_VALID_GPU_ROLES = ("exclusive", "shared", "none")
+
+
+def _validate_engines(engines) -> list[str]:
+    if not isinstance(engines, dict):
+        return ["engines must be an object"]
+    issues: list[str] = []
+    ports: dict[int, str] = {}
+    for eid, spec in engines.items():
+        if not isinstance(eid, str) or not eid:
+            issues.append("engine id must be a non-empty string")
+            continue
+        if not isinstance(spec, dict):
+            issues.append(f"{eid}: engine must be an object")
+            continue
+        if not isinstance(spec.get("type"), str) or not spec["type"]:
+            issues.append(f"{eid}: type must be a non-empty string")
+        models = spec.get("models")
+        if not isinstance(models, list) or not models or \
+                not all(isinstance(m, str) and m for m in models):
+            issues.append(f"{eid}: models must be a non-empty list of strings")
+        port = spec.get("port")
+        if isinstance(port, bool) or not isinstance(port, int) or not (1024 <= port <= 65535):
+            issues.append(f"{eid}: port must be an integer in [1024, 65535]")
+        elif port in ports:
+            issues.append(f"port_conflict: {eid} and {ports[port]} share port {port}")
+        else:
+            ports[port] = eid
+        if spec.get("gpu_role") not in _VALID_GPU_ROLES:
+            issues.append(f"{eid}: gpu_role must be one of exclusive/shared/none")
+        launch = spec.get("launch")
+        if not isinstance(launch, dict) or not isinstance(launch.get("argv"), list) or \
+                not launch["argv"] or not all(isinstance(a, str) and a for a in launch["argv"]):
+            issues.append(f"{eid}: launch.argv must be a non-empty list of strings")
+        else:
+            env = launch.get("env", {})
+            if not isinstance(env, dict) or not all(
+                    isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+                issues.append(f"{eid}: launch.env must be an object of string to string")
+        sleep = spec.get("sleep")
+        if sleep is not None and \
+                (not isinstance(sleep, dict) or not isinstance(sleep.get("enabled"), bool)):
+            issues.append(f"{eid}: sleep must be an object with boolean enabled")
+    return issues
+
+
+def _engine_upstream_model_conflicts(engines, upstreams) -> list[str]:
+    declared: dict[str, str] = {}
+    for uid, spec in (upstreams or {}).items():
+        for m in spec.get("models", []):
+            declared.setdefault(m, f"upstream {uid}")
+    issues: list[str] = []
+    for eid, spec in (engines or {}).items():
+        for m in spec.get("models", []):
+            if m in declared:
+                issues.append(f"model_conflict: {m} declared in engine {eid} and {declared[m]}")
     return issues
 
 
