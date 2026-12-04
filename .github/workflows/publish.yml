@@ -23,9 +23,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # actions/checkout@v5（与 ci.yml 同一锁定）
-      - uses: actions/checkout@fbc6f3992d24
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       # actions/setup-node@v4（与 ci.yml 同一锁定）
-      - uses: actions/setup-node@49933ea5288c
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org/
