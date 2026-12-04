@@ -92,7 +92,7 @@ AF 使用 `~/.atlasfabric/`，可用 `ATLASFABRIC_HOME` 覆盖。`config/`、`se
 ### 阶段④边界与版本节奏补充裁定（2026-12-04）
 
 - **引擎端点 = 配置复用**：并行期 AF/IF 双网关可同时把引擎端口（8003-8010、11434、58401 等上游端点）当作配置化 upstream 引用——推理 HTTP 无状态，复用无冲突。边界：**端点复用 ≠ 进程所有权**，并行期引擎启停权仍在 IF（生产不动）；阶段③引擎生命周期块迁入 AF 时才触发所有权交接，按 §7 反向交接纪律执行。
-- **观测数据域纳入显式导入**：④ 的导入范围从配置域扩为两域。配置域 = upstreams/keys（手工版已验）；观测数据域 = `request_log.db`（含 `device_power_samples`/`gpu_power_samples` metrics 时序）与 `token-stats.json` 的**转换导入**（AF 为 metadata-only 新 schema，须转换而非文件复制），产品内流程 = 只读快照预览（行数/时间范围）→ 用户确认 → 转换写入 AF 根。`state.db`/`gpu_baseline.json`/logs 等运行时状态不迁（AF 自建自探测）；`security.db` 与 `image_ledger.json` 处置待裁决（后者随 ComfyUI 能力块）。
+- **观测数据域纳入显式导入**：④ 的导入范围从配置域扩为两域。配置域 = upstreams/keys（手工版已验）；观测数据域 = `request_log.db`（含 `device_power_samples`/`gpu_power_samples` metrics 时序）与 `token-stats.json` 的**转换导入**（AF 为 metadata-only 新 schema，须转换而非文件复制），产品内流程 = 只读快照预览（行数/时间范围）→ 用户确认 → 转换写入 AF 根。`state.db`/`gpu_baseline.json`/logs 等运行时状态不迁（AF 自建自探测）；`security.db` 纳入观测数据域随转换导入迁移（2026-12-04 用户裁定），`image_ledger.json` 随 ComfyUI 能力块。
 - **版本节奏**：完整能力具备前不主动进入 0.2.x——每轮交付在 0.1.x 内 patch+1；minor 提升（0.2.0）保留给「完整工具具备后」的重大功能增加与改造。
 
 
@@ -104,7 +104,7 @@ AF 使用 `~/.atlasfabric/`，可用 `ATLASFABRIC_HOME` 覆盖。`config/`、`se
 
 ## 修订记录
 
-- v1.1.3（2026-12-04）：阶段④边界与版本节奏补充裁定——引擎端点=配置复用（所有权边界不变）、观测数据域纳入显式导入（request_log.db 含 metrics 时序 + token-stats.json 转换迁移）、完整能力具备前不进 0.2.x（0.1.x 内 patch+1，minor 留给完整后重大功能）。
+- v1.1.3（2026-12-04）：阶段④边界与版本节奏补充裁定——引擎端点=配置复用（所有权边界不变）、观测数据域纳入显式导入（request_log.db 含 metrics 时序 + token-stats.json 转换迁移）、完整能力具备前不进 0.2.x（0.1.x 内 patch+1，minor 留给完整后重大功能）。同日追加：`security.db` 裁定随观测数据域迁移；npm `0.0.0-stage` 占位版本裁定删除（granular token 受限，待用户经 npmjs.com 以 OTP 执行）。
 
 - v1.1.2（2026-12-04）：终审（自审，fabric-max 子代理路由双次 503）修复后复验——CAS 进程内锁（同实例双线程并发同 revision PUT 恰一胜者）+ 非回环 host 拒绝启动（exit 2）。复验制品 SHA256 2640f847…dbf7911，Mac 与 Ubuntu（vince-pc）同一 harness 各 14 步全 PASS。
 - v1.1.1（2026-12-04）：阶段② 双端验收证据回填——候选包 `atlaswork-atlasfabric-0.1.1-rc.1.tgz`（SHA256 cee69585…0d85f2a，57,642,654 bytes）经 `scripts/acceptance/product-e2e.sh` 同一 harness：Mac（darwin-arm64，node 22.23.4，2026-12-04）14 步全 PASS ×2 轮；Ubuntu（linux-x64 / vince-pc，node 24.22.1，2026-12-04）14 步全 PASS，日志 `~/tmp/af-product-e2e-linux.log`。打包形态修订：npm pack 丢弃符号链接，运行时改为原始 tar.gz 随包、首启由启动器解包至 `<root>/runtime/`。发布门槛未动：本验收≠发布，npm 首发仍待用户批准。
