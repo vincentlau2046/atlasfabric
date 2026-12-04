@@ -1,8 +1,10 @@
 # @atlaswork/atlasfabric 更新日志
 
-格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位，`0.1.1` 为正式首发保留号（rc.* 为候选构建，不发布 npm 公网）。
+格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## [0.1.1-rc.1] — 2026-12-04（候选，未发布）
+## [0.1.1] — 2026-12-04（正式首发）
+
+rc.1 候选经双平台（macOS arm64 / Ubuntu x64）同一制品 e2e 验收与终审修复后，按同内容转正发布。
 
 ### 新增（第一条端到端纵切，行为基线 = InferFabric v7.12.47）
 - `atlasfabric start/status/stop/doctor`——零依赖 Node 启动器：平台运行时选择、单实例锁、健康轮询、端口占用明确报错（不改号）。
