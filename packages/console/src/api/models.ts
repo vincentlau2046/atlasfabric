@@ -13,6 +13,7 @@
  * - 在池索引只收 kind=local 候选（云端候选绝不落到本地卡），priority
  *   null → '—'。 */
 import { ApiError, apiFetch, apiErrorMessage } from "./client";
+import { fetchModelPoolsView } from "./model-pools";
 import type { components } from "./schema";
 
 export type SwitchResponse = components["schemas"]["SwitchResponse"];
@@ -54,8 +55,9 @@ export function buildPoolIndex(
 
 /** 取池定义并建在池索引（提示性 UI 数据源；失败由消费方静默降级为 {}）。 */
 export function fetchPoolIndex(): Promise<Record<string, PoolEntry[]>> {
-  return apiFetch<ModelPoolsView>("/admin/model-pools")
-    .then(({ data }) => buildPoolIndex(data));
+  // ruling ②（槽位11段2）：GET /admin/model-pools 消费收敛到共享读取层
+  // model-pools.ts，本页只保留本地模型投影（kind=local、priority null → '—'）。
+  return fetchModelPoolsView().then(buildPoolIndex);
 }
 
 const OP_OK: Record<ModelAction, string> = {

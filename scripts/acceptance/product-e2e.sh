@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# 产品候选包 e2e 验收 harness（实施计划 Task 7；Task 8 Ubuntu 复用同一脚本）。
+# 用法：bash scripts/acceptance/product-e2e.sh [tgz路径]
+# 缺省取 .product-cache/atlaswork-atlasfabric-0.1.1-rc.1.tgz。
+# 全程隔离：mktemp 临时 HOME/prefix/root，端口 9185（网关）/9186（桩上游）。
+# 哨兵：IFF_STATE_DIR/MACFABRIC_STATE_DIR 导出但断言不落盘（旧环境变量不参与）。
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+TGZ="${1:-$ROOT_DIR/.product-cache/atlaswork-atlasfabric-0.1.1-rc.1.tgz}"
+GW_PORT=9185
+STUB_PORT=9186
+GW_ROOT=""   # trap 里要用，启动后填
+STUB_PID=""
+
+pass() { echo "PASS: $*"; }
+fail_exit() { echo "FAIL: $*" >&2; exit 1; }
+expect_eq() { [ "$1" = "$2" ] || fail_exit "$3（期望 [$2] 实得 [$1]）"; }
+
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+json_field() { # json_field <field> —— stdin JSON
+  node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j[process.argv[1]])})" "$1"
+}
+
+[ -f "$TGZ" ] || fail_exit "tarball 不存在: $TGZ"
+
+T="$(mktemp -d)"
+trap 'kill "$STUB_PID" 2>/dev/null || true
+      if [ -n "$GW_ROOT" ]; then "$T/prefix/bin/atlasfabric" stop --root "$GW_ROOT" >/dev/null 2>&1 || true; fi
+      # 兜底：按临时 root 特征清理残留网关/桩进程（不影响任何其他实例）
+      pkill -f "atlasfabric_gateway --root $GW_ROOT" 2>/dev/null || true
+      pkill -f "stub-upstream.py --port $STUB_PORT" 2>/dev/null || true
+      rm -rf "$T"' EXIT
+
+echo "== e2e root: $T"
+echo "== tarball: $TGZ"
+
+# 1. SHA256 与装配输出一致（清单由 build-product.mjs 落盘：<tgz>.sha256）
+EXPECT_SHA="$(cut -d' ' -f1 "$TGZ.sha256" 2>/dev/null || true)"
+[ -n "$EXPECT_SHA" ] || fail_exit "缺 SHA256 清单: $TGZ.sha256（先跑 node scripts/build-product.mjs）"
+SHA="$(sha256_file "$TGZ")"
+expect_eq "$SHA" "$EXPECT_SHA" "tarball SHA256 不匹配"
+pass "1 tarball sha256"
+
+# 2. 隔离安装（临时 HOME + 临时 npm prefix；装不上即 FAIL）
+export HOME="$T/home"
+export npm_config_prefix="$T/prefix"
+mkdir -p "$HOME"
+npm install -g --no-audit --no-fund --offline "$TGZ" >/dev/null 2>&1 \
+  || fail_exit "npm install -g 失败"
+[ -x "$T/prefix/bin/atlasfabric" ] || fail_exit "安装后缺 atlasfabric 可执行"
+pass "2 npm install -g"
+
+# 3. 任意 CWD 启动（哨兵 env 先导出）
+export IFF_STATE_DIR="$T/iff-sentinel"
+export MACFABRIC_STATE_DIR="$T/macfab-sentinel"
+export IFF_DATA_DIR="$T/iff-data-sentinel"
+GW_ROOT="$T/home/.atlasfabric"
+cd "$T"
+START_JSON="$("$T/prefix/bin/atlasfabric" start --port $GW_PORT --root "$GW_ROOT")"
+echo "$START_JSON" | grep -q "console_url" || fail_exit "start 未输出 console_url: $START_JSON"
+curl -sf "http://127.0.0.1:$GW_PORT/healthz" | grep -q '"ok": true' || fail_exit "/healthz 非 200 ok"
+curl -sf "http://127.0.0.1:$GW_PORT/" | grep -q 'id="root"' || fail_exit "GET / 未伺服单文件控制台（console_url 空头支票）"
+pass "3 start + healthz + 控制台伺服（含运行时首启解包）"
+
+# 4. 哨兵：旧系统环境变量不得落盘
+[ ! -e "$T/iff-sentinel" ] || fail_exit "IFF_STATE_DIR 被使用（哨兵目录被创建）"
+[ ! -e "$T/macfab-sentinel" ] || fail_exit "MACFABRIC_STATE_DIR 被使用"
+[ ! -e "$T/iff-data-sentinel" ] || fail_exit "IFF_DATA_DIR 被使用"
+[ -d "$GW_ROOT" ] || fail_exit "网关未使用指定 root"
+pass "4 旧环境变量哨兵未触发"
+
+# 5. 桩上游
+python3 "$SCRIPT_DIR/stub-upstream.py" --port $STUB_PORT &
+STUB_PID=$!
+for _ in $(seq 1 50); do
+  if curl -sf -o /dev/null "http://127.0.0.1:$STUB_PORT" 2>/dev/null; then break; fi
+  sleep 0.1
+done
+pass "5 stub upstream :$STUB_PORT"
+
+# 6. 配置：上游 + 访问密钥（全部合成哑值）
+UP_REV="$(curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/upstreams" \
+  -H 'Content-Type: application/json' \
+  -d '{"expected_revision":0,"upstreams":{"u1":{"base_url":"http://127.0.0.1:'"$STUB_PORT"'","api_key":"sk-stub-upstream-key","models":["demo-model"]}}}' \
+  | json_field revision)"
+KEY_REV="$(curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/keys" \
+  -H 'Content-Type: application/json' \
+  -d '{"expected_revision":0,"keys":[{"id":"e2e","key":"sk-e2e-local-0000000000000000"}]}' \
+  | json_field revision)"
+expect_eq "$UP_REV" "1" "上游 PUT revision"
+expect_eq "$KEY_REV" "1" "密钥 PUT revision"
+pass "6 admin PUT upstreams/keys"
+
+AUTH="Authorization: Bearer sk-e2e-local-0000000000000000"
+
+# 7. agent 请求五连
+NONSTREAM="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"model":"demo-model","messages":[{"role":"user","content":"hi"}]}')"
+echo "$NONSTREAM" | grep -q "atlasfabric-e2e-ok" || fail_exit "非流式响应缺标记"
+pass "7a 非流式 chat"
+
+STREAM="$(curl -sf -N --max-time 10 -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"model":"demo-model","stream":true,"messages":[{"role":"user","content":"hi"}]}')"
+echo "$STREAM" | grep -q '\[DONE\]' || fail_exit "流式未收满 [DONE]"
+[ "$(echo "$STREAM" | grep -c '^data:')" -ge 4 ] || fail_exit "流式块数不足"
+pass "7b 流式 SSE"
+
+MSGS="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/v1/messages" \
+  -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"model":"demo-model","messages":[{"role":"user","content":"hi"}]}')"
+echo "$MSGS" | grep -q "msg-e2e-1" || fail_exit "anthropic 路由异常"
+pass "7c /v1/messages"
+
+CODE_401="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H 'Authorization: Bearer sk-wrong-key' -H 'Content-Type: application/json' \
+  -d '{"model":"demo-model","messages":[]}')"
+expect_eq "$CODE_401" "401" "错 key 期望 401"
+pass "7d 错 key 401"
+
+CODE_404="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"model":"no-such-model","messages":[]}')"
+expect_eq "$CODE_404" "404" "未知模型期望 404"
+pass "7e 未知模型 404"
+
+# 8. 请求日志：rows ≥ 5、无 body 字段
+REQLOG="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=50")"
+ROWS="$(echo "$REQLOG" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).requests.length))")"
+[ "$ROWS" -ge 5 ] || fail_exit "请求日志行数 $ROWS < 5"
+echo "$REQLOG" | grep -q '"body"' && fail_exit "请求日志泄漏 body 字段"
+pass "8 请求日志 rows=$ROWS 无 body"
+
+# 9. 停止 → stopped → 重启同根同口 → 配置持久化
+"$T/prefix/bin/atlasfabric" stop --root "$GW_ROOT" >/dev/null
+STATUS_1="$("$T/prefix/bin/atlasfabric" status --root "$GW_ROOT")"
+expect_eq "$STATUS_1" "stopped" "stop 后 status"
+"$T/prefix/bin/atlasfabric" start --port $GW_PORT --root "$GW_ROOT" >/dev/null
+REV_AFTER="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" | json_field revision)"
+expect_eq "$REV_AFTER" "$UP_REV" "重启后 revision 持久化"
+pass "9 stop/restart 持久化"
+
+# 10. 占用/重入复验（语义裁定：同 root 重入 = 锁 busy exit 4；异 root 同口 = 端口冲突 exit 3；都不改号）
+set +e
+"$T/prefix/bin/atlasfabric" start --port $GW_PORT --root "$GW_ROOT" >/dev/null 2>&1
+RC_SAME=$?
+TMP_ROOT2="$T/other-root"
+"$T/prefix/bin/atlasfabric" start --port $GW_PORT --root "$TMP_ROOT2" >/dev/null 2>&1
+RC_OTHER=$?
+set -e
+expect_eq "$RC_SAME" "4" "同 root 重入期望 exit 4"
+expect_eq "$RC_OTHER" "3" "异 root 同口期望 exit 3"
+pass "10 重入 exit 4 / 端口冲突 exit 3"
+
+echo "PRODUCT-E2E PASS"

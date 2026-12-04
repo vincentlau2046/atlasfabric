@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { Card } from "@atlaswork/atlasfabric";
+import { Card } from "@atlaswork/ui-kit";
 import { ApiError } from "../../api/client";
 import {
   fetchAnomalies,

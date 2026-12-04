@@ -11,9 +11,10 @@ interface Window {
   doCpmToggle?: (provider: string, model: string, checked: boolean) => void;
   /** legacy 岛触发器槽（store.js forceRefresh 按 activeGroups 派发；缺席静默跳过） */
   tabRenderers?: Record<string, ((snap?: unknown) => void) | undefined>;
-  /** legacy store（store.js）；仅 on 无 off——岛与页面同生命周期 */
+  /** legacy store（store.js）；on() 返回该订阅的退订函数（store.js:117-123
+   * ——A04 修正：此前误标 void，routing 岛起消费返回值卸载退订） */
   store?: {
-    on?(key: string, cb: (tab: string) => void): void;
+    on?(key: string, cb: (tab: string) => void): (() => void) | undefined;
     isGroupActive?(tabId: string): boolean;
     /** store 状态快照读（如 local_models——requests 岛模型下拉目录） */
     get?(key: string): unknown;

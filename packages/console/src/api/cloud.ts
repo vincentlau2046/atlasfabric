@@ -8,6 +8,7 @@
  * - 策展语义 v6.1 白名单制：勾选=可路由、取消=隐藏、手填=新增恒可路由；
  *   能力打标 supports_vision（7.9.0 唯一能力 chip）。 */
 import { apiFetch, ApiError, apiErrorMessage } from "./client";
+import { fetchModelPoolsView, type ModelPoolsView } from "./model-pools";
 
 /* ── 响应类型（legacy 消费字段的超集；error 为 200 业务失败通道） ── */
 
@@ -444,7 +445,9 @@ export interface PoolRef {
 export type CloudPoolIndex = Record<string, PoolRef[]>;
 
 /** 'provider/model_id' → [{pool, priority}]；只收 kind=cloud 且有 target 的
- * 候选；priority null → '—'（legacy buildCloudPoolIndex 同款）。 */
+ * 候选；priority null → '—'（legacy buildCloudPoolIndex 同款）。
+ * 输入类型保持容忍形态（pools/candidates/字段可缺——投影对降级数据宽容，
+ * null/空容忍由 cloud.test.ts 钉死）；wire 契约见 ModelPoolsView。 */
 export function buildCloudPoolIndex(
   def: ModelPoolsResponse | null | undefined,
 ): CloudPoolIndex {
@@ -463,9 +466,11 @@ export function buildCloudPoolIndex(
   return idx;
 }
 
-export async function fetchModelPools(): Promise<ModelPoolsResponse> {
-  const { data } = await apiFetch<ModelPoolsResponse>("/admin/model-pools");
-  return data;
+/** GET /admin/model-pools —— ruling ②（槽位11段2）：消费收敛到共享读取层
+ * model-pools.ts；返回类型升级为契约类型 ModelPoolsView（结构超集兼容，
+ * 本页投影与 CloudModelsGroup 消费不变）。 */
+export async function fetchModelPools(): Promise<ModelPoolsView> {
+  return fetchModelPoolsView();
 }
 
 /* ── 模型页云端组行集（legacy cloudRenderModels 同款纯函数）：

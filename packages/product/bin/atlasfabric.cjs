@@ -1,0 +1,220 @@
+#!/usr/bin/env node
+// AtlasFabric 产品启动器（实施计划 Task 4）：start/status/stop/doctor。
+// start 后台化网关（detached）并轮询 /healthz ≤15s；stop 以 launcher.json 核验
+// lock_token 归属后 SIGTERM（10s 后 SIGKILL）；doctor 只读体检。
+'use strict';
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const { pickRuntime, buildStartArgs, resolvePython, describePython, gatewaySourceDir, consoleIndexPath } = require('./lib.cjs');
+
+const HOST = '127.0.0.1';
+const HEALTHZ_TIMEOUT_MS = 15000;
+const HEALTHZ_INTERVAL_MS = 250;
+const STOP_GRACE_MS = 10000;
+
+function parseArgs(argv) {
+  const out = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--port') out.port = Number(argv[++i]);
+    else if (argv[i] === '--root') out.root = argv[++i];
+    else out._.push(argv[i]);
+  }
+  return out;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function readJson(p) {
+  try {
+    return JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM'; // EPERM = 存在但属他人
+  }
+}
+
+function fail(code, message) {
+  process.stderr.write(`${message}\n`);
+  process.exit(code);
+}
+
+async function portInUse(port) {
+  return new Promise((resolve) => {
+    const sock = net.connect({ host: HOST, port, timeout: 400 });
+    sock.on('connect', () => { sock.destroy(); resolve(true); });
+    sock.on('error', () => resolve(false));
+    sock.on('timeout', () => { sock.destroy(); resolve(false); });
+  });
+}
+
+async function fetchOk(url, timeoutMs) {
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    return r.ok ? r : null;
+  } catch {
+    return null;
+  }
+}
+
+async function cmdStart(args) {
+  let runtime;
+  try {
+    runtime = pickRuntime(process.platform, process.arch);
+  } catch (e) {
+    fail(2, String(e.message));
+  }
+  const port = Number.isInteger(args.port) ? args.port : 9200;
+  const root = path.resolve(args.root || path.join(os.homedir(), '.atlasfabric'));
+  let py;
+  try {
+    py = resolvePython({ binDir: __dirname, env: process.env, runtime, root });
+  } catch (e) {
+    fail(2, String(e.message));
+  }
+  const gwDir = gatewaySourceDir({ binDir: __dirname, runtime });
+
+  const child = spawn(py.path, buildStartArgs({ root, host: HOST, port, console: consoleIndexPath({ binDir: __dirname }) }), {
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, PYTHONPATH: gwDir },
+  });
+  let out = '';
+  let errOut = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.stderr.on('data', (d) => { errOut += d; });
+  child.on('error', (e) => fail(1, `无法启动网关进程（${py.path}）：${e.message}`));
+  child.unref();
+
+  const deadline = Date.now() + HEALTHZ_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      fail(child.exitCode || 1, `网关启动失败（exit=${child.exitCode ?? child.signalCode}）：\n${out}${errOut}`.trimEnd());
+    }
+    const r = await fetchOk(`http://${HOST}:${port}/healthz`, 1000);
+    if (r) {
+      // healthz 通 ≠ 本子进程成功：同口可能有别的实例在应答（同 root 重入）。
+      // 必须核实 gateway.lock 由本子进程持有，否则继续轮询，
+      // 让子进程自己的结局（lock busy exit 4 / bind fail exit 3）浮出来。
+      let lock = null;
+      for (let i = 0; i < 10 && !lock; i++) {
+        lock = readJson(path.join(root, 'gateway.lock'));
+        if (!lock) await sleep(100);
+      }
+      if (lock && lock.pid === child.pid) {
+        const state = { pid: child.pid, token: lock.token, port, root, started_at: new Date().toISOString() };
+        try {
+          fs.writeFileSync(path.join(root, 'launcher.json'), JSON.stringify(state, null, 2), { mode: 0o600 });
+        } catch (e) {
+          fail(1, `无法写入 launcher 状态：${e.message}`);
+        }
+        // 后台化收尾：销毁管道引用，让本进程事件循环清空、自然退出
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.removeAllListeners();
+        process.stdout.write(`${JSON.stringify({
+          console_url: `http://${HOST}:${port}/`,
+          api_url: `http://${HOST}:${port}/v1`,
+          pid: child.pid,
+          root,
+          port,
+        })}\n`);
+        return;
+      }
+    }
+    await sleep(HEALTHZ_INTERVAL_MS);
+  }
+  try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
+  fail(1, `网关启动超时（${HEALTHZ_TIMEOUT_MS / 1000}s 未通过 /healthz）：\n${out}${errOut}`.trimEnd());
+}
+
+async function cmdStatus(args) {
+  const root = path.resolve(args.root || path.join(os.homedir(), '.atlasfabric'));
+  const lock = readJson(path.join(root, 'gateway.lock'));
+  if (!lock || !pidAlive(lock.pid)) {
+    process.stdout.write('stopped\n');
+    return;
+  }
+  const port = Number.isInteger(args.port) ? args.port : lock.port;
+  const r = await fetchOk(`http://${HOST}:${port}/api/status`, 2000);
+  if (!r) {
+    process.stdout.write('stopped\n');
+    return;
+  }
+  const payload = await r.json();
+  process.stdout.write(`${JSON.stringify({ state: 'running', ...payload, port, pid: lock.pid, root })}\n`);
+}
+
+async function cmdStop(args) {
+  const root = path.resolve(args.root || path.join(os.homedir(), '.atlasfabric'));
+  const lockPath = path.join(root, 'gateway.lock');
+  const statePath = path.join(root, 'launcher.json');
+  const lock = readJson(lockPath);
+  if (!lock || !pidAlive(lock.pid)) {
+    fs.rmSync(statePath, { force: true });
+    process.stdout.write('stopped\n');
+    return;
+  }
+  const state = readJson(statePath);
+  if (!state || !state.token || state.token !== lock.token) {
+    fail(1, `无法核验实例归属（launcher.json 缺失或 token 不匹配，pid ${lock.pid}）；拒绝停止，请用 doctor 检查`);
+  }
+  try { process.kill(lock.pid, 'SIGTERM'); } catch { /* 已退出 */ }
+  const deadline = Date.now() + STOP_GRACE_MS;
+  while (Date.now() < deadline && pidAlive(lock.pid)) await sleep(200);
+  if (pidAlive(lock.pid)) {
+    try { process.kill(lock.pid, 'SIGKILL'); } catch { /* 已退出 */ }
+    await sleep(300);
+  }
+  fs.rmSync(statePath, { force: true });
+  process.stdout.write(`${JSON.stringify({ ok: true, stopped: true, pid: lock.pid })}\n`);
+}
+
+async function cmdDoctor(args) {
+  const root = path.resolve(args.root || path.join(os.homedir(), '.atlasfabric'));
+  let runtime = null;
+  let runtimeError = null;
+  try {
+    runtime = pickRuntime(process.platform, process.arch);
+  } catch (e) {
+    runtimeError = String(e.message);
+  }
+  const py = describePython({ binDir: __dirname, env: process.env, runtime, root });
+  const lock = readJson(path.join(root, 'gateway.lock'));
+  const port = Number.isInteger(args.port) ? args.port : 9200;
+  process.stdout.write(`${JSON.stringify({
+    platform: process.platform,
+    arch: process.arch,
+    runtime,
+    runtime_error: runtimeError,
+    python: { path: py.path, source: py.source },
+    gateway_source: gatewaySourceDir({ binDir: __dirname, runtime }),
+    root: { path: root, present: fs.existsSync(root) },
+    lock: lock ? { present: true, pid: lock.pid, port: lock.port, holder_alive: pidAlive(lock.pid) } : { present: false },
+    default_port: port,
+    default_port_in_use: await portInUse(port),
+  }, null, 2)}\n`);
+}
+
+async function main() {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const args = parseArgs(rest);
+  if (cmd === 'start') return cmdStart(args);
+  if (cmd === 'status') return cmdStatus(args);
+  if (cmd === 'stop') return cmdStop(args);
+  if (cmd === 'doctor') return cmdDoctor(args);
+  fail(2, '用法：atlasfabric <start|status|stop|doctor> [--port N] [--root R]');
+}
+
+main().catch((e) => fail(1, `启动器内部错误：${e && e.stack ? e.stack : e}`));

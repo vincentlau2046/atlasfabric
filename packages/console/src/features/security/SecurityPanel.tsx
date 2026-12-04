@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Badge, Button, Card } from "@atlaswork/atlasfabric";
+import { Badge, Button, Card } from "@atlaswork/ui-kit";
 import { ApiError } from "../../api/client";
 import {
   createSecurityKey,
