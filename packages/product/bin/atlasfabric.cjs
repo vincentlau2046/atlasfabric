@@ -104,30 +104,34 @@ async function cmdStart(args) {
     }
     const r = await fetchOk(`http://${HOST}:${port}/healthz`, 1000);
     if (r) {
-      // 读 gateway.lock 取本实例 token 存入 launcher.json，供 stop 归属核验
+      // healthz 通 ≠ 本子进程成功：同口可能有别的实例在应答（同 root 重入）。
+      // 必须核实 gateway.lock 由本子进程持有，否则继续轮询，
+      // 让子进程自己的结局（lock busy exit 4 / bind fail exit 3）浮出来。
       let lock = null;
       for (let i = 0; i < 10 && !lock; i++) {
         lock = readJson(path.join(root, 'gateway.lock'));
         if (!lock) await sleep(100);
       }
-      const state = { pid: child.pid, token: lock ? lock.token : null, port, root, started_at: new Date().toISOString() };
-      try {
-        fs.writeFileSync(path.join(root, 'launcher.json'), JSON.stringify(state, null, 2), { mode: 0o600 });
-      } catch (e) {
-        fail(1, `无法写入 launcher 状态：${e.message}`);
+      if (lock && lock.pid === child.pid) {
+        const state = { pid: child.pid, token: lock.token, port, root, started_at: new Date().toISOString() };
+        try {
+          fs.writeFileSync(path.join(root, 'launcher.json'), JSON.stringify(state, null, 2), { mode: 0o600 });
+        } catch (e) {
+          fail(1, `无法写入 launcher 状态：${e.message}`);
+        }
+        // 后台化收尾：销毁管道引用，让本进程事件循环清空、自然退出
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.removeAllListeners();
+        process.stdout.write(`${JSON.stringify({
+          console_url: `http://${HOST}:${port}/`,
+          api_url: `http://${HOST}:${port}/v1`,
+          pid: child.pid,
+          root,
+          port,
+        })}\n`);
+        return;
       }
-      // 后台化收尾：销毁管道引用，让本进程事件循环清空、自然退出
-      child.stdout.destroy();
-      child.stderr.destroy();
-      child.removeAllListeners();
-      process.stdout.write(`${JSON.stringify({
-        console_url: `http://${HOST}:${port}/`,
-        api_url: `http://${HOST}:${port}/v1`,
-        pid: child.pid,
-        root,
-        port,
-      })}\n`);
-      return;
     }
     await sleep(HEALTHZ_INTERVAL_MS);
   }

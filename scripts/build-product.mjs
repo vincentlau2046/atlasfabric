@@ -149,6 +149,7 @@ for (const p of [...scanDirs, ...scanFiles]) {
 }
 const bytes = fs.statSync(tgzPath).size;
 const finalSha = createHash("sha256").update(fs.readFileSync(tgzPath)).digest("hex");
+fs.writeFileSync(`${tgzPath}.sha256`, `${finalSha}  ${path.basename(tgzPath)}\n`);
 console.error(`[5/5] 审计通过`);
 console.error(`tarball: ${tgzPath}`);
 console.error(`sha256: ${finalSha}`);

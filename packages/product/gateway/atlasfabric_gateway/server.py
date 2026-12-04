@@ -18,7 +18,9 @@ INFERENCE_PATHS = (CHAT_COMPLETIONS, ANTHROPIC_MESSAGES)
 
 
 class GatewayServer(ThreadingHTTPServer):
-    allow_reuse_address = False
+    # SO_REUSEADDR：允许停启后立即重绑同口（前轮连接的 TIME_WAIT 不阻塞监听）；
+    # 对「活监听」的占用仍报错（exit 3 语义不变，posix 不因 REUSEADDR 抢占监听）。
+    allow_reuse_address = True
     daemon_threads = True
 
 

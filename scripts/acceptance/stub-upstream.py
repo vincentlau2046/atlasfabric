@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""e2e 桩上游（实施计划 Task 7）：确定性合成响应，全部内容合成（脱敏红线）。
+- POST /v1/chat/completions：body stream=true → SSE 3 块 + [DONE]；否则 JSON
+  content=atlasfabric-e2e-ok；
+- POST /v1/messages：JSON msg-e2e-1。"""
+import argparse
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n)
+        try:
+            payload = json.loads(body)
+        except Exception:
+            payload = {}
+        if self.path == "/v1/messages":
+            self._json(200, {"id": "msg-e2e-1",
+                             "content": [{"type": "text", "text": "atlasfabric-e2e-ok"}]})
+            return
+        if payload.get("stream"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for i in range(3):
+                self.wfile.write(f'data: {json.dumps({"chunk": i, "text": "atlasfabric-e2e-ok"})}\n\n'.encode())
+                self.wfile.flush()
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            self.close_connection = True
+        else:
+            self._json(200, {"id": "chatcmpl-e2e-1",
+                             "choices": [{"message": {"role": "assistant", "content": "atlasfabric-e2e-ok"}}]})
+
+    def _json(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, required=True)
+    args = ap.parse_args()
+    ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()

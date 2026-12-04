@@ -45,6 +45,27 @@ test('test_port_conflict_exit_3', async () => {
   }
 });
 
+test('test_start_same_root_busy_exit_4_and_other_root_port_conflict_exit_3', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-busy-'));
+  const root1 = path.join(tmp, 'r1');
+  const root2 = path.join(tmp, 'r2');
+  const py = resolveDevPython();
+  try {
+    const s1 = runCli(['start', '--port', '9189', '--root', root1], { ATLASFABRIC_PYTHON: py });
+    assert.equal(s1.status, 0, `stderr=${s1.stderr}`);
+    // 同 root 重入：锁被活实例持有 → exit 4（healthz 由原实例应答，不得误判成功）
+    const s2 = runCli(['start', '--port', '9189', '--root', root1], { ATLASFABRIC_PYTHON: py });
+    assert.equal(s2.status, 4, `同 root 重入期望 4：stdout=${s2.stdout} stderr=${s2.stderr}`);
+    // 异 root 同口：端口被外部监听占用 → exit 3
+    const s3 = runCli(['start', '--port', '9189', '--root', root2], { ATLASFABRIC_PYTHON: py });
+    assert.equal(s3.status, 3, `异 root 同口期望 3：stdout=${s3.stdout} stderr=${s3.stderr}`);
+  } finally {
+    runCli(['stop', '--root', root1]);
+    runCli(['stop', '--root', root2]);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('test_start_status_stop_roundtrip', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-rt-'));
   const root = path.join(tmp, 'root');
