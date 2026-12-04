@@ -76,6 +76,7 @@ OPEN 代码栈 #3→#19 共 **14 节点**逐节点验收完成（Vitest 全量 +
 - **G3 ✅** 引擎/模型盘点：docker 镜像已装未跑（sglang×3 / vllm-ascend / kimi-lite / ninfer×3），llama-server 挂 bge-m3 嵌入模型监听未持卡；IF 状态只读副本落档（model_pools.yaml 600 权限保留，仅本地）；
 - **G4 ✅** 设备持有者：仅桌面会话进程，**无推理引擎持卡**（空闲/独占态基线，窗口独有）；
 - 口径重申：本批为**基线证据**，不构成任何 AF 能力签收；AF 侧 NVIDIA 真机签收待 ③-2/③-3 代码存在后另报窗口。
+- **窗口后段（20:12）**：空闲态复测**无漂移**（478 MiB / 0% / P8 / 20.43W，与 18:07 同包络）。同晚 #31 另记 **AF 推理路径真机签收 PASS**（0.1.2-rc.1 经 IF NInfer Qwen38-27B-TXT NVFP4 引擎 11 步——引擎所有权保持 IF、AF 以其为 upstream，覆盖推理路径+共存边界；**引擎生命周期仍属阶段③-2 不在范围**；该执行非本台账会话所跑，本机留 `~/tmp/af-nvidia-acceptance.sh`，与本批基线取证口径各自独立）；#32 已推 `v0.1.2` tag（provenance 一次性发布门就绪，publish 走 workflow_dispatch 待触发，npm 仍 0.1.1）。
 
 ## 原需求项收编（R1–R6 → 现状，2026-12-03）
 
