@@ -1,0 +1,158 @@
+/* packs 岛样式（P2 槽位3）——af-packs__ BEM-lite，全部走包内 token 单一源
+ * （与 connect/anomaly 岛同款纪律；沿用 af-badge/af-card 基础组件）。
+ * skeleton 带 prefers-reduced-motion 守卫。 */
+
+.af-packs__note {
+  min-height: 1.2em;
+  margin: 0 0 var(--space-2, 8px);
+  color: var(--text-2, #5f6368);
+  font-size: 13px;
+}
+
+.af-packs__count {
+  color: var(--text-3, #80868b);
+  font-size: 12px;
+}
+
+.af-packs__subtitle {
+  margin: var(--space-4, 16px) 0 var(--space-2, 8px);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-1, #202124);
+}
+
+.af-packs__hint {
+  margin: 2px 0;
+  color: var(--text-3, #80868b);
+  font-size: 12px;
+}
+
+.af-packs__error {
+  color: var(--crit, #d93025);
+}
+
+.af-packs__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.af-packs__item {
+  padding: var(--space-2, 8px) 0;
+  border-bottom: 1px solid var(--border-1, #e8eaed);
+}
+
+.af-packs__item:last-child {
+  border-bottom: none;
+}
+
+.af-packs__item-head {
+  display: flex;
+  gap: var(--space-2, 8px);
+  align-items: center;
+}
+
+.af-packs__mono,
+.af-packs__table code {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 12px;
+}
+
+.af-packs__table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: var(--space-2, 8px);
+}
+
+.af-packs__table th,
+.af-packs__table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-1, #e8eaed);
+  text-align: left;
+  vertical-align: top;
+  font-size: 13px;
+}
+
+.af-packs__table th {
+  color: var(--text-3, #80868b);
+  font-weight: 500;
+  font-size: 12px;
+}
+
+.af-packs__grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3, 12px);
+  margin-bottom: var(--space-3, 12px);
+}
+
+.af-packs__label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--text-2, #5f6368);
+}
+
+.af-packs__input {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border-2, #dadce0);
+  border-radius: 6px;
+  background: var(--surface-1, #fff);
+  color: var(--text-1, #202124);
+  font-size: 13px;
+  box-sizing: border-box;
+}
+
+.af-packs__modal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4, 16px);
+  background: rgb(0 0 0 / 0.4);
+}
+
+.af-packs__modal > * {
+  max-width: 560px;
+  width: 100%;
+}
+
+.af-packs__modal-actions {
+  display: flex;
+  gap: var(--space-2, 8px);
+  margin-top: var(--space-3, 12px);
+}
+
+.af-packs__danger-text {
+  color: var(--crit, #d93025);
+}
+
+.af-packs__skeleton {
+  padding: var(--space-2, 8px) 0;
+}
+
+.af-packs__skeleton-row {
+  height: 14px;
+  border-radius: 4px;
+  background: linear-gradient(
+    90deg,
+    var(--border-1, #e8eaed) 25%,
+    var(--surface-2, #f1f3f4) 50%,
+    var(--border-1, #e8eaed) 75%);
+  background-size: 200% 100%;
+  animation: af-packs-pulse 1.4s ease infinite;
+}
+
+@keyframes af-packs-pulse {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .af-packs__skeleton-row {
+    animation: none;
+  }
+}

@@ -1,0 +1,172 @@
+/* anomaly feature 样式（K5：BEM-lite + token 单一源，零 emoji）。
+ * critical 行 tint 用 color-mix 低 alpha，文字色不变（legacy row-crit 同语义）。 */
+
+.af-anom__sub {
+  margin: 0 0 var(--sp-2, 8px);
+  color: var(--ink-soft, var(--ink, inherit));
+  font-size: 12px;
+}
+
+.af-anom__count {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft, var(--ink, inherit));
+}
+
+.af-anom__filterbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2, 8px);
+  align-items: center;
+  margin-bottom: var(--sp-3, 12px);
+}
+
+.af-anom__select,
+.af-anom__search {
+  padding: 6px 10px;
+  border: 1px solid var(--border, currentColor);
+  border-radius: var(--radius-card, 8px);
+  background: var(--surface, transparent);
+  color: var(--ink, inherit);
+  font-size: 13px;
+}
+
+.af-anom__search {
+  flex: 1;
+  min-width: 160px;
+}
+
+.af-anom__summary {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--sp-2, 8px);
+  margin-bottom: var(--sp-3, 12px);
+}
+
+.af-anom__tile {
+  display: grid;
+  gap: 2px;
+  justify-items: center;
+  padding: var(--sp-2, 8px) 4px;
+  border: 1px solid var(--border, currentColor);
+  border-radius: var(--radius-card, 8px);
+  background: var(--surface, transparent);
+  color: var(--ink, inherit);
+  cursor: pointer;
+}
+
+.af-anom__tile--on {
+  border-color: var(--accent, currentColor);
+}
+
+.af-anom__tile--critical { color: var(--crit, inherit); }
+.af-anom__tile--error { color: var(--crit, inherit); }
+.af-anom__tile--warning { color: var(--warn, inherit); }
+.af-anom__tile--info { color: var(--info, inherit); }
+
+.af-anom__tile-n {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 16px;
+}
+
+.af-anom__tile-l {
+  font-size: 11px;
+  color: var(--ink-soft, var(--ink, inherit));
+}
+
+.af-anom__tablewrap {
+  overflow-x: auto;
+}
+
+.af-anom__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.af-anom__table th {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border, currentColor);
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--ink-soft, var(--ink, inherit));
+}
+
+.af-anom__table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border, currentColor) 50%, transparent);
+  vertical-align: top;
+}
+
+.af-anom__ts {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.af-anom__sev {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.af-anom__sev--critical,
+.af-anom__sev--error { color: var(--crit, inherit); }
+.af-anom__sev--warning { color: var(--warn, inherit); }
+.af-anom__sev--info { color: var(--info, inherit); }
+
+.af-anom__sev-icon {
+  flex: none;
+}
+
+.af-anom__cat {
+  font-size: 12px;
+  padding: 1px 6px;
+  border: 1px solid var(--border, currentColor);
+  border-radius: 999px;
+}
+
+.af-anom__msgcell {
+  display: grid;
+  gap: 2px;
+}
+
+.af-anom__msg {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 480px;
+}
+
+.af-anom__subline {
+  font-size: 12px;
+  color: var(--ink-soft, var(--ink, inherit));
+}
+
+.af-anom__row--crit {
+  background: color-mix(in srgb, var(--crit, #b91c1c) 10%, transparent);
+}
+
+.af-anom__empty {
+  padding: var(--sp-4, 16px) 0;
+  text-align: center;
+  color: var(--ink-soft, var(--ink, inherit));
+}
+
+.af-anom__skel-row {
+  height: 14px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--ink, currentColor) 8%, transparent);
+  animation: af-anom-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes af-anom-pulse {
+  50% { opacity: 0.4; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .af-anom__skel-row { animation: none; }
+}

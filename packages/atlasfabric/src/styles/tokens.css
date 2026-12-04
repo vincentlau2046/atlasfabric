@@ -1,0 +1,135 @@
+/* ═══════════════════════════════════════════════════════════════════
+   @atlaswork/atlasfabric — 设计 token（F1）
+   来源：InferFabric dashboard/fragments/style.css L1+L2 块逐字节复制
+   （行 1–133，2026-12-02 提取；parity 测试 src/tokens.parity.test.ts 钉住）。
+   D4 附则（plan §7）：新增 token 只进本文件；改既有 token/断点值 = 双写例外
+   （本文件与 style.css 同步改，所属页迁移完成时删旧侧）。
+   架构：L1 primitive 色板 → L2 semantic 令牌；dark 为 :root 默认。
+   ═══════════════════════════════════════════════════════════════════ */
+
+/* ── L1: Primitive 色板（原始值，组件不直接引用） ─────────────── */
+:root {
+  color-scheme: dark;
+
+  /* 暖炭黑 dark / 暖瓷白 light（2026-11-03 用户拍板：暖化）。
+     暖中性 = R>G>B 低饱和；ink 刻度随基面一起从冷蓝灰转暖灰，
+     否则「暖基面 + 冷字」会显得脱节。系列色 --series-1 不动（CVD 验证同源）。 */
+  --c-bg-dark:        #16130e;
+  --c-surface-dark:   #1d1a15;
+  --c-surface2-dark:  #272219;
+  --c-border-dark:    #3a332a;
+
+  --c-bg-light:       #f5f3ee;
+  --c-surface-light:  #ffffff;
+  --c-surface2-light: #efece3;
+  --c-border-light:   #dcd6c9;
+
+  /* 图表系列色（CVD 验证通过，Task 4 定稿；与 charts.js PALETTES 同源）。
+     仅 --series-1 用于 CSS sparkline（单系列）；多系列色由 charts.js 内联。 */
+  --series-1: #3b82f6;
+
+  /* 间距刻度（8 / 16 / 24 网格） */
+  --sp-0: 4px;
+  --sp-1: 8px;
+  --sp-2: 16px;
+  --sp-3: 24px;
+  --sp-4: 32px;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-card: 10px;   /* F1：卡片圆角统一（计划规格 10px） */
+  --radius-pill: 999px;
+
+  --font-sans: -apple-system, 'SF Pro Text', system-ui, 'Segoe UI', Roboto,
+               'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  --fs-table: 13px;
+  --fs-body:  14px;
+  --fs-title: 16px;
+  --fs-lg:    20px;
+
+  --nav-w: 200px;
+  --main-max: 1280px;
+
+  --t-fast: 120ms ease;
+  --t-mid:  200ms ease;
+
+  /* UI/UX P1：Motion 令牌 — 时长 + macOS 质感缓动曲线（v7.2.0）。
+     组件动效一律引用这四个令牌；reduced-motion 降级见文件尾。 */
+  --dur-fast: 120ms;
+  --dur:      200ms;
+  --dur-slow: 400ms;
+  --ease:     cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* UI/UX P1：无障碍 — 用户偏好减动效时全局一刀切关停（无零散例外） */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* ── L2: Semantic 令牌 — DARK（:root 默认，主力主题） ──────────── */
+:root {
+  --bg:         var(--c-bg-dark);
+  --surface:    var(--c-surface-dark);
+  --surface-2:  var(--c-surface2-dark);
+  --border:     var(--c-border-dark);
+
+  --ink:        #ece6dd;
+  --ink-2:      #a99e8c;
+  --ink-3:      #736a5d;
+
+  --accent:     #d98e6e;   /* 品牌铜：仅"当前活跃"状态 + 主操作 */
+  --accent-ink: #241309; /* F1：accent 底上的前景（实算 #d98e6e 上 ≈6.86:1；旧 #fff 仅 ≈2.6:1 不达 AA） */
+  --accent-strong: #d98e6e; /* I2：accent 12% 着色底上的文字（dark 与 accent 同值，实算 ≈5.9/5.5） */
+
+  --ok:         #3fb950;
+  --warn:       #d29922;
+  --crit:       #f85149;
+  /* I2：着色底（color-mix 12%）上的状态文字——dark 与基色同值（除 crit 提亮一档达 AA） */
+  --ok-ink:     #3fb950;
+  --warn-ink:   #d29922;
+  --crit-ink:   #ff6b60;
+  --info:       #58a6ff;
+
+  --overlay:    rgba(12, 10, 7, 0.72);
+  --skeleton-base: #292318;
+  --skeleton-shine: #3a332a;
+}
+
+/* ── L2: Semantic 令牌 — LIGHT（仅覆盖 semantic 层） ───────────── */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg:         var(--c-bg-light);
+  --surface:    var(--c-surface-light);
+  --surface-2:  var(--c-surface2-light);
+  --border:     var(--c-border-light);
+
+  --ink:        #211c15;
+  --ink-2:      #5f5748;
+  --ink-3:      #8a8172;
+
+  --accent:     #b45a3c;
+  --accent-ink: #fff;    /* F1：#b45a3c 底实算 4.70:1；样机 #fff7f2 仅 4.44:1 不采 */
+  --accent-strong: #9c4526; /* I2：accent 12% 着色底上的文字（实算 4.97/5.46 达 AA；#b45a3c 仅 3.66/4.02） */
+
+  --ok:         #1a7f37;
+  --warn:       #9a6700;
+  --crit:       #cf222e;
+  /* I2：着色底（color-mix 12%）上的状态文字——较基色压深一档达 AA（基色留作描边/无边框场景） */
+  --ok-ink:     #1a6b2f;   /* 实算 5.09/5.62；#1a7f37 仅 3.92/4.33 */
+  --warn-ink:   #7d5200;   /* 实算 5.29/5.85；#9a6700 仅 3.78/4.17 */
+  --crit-ink:   #b62324;   /* 实算 4.83/5.31；#cf222e 仅 4.01/4.40 */
+  --info:       #0969da;
+
+  --overlay:    rgba(48, 42, 34, 0.5);
+  --skeleton-base: #efece3;
+  --skeleton-shine: #e2ddd0;
+
+  /* 图表系列色（light 组，CVD 验证通过；与 charts.js PALETTES 同源） */
+  --series-1: #2563eb;
+}

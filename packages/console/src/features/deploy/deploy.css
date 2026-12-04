@@ -1,0 +1,36 @@
+/* 旧版部署表单折叠区样式（P2 槽位4）——af-deploy__ BEM-lite；
+ * 表单/弹窗复用 af-packs__ 基础（grid/input/hint/modal/note）。 */
+
+.af-deploy__ext {
+  margin-top: var(--space-4, 16px);
+}
+
+.af-deploy__ext > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  cursor: pointer;
+  padding: var(--space-2, 8px) 0;
+  list-style: revert;
+}
+
+.af-deploy__ext-title {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--text-1, #202124);
+}
+
+.af-deploy__progress {
+  margin: var(--space-2, 8px) 0;
+  font-size: 13px;
+  color: var(--text-2, #5f6368);
+}
+
+.af-deploy__result {
+  margin: var(--space-2, 8px) 0;
+  font-size: 14px;
+}
+
+.af-deploy__result--ok {
+  color: var(--ok, #188038);
+}

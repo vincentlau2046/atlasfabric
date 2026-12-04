@@ -1,0 +1,90 @@
+/* security feature 样式（K5：BEM-lite + token 单一源，无 CSS-in-JS）。
+ * 岛构建时随 bundle 出 security.css（legacy 壳无这些类，互不干扰）。 */
+
+.af-sec__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2, 8px);
+  margin-bottom: var(--sp-3, 12px);
+}
+
+.af-sec__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2, 8px);
+  align-items: center;
+  margin-top: var(--sp-3, 12px);
+}
+
+.af-sec__hint {
+  margin: var(--sp-2, 8px) 0 0;
+  color: var(--ink-soft, var(--ink, inherit));
+  font-size: 12px;
+}
+
+.af-sec__error {
+  margin: var(--sp-2, 8px) 0 0;
+  color: var(--crit, #b91c1c);
+  font-size: 12px;
+}
+
+.af-sec__pending {
+  color: var(--ink-soft, var(--ink, inherit));
+}
+
+.af-sec__count {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft, var(--ink, inherit));
+}
+
+.af-sec__keys {
+  list-style: none;
+  margin: var(--sp-2, 8px) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--sp-1, 4px);
+}
+
+.af-sec__key-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+  padding: var(--sp-1, 4px) 0;
+  border-bottom: 1px solid var(--border, transparent);
+}
+
+.af-sec__key-name {
+  font-weight: 600;
+}
+
+.af-sec__key-date {
+  flex: 1;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft, var(--ink, inherit));
+}
+
+.af-sec__input {
+  max-width: 280px;
+  padding: 6px 10px;
+  border: 1px solid var(--border, currentColor);
+  border-radius: var(--radius-card, 8px);
+  background: var(--surface, transparent);
+  color: var(--ink, inherit);
+}
+
+.af-sec__reveal {
+  margin-top: var(--sp-3, 12px);
+  padding: var(--sp-3, 12px);
+  border: 1px solid color-mix(in srgb, var(--warn, #d97706) 40%, transparent);
+  border-radius: var(--radius-card, 8px);
+  background: color-mix(in srgb, var(--warn, #d97706) 8%, transparent);
+}
+
+.af-sec__token {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  word-break: break-all;
+  user-select: all;
+  margin: var(--sp-2, 8px) 0;
+}

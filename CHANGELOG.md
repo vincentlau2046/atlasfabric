@@ -4,6 +4,389 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.14] - 2026-12-03
+
+- 路由页改为可插拔岛：宿主按视图激活时挂载，离开视图即静默；面板订阅宿主事件并在卸载时退订。网关未提供岛资源时整页回退原状。
+- 路由面板仅在视图可见时取数；隐藏挂载零请求。结果提示条样式随岛自带，不依赖模型页样式。
+
+## [0.1.13] - 2026-12-03
+
+- 控制台新增路由池面板和共享读取客户端。池开关和策略按修订号单独提交；候选变更先校验并预览两种协议，再提交。遇到并发冲突时提示重新选择，不覆盖其他编辑者的修改。
+- 卡片与链路树共享同一份快照；轮询在离开路由页或页面隐藏时暂停。冷却时间和圆环按实际流逝秒数递减。本段尚未切换宿主页面。
+
+## [0.1.12] - 2026-12-03
+
+### Added（P2 槽位10：云端岛迁移——首个双挂载共享 bundle，plan §5 smallest-first 第十槽）
+
+- 云端岛 bundle（`src/islands/cloud.tsx`，单文件双挂载、共享一个
+  QueryClient）：region A = config 页云端厂商面板（挂载点
+  `#af-island-cloud-main`，legacy cloud.js 全量接管，js_suppressed:
+  ["cloud"]）；region B = models 页云端模型组（挂载点
+  `#af-island-cloud-models`，legacy cloudRenderModels + inference.js
+  cpm-toggle 委托收编）——两区共用 `['cloud-providers']` 缓存，任一侧
+  策展动作 invalidate 后两侧同刷（行为测试锁定：region A 重取一次
+  同时更新 region B）；
+- region A（CloudPanel，26 测试）：Provider 表 + 预设/手动双添加表单
+  （test-gate 门禁 + 字段变更失效纯更新）、发现/重载、策展面板（发现
+  候选勾选、已声明管理、视觉标签、调用名复制）、属性/别名/编辑三模态
+  （M2-T4 diff 语义：空值→显式 null、探针确认文案 verbatim、冲突分
+  窄/宽两路）、删除确认；UI.toast 有意 delta → 页内 note 条堆栈
+  （role=status，上限 5）；
+- region B（CloudModelsGroup，12 测试）：厂商分组卡（已连接/未连接
+  徽章 + 前往连接与密钥）、行集 = enabled_models ∪ model_specs ∪ 注册
+  表（候选不进行集）、勾选非受控（重取不回滚点击）、#103 详情降级
+  （身份只放名称行，池/协议证据进 details）、P1a 厂商 chips（>1 厂商
+  才出，roving 键盘，持久化 iff_cloud_provider）、计数徽章
+  #cloudModelCount 壳接缝命令式写（缺失 fail-soft）；
+- 触发接线（legacy 同形）：region A tabRenderers['tab-cloud'] + store
+  tab_active（isGroupActive 主路径 / tabId 内容 id 兜底）；region B 无
+  tabRenderer 槽，tab_active（isGroupActive('tab-inference') 主路径 /
+  tab-models 壳 id 兜底）；进入视图重取带缓存守卫（首次挂载由 enabled
+  翻转自然取数，不双发）；
+- typed client 扩展（`src/api/cloud.ts`）：provider-models/alias/update
+  三端点 + 冲突分类（窄/宽）+ 探针错误族 + buildCloudPoolIndex /
+  unionCloudModelIds / summarizeProviderTest 纯函数（34 测试，前序提交）；
+- `cloud.css` 仅含岛自有 .af-cloud-note* 类（cp-/cpm-/if- 全复用 shell
+  全局，零全局类名重定义）；`build-islands.mjs` 岛清单 +1。
+
+## [0.1.11] - 2026-12-03
+
+### Added（P2 槽位9：状态总览岛接管——第二个裸岛，plan §5 smallest-first 第九槽）
+
+- 状态总览岛（`src/islands/status.tsx`，挂载点 `#af-island-status-main`）：
+  **第二个裸岛**（meta.bare——section#tab-overview 壳在 fragment 内保留，
+  岛 div 置于其内；非裸形态会生成重复 tab-content 壳，同 models-main
+  配方）；legacy overview.js（884 行）整段接管
+  （js_suppressed:["overview"]），bundle 复用 status 资源名；
+- 遥测带 shell seam：#telemetryRail 是 shell 级全局元素（所有 Tab 可见），
+  面板经 store sync_meta 订阅**无条件命令式刷新**（不随视图 active 门控，
+  legacy renderRail 同款）——设备快照供数（unified/VRAM 标签、预算刻线
+  over-physics、能力门控段显隐、pwr/clock 无额定值不缩放、temp 90°C 分母
+  --visible-tracks）、device 缺失时 legacy gpu 映射回退（行为不变）；
+- 活跃模型卡（§C3 无 uptime）：主名 = served_name（内部名进 title）、
+  引擎徽标/端口/context（fmtCtx）/精度 dl；运行卡 Stop/Sleep/Wake、休眠卡
+  仅 Wake；空态「无活跃模型 + GPU 空闲 + 前往模型」；卡片操作一律引导
+  模型页（read-mostly 纪律，note「在推理页操作」）；
+- 态势卡：今日请求 UTC 累加（local+cloud 双 scope、字符串数字按数不拼接、
+  F12 尾点==UTC 今日才入今日桶）；F-F 已保留警告数（15s TTL、inflight
+  去重、30s 挂死接管、失败 ≥2 muted+title 陈旧标注、缓存值回填不闪
+  「—」）；空闲快捷项（history 成功态 + 在目录去重 ≤3 + served_name 展示，
+  有活跃服务即隐藏）；最近五条（1h 口径空态文案、状态徽章 ≥500 crit /
+  ≥400 warn）；
+- 请求趋势 sparkline（近 7 天，非 24h——后端仅按日聚合）：token_stats
+  store 优先 + window.__TOKEN_STATS__ 回退；F12「req · 今日」尾点口径；
+- 最近异常 top3（15s TTL 缓存、失败展示缓存否则「异常数据暂不可用」、
+  sevClass/sevIcon 级别徽章、zh-CN HH:mm）；
+- 设备遥测卡：能力门控行显隐（未声明能力 → 「未声明可采集的指标」、
+  device 缺失 → 「设备遥测不可用」）、null 值「暂不可用」、新鲜度徽章
+  （F4：1s 本地走表 active 门控、>30s 过期、无采样「新鲜度未确认」）；
+- 系统维护四操作（legacy doSystemOps 严格判定同形）：释放 GPU / 强制
+  重置显式确认（文案 verbatim、取消零请求）；reconcile / reload-config
+  直执行；200 不可解析 = 「操作结果无法确认，请刷新状态核对」；内嵌
+  status:error 链不报成功；release 白名单（switched/already_active）+
+  非 idle 落点「释放未完成（落点）」；reload 部分失败计数 + 仍刷快照；
+  reconcile 状态后缀；全部失败「操作失败: 」前缀 + 上游诊断 120 字截断；
+  toast → 页内 note 条（role=status，aria-live）；
+- 类型化客户端（`src/api/status.ts`）：GET /api/anomalies（top3 与
+  severity=warning 计数）、POST /switch|/reset|/reconcile|/reload-config
+  契约与 SYSTEM_OPS 确认文案单源；
+- vite-env.d.ts 补 store.deviceSampleAge / window.__TOKEN_STATS__ 接缝
+  类型。
+
+### Changed
+
+- api-spec（InferFabric 联动，槽位9）：/reload-config 响应补 `failed`
+  数组字段（部分失败计数口径入契约）。
+
+## [0.1.10] - 2026-12-03
+
+### Added（P2 槽位8：模型工作台岛接管——首个裸岛，plan §5 smallest-first 第八槽）
+
+- 模型工作台岛（`src/islands/models.tsx`，挂载点
+  `#af-island-models-main`）：**首个裸岛**（meta.bare——引擎区是常显内联
+  内容，view-sub 需 .on、tab-content 需 .active 的包裹形态都会让它不可见；
+  裸岛 snippet = css link + 裸 div + module script）；legacy inference.js
+  （836 行）整段接管（js_suppressed:["inference"]），bundle 复用 models
+  资源名，monKpis 栏 / 云端组（cloud.js 在役）/ 部署入口留壳；
+- 引擎页内 Tab：固定序 ENGINE_ORDER → 未知引擎字母序 → other → 云端恒
+  末位；默认选中 = 固定序首个含运行/休眠模型的引擎 → 首个存在引擎 →
+  云端；iff_models_tab 持久化 + 会话选中态优先（分类消失回退默认决胜）；
+  切 Tab 零取数；单一分类隐藏 Tab 栏；Arrow/Home/End 键盘导航；
+- 模型卡：主名 = served_name（内部名进 title）；运行/休眠卡 4 槽
+  （端口/uptime/精度/场景）、停止卡塌缩 2 槽（模式/精度）；Sleep 仅
+  vllm；场景徽标 default 灰显、非 default 琥珀；uptime = 客户端会话时长
+  （刷新归零，legacy _startedAt 同款，进入页首渲染锚定、快照重渲染时刻
+  取样——离页挂载不起表）；
+- 建议启动主色纪律：仅 GPU 空闲时推荐独占组首个停止卡（输入序），整页
+  唯一 btn-pri + 「建议」徽标（status 缺失按非空闲处理，宁可少推荐）；
+- 在池提示（E2-B1 同源）：GET /admin/model-pools → kind=local 候选索引
+  （云端候选绝不落本地卡），池 chips（priority null → 「—」）+ 「在池
+  N →」跳路由页；无池零池 UI（避免「不在池 = 异常」误读）；取数失败
+  静默降级（提示性 UI）；
+- 生命周期操作契约（legacy doModelAction 同形）：显式确认弹窗（stop
+  danger，文案 verbatim）；switch 200 内嵌失败不报成功——受管闸 hint
+  优先 + 「。下一步：」后缀、回滚成功/落点不符强制快照；stop/sleep/wake
+  200 内嵌 status:error 不能报成功、body 不可解析 = 结果无法确认；全部
+  失败统一「操作失败: 」前缀（legacy 单一 catch 口径）+ 上游诊断截断；
+  成功 forceRefresh；
+- 场景弹窗三阶段（GET scenarios → GET preview → POST tune）：diff 行
+  （String 相等判 changed）+ issues 原文 + clamp_notes 「⚙ 」前缀 + 重启
+  警告 verbatim；应用成功本地刷新 scenario_active 徽标 + forceRefresh；
+  failed_* 走 HTTP 500 → 「应用失败: 」；UI.toast → 页内 note 条
+  （role=status，aria-live）；
+- 孤儿动作桥：云端组与部署入口的 data-action 委托原属 inference.js——
+  岛在 #tab-inference（缺省 document）补委托：goto-deploy（navigate
+  ('config','packs') + packs 岛 details.af-deploy__ext / legacy
+  .pack-ext-details 双形态轮询展开 + 60ms 滚动）、goto-cloud-connect、
+  cpm-toggle（label 双触发守卫 ev.target===checkbox 同款）；岛内按钮
+  不用 data-action，与桥零交集；
+- 模型操作/在池/场景类型化客户端（`src/api/models.ts`，契约源
+  InferFabric api-spec /switch|/stop|/sleep|/wake + /admin/tune/* +
+  /admin/model-pools GET）；
+- `apiErrorMessage` 共享错误提取（ApiError JSON body error‖message‖HTTP
+  状态短语；非 JSON body → HTTP 状态短语——legacy 同款，不透出 HTML
+  错误页原文）；
+- vite-env.d.ts 补 store.set / forceRefresh / window.doCpmToggle 接缝
+  类型。
+
+### Changed
+
+- api-spec（InferFabric 联动）：/admin/tune/scenarios|preview|tune +
+  /admin/model-pools 四路径与 7 个 schema 入库；SwitchResponse 补
+  rollback/reason_code/message/kind/hint/action/error 全量字段（issue #49
+  自解释载荷 + legacy 取值链 hint→error→message 中间位）；schema.ts
+  重生成同步。
+
+## [0.1.9] - 2026-12-03
+
+### Added（P2 槽位7：请求工作台岛接管——嵌套 sub 岛，plan §5 smallest-first 第七槽）
+
+- 请求工作台岛（`src/islands/requests.tsx`，挂载点
+  `#af-island-requests-main`）：**嵌套 sub 岛**（tab-requests 壳内
+  section[data-sub=main] 换装，槽位1 anomaly 同款嵌套配方；ISLANDS
+  bundle="requests" 复用资源名，mount id 独立）；switches 子页留 legacy；
+  legacy requests.js（669 行）整段接管——窗口/状态/模型/客户端/搜索五路
+  过滤经 ifRouter 单源（navigate → route_params 回流），深链 parseHash
+  初始参数；
+- 过滤先于分页契约：total/failed_total 同快照；分页固定首响 until 锚点
+  （翻页/深页同快照，固定窗口标注）；Live 5s 轮询仅第一页、不带 until
+  （滚动窗）、在途单飞；同键在途去重（保留有效性，7.12.17 语义）+ seq
+  迟到丢弃 + 离页守卫 + loadedKey 命中不重发（until 锚定后 tab 重进按
+  固定窗口快照刷新——legacy key 含 _until 同款）；
+- 列选择 iff_req_cols 持久化（至少一列守卫、损坏偏好过滤去重）；Live
+  开关 iff_req_live；窄屏 ≤720px 恒渲染优先级三列（时间/状态/模型）；
+- 行展开：req_id/模型/耗时/Tokens/缓存/客户端 + 池安全投影（name/
+  route_kind/target_port/retry/fallback，无池 → 「池 —」）+ 异常关联
+  （模型+状态码+±300s 最近推断，标注「按模型/时间推断」——anomaly ring
+  无 req_id 直连）；键盘 Enter/Space 翻转、aria-expanded、tabindex；
+- 状态徽章沿用 legacy 三级（ok/warn/crit，未知中性不冒认 2xx）；骨架/
+  空态/错误态 + 重试；
+- 请求日志端点类型化客户端（`src/api/requests.ts`，契约源 InferFabric
+  api-spec /api/request_log window 模式 + /api/anomalies 有界环；查询串
+  拼装与 legacy buildQuery 逐一同形）；
+- `window.ifRequests` 公共 API 保留（expand/collapseAll/refresh）；
+- 状态徽章复用 legacy 全局 `.badge` 类（岛样式零全局类名重定义——岛 link
+  全局生效会改写无岛页面的同名牌）；搜索提交走原生 change（Enter/失焦，
+  legacy 同款），逐键输入不触发 navigate。
+
+### Changed
+
+- `vite-env.d.ts` 补 legacy 接缝全局类型：store.get 快照读（local_models
+  模型目录）与 ifRouter（navigate/parseHash）声明。
+
+## [0.1.8] - 2026-12-02
+
+### Added（P2 槽位6：用量页整页岛接管——首个 view 级岛，plan §5 smallest-first 第六槽）
+
+- 用量页岛（`src/islands/usage.tsx`，挂载点 `#af-island-usage`）：首个
+  **view 级岛**（无 data-sub，根节 tab-content，哈希 `#/usage`，组键
+  `tab-monitor.usage`）；legacy usage.js 整页换装——窗口分段（1h/24h/
+  7d/30d）驱动 monitor-report + device_power 双源两路落定渲染；
+- KPI 语义（不冒认）：无计价证据 → 「未计价」徽章不画 ¥0；partial →
+  「部分未计价 · 下界」；cache_share 无分母 → 「暂无数据」不画 0%；
+  加载态 → 「—」占位；截断横幅如实标注扫描上限；
+- 趋势堆叠图：自包含 SVG（岛 bundle 不依赖全局图表库），本地 #2563eb /
+  云端 #b45309（IFCharts 固定序 hex 钉死，dark/light 同值）；7d 4 桶/组
+  合成日图；unknown 不入图、另作覆盖说明；悬停逐桶读数 + 分桶读数表；
+- 模型分解：location=unknown 不进表（2026-11-29 裁决）；客户端分解：
+  unknown=待认领（识别按钮 data-claim="unknown"——认领流 document 级
+  委托与 iff-agents-changed 派发由在役 legacy monitor.js 承载，岛监听
+  强制重取）、unidentified=历史只标注；
+- 电费卡：GPU 板卡功耗估算（非整机电费）；来源/聚合覆盖区间披露（与
+  所选报告窗口系统性错位）；缺测桶如实标注；云费与电费单列不求和；
+  有意偏差：电价 sub 仅覆盖可用时展示（legacy 有价即示——覆盖不足旁挂
+  电价易被误读为有效计费）；
+- report 失败 → 整页失效（上一窗口数据不挂新窗口名下）；power 失败
+  单独降级不拖垮整页；M1 同窗在途去重（30s 兜底）+ seq 迟到丢弃；
+- 用量数据端点类型化客户端（`src/api/usage.ts`，契约源 InferFabric
+  api-spec「用量数据」段）。
+
+### Fixed
+
+- openapi `MonitorReportSeriesSide` 定稿为对外五键：内部 `cost`/`priced`
+  出报告前已剥离（spec 误记会使下游按 undefined 读成必填 number），
+  计价统一走 `cost_estimate`（number|null，unpriced 桶为 null 不归 0）；
+  schema.ts 重生成同步。
+
+## [0.1.7] - 2026-12-02
+
+### Added（P2 槽位5：授权设置页整页岛接管，plan §5 smallest-first 第五槽）
+
+- 设置页岛（`src/islands/settings.tsx`，挂载点 `#af-island-settings`）：
+  legacy settings.js 四卡整页换装——授权设置（active/policy/enforced
+  三态分立徽章 + 按 policy 渲染按钮）、Key 保护密码（首设零凭证 /
+  两跳会话改密）、网关控制（缓存/自动切换开关 + 限流只读徽章）、关于；
+- 授权开关：写前确认弹窗（文案 verbatim）；全吊销守卫（active +
+  key_count=0 拒绝开启，先引导建替换 key）；一次性 key 明文只经文本
+  渲染，代次守卫丢弃迟到响应，Esc/切页/刷新即清空；复制走 clipboard；
+- Key 保护密码：pwBytes 用 TextEncoder（UTF-8 字节，4 个汉字=12B 合法）；
+  首设 `/admin/security/console-password`（issue #47 零门槛）；改密两跳
+  `/admin/keys/login`（换会话+CSRF）→ `/admin/keys/password`
+  （X-CSRF-Token 头）；密码只进三个请求体；
+- legacy 双触发器接管（packs 岛同款）：tabRenderers['tab-settings']
+  （forceRefresh）→ status 重取 + seq 自增清明文；tab_active 进入重取、
+  切离清明文；网关控制卡走 sync_meta 订阅重渲染；
+- 设置页端点类型化客户端（`src/api/settings.ts`，5 端点）。
+
+### Fixed
+
+- openapi `policy` enum 补 `pools`（服务端 key_store CHECK 约束实际
+  三值 off/pools/all，spec 漏第三值；schema.ts 重生成同步）。
+
+## [0.1.6] - 2026-12-02
+
+### Added（P2 槽位4：部署向导 + 旧版部署表单随 packs 岛接管，plan §5 smallest-first 第四槽）
+
+- 部署向导五步流（`src/features/wizard/`）：能力 → 框架 → 部署方式 →
+  搜索 → 参数一键。引擎/部署方式按本机平台收窄（服务端 options 为
+  Python 侧不可绕过事实源）；未安装引擎禁用并指向「能力包」；
+  local-dir 本版本未接线——禁用并明示，不出走不通的通道；
+- 搜索：ModelScope GGUF 300ms debounce + 陈旧回调不写状态 + 分页
+  （加载更多）；失败可见提示不崩；
+- 一键装载：装载名默认 `org__name`（与下载落盘目录一一对应，install_yaml
+  glob 恰命中产物）、NAME_RE 校验（拒 `..`）；/local-models 判重（已配置
+  跳过下载）→ 下载（select_file 量化变体 picker）→ 2s 轮询 →
+  /admin/packs/install（legacy 流 = install_model：装载不启动服务，不走
+  /deploy）→ 可选开机自启（显式勾选，默认关）；在途序列 token——重置/
+  关闭/切出即失效旧回调并停轮询；
+- 旧版部署表单（`src/features/deploy/`，`<details>` 折叠区承载）：
+  /deploy 与 /pull 后端对逻辑失败也返回 HTTP 200——必须判 status
+  （deploy 成功仅 {switched, already_active}；pull 成功仅 {pulled}）；
+  重型操作显式确认（GPU 资源承诺 / 网络磁盘密集），取消零请求；
+  in-flight 不定进度消息（不伪造百分比）；成功 deploy →
+  store.switchTab('tab-inference')，pull 成功 → forceRefresh；
+- 部署向导契约端点类型化客户端（`src/api/wizard.ts`，7 端点 +
+  wizardErrorInfo 错误提取——body.error ‖ body.message ‖ HTTP 短语，
+  select_file choices 结构化透出）；
+- packs feature 扩展：`#pkCatalog` 目录锚点 + 头部「部署向导」入口
+  （onOpenWizard 回调）；
+- 岛入口组合（`src/islands/packs.tsx`）：WizardPanel 条件渲染
+  （open=false 即卸载 = resetWizard，切出子页即停轮询）；packs-catalog
+  方式 → 关闭并滚动到 #pkCatalog；装载成功 → 重取 packs-status；
+  DeployPanel 静态恒渲染（无 snapshot 依赖——legacy deploy.js 同款）。
+
+### 备注
+
+- InferFabric 服务端配套（packs 岛 js_suppressed=["deploy","wizard"] +
+  部署向导 5 路径/11 schema 入 openapi）随 InferFabric 仓库同槽位分支
+  落地，见其 PR 说明。
+
+## [0.1.5] - 2026-12-02
+
+### Added（P2 槽位3：packs 页岛迁移，plan §5 smallest-first 第三槽）
+
+- packs feature（`src/features/packs/`）：PacksPanel——能力包生命周期
+  （下载 · 装机 · 卸载 · 进度）：装机状态列表（阶段标签 9+1+3 全集，
+  未知阶段中性回退原文；**绝不伪造下载字节数/百分比**；failed 行自解释
+  ——原因 + 下一步动作，kind=download 给重试）+ 目录表（懒加载一次，
+  join status 判操作；能力/标签徽章）+ 装机策略表单（≥1 B 与
+  [1024,65536] MiB 校验；激活期间不回填聚焦中的输入）+ 自定义包安装
+  （capability 服务端只收 llm/vl/embedding——legacy 下拉 7 项与之相悖，
+  按服务端契约收敛，有意 delta；sha256 可选）；
+- 卸载流：预览 → 显式确认弹窗（候选清单 `pool ← model` + 「最终候选
+  引用以服务端执行时重新计算为准」）→ confirmed:true；预览失败绝不
+  提交；409 只报错不自动重试；401 专用提示；在途防双击；
+- 轮询：激活期间 3s 重取 status（legacy POLL_MS=3000 同值，切出即停；
+  legacy 头注释「2s」为注释漂移，以代码为准）；
+- `/admin/packs/*` 类型化客户端（7 端点；issue #49 自解释错误载荷
+  结构化透出——message 人话优先 / kind / reason / action / affected_pools）；
+- 岛入口 `src/islands/packs.tsx`（挂载点 `#af-island-packs`，双触发器
+  同款：forceRefresh 槽 + tab_active——激活重取 status+policy，目录
+  懒加载一次不随刷新重拉）；
+- 岛构建清单扩至四岛（+ packs）。
+
+### Fixed（P2 槽位2 审查收尾，0.1.4 补录）
+
+- connect：close()/Esc 同步清一次性 key 输入的组件态内存；进页双取
+  security 元数据（「鉴权」页新建密钥后切页即可见）。
+
+## [0.1.4] - 2026-12-02
+
+### Added（P2 槽位2：connect 页岛迁移，plan §5 smallest-first 第二槽）
+
+- connect feature（`src/features/connect/`）：ConnectPanel——本机客户端接入
+  （Claude Code / Codex 配置托管）：只读状态行（managed/unmanaged/
+  missing_file/missing_directory/conflict × target 四态文案）+ 托管/回退
+  显式确认弹窗（expected_revision CAS；key 下拉取 security 元数据首个默认，
+  一次性明文 password 输入——请求发出即清空、关弹窗/切页即清空、绝不回显）+
+  409 专用提示重读重确认（绝不自动重试）+ 401 专用提示不被通用错误覆盖 +
+  写入后提示需重启客户端 + 手动接入示例（origin 派生 Base URL + 剪贴板
+  复制含 selection 回退链）；
+- `/admin/connect/*` 类型化客户端（status/apply/rollback；confirmed:true +
+  snake_case 契约体，契约源 = InferFabric openapi）；
+- 岛入口 `src/islands/connect.tsx`：挂载点 `af-island-connect` + legacy 双
+  触发器接管（forceRefresh 槽 + tab_active：进页重取、切离经 activeSeq
+  事件序号清一次性输入——同值切离事件也不漏）；
+- 岛构建清单扩至三岛（security + anomaly + connect）。
+
+## [0.1.3] - 2026-12-02
+
+### Added（P2 槽位1：anomaly 页岛迁移，plan §5 smallest-first）
+
+- anomaly feature（`src/features/anomaly/`）：AnomalyPanel——服务端
+  category/severity 过滤（query 参数重取，legacy `/api/anomalies` 同款）+
+  汇总 tile（服务端过滤结果的严重度分布，点击切换过滤）+ 客户端全文搜索
+  （200ms debounce，匹配 message/model/category，不触发重取）+ 防御性 ts
+  降序 + 严重度双编码（SVG 图标 + 文字，零 emoji）+ critical 行低透明度
+  tint + 双空态分立（被滤空 ≠ 真的没有）；
+- `/api/anomalies` 类型化客户端（since=0&limit=100 默认载荷，可选过滤参数）；
+- 岛入口 `src/islands/anomaly.tsx`（挂载点 `#af-island-anomaly`）+ legacy
+  头部刷新按钮桥接 `window.doAnomRefresh`（invalidateQueries）；
+- 岛构建清单扩至两岛（`build-islands.mjs` ISLANDS = security + anomaly），
+  逐岛独立 bundle 契约不变（dist/islands/{security,anomaly}.{js,css}）。
+
+## [0.1.2] - 2026-12-02
+
+### Added（P1b：security 页全链路——接缝首例，plan §5.1）
+
+- security feature（K2 `src/features/security/`）：三态分立徽章（active/policy/
+  enforced，off 恒标注「迁移宽限，非无需鉴权」）/ 密钥清单 + 吊销（最后一把
+  confirm 警告）/ 创建密钥 + 一次性明文回显（关闭即从 DOM 清除，不入存储）/
+  401 统一提示；变更后一律重读 status（不凭变更响应推断实际鉴权）；
+- `/admin/security/*` 类型化客户端（apiFetch + openapi 生成 schema 类型）；
+- 岛入口 `src/islands/security.tsx`（挂载点 `#af-island-security`，岛内自持
+  QueryClient）+ 岛构建 `vite.islands.config.ts`（ES 自包含 bundle →
+  `dist/islands/security.js(+css)`，emptyOutDir=false 与整页构建并存）；
+- console 依赖 `@atlaswork/atlasfabric` workspace 接线（shared Badge/Button/Card
+  首个真实消费方）。
+
+## [0.1.1] - 2026-12-02
+
+### Added（P1a：F1–F5 共享层骨架，plan §4）
+
+- F1 token 单一源：`src/styles/tokens.css`（自 InferFabric fragments/style.css 逐字拷贝 +
+  溯源头，D4 迁移期「新增 token 只进包内单一源」规则）+ 双向 parity 测试
+  （`:root`/`[data-theme="light"]` token 集合与旧 style.css 严格相等）；
+- F2 基础组件：Button（af-btn primary/ghost/danger）/ Badge（ok/warn/crit/info/neutral 语义色调）/
+  Card（head/title/actions/body 结构区）+ BEM-lite components.css（全部 token 驱动，K5）+ 组件测试；
+- F3 类型化客户端（console）：`apiFetch`（ApiError 封套 + ETag 透出）+ `SnapshotClient`
+  （If-None-Match 条件请求 / 304 保持现显示 / 乱序守卫不回写——legacy store.js:48/:130 语义等价）+
+  `useSnapshot()`（TanStack Query，3s 轮询 = legacy 间隔，keepPreviousData）；
+- F5 EChart 封装：实例生命周期归封装所有（K3）——init/dispose/resize/setOption(notMerge)，
+  svg renderer，主题切换重建；
+- 契约代码生成接线：console `gen:api`（openapi-typescript，源 = InferFabric
+  `api-spec/openapi.yaml`，产物 `src/api/schema.ts` 入库，CI 不重生成）。
+
 ## [0.1.0] - 2026-12-02
 
 ### Added

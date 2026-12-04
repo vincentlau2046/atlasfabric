@@ -1,0 +1,72 @@
+/* F2 基础组件样式（K5：普通 CSS + BEM-lite，全 token 驱动，无组件外裸色值） */
+
+/* ── Button ── */
+.af-btn {
+  font: inherit;
+  font-size: var(--fs-body);
+  padding: var(--sp-0) var(--sp-2);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease),
+              color var(--dur) var(--ease);
+}
+.af-btn:hover { border-color: var(--ink-3); }
+.af-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.af-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.af-btn--primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.af-btn--primary:hover { background: var(--accent-strong); border-color: var(--accent-strong); }
+
+.af-btn--danger {
+  background: transparent;
+  border-color: var(--crit);
+  color: var(--crit-ink);
+}
+.af-btn--danger:hover { background: var(--crit); color: var(--accent-ink); }
+
+/* ── Badge（着色底 = color-mix 12%，前景 = -ink 令牌，AA 实算见 style.css 注） ── */
+.af-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-0);
+  padding: 1px var(--sp-1);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-table);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  border: 1px solid transparent;
+}
+.af-badge--neutral { background: var(--surface-2); color: var(--ink-2); border-color: var(--border); }
+.af-badge--ok      { background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--ok-ink); }
+.af-badge--warn    { background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn-ink); }
+.af-badge--crit    { background: color-mix(in srgb, var(--crit) 12%, transparent); color: var(--crit-ink); }
+.af-badge--info    { background: color-mix(in srgb, var(--info) 12%, transparent); color: var(--info); }
+
+/* ── Card ── */
+.af-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: var(--sp-2);
+}
+.af-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-1);
+}
+.af-card__title {
+  margin: 0;
+  font-size: var(--fs-title);
+  font-weight: 600;
+  color: var(--ink);
+}
+.af-card__actions { display: inline-flex; gap: var(--sp-1); }

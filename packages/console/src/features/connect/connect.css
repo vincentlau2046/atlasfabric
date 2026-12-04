@@ -1,0 +1,115 @@
+/* connect feature 样式（K5：BEM-lite + token 单一源，零 emoji）。
+ * 行布局用 flex（legacy P1c-1 裁决：不用 12 列页面栅格包裸行——窄轨三字一换行）。 */
+
+.af-conn__sub {
+  margin: 0 0 var(--sp-2, 8px);
+  color: var(--ink-soft, var(--ink, inherit));
+  font-size: 12px;
+}
+
+.af-conn__count {
+  font-size: 12px;
+  color: var(--ink-soft, var(--ink, inherit));
+}
+
+.af-conn__note {
+  margin: 0 0 var(--sp-2, 8px);
+  min-height: 1em;
+  font-size: 13px;
+  color: var(--ink, inherit);
+}
+
+.af-conn__hint {
+  margin: 0 0 var(--sp-2, 8px);
+  color: var(--ink-soft, var(--ink, inherit));
+  font-size: 12px;
+}
+
+.af-conn__skeleton {
+  padding: var(--sp-2, 8px) 0;
+}
+
+.af-conn__skeleton-row {
+  height: 14px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--ink, currentColor) 8%, transparent);
+  animation: af-conn-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes af-conn-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .af-conn__skeleton-row { animation: none; }
+}
+
+.af-conn__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3, 12px);
+  padding: var(--sp-2, 8px) 0;
+  border-top: 1px solid color-mix(in srgb, var(--border, currentColor) 45%, transparent);
+}
+
+.af-conn__row-label {
+  display: grid;
+  gap: 2px;
+  min-width: 0; /* 窄屏长标识可截断，不撑破行 */
+}
+
+.af-conn__row-label b {
+  font-size: 13px;
+  color: var(--ink, inherit);
+}
+
+.af-conn__modal {
+  margin-top: var(--sp-3, 12px);
+}
+
+.af-conn__select,
+.af-conn__input {
+  display: block;
+  width: 100%;
+  max-width: 280px;
+  margin: 2px 0 var(--sp-2, 8px);
+  padding: 6px 10px;
+  border: 1px solid var(--border, currentColor);
+  border-radius: var(--radius-card, 8px);
+  background: var(--surface, transparent);
+  color: var(--ink, inherit);
+  font-size: 13px;
+}
+
+.af-conn__modal-actions {
+  display: flex;
+  gap: var(--sp-2, 8px);
+  margin: var(--sp-2, 8px) 0;
+}
+
+.af-conn__example {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+  flex-wrap: wrap;
+  padding: var(--sp-2, 8px) 0;
+}
+
+.af-conn__example b {
+  font-size: 13px;
+  color: var(--ink, inherit);
+}
+
+.af-conn__example code {
+  flex: 1;
+  min-width: 180px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ink, currentColor) 6%, transparent);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink, inherit);
+  overflow-wrap: anywhere;
+}
