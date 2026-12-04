@@ -478,6 +478,13 @@ class EngineManager:
             health = None
             if kind == "owned":
                 health = self.probe_health(spec)
+                # R7：连续失败计数在视图刷新时推进；healthy 归零；无 watchdog（0.1.3）
+                if health == "healthy":
+                    self._health_fail[eid] = 0
+                else:
+                    self._health_fail[eid] = self._health_fail.get(eid, 0) + 1
+            else:
+                self._health_fail.pop(eid, None)  # 非自有态不携带历史
             fails = self._health_fail.get(eid, 0)
             engines[eid] = {
                 "type": spec["type"], "models": spec["models"], "port": spec["port"],
