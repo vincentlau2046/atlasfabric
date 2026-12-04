@@ -1,0 +1,63 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Shell } from "./Shell";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  window.location.hash = "";
+});
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status });
+}
+
+/** Shell 测试统一 stub：status 页请求空 payload，其余 404。 */
+function stubGateway() {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
+    if (path === "/api/status") {
+      return jsonResponse({ name: "atlasfabric", version: "0.1.2", started_at: "", root: "", upstreams: 0, requests_total: 0 });
+    }
+    return jsonResponse({}, 404);
+  }));
+}
+
+describe("Shell", () => {
+  it("六区导航渲染（.47 能力对照基准标签）", () => {
+    stubGateway();
+    render(<Shell />);
+    for (const zone of ["状态", "模型", "请求", "用量", "路由", "配置"]) {
+      expect(screen.getByRole("button", { name: zone })).toBeInTheDocument();
+    }
+  });
+
+  it("点击导航切换内容区（hash 深链语义）", async () => {
+    stubGateway();
+    const user = userEvent.setup();
+    render(<Shell />);
+    await user.click(screen.getByRole("button", { name: "路由" }));
+    expect(window.location.hash).toBe("#/routing");
+  });
+
+  it("次级区带建设中徽标且不消失（云端/安全/异常/能力包/向导）", () => {
+    stubGateway();
+    render(<Shell />);
+    for (const name of ["云端", "安全", "异常", "能力包", "向导"]) {
+      const btn = screen.getByRole("button", { name: new RegExp(name) });
+      expect(btn).toHaveTextContent("建设中");
+    }
+  });
+
+  it("dist 版本 footer 契约保留（版本可见）", () => {
+    stubGateway();
+    render(<Shell />);
+    expect(screen.getByTestId("dist-version")).toHaveTextContent(/dist \d+\.\d+\.\d+/);
+  });
+
+  it("heading 契约保留：AtlasFabric Console", () => {
+    stubGateway();
+    render(<Shell />);
+    expect(screen.getByRole("heading", { name: "AtlasFabric Console" })).toBeInTheDocument();
+  });
+});
