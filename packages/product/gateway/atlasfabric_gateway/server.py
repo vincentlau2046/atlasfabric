@@ -24,10 +24,18 @@ class GatewayServer(ThreadingHTTPServer):
     daemon_threads = True
 
 
-def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | None) -> GatewayServer:
-    """组装网关服务；log=None 时在 <root>/data/requests.db 自建请求日志。"""
+def _default_console_path() -> Path:
+    # 单文件控制台位于包根 console/index.html（gateway/ 的兄弟目录）。
+    return Path(__file__).resolve().parent.parent.parent / "console" / "index.html"
+
+
+def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | None,
+                console_path: Path | None = None) -> GatewayServer:
+    """组装网关服务；log=None 时在 <root>/data/requests.db 自建请求日志；
+    console_path 缺省取包内 console/index.html（测试可注入）。"""
     root = Path(root)
     log = log if log is not None else RequestLog(root / "data" / "requests.db")
+    console_file = Path(console_path) if console_path is not None else _default_console_path()
     started_at = config.now_iso()
 
     class Handler(BaseHTTPRequestHandler):
@@ -53,6 +61,22 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 length = 0
             return self.rfile.read(length) if length > 0 else b""
 
+        def _serve_console(self) -> None:
+            # GET / 伺服单文件控制台（start 输出的 console_url 指向此处）。
+            # 不入请求日志（静态资源，非推理/管理事件）。
+            try:
+                body = console_file.read_bytes()
+            except OSError:
+                self._json(404, {"error": "console_missing",
+                                 "detail": f"控制台文件缺失: {console_file}"
+                                           "（重新安装或重跑 node scripts/build-product.mjs）"})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def _record(self, route: str, model, upstream, status: int,
                     duration_ms: int, request_bytes: int, response_bytes: int,
                     error: str | None = None) -> None:
@@ -65,6 +89,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             path = urlsplit(self.path).path
             if path == "/healthz":
                 self._json(200, {"ok": True})
+            elif path == "/":
+                self._serve_console()
             elif path == "/api/status":
                 view = config.read_upstreams(root)
                 self._json(200, {

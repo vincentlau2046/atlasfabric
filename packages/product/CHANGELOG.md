@@ -2,6 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.1-rc.2] — 2026-12-04（候选，未发布）
+
+### 修复（0.1.1 发布缺陷回溯，正式修复随 0.1.2）
+- 网关 `GET /` 伺服单文件控制台——0.1.1 的 `start` 打印 console_url 但路由缺失，控制台 404；e2e 步骤 3 已补 `GET /` 断言防复发。
+- vendored 网关 `__version__` 改为构建时从 package.json 派生并纳入审计——0.1.1 运行时显示陈旧版本串 `0.1.1rc1`。
+
 ## [0.1.1] — 2026-12-04（正式首发）
 
 rc.1 候选经双平台（macOS arm64 / Ubuntu x64）同一制品 e2e 验收与终审修复后，按同内容转正发布。

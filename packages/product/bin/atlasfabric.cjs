@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { pickRuntime, buildStartArgs, resolvePython, describePython, gatewaySourceDir } = require('./lib.cjs');
+const { pickRuntime, buildStartArgs, resolvePython, describePython, gatewaySourceDir, consoleIndexPath } = require('./lib.cjs');
 
 const HOST = '127.0.0.1';
 const HEALTHZ_TIMEOUT_MS = 15000;
@@ -85,7 +85,7 @@ async function cmdStart(args) {
   }
   const gwDir = gatewaySourceDir({ binDir: __dirname, runtime });
 
-  const child = spawn(py.path, buildStartArgs({ root, host: HOST, port }), {
+  const child = spawn(py.path, buildStartArgs({ root, host: HOST, port, console: consoleIndexPath({ binDir: __dirname }) }), {
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, PYTHONPATH: gwDir },

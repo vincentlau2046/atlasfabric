@@ -21,6 +21,8 @@ def main(argv=None) -> int:
     parser.add_argument("--root", default=None, help="数据根目录（默认 ~/.atlasfabric）")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=9200)
+    parser.add_argument("--console", default=None,
+                        help="控制台 index.html 路径（launcher 按包根显式传入；缺省从网关包位置派生）")
     args = parser.parse_args(argv)
 
     # 0.1.x 本机产品裁定：admin API 无鉴权（回环 + 本机控制台），拒绝非回环绑定。
@@ -44,7 +46,8 @@ def main(argv=None) -> int:
         return 4
 
     try:
-        srv = server.make_server(root, args.host, args.port, lock.token, None)
+        srv = server.make_server(root, args.host, args.port, lock.token, None,
+                                 console_path=Path(args.console) if args.console else None)
     except OSError as exc:
         locking.release(lock)
         print(json.dumps({"error": "port_unavailable", "detail": str(exc)}), flush=True)

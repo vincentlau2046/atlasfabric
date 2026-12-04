@@ -65,7 +65,8 @@ cd "$T"
 START_JSON="$("$T/prefix/bin/atlasfabric" start --port $GW_PORT --root "$GW_ROOT")"
 echo "$START_JSON" | grep -q "console_url" || fail_exit "start 未输出 console_url: $START_JSON"
 curl -sf "http://127.0.0.1:$GW_PORT/healthz" | grep -q '"ok": true' || fail_exit "/healthz 非 200 ok"
-pass "3 start + healthz（含运行时首启解包）"
+curl -sf "http://127.0.0.1:$GW_PORT/" | grep -q 'id="root"' || fail_exit "GET / 未伺服单文件控制台（console_url 空头支票）"
+pass "3 start + healthz + 控制台伺服（含运行时首启解包）"
 
 # 4. 哨兵：旧系统环境变量不得落盘
 [ ! -e "$T/iff-sentinel" ] || fail_exit "IFF_STATE_DIR 被使用（哨兵目录被创建）"

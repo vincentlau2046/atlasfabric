@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { pickRuntime, buildStartArgs, ensureRuntime, resolvePython } = require('./lib.cjs');
+const { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, consoleIndexPath } = require('./lib.cjs');
 
 test('test_pick_runtime_known_platforms', () => {
   assert.equal(pickRuntime('darwin', 'arm64'), 'atlasfabric-runtime-darwin-arm64');
@@ -21,10 +21,23 @@ test('test_pick_runtime_unknown_errors', () => {
 });
 
 test('test_build_start_args', () => {
+  // console 路径由 launcher 显式传递（打包态 vendored 网关无法从自身位置派生包根）
+  assert.deepEqual(
+    buildStartArgs({ root: '/tmp/r', host: '127.0.0.1', port: 9200, console: '/pkg/console/index.html' }),
+    ['-m', 'atlasfabric_gateway', '--root', '/tmp/r', '--host', '127.0.0.1', '--port', '9200',
+     '--console', '/pkg/console/index.html'],
+  );
+  // 未提供时保持原形（仓库 dev 态由网关默认派生）
   assert.deepEqual(
     buildStartArgs({ root: '/tmp/r', host: '127.0.0.1', port: 9200 }),
     ['-m', 'atlasfabric_gateway', '--root', '/tmp/r', '--host', '127.0.0.1', '--port', '9200'],
   );
+});
+
+test('test_console_index_path', () => {
+  // bin/ 与 console/ 同在包根下（打包态与仓库 dev 态同构）
+  const p = consoleIndexPath({ binDir: path.join(__dirname), runtime: 'atlasfabric-runtime-darwin-arm64' });
+  assert.equal(p, path.join(__dirname, '..', 'console', 'index.html'));
 });
 
 // 合成运行时包：tar.gz 内含 python/bin/python3.11（真实文件，可执行位保留）

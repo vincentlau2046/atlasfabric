@@ -18,8 +18,16 @@ function pickRuntime(platform, arch) {
   return name;
 }
 
-function buildStartArgs({ root, host, port }) {
-  return ['-m', 'atlasfabric_gateway', '--root', String(root), '--host', String(host), '--port', String(port)];
+function buildStartArgs({ root, host, port, console }) {
+  const args = ['-m', 'atlasfabric_gateway', '--root', String(root), '--host', String(host), '--port', String(port)];
+  if (console) args.push('--console', String(console));
+  return args;
+}
+
+// 控制台单文件：bin/ 与 console/ 同在包根下（打包态与仓库 dev 态同构）。
+// 路径即使暂缺也返回——网关侧报 console_missing 并指名路径，诊断信息更明确。
+function consoleIndexPath({ binDir }) {
+  return path.join(binDir, '..', 'console', 'index.html');
 }
 
 function packagedRuntimeTarball(binDir, runtime) {
@@ -83,4 +91,4 @@ function gatewaySourceDir({ binDir, runtime }) {
   return path.join(binDir, '..', 'gateway');
 }
 
-module.exports = { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, describePython, gatewaySourceDir };
+module.exports = { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, describePython, gatewaySourceDir, consoleIndexPath };

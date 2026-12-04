@@ -1,6 +1,6 @@
 {
   "name": "@atlaswork/atlasfabric",
-  "version": "0.1.1",
+  "version": "0.1.1-rc.2",
   "description": "AtlasFabric——一次安装独立网关与控制台的本地 AI 推理产品（v7.12.47 能力基线）",
   "license": "Apache-2.0",
   "type": "commonjs",
