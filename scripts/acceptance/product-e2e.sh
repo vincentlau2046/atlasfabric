@@ -159,4 +159,96 @@ expect_eq "$RC_SAME" "4" "同 root 重入期望 exit 4"
 expect_eq "$RC_OTHER" "3" "异 root 同口期望 exit 3"
 pass "10 重入 exit 4 / 端口冲突 exit 3"
 
+# ── ③-2 引擎生命周期（Task 7 扩展：步 11-14） ──
+ENG1_PORT=9187
+ENG2_PORT=9188
+ENG3_PORT=9189
+
+# 11. 引擎配置 + start/stop 生命周期（AF 自有账本）
+ENGINES_PUT="$(curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/engines" \
+  -H 'Content-Type: application/json' \
+  -d '{"expected_revision":0,"engines":{"e1":{"type":"vllm","models":["engine-model-1"],"port":'"$ENG1_PORT"',"gpu_role":"exclusive","launch":{"argv":["python3","'"$SCRIPT_DIR"'/stub-engine.py","--port","'"$ENG1_PORT"'","--mode","healthy"]},"ready_timeout":10,"sleep":{"enabled":true}},"e2":{"type":"vllm","models":["engine-model-2"],"port":'"$ENG2_PORT"',"gpu_role":"exclusive","launch":{"argv":["python3","'"$SCRIPT_DIR"'/stub-engine.py","--port","'"$ENG2_PORT"'","--mode","healthy"]},"ready_timeout":10}}}')"
+echo "$ENGINES_PUT" | grep -q '"revision": 1\|"revision":1' || fail_exit "engines PUT 异常: $ENGINES_PUT"
+START1="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/e1/start")"
+echo "$START1" | grep -q '"status": "started"\|"status":"started"' || fail_exit "e1 start 异常: $START1"
+OWN="$(curl -sf "http://127.0.0.1:$GW_PORT/api/engines" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).engines.e1.ownership))")"
+expect_eq "$OWN" "owned" "e1 启动后归属"
+STOP1="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/e1/stop")"
+echo "$STOP1" | grep -q '"status": "stopped"\|"status":"stopped"' || fail_exit "e1 stop 异常: $STOP1"
+pass "11 引擎配置 + start/stop"
+
+# 12. 引擎推理路由：owned → 引擎直连；stopped → 503 engine_unavailable
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/e1/start" >/dev/null
+ENG_RESP="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"model":"engine-model-1","messages":[{"role":"user","content":"hi"}]}')"
+echo "$ENG_RESP" | grep -q "atlasfabric-e2e-engine-ok" || fail_exit "引擎路由响应异常: $ENG_RESP"
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/e1/stop" >/dev/null
+CODE_ENG503="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"model":"engine-model-1","messages":[]}')"
+expect_eq "$CODE_ENG503" "503" "停止引擎推理期望 503"
+curl -s -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"model":"engine-model-1","messages":[]}' | grep -q "engine_unavailable" || fail_exit "503 体缺 engine_unavailable"
+pass "12 引擎推理路由 + 停止 503"
+
+# 13. switch（exclusive 换血）+ Switch Guard（切换中非目标模型 503 + Retry-After）
+SW2="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/switch" \
+  -H 'Content-Type: application/json' -d '{"target":"e2"}')"
+echo "$SW2" | grep -q '"status": "started"\|"status":"started"' || fail_exit "switch→e2 异常: $SW2"
+OWN1="$(curl -sf "http://127.0.0.1:$GW_PORT/api/engines" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).engines.e1.ownership))")"
+OWN2="$(curl -sf "http://127.0.0.1:$GW_PORT/api/engines" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).engines.e2.ownership))")"
+expect_eq "$OWN1" "stopped" "switch 后 e1"
+expect_eq "$OWN2" "owned" "switch 后 e2"
+GPU_MODE="$(curl -sf "http://127.0.0.1:$GW_PORT/api/gpu" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).mode))")"
+expect_eq "$GPU_MODE" "exclusive" "switch 后 GPU 模式"
+# Guard 注入：向永不监听的 e3 发起 switch（后台），期间 e2 的模型请求 → 503 switching
+curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/engines" \
+  -H 'Content-Type: application/json' \
+  -d '{"expected_revision":1,"engines":{"e1":{"type":"vllm","models":["engine-model-1"],"port":'"$ENG1_PORT"',"gpu_role":"exclusive","launch":{"argv":["python3","'"$SCRIPT_DIR"'/stub-engine.py","--port","'"$ENG1_PORT"'","--mode","healthy"]},"ready_timeout":10,"sleep":{"enabled":true}},"e2":{"type":"vllm","models":["engine-model-2"],"port":'"$ENG2_PORT"',"gpu_role":"exclusive","launch":{"argv":["python3","'"$SCRIPT_DIR"'/stub-engine.py","--port","'"$ENG2_PORT"'","--mode","healthy"]},"ready_timeout":10},"e3":{"type":"vllm","models":["engine-model-3"],"port":'"$ENG3_PORT"',"gpu_role":"exclusive","launch":{"argv":["python3","'"$SCRIPT_DIR"'/stub-engine.py","--port","'"$ENG3_PORT"'","--mode","hang"]},"ready_timeout":3}}}' >/dev/null
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/switch" -H 'Content-Type: application/json' -d '{"target":"e1"}' >/dev/null
+set +e
+curl -s -o /dev/null --max-time 15 -X POST "http://127.0.0.1:$GW_PORT/admin/engines/switch" \
+  -H 'Content-Type: application/json' -d '{"target":"e3"}' &
+SW_BG_PID=$!
+sleep 1
+GUARD_CODE="$(curl -s -o /tmp/guard_body_e2e -D /tmp/guard_hdr_e2e -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"model":"engine-model-2","messages":[]}')"
+set -e
+wait "$SW_BG_PID" 2>/dev/null || true
+expect_eq "$GUARD_CODE" "503" "切换中非目标模型期望 503"
+grep -qi '^retry-after: 30' /tmp/guard_hdr_e2e || fail_exit "503 缺 Retry-After: 30（头：$(head -3 /tmp/guard_hdr_e2e | tr '\n' ' ')）"
+grep -q "switching" /tmp/guard_body_e2e || fail_exit "503 体缺 switching"
+SW_IDLE="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/switch" -H 'Content-Type: application/json' -d '{"target":"idle"}')"
+echo "$SW_IDLE" | grep -q '"status": "idle"\|"status":"idle"' || fail_exit "switch→idle 异常: $SW_IDLE"
+GPU_IDLE="$(curl -sf "http://127.0.0.1:$GW_PORT/api/gpu" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).mode))")"
+expect_eq "$GPU_IDLE" "idle" "idle 逃生后 GPU 模式"
+pass "13 switch 换血 + Switch Guard 503/Retry-After + idle 逃生"
+
+# 14. 外部持有引擎零信号（foreign 只读 + 409/503）+ ops（reconcile/reset）
+python3 "$SCRIPT_DIR/stub-engine.py" --port $ENG1_PORT --mode healthy &
+EXT_PID=$!
+for _ in $(seq 1 50); do
+  curl -sf -o /dev/null "http://127.0.0.1:$ENG1_PORT/health" 2>/dev/null && break
+  sleep 0.1
+done
+CODE_FOREIGN_START="$(curl -s -o /tmp/foreign_body_e2e -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/admin/engines/e1/start")"
+expect_eq "$CODE_FOREIGN_START" "409" "外部持有端口 start 期望 409"
+grep -q "engine_port_foreign" /tmp/foreign_body_e2e || fail_exit "409 体缺 engine_port_foreign"
+CODE_FOREIGN_INF="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"model":"engine-model-1","messages":[]}')"
+expect_eq "$CODE_FOREIGN_INF" "503" "外部持有引擎推理期望 503"
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/e2/start" >/dev/null
+REC="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/ops/reconcile")"
+echo "$REC" | grep -q "actions" || fail_exit "reconcile 异常: $REC"
+RESET="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/ops/reset")"
+echo "$RESET" | grep -q "e2" || fail_exit "reset 未停 e2: $RESET"
+GPU_FINAL="$(curl -sf "http://127.0.0.1:$GW_PORT/api/gpu" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).mode))")"
+expect_eq "$GPU_FINAL" "idle" "reset 后 GPU 模式"
+kill "$EXT_PID" 2>/dev/null || true
+rm -f /tmp/guard_body_e2e /tmp/guard_hdr_e2e /tmp/foreign_body_e2e
+pass "14 foreign 零信号 + ops reconcile/reset"
+
 echo "PRODUCT-E2E PASS"
