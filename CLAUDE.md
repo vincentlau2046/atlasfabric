@@ -1,8 +1,8 @@
 # CLAUDE.md — AtlasFabric
 
-Atlas 家族前端产品线：InferFabric 控制台（app）+ 可复用 UI 包（`@atlaswork/atlasfabric`，npmjs 公网）。
-产品规划（需求/特性/路线）与 InferFabric 侧的联动机制见
-[InferFabric/steering/atlasfabric-plan.md](https://github.com/vincentlau2046/InferFabric/blob/main/steering/atlasfabric-plan.md)。
+当前仓内是控制台与 UI 库；目标交付是一个 AtlasFabric npm 产品：控制台和有状态网关一起安装、启动，不要求用户另装或检出 InferFabric。分期吸收旧实现，不把前端 `console-v*` tag 或 dist-sync 视为端到端发布；旧仓归档须在完整替代、兼容与回退验收后单独裁决。
+
+**每次迁移先审视，再设计**：按[迁前审视规则](docs/architecture/migration-review.md)逐项对照[架构基线和优化清单](docs/architecture/migration-baseline.md)，注明本次纳入、保留、延期或不适用的理由，再写方案；裁决落盘后才实施。既有前端阶段的范围、兼容与联动机制仍见 [InferFabric/steering/atlasfabric-plan.md](https://github.com/vincentlau2046/InferFabric/blob/main/steering/atlasfabric-plan.md)。
 
 ## 硬规则
 
