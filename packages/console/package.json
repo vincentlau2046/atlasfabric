@@ -1,6 +1,6 @@
 {
   "name": "@atlaswork/atlasfabric-console",
-  "version": "0.1.12",
+  "version": "0.1.14",
   "private": true,
   "description": "InferFabric 网关控制台（AtlasFabric console）——构建产物经 dist-sync 由网关静态伺服",
   "type": "module",
@@ -18,7 +18,7 @@
     "gen:api": "openapi-typescript ../../../InferFabric/api-spec/openapi.yaml -o src/api/schema.ts"
   },
   "dependencies": {
-    "@atlaswork/atlasfabric": "*",
+    "@atlaswork/ui-kit": "*",
     "@tanstack/react-query": "^5.90.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

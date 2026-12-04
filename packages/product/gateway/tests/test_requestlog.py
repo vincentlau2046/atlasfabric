@@ -1,0 +1,64 @@
+# 请求日志契约（实施计划 Task 3）：元数据行、无请求体/无密钥、状态计数。
+import http.client
+import json
+import unittest
+import urllib.request
+
+from atlasfabric_gateway import config
+
+from tests._harness import GatewayFixture
+from tests._stub import StubUpstream
+
+CHAT = "/v1/chat/completions"
+KEY = "sk-e2e-local-0000000000000000"
+
+
+class RequestLogTest(unittest.TestCase):
+    def setUp(self):
+        self.gw = GatewayFixture()
+        self.stub = StubUpstream()
+        self.stub.start({CHAT: ("json", (200, {"ok": True}))})
+        config.write_keys(self.gw.root, [{"id": "k1", "key": KEY}], 0)
+        config.write_upstreams(self.gw.root, {
+            "u1": {"base_url": self.stub.base_url, "api_key": "sk-upstream", "models": ["demo-model"]},
+        }, 0)
+
+    def tearDown(self):
+        self.gw.stop()
+        self.stub.stop()
+        self.gw.cleanup()
+
+    def _post(self, model="demo-model", key=KEY):
+        conn = http.client.HTTPConnection("127.0.0.1", self.gw.port, timeout=5)
+        conn.request("POST", CHAT, body=json.dumps({"model": model, "messages": []}).encode(),
+                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+        resp = conn.getresponse()
+        resp.read()
+        status = resp.status
+        conn.close()
+        return status
+
+    def test_rows_recorded_without_bodies(self):
+        self._post()
+        self._post()
+        self._post(model="other-model")  # 404 也入账
+        self._post(key="sk-wrong")  # 401 也入账
+        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=50", timeout=5) as r:
+            out = json.loads(r.read())
+        rows = out["requests"]
+        self.assertGreaterEqual(len(rows), 4)
+        allowed = {"ts", "route", "model", "upstream", "status", "duration_ms", "request_bytes", "response_bytes", "error"}
+        for row in rows:
+            self.assertTrue(set(row) <= allowed)
+            self.assertNotIn("body", row)
+            self.assertNotIn("key", row)
+        self.assertEqual(rows[0]["route"], CHAT)
+        statuses = {row["status"] for row in rows}
+        self.assertTrue({200, 404, 401} <= statuses)
+        with urllib.request.urlopen(f"{self.gw.base_url}/api/status", timeout=5) as r:
+            status_view = json.loads(r.read())
+        self.assertGreaterEqual(status_view["requests_total"], 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

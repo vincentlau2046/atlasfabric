@@ -1,0 +1,64 @@
+name: publish
+
+# 一次性 provenance 发布门（交付方案 §6⑥）：workflow_dispatch 手动触发，仅此一种
+# 触发方式（无 push/tag 自动触发，杜绝误发）。CI 只对已验收 tgz 原件执行
+# `npm publish`（禁止 CI 重新 pack，否则 SHA256 链断）；先比对 SHA256 与交付
+# 文档记录值，一致才放行。每次运行需逐次放行（用户裁决）。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag（如 v0.1.2），release 内含已验收 tgz 原件"
+        required: true
+      expected_sha256:
+        description: "已验收 tgz 的 SHA256（交付文档记录值）"
+        required: true
+
+permissions:
+  contents: read
+  id-token: write # npm provenance 需 GitHub Actions OIDC（公开仓）
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout@v5（与 ci.yml 同一锁定）
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      # actions/setup-node@v4（与 ci.yml 同一锁定）
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org/
+
+      - name: 下载已验收 tgz 原件
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          FILE="atlaswork-atlasfabric-${TAG#v}.tgz"
+          gh release download "$TAG" --pattern "$FILE" --output "$FILE"
+          echo "TGZ_FILE=$FILE" >> "$GITHUB_ENV"
+
+      - name: SHA256 校验（与交付文档记录值比对，不一致即停）
+        env:
+          EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
+        run: echo "$EXPECTED_SHA256  $TGZ_FILE" | sha256sum -c -
+
+      - name: npm publish --provenance（原件直发，不重 pack）
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish "$TGZ_FILE" --provenance --access public
+
+      - name: registry 复核（integrity + provenance 证据）
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          VERSION="${TAG#v}"
+          for i in 1 2 3 4 5; do
+            if npm view "@atlaswork/atlasfabric@$VERSION" dist.integrity dist.attestations; then
+              exit 0
+            fi
+            echo "registry 传播中，重试 $i/5"; sleep 15
+          done
+          echo "registry 复核超时" >&2
+          exit 1
