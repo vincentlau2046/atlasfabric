@@ -84,6 +84,27 @@ describe("RoutingPage", () => {
     await waitFor(() => expect(screen.getByTestId("route-ok")).toHaveTextContent("已保存"));
   });
 
+  it("读取失败（网关宕机）时保存如实报错，不静默无操作", async () => {
+    const f = vi.fn(async () => jsonResponse({}, 500));
+    vi.stubGlobal("fetch", f);
+    renderPage();
+    await screen.findByTestId("route-error");
+    await userEvent.setup().type(screen.getByTestId("route-base-url"), "http://127.0.0.1:8003");
+    await userEvent.setup().type(screen.getByTestId("route-api-key"), "sk-new");
+    await userEvent.setup().click(screen.getByTestId("route-save"));
+    expect(await screen.findByTestId("route-failed")).toBeInTheDocument();
+  });
+
+  it("手改配置防御：upstreams null / keys 缺字段不白屏，落空态", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
+      if (path === "/admin/upstreams") return jsonResponse({ revision: 1, upstreams: null });
+      return jsonResponse({ revision: 1 });
+    }));
+    renderPage();
+    await screen.findByTestId("route-list-empty");
+  });
+
   it("409 → 冲突提示 + 表单输入保留（不静默覆盖）", async () => {
     const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;

@@ -79,6 +79,35 @@ describe("SettingsPage", () => {
     await waitFor(() => expect(screen.queryByTestId("key-row-local")).not.toBeInTheDocument(), { timeout: 2000 });
   });
 
+  it("添加密钥有在途防抖：点击后按钮禁用（双击不写重复凭据）", async () => {
+    let resolvePut: (r: Response) => void = () => {};
+    const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
+      if (path === "/admin/keys" && init?.method === "PUT") {
+        await new Promise<Response>((r) => { resolvePut = r; });
+        return jsonResponse({ revision: 2 });
+      }
+      return jsonResponse(KEYS_VIEW);
+    });
+    vi.stubGlobal("fetch", f);
+    renderPage();
+    await screen.findByTestId("key-row-local");
+    await userEvent.setup().type(screen.getByTestId("key-new-id"), "agent2");
+    await userEvent.setup().type(screen.getByTestId("key-new-key"), "sk-new-agent-key-123456");
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("key-save"));
+    await user.click(screen.getByTestId("key-save")); // 在途中的第二次点击
+    expect(f.mock.calls.filter((c) => c[1]?.method === "PUT").length).toBeLessThanOrEqual(1);
+    resolvePut(new Response(JSON.stringify({ revision: 2 }), { status: 200 }));
+    await waitFor(() => expect(screen.getByTestId("key-ok")).toHaveTextContent("已保存"));
+  });
+
+  it("手改配置防御：/admin/keys 响应缺 keys 字段不白屏，落空态", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ revision: 1 })));
+    renderPage();
+    expect(await screen.findByTestId("keys-empty")).toBeInTheDocument();
+  });
+
   it("试验台：取第一条 key 发推理请求并展示响应文本", async () => {
     const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;

@@ -28,7 +28,6 @@ export function RoutingPage() {
 
   async function save() {
     setVerdict(null);
-    if (!view) return;
     setSaving(true);
     try {
       // 读最新再合并（并发窗口由 expected_revision CAS 兜底）
@@ -75,7 +74,7 @@ export function RoutingPage() {
           <p className="af-product__muted" data-testid="route-error">读取上游配置失败（/admin/upstreams）</p>
         ) : !view ? (
           <p className="af-product__muted">加载中…</p>
-        ) : Object.keys(view.upstreams).length === 0 ? (
+        ) : (Object.keys(view.upstreams ?? {})).length === 0 ? (
           <p className="af-product__muted" data-testid="route-list-empty">尚无上游——添加第一个。</p>
         ) : (
           <table className="af-table" data-testid="route-list">
@@ -83,7 +82,7 @@ export function RoutingPage() {
               <tr><th>ID</th><th>地址</th><th>模型</th></tr>
             </thead>
             <tbody>
-              {Object.entries(view.upstreams).map(([id, spec]) => (
+              {Object.entries(view.upstreams ?? {}).map(([id, spec]) => (
                 <tr key={id}>
                   <td>{id}</td>
                   <td>{spec.base_url}</td>

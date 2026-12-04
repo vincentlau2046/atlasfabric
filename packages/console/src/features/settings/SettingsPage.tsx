@@ -21,9 +21,12 @@ export function SettingsPage() {
   const [newId, setNewId] = useState("");
   const [newKey, setNewKey] = useState("");
   const [verdict, setVerdict] = useState<PutVerdict | null>(null);
+  const [saving, setSaving] = useState(false);
 
   async function saveWith(mutate: (v: KeysView) => KeysView) {
+    if (saving) return; // 在途防抖：双击不产生第二个 CAS 写（重复凭据风险）
     setVerdict(null);
+    setSaving(true);
     try {
       const latest = await fetchKeysView();
       const v = await putKeys(mutate(latest), latest.revision);
@@ -35,6 +38,8 @@ export function SettingsPage() {
       }
     } catch (e) {
       setVerdict({ ok: false, kind: "failed", status: 0, message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -61,7 +66,7 @@ export function SettingsPage() {
           <p className="af-product__muted" data-testid="keys-error">读取密钥配置失败（/admin/keys）</p>
         ) : !view ? (
           <p className="af-product__muted">加载中…</p>
-        ) : view.keys.length === 0 ? (
+        ) : (view.keys ?? []).length === 0 ? (
           <p className="af-product__muted" data-testid="keys-empty">暂无密钥（空密钥表 = 全部推理请求 401）。</p>
         ) : (
           <table className="af-table" data-testid="keys-table">
@@ -69,7 +74,7 @@ export function SettingsPage() {
               <tr><th>ID</th><th>密钥</th><th></th></tr>
             </thead>
             <tbody>
-              {view.keys.map((k) => (
+              {(view.keys ?? []).map((k) => (
                 <tr key={k.id} data-testid={`key-row-${k.id}`}>
                   <td>{k.id}</td>
                   <td>{maskKey(k.key)}</td>
@@ -98,7 +103,9 @@ export function SettingsPage() {
             密钥值
             <input data-testid="key-new-key" type="password" value={newKey} onChange={(e) => setNewKey(e.target.value)} placeholder="sk-…" />
           </label>
-          <Button type="submit" variant="primary" data-testid="key-save">添加密钥</Button>
+          <Button type="submit" variant="primary" data-testid="key-save" disabled={saving}>
+            {saving ? "保存中…" : "添加密钥"}
+          </Button>
         </form>
         {verdict?.ok && <p data-testid="key-ok">已保存（revision {verdict.revision}）</p>}
         {verdict && !verdict.ok && verdict.kind === "conflict" && (
