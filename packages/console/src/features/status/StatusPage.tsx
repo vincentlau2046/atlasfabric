@@ -1,23 +1,104 @@
-import { useQuery } from "@tanstack/react-query";
-import { Card } from "@atlaswork/ui-kit";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { Badge, Button, Card } from "@atlaswork/ui-kit";
 import { UnderConstruction } from "../../shell/UnderConstruction";
 import { fetchGatewayStatus } from "../../api/af/status";
+import {
+  engineAction,
+  fetchEnginesRuntime,
+  fetchGpuView,
+  opsReconcile,
+  opsReset,
+  type EngineActionVerdict,
+  type EngineRuntime,
+} from "../../api/af/engines";
 
-/** 状态页（③-1 首批）：网关自有状态块可用；引擎生命周期/GPU/运维操作块
- * 显式「建设中（阶段③-2）」、异常/指标块「建设中（阶段③-3）」——块级不可用
- * 语义对齐能力块迁移节奏，绝不代理旧网关或 mock 数据（v1.1.4 裁决）。 */
+const OWNERSHIP_LABEL: Record<string, string> = {
+  owned: "自有", foreign: "外部", stopped: "未运行", unknown: "未知",
+};
+const OWNERSHIP_TONE: Record<string, "ok" | "warn" | "neutral" | "info"> = {
+  owned: "ok", foreign: "warn", stopped: "neutral", unknown: "info",
+};
+const MODE_LABEL: Record<string, string> = { idle: "空闲", exclusive: "独占", shared: "共享" };
+
+function verdictText(v: EngineActionVerdict): string {
+  if (v.ok) return "";
+  if (v.kind === "conflict") return `冲突（${v.error}${v.detail ? `：${v.detail}` : ""}）`;
+  if (v.kind === "invalid") return `无效请求（${v.error}${v.issues.length ? `：${v.issues.join("；")}` : ""}）`;
+  return `失败（${v.message}${v.status ? `，HTTP ${v.status}` : ""}）`;
+}
+
+function actionLabel(e: EngineRuntime): "wake" | "sleep" | "stop" | "start" | null {
+  if (e.ownership === "foreign") return null; // 零信号红线：外部持有进程不发任何信号
+  if (e.sleeping) return "wake";
+  if (e.ownership === "owned") return "stop";
+  if (e.ownership === "stopped") return "start";
+  return null;
+}
+
+/** 状态页（③-2）：网关状态 + 引擎生命周期 + GPU + 运维操作实卡；
+ * 异常/指标块仍「建设中（阶段③-3）」。不伪造数值：VRAM 读不到显示
+ * 「不可用」而非 0；外部持有引擎零信号（只读徽标）。 */
 export function StatusPage() {
+  const qc = useQueryClient();
   const { data: status, isError } = useQuery({
     queryKey: ["af-status"],
     queryFn: fetchGatewayStatus,
     refetchInterval: 5000,
   });
+  const enginesQ = useQuery({
+    queryKey: ["af-engines-runtime"],
+    queryFn: fetchEnginesRuntime,
+    refetchInterval: 5000,
+  });
+  const gpuQ = useQuery({
+    queryKey: ["af-gpu"],
+    queryFn: fetchGpuView,
+    refetchInterval: 5000,
+  });
+  const [opsOut, setOpsOut] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<string | null>(null);
+
+  const invalidate = () => {
+    void qc.invalidateQueries({ queryKey: ["af-engines-runtime"] });
+    void qc.invalidateQueries({ queryKey: ["af-gpu"] });
+  };
+
+  async function doAction(id: string, action: "start" | "stop" | "sleep" | "wake", confirmText?: string) {
+    if (confirmText && !window.confirm(confirmText)) return;
+    setActionErr(null);
+    const v = await engineAction(id, action);
+    if (!v.ok) setActionErr(`${id} ${action}：${verdictText(v)}`);
+    invalidate();
+  }
+
+  async function doReconcile() {
+    setActionErr(null);
+    const v = await opsReconcile();
+    setOpsOut(v.ok
+      ? (v.result.actions as string[] | undefined)?.join("\n") ?? JSON.stringify(v.result)
+      : `一致性校准失败：${verdictText(v)}`);
+  }
+
+  async function doReset() {
+    if (!window.confirm("确认重置引擎域？将停止全部 AF 自有引擎并清空运行账本；不含 CUDA 清理。")) return;
+    setActionErr(null);
+    const v = await opsReset();
+    setOpsOut(v.ok
+      ? `已重置；停止引擎：${(v.result.stopped as string[] | undefined)?.join("、") || "（无）"}`
+      : `重置失败：${verdictText(v)}`);
+  }
+
+  const vram = gpuQ.data;
+  const vramText = vram && vram.vram_used_mb != null && vram.vram_total_mb != null
+    ? `${vram.vram_used_mb} / ${vram.vram_total_mb} MB · 利用率 ${vram.util_pct ?? "—"}%`
+    : "不可用";
 
   return (
     <div className="af-product">
       <Card title="网关状态">
         {isError ? (
-          <p className="af-product__muted" data-testid="status-error">无法连接网关（/api/status）</p>
+          <p className="af-product__muted" data-testid="status-error" role="alert">无法连接网关（/api/status）</p>
         ) : !status ? (
           <p className="af-product__muted">加载中…</p>
         ) : (
@@ -41,15 +122,129 @@ export function StatusPage() {
           </dl>
         )}
       </Card>
-      <div data-testid="uc-engine">
-        <UnderConstruction title="引擎生命周期" stage="阶段③-2 引擎能力块" note="启动/停止/切换/健康检查/睡眠唤醒迁移后在此呈现。" />
+
+      <div data-testid="engine-block">
+        <Card title="引擎生命周期">
+        {enginesQ.isError ? (
+          <p className="af-product__muted" data-testid="engine-block-error" role="alert">引擎视图读取失败（/api/engines）</p>
+        ) : !enginesQ.data ? (
+          <p className="af-product__muted">加载中…</p>
+        ) : (
+          <>
+            {enginesQ.data.switch_target != null && (
+              <p className="af-product__muted" data-testid="engine-switching" role="status">
+                引擎切换进行中（目标：{enginesQ.data.switch_target}）——期间对非目标模型的请求返回 503，30 秒后可重试。
+              </p>
+            )}
+            {Object.keys(enginesQ.data.engines).length === 0 ? (
+              <p className="af-product__muted" data-testid="engine-block-empty">
+                尚未配置引擎——引擎是 AF 自管的本机推理进程（启动/停止/睡眠/切换均经 AF 账本管理）。
+              </p>
+            ) : (
+              <table className="af-table" data-testid="engine-table">
+                <thead>
+                  <tr><th>引擎</th><th>模型</th><th>端口</th><th>归属</th><th>健康</th><th>操作</th></tr>
+                </thead>
+                <tbody>
+                  {Object.entries(enginesQ.data.engines).map(([id, e]) => {
+                    const act = actionLabel(e);
+                    return (
+                      <tr key={id} data-testid={`engine-row-${id}`}>
+                        <td>{id}</td>
+                        <td>{e.models.join("、")}</td>
+                        <td>{e.port}</td>
+                        <td><Badge tone={OWNERSHIP_TONE[e.ownership] ?? "neutral"}>{OWNERSHIP_LABEL[e.ownership] ?? e.ownership}</Badge></td>
+                        <td>
+                          {e.health ?? "—"}
+                          {e.error && <span className="af-product__muted">（连续健康失败）</span>}
+                          {e.sleeping && <Badge tone="info">睡眠中</Badge>}
+                        </td>
+                        <td>
+                          {e.ownership === "foreign" ? (
+                            <span className="af-badge af-badge--warn" data-testid={`engine-readonly-${id}`}
+                                  title="端口由非 AF 账本进程持有：AF 不对其发送任何信号，仅只读观测。">
+                              只读（外部持有）
+                            </span>
+                          ) : act === "start" ? (
+                            <Button data-testid={`engine-start-${id}`} onClick={() => void doAction(id, "start")}>启动</Button>
+                          ) : act === "wake" ? (
+                            <Button variant="primary" data-testid={`engine-wake-${id}`}
+                                    onClick={() => void doAction(id, "wake", `确认唤醒引擎 ${id}？唤醒 = 停止并重新部署（权重重载，需重新就绪）。`)}>
+                              唤醒
+                            </Button>
+                          ) : act === "stop" ? (
+                            <>
+                              <Button variant="danger" data-testid={`engine-stop-${id}`}
+                                      onClick={() => void doAction(id, "stop", `确认停止引擎 ${id}？将终止其进程组（SIGTERM → SIGKILL）。`)}>
+                                停止
+                              </Button>
+                              {e.sleep_supported && (
+                                <Button data-testid={`engine-sleep-${id}`} onClick={() => void doAction(id, "sleep")}>睡眠</Button>
+                              )}
+                            </>
+                          ) : null}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+            {actionErr && <p className="af-product__muted" role="alert">{actionErr}</p>}
+          </>
+        )}
+        </Card>
       </div>
-      <div data-testid="uc-gpu">
-        <UnderConstruction title="GPU 状态" stage="阶段③-2 引擎能力块" note="设备探测与状态机迁移后在此呈现；不伪造 GPU 数值。" />
+
+      <div data-testid="gpu-block">
+        <Card title="GPU 状态">
+        {gpuQ.isError ? (
+          <p className="af-product__muted" data-testid="gpu-block-error" role="alert">GPU 视图读取失败（/api/gpu）</p>
+        ) : !gpuQ.data ? (
+          <p className="af-product__muted">加载中…</p>
+        ) : (
+          <dl className="af-product__kv">
+            <div>
+              <dt>模式</dt>
+              <dd data-testid="gpu-mode">{MODE_LABEL[gpuQ.data.mode] ?? gpuQ.data.mode}</dd>
+            </div>
+            <div>
+              <dt>显存</dt>
+              <dd data-testid="gpu-vram">{vramText}</dd>
+            </div>
+            {(gpuQ.data.exclusive.length > 0 || gpuQ.data.shared.length > 0) && (
+              <div>
+                <dt>占用引擎</dt>
+                <dd>
+                  {gpuQ.data.exclusive.length > 0 && <span>独占：{gpuQ.data.exclusive.join("、")} </span>}
+                  {gpuQ.data.shared.length > 0 && <span>共享：{gpuQ.data.shared.join("、")}</span>}
+                </dd>
+              </div>
+            )}
+          </dl>
+        )}
+        {gpuQ.data?.external_hint && (
+          <p className="af-product__muted" data-testid="gpu-external-hint" role="status">
+            AF 空闲但显存占用较高——可能有 AF 之外的进程在使用 GPU（AF 不管理外部进程，仅提示）。
+          </p>
+        )}
+        </Card>
       </div>
-      <div data-testid="uc-ops">
-        <UnderConstruction title="运维操作" stage="阶段③-2 引擎能力块" note="释放/校准/重载/重置随引擎生命周期块一并迁移。" />
+
+      <div data-testid="ops-block">
+        <Card title="运维操作">
+        <p className="af-product__muted" data-testid="ops-note">
+          重置为降级运维：仅停止 AF 自有引擎并清空运行账本（运行态可再生成）；
+          不含 CUDA 清理——显存碎片清理需在宿主机手动执行（如 nvidia-smi --gpu-reset）。
+        </p>
+        <div className="af-product__actions">
+          <Button data-testid="ops-reconcile" onClick={() => void doReconcile()}>一致性校准</Button>
+          <Button variant="danger" data-testid="ops-reset" onClick={() => void doReset()}>重置引擎域</Button>
+        </div>
+        {opsOut && <pre data-testid="ops-reconcile-result" className="af-product__muted">{opsOut}</pre>}
+        </Card>
       </div>
+
       <div data-testid="uc-anomaly">
         <UnderConstruction title="异常事件" stage="阶段③-3 可观测能力块" />
       </div>

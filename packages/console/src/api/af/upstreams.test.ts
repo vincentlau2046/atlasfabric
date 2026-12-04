@@ -48,13 +48,13 @@ describe("putUpstreams CAS verdict", () => {
 });
 
 describe("aggregateModels", () => {
-  it("upstreams → 模型目录投影（模型名/来源/host，多上游同模型各保留一行）", () => {
+  it("upstreams → 模型目录投影（模型名/来源/source=upstream/host，多上游同模型各保留一行）", () => {
     const rows = aggregateModels(VIEW);
     expect(rows).toEqual([
-      { model: "m1", upstream: "u1", host: "127.0.0.1:8007" },
-      { model: "m2", upstream: "u1", host: "127.0.0.1:8007" },
-      { model: "m2", upstream: "u2", host: "127.0.0.1:11434" },
-      { model: "m3", upstream: "u2", host: "127.0.0.1:11434" },
+      { model: "m1", source: "upstream", origin: "u1", host: "127.0.0.1:8007" },
+      { model: "m2", source: "upstream", origin: "u1", host: "127.0.0.1:8007" },
+      { model: "m2", source: "upstream", origin: "u2", host: "127.0.0.1:11434" },
+      { model: "m3", source: "upstream", origin: "u2", host: "127.0.0.1:11434" },
     ]);
   });
 

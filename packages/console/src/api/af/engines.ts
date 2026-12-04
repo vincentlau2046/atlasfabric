@@ -1,0 +1,167 @@
+/** AF 网关引擎生命周期类型化客户端（③-2；契约源 = AF gateway
+ * GET /admin/engines、GET /api/engines、GET /api/gpu、
+ * POST /admin/engines/<id>/<action>、POST /admin/engines/switch）。
+ * 动作 verdict 沿用 upstreams PUT 四态形（ok/conflict/invalid/failed）：
+ * 409 → conflict、400 → invalid、其他非 2xx/网络异常 → failed，不静默重试。 */
+import { apiFetch } from "../client";
+import type { ModelDirRow } from "./upstreams";
+
+export interface EngineSpec {
+  type: string;
+  models: string[];
+  port: number;
+  gpu_role: "exclusive" | "shared" | "none";
+  launch: { argv: string[]; env?: Record<string, string> };
+  ready_timeout?: number;
+  sleep?: { enabled: boolean };
+  api_key?: string;
+}
+
+export interface EnginesConfigView {
+  revision: number;
+  engines: Record<string, EngineSpec>;
+}
+
+export interface EngineRuntime {
+  type: string;
+  models: string[];
+  port: number;
+  gpu_role: "exclusive" | "shared" | "none";
+  ownership: "owned" | "foreign" | "stopped" | "unknown";
+  pid: number | null;
+  health: "healthy" | "starting" | "unreachable" | null;
+  error: boolean;
+  sleep_supported: boolean;
+  sleeping: boolean;
+}
+
+export interface EnginesRuntimeView {
+  engines: Record<string, EngineRuntime>;
+  switch_target: string | null;
+}
+
+export interface GpuView {
+  mode: "idle" | "exclusive" | "shared";
+  exclusive: string[];
+  shared: string[];
+  source: string;
+  vram_used_mb: number | null;
+  vram_total_mb: number | null;
+  util_pct: number | null;
+  external_hint?: boolean;
+}
+
+export type EngineActionName = "start" | "stop" | "sleep" | "wake" | "adopt";
+
+export type EngineActionVerdict =
+  | { ok: true; result: Record<string, unknown> }
+  | { ok: false; kind: "conflict"; error: string; detail: string | null }
+  | { ok: false; kind: "invalid"; error: string; issues: string[] }
+  | { ok: false; kind: "failed"; status: number; message: string };
+
+export async function fetchEnginesConfig(): Promise<EnginesConfigView> {
+  const { data } = await apiFetch<EnginesConfigView>("/admin/engines");
+  return data;
+}
+
+export async function fetchEnginesRuntime(): Promise<EnginesRuntimeView> {
+  const { data } = await apiFetch<EnginesRuntimeView>("/api/engines");
+  return data;
+}
+
+export async function fetchGpuView(): Promise<GpuView> {
+  const { data } = await apiFetch<GpuView>("/api/gpu");
+  return data;
+}
+
+async function actionVerdict(res: Response): Promise<EngineActionVerdict> {
+  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (res.status === 409) {
+    return {
+      ok: false,
+      kind: "conflict",
+      error: typeof body?.error === "string" ? body.error : "conflict",
+      detail: typeof body?.detail === "string" ? body.detail : null,
+    };
+  }
+  if (res.status === 400) {
+    return {
+      ok: false,
+      kind: "invalid",
+      error: typeof body?.error === "string" ? body.error : "invalid_config",
+      issues: Array.isArray(body?.issues) ? body.issues.map(String) : [],
+    };
+  }
+  if (!res.ok) {
+    return {
+      ok: false,
+      kind: "failed",
+      status: res.status,
+      message: typeof body?.error === "string"
+        ? body.error
+        : res.statusText || `HTTP ${res.status}`,
+    };
+  }
+  return { ok: true, result: (body ?? {}) as Record<string, unknown> };
+}
+
+/** 引擎生命周期动作：POST /admin/engines/<id>/<action>（无请求体）。 */
+export async function engineAction(id: string, action: EngineActionName): Promise<EngineActionVerdict> {
+  let res: Response;
+  try {
+    res = await fetch(`/admin/engines/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+  } catch (e) {
+    return { ok: false, kind: "failed", status: 0, message: e instanceof Error ? e.message : String(e) };
+  }
+  return actionVerdict(res);
+}
+
+/** 引擎切换（exclusive 换血 / idle 逃生）：POST /admin/engines/switch。 */
+export async function switchEngine(target: string): Promise<EngineActionVerdict> {
+  let res: Response;
+  try {
+    res = await fetch("/admin/engines/switch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target }),
+    });
+  } catch (e) {
+    return { ok: false, kind: "failed", status: 0, message: e instanceof Error ? e.message : String(e) };
+  }
+  return actionVerdict(res);
+}
+
+/** 运维：一致性校准（POST /admin/ops/reconcile，R8 仅 AF 自有域）。 */
+export async function opsReconcile(): Promise<EngineActionVerdict> {
+  let res: Response;
+  try {
+    res = await fetch("/admin/ops/reconcile", { method: "POST" });
+  } catch (e) {
+    return { ok: false, kind: "failed", status: 0, message: e instanceof Error ? e.message : String(e) };
+  }
+  return actionVerdict(res);
+}
+
+/** 运维：重置引擎域（POST /admin/ops/reset；降级语义 = 停全部自有引擎 + 清账本，
+ * 不含 CUDA 清理——R8）。 */
+export async function opsReset(): Promise<EngineActionVerdict> {
+  let res: Response;
+  try {
+    res = await fetch("/admin/ops/reset", { method: "POST" });
+  } catch (e) {
+    return { ok: false, kind: "failed", status: 0, message: e instanceof Error ? e.message : String(e) };
+  }
+  return actionVerdict(res);
+}
+
+/** 引擎配置 → 模型目录投影：模型/来源(source=engine)/标识(engine id)/host。
+ * host = 127.0.0.1:port（引擎固定本机监听）。 */
+export function aggregateEngineModels(view: EnginesConfigView): ModelDirRow[] {
+  const rows: ModelDirRow[] = [];
+  for (const [id, spec] of Object.entries(view.engines ?? {})) {
+    for (const model of spec.models ?? []) {
+      rows.push({ model, source: "engine", origin: id, host: `127.0.0.1:${spec.port}` });
+    }
+  }
+  return rows;
+}

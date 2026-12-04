@@ -65,11 +65,14 @@ export async function fetchUpstreamsView(): Promise<UpstreamsView> {
 
 export interface ModelDirRow {
   model: string;
-  upstream: string;
+  /** 目录来源种类：upstream=云/远端上游；engine=AF 自管引擎（③-2 起并入目录） */
+  source: "engine" | "upstream";
+  /** 来源标识：upstream id 或 engine id */
+  origin: string;
   host: string;
 }
 
-/** upstreams → 模型目录投影：模型名/来源 upstream/host（base_url 去协议）。
+/** upstreams → 模型目录投影：模型/来源/source/host（base_url 去协议）。
  * 多上游声明同一模型各保留一行（路由去重是网关语义，目录如实呈现）。 */
 export function aggregateModels(view: UpstreamsView): ModelDirRow[] {
   const rows: ModelDirRow[] = [];
@@ -81,7 +84,7 @@ export function aggregateModels(view: UpstreamsView): ModelDirRow[] {
       /* 非法 URL 保留原文（防御性：AF 校验已保证 http(s) 前缀） */
     }
     for (const model of spec.models ?? []) {
-      rows.push({ model, upstream: id, host });
+      rows.push({ model, source: "upstream", origin: id, host });
     }
   }
   return rows;
