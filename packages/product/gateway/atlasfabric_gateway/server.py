@@ -425,7 +425,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
             # 统一 close-delimited 透传：Content-Type 原样、逐块写回、字节序保真
             is_sse = "event-stream" in (resp.content_type or "").lower()
-            scanner = obs.SseUsageScanner()
+            scanner = obs.SseUsageScanner(t0)  # TTFT 起点 = 请求受理时刻
             acc = bytearray()  # 非 SSE 响应体累积（上限内）供 usage 解析；超限即停采不扰透传
             _USAGE_CAP = 1 << 20
             self.close_connection = True

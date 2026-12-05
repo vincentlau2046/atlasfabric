@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from collections import deque
@@ -160,10 +161,15 @@ class AnomalyEvent:
 
 
 class AnomalyCollector:
-    """异常事件环形缓冲（IF R9 语义对齐）：maxsize 默认 500、纯内存不持久化。"""
+    """异常事件环形缓冲（IF R9 语义对齐）：maxsize 默认 500、纯内存不持久化。
+
+    counts_by() = 缓冲现存（gauge）；totals_by() = 进程生命周期累计（counter，
+    不随环形驱逐回落——Prometheus counter 语义，终审 Important）。
+    """
 
     def __init__(self, maxsize: int = 500):
         self._events: deque[AnomalyEvent] = deque(maxlen=maxsize)
+        self._totals: dict[str, int] = {}
         self._seq = _counter()
         self._lock = threading.Lock()
 
@@ -182,6 +188,8 @@ class AnomalyCollector:
                 possible_cause=possible_cause, detail=detail, epoch=epoch,
             )
             self._events.append(ev)
+            key = f"{category}|{severity}"
+            self._totals[key] = self._totals.get(key, 0) + 1
             return ev
 
     def query(self, since: float = 0.0, limit: int = 100,
@@ -206,7 +214,7 @@ class AnomalyCollector:
             return len(self._events)
 
     def counts_by(self) -> dict[str, int]:
-        """按 (category, severity) 计数，供 Prometheus 导出。"""
+        """按 (category, severity) 计缓冲现存（环形驱逐会回落 → gauge 语义）。"""
         with self._lock:
             out: dict[str, int] = {}
             for ev in self._events:
@@ -214,16 +222,30 @@ class AnomalyCollector:
                 out[key] = out.get(key, 0) + 1
             return out
 
+    def totals_by(self) -> dict[str, int]:
+        """按 (category, severity) 计进程生命周期累计（不随驱逐回落 → counter 语义）。"""
+        with self._lock:
+            return dict(self._totals)
+
+
+# token/TTFT 存储界：SQLite INTEGER 上限 2^63-1；2^63 会 OverflowError 丢整条请求行，
+# 负值会让计数器倒退——非法一律 0（终审 Important）。
+_TOKEN_LIMIT = 1 << 62
+
 
 def _as_int(value) -> int:
-    """宽松取整：int/float 可用，其余 0。"""
+    """宽松取整：int/有限非负 float 可用，越界/负值/其余类型 → 0。"""
     if isinstance(value, bool):
         return 0
     if isinstance(value, int):
-        return value
-    if isinstance(value, float) and value == value:  # 排除 NaN
-        return int(value)
-    return 0
+        v = value
+    elif isinstance(value, float) and math.isfinite(value):
+        v = int(value)
+    else:
+        return 0
+    if v < 0 or v > _TOKEN_LIMIT:
+        return 0
+    return v
 
 
 def parse_usage(body: bytes, content_type: str) -> tuple[int, int, int]:
@@ -260,27 +282,31 @@ class SseUsageScanner:
 
     OpenAI：取首个携带 usage 对象的 data 事件；Anthropic：message_start 取
     input/cache，message_delta 累加 output_tokens。
+    TTFT = 请求起点 → 上游首字节，在首块到达时固定（终审 Important）。
+    单行采集缓冲设 _MAX_LINE_BYTES 上限：超限丢弃采集缓冲直到下一换行，
+    透传不受影响（终审 Important：无换行长事件每次 feed 复制全部字节会无界增长）。
     """
 
-    def __init__(self) -> None:
+    _MAX_LINE_BYTES = 65536
+
+    def __init__(self, start_monotonic: float | None = None) -> None:
         self._buffer = b""
         self._tokens_in = 0
         self._tokens_in_cached = 0
         self._tokens_out = 0
         self._openai_seen = False
         self._anthropic_started = False
-        self._mark_time: float | None = None
+        self._start = time.monotonic() if start_monotonic is None else start_monotonic
+        self._ttft_ms: int | None = None
 
     def mark_first_byte(self) -> None:
-        """server 在收到上游首字节（首 chunk 前沿）时调用一次。"""
-        if self._mark_time is None:
-            self._mark_time = time.monotonic()
+        """server 在收到上游首字节（首 chunk 前沿）时调用一次；TTFT 就此固定。"""
+        if self._ttft_ms is None:
+            self._ttft_ms = max(0, int((time.monotonic() - self._start) * 1000))
 
     @property
     def ttft_ms(self) -> int | None:
-        if self._mark_time is None:
-            return None
-        return max(0, int((time.monotonic() - self._mark_time) * 1000))
+        return self._ttft_ms
 
     @property
     def result(self) -> tuple[int, int, int]:
@@ -289,6 +315,10 @@ class SseUsageScanner:
     def feed(self, chunk: bytes) -> None:
         try:
             self._buffer += chunk
+            if len(self._buffer) > self._MAX_LINE_BYTES:
+                # 单行超限：丢弃采集缓冲直到最后一个换行（其后可能是未消费的完整行，保留）
+                nl = self._buffer.rfind(b"\n")
+                self._buffer = b"" if nl < 0 else self._buffer[nl + 1:]
             while b"\n" in self._buffer:
                 line, self._buffer = self._buffer.split(b"\n", 1)
                 self._consume_line(line)

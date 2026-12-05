@@ -49,6 +49,16 @@ class CollectorUnitTest(unittest.TestCase):
         self.assertEqual(set(d) == {"id", "ts", "category", "severity", "model",
                                     "message", "status_code", "possible_cause", "detail"}, True)
 
+    def test_totals_by_is_cumulative_counter(self):
+        # 终审 Important：环形缓冲驱逐后 counts_by 会下降（Prometheus 误判 counter reset）；
+        # totals_by 须为进程生命周期累计，不随驱逐回落
+        c = AnomalyCollector(maxsize=2)
+        c.record(category="auth", severity="warning", message="1")
+        c.record(category="auth", severity="warning", message="2")
+        c.record(category="routing", severity="warning", message="3")
+        self.assertEqual(c.totals_by(), {"auth|warning": 2, "routing|warning": 1})
+        self.assertEqual(c.counts_by(), {"auth|warning": 1, "routing|warning": 1})  # 缓冲现存
+
 
 class AnomalyHttpTest(unittest.TestCase):
     def setUp(self):

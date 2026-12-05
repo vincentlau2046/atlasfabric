@@ -40,6 +40,15 @@ class ParseUsageTest(unittest.TestCase):
         body = b'{"usage":{"prompt_tokens":10}}'
         self.assertEqual(parse_usage(body, "text/event-stream"), (0, 0, 0))
 
+    def test_extreme_token_values_sanitized(self):
+        # 终审 Important：2^63 溢出 SQLite INTEGER 会丢整条请求行；负值让计数器倒退——非法值记 0
+        huge = 2 ** 63
+        body = json.dumps({"usage": {"prompt_tokens": huge, "completion_tokens": -2,
+                                     "prompt_tokens_details": {"cached_tokens": 1}}}).encode()
+        self.assertEqual(parse_usage(body, "application/json"), (0, 1, 0))
+        body2 = json.dumps({"usage": {"prompt_tokens": 1e308, "completion_tokens": 5}}).encode()
+        self.assertEqual(parse_usage(body2, "application/json"), (0, 0, 5))
+
 
 class SseUsageScannerTest(unittest.TestCase):
     def test_openai_stream_single_usage_chunk(self):
@@ -90,6 +99,31 @@ class SseUsageScannerTest(unittest.TestCase):
         s = SseUsageScanner()
         s.feed(b'data: x\n\n')
         self.assertIsNone(s.ttft_ms)
+
+    def test_ttft_frozen_at_mark_not_growing(self):
+        # 终审 Important：TTFT 固定于首块时刻，不随后续生成时间增长
+        s = SseUsageScanner()
+        s.mark_first_byte()
+        frozen = s.ttft_ms
+        time.sleep(0.06)
+        self.assertEqual(s.ttft_ms, frozen)
+
+    def test_ttft_measured_from_request_start(self):
+        # 终审 Important：TTFT = 请求起点 → 首块，而非首块 → 结束
+        start = time.monotonic()
+        s = SseUsageScanner(start_monotonic=start)
+        time.sleep(0.08)
+        s.mark_first_byte()
+        self.assertGreaterEqual(s.ttft_ms, 60)
+
+    def test_long_line_capped_and_recovers(self):
+        # 终审 Important：无换行长事件跨 feed 不得无界累积（每次 feed 复制全部字节）；
+        # 超限丢弃采集缓冲、透传不受扰，后续行恢复采集
+        s = SseUsageScanner()
+        s.feed(b"data: " + b"x" * 300_000)  # 无换行：正是无界累积路径
+        self.assertLessEqual(len(s._buffer), 65536)
+        s.feed(b'\ndata: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}\n\n')
+        self.assertEqual(s.result, (3, 0, 1))
 
 
 class UsageCaptureHttpTest(unittest.TestCase):
