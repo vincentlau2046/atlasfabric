@@ -150,8 +150,10 @@ class UsageCaptureHttpTest(unittest.TestCase):
             MSG: ("sse", self.SSE_CHUNKS),
         })
         config.write_keys(self.gw.root, [{"id": "k1", "key": KEY}], 0)
+        # 0.1.6 桥后 /v1/messages 默认转换；本类钉 anthropic SSE 透传采集契约 → 声明 native
         config.write_upstreams(self.gw.root, {
-            "u1": {"base_url": self.stub.base_url, "api_key": "sk-upstream", "models": ["demo-model"]},
+            "u1": {"base_url": self.stub.base_url, "api_key": "sk-upstream",
+                   "models": ["demo-model"], "anthropic_native": True},
         }, 0)
 
     def tearDown(self):

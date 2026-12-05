@@ -25,6 +25,8 @@ from . import engines as engine_mod
 from . import observability as obs
 from . import packs as packs_mod
 from . import deploy_wizard as deploy_wizard_mod
+from . import importer as importer_mod
+from . import translate as translate_mod
 from .observability import AnomalyCollector
 from .requestlog import RequestLog
 
@@ -330,6 +332,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._handle_cloud_provider_update(self._read_body())
             elif path == "/admin/cloud/provider-alias":
                 self._handle_cloud_provider_alias(self._read_body())
+            elif path == "/admin/import/preview":
+                self._handle_import_preview(self._read_body())
+            elif path == "/admin/import/apply":
+                self._handle_import_apply(self._read_body())
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
@@ -519,6 +525,61 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 except config.RevisionConflict:
                     continue
             raise RuntimeError("keys CAS contention")
+
+        # ---------- 0.1.6 显式导入首批：IF 配置根 → AF ----------
+        def _import_source_of(self, payload) -> str | None:
+            source = payload.get("source_path")
+            if not isinstance(source, str) or not source:
+                self._json(400, {"error": "invalid_import_source",
+                                 "detail": "source_path 必须是非空字符串"})
+                return None
+            return source
+
+        def _handle_import_preview(self, body: bytes) -> None:
+            payload = self._cloud_parse(body)
+            if payload is None:
+                self._json(400, {"error": "invalid_json"})
+                return
+            source = self._import_source_of(payload)
+            if source is None:
+                return
+            try:
+                out = importer_mod.preview(root, source)
+            except importer_mod.ImportSourceError as exc:
+                self._json(400, {"error": "invalid_import_source",
+                                 "detail": str(exc)})
+                return
+            # 预览派生自含密钥的源文件：响应已剥值，仍按敏感面禁缓存
+            self._json(200, out, headers={"Cache-Control": "no-store"})
+
+        def _handle_import_apply(self, body: bytes) -> None:
+            payload = self._cloud_parse(body)
+            if payload is None:
+                self._json(400, {"error": "invalid_json"})
+                return
+            source = self._import_source_of(payload)
+            if source is None:
+                return
+            confirmed = payload.get("confirmed", False)
+            overwrite = payload.get("overwrite", False)
+            if not isinstance(confirmed, bool) or not isinstance(overwrite, bool):
+                self._json(400, {"error": "invalid request"})
+                return
+            try:
+                out = importer_mod.apply(root, source,
+                                         confirmed=confirmed, overwrite=overwrite)
+            except importer_mod.ImportConfirmationRequired:
+                self._json(400, {"error": "confirmation_required"})
+                return
+            except importer_mod.ImportSourceError as exc:
+                self._json(400, {"error": "invalid_import_source",
+                                 "detail": str(exc)})
+                return
+            except importer_mod.ImportConflict as exc:
+                self._json(409, {"error": "import_conflict",
+                                 "conflicts": exc.conflicts})
+                return
+            self._json(200, out, headers={"Cache-Control": "no-store"})
 
         # ---------- P3 能力包：/admin/packs/*（console schema.ts 契约） ----------
 
@@ -1321,6 +1382,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     return
 
             # 引擎路由优先（③-2）：模型被自有引擎声明时按引擎态处置，不落 upstream
+            bridge = False  # 云路由分支不转换（per-protocol base 即协议声明）
             engines_cfg = config.read_engines(root)["engines"]
             eng_id = next((eid for eid, s in engines_cfg.items()
                            if model in s.get("models", [])), None)
@@ -1375,8 +1437,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 target_id = eng_id
                 base_url = f"http://127.0.0.1:{es['port']}"
                 eng_key = es.get("api_key") or ""
-                upstream_body = body
-                upstream_path = path
+                # 0.1.6 桥：Anthropic 客户端 × OpenAI-only 引擎 → 转发前转 OpenAI 形；
+                # anthropic_native: true 声明引擎原生说 Anthropic → verbatim 直通
+                if path == ANTHROPIC_MESSAGES and not es.get("anthropic_native"):
+                    upstream_body = json.dumps(
+                        translate_mod.anthropic_to_openai(payload)).encode()
+                    upstream_path = CHAT_COMPLETIONS
+                    bridge = True
+                else:
+                    upstream_body = body
+                    upstream_path = path
+                    bridge = False
             else:
                 view = config.read_upstreams(root)
                 found = next(((uid, spec) for uid, spec in view["upstreams"].items()
@@ -1413,10 +1484,23 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     target_id, upstream = found
                     base_url = upstream["base_url"]
                     eng_key = upstream["api_key"]
-                    upstream_body = body
-                    upstream_path = path
+                    # 0.1.6 桥：upstream 记录同款 anthropic_native 声明
+                    if path == ANTHROPIC_MESSAGES and not upstream.get("anthropic_native"):
+                        upstream_body = json.dumps(
+                            translate_mod.anthropic_to_openai(payload)).encode()
+                        upstream_path = CHAT_COMPLETIONS
+                        bridge = True
+                    else:
+                        upstream_body = body
+                        upstream_path = path
+                        bridge = False
 
-            if path == ANTHROPIC_MESSAGES:
+            if bridge:
+                # 上游实际说 OpenAI → Bearer（不发 anthropic-version/x-api-key）
+                headers = {"Content-Type": "application/json"}
+                if eng_key:
+                    headers["Authorization"] = f"Bearer {eng_key}"
+            elif path == ANTHROPIC_MESSAGES:
                 headers = {"Content-Type": "application/json",
                            "anthropic-version": "2023-06-01"}
                 if eng_key:
@@ -1433,42 +1517,57 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                              "upstream_unreachable")
                 self._emit("model", "error", model, 502, "upstream_unreachable",
                            "上游引擎/服务不可达（检查进程与端口）", f"target={target_id}")
+                if bridge:
+                    # Anthropic 客户端 → error 信封（不裸 {"error": …}）
+                    self._json(502, translate_mod.map_upstream_error(
+                        502, f"upstream unreachable: {exc}".encode())[1])
+                    return
                 self._json(502, {"error": "upstream_unreachable", "detail": str(exc)})
                 return
 
-            # 统一 close-delimited 透传：Content-Type 原样、逐块写回、字节序保真
+            # 统一 close-delimited 透传：Content-Type 原样、逐块写回、字节序保真；
+            # 桥接请求（bridge=True）在写回前做 OpenAI→Anthropic 转换
             is_sse = "event-stream" in (resp.content_type or "").lower()
             scanner = obs.SseUsageScanner(t0)  # TTFT 起点 = 请求受理时刻
             acc = bytearray()  # 非 SSE 响应体累积（上限内）供 usage 解析；超限即停采不扰透传
             _USAGE_CAP = 1 << 20
             self.close_connection = True
-            self.send_response(resp.status)
-            self.send_header("Content-Type", resp.content_type or "application/json")
-            self.end_headers()
             sent = 0
-            first = True
             client_broken = False
             upstream_broken = False
-            try:
-                for chunk in resp.iter_chunks():
-                    if first:
-                        scanner.mark_first_byte()
-                        first = False
-                    if is_sse:
-                        scanner.feed(chunk)
-                    elif len(acc) < _USAGE_CAP:
-                        acc += chunk
-                    try:
-                        self.wfile.write(chunk)
-                        self.wfile.flush()
-                    except OSError:
-                        # 客户端断写不得记成功（终审 Important）：上游 status/usage 保留，
-                        # error 明确；上游连接由 iter_chunks 的 finally 收口
-                        client_broken = True
-                        break
-                    sent += len(chunk)
-            except OSError:
-                upstream_broken = True  # 上游中断：已透传部分有效，中断计入错误
+            rec_status = resp.status
+            if bridge and is_sse:
+                # 原始 chunk 喂 scanner（记账不丢），转换事件写客户端
+                sent, client_broken, upstream_broken = self._bridge_sse_pump(
+                    resp, scanner, translate_mod.SseToAnthropic(model=model))
+            elif bridge:
+                sent, client_broken, upstream_broken, rec_status = \
+                    self._bridge_json_response(resp, scanner, model, acc)
+            else:
+                self.send_response(resp.status)
+                self.send_header("Content-Type", resp.content_type or "application/json")
+                self.end_headers()
+                first = True
+                try:
+                    for chunk in resp.iter_chunks():
+                        if first:
+                            scanner.mark_first_byte()
+                            first = False
+                        if is_sse:
+                            scanner.feed(chunk)
+                        elif len(acc) < _USAGE_CAP:
+                            acc += chunk
+                        try:
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                        except OSError:
+                            # 客户端断写不得记成功（终审 Important）：上游 status/usage 保留，
+                            # error 明确；上游连接由 iter_chunks 的 finally 收口
+                            client_broken = True
+                            break
+                        sent += len(chunk)
+                except OSError:
+                    upstream_broken = True  # 上游中断：已透传部分有效，中断计入错误
             if is_sse:
                 tokens_in, tokens_cached, tokens_out = scanner.result
             else:
@@ -1476,9 +1575,103 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             ttft = scanner.ttft_ms
             error = ("client_write_failed" if client_broken
                      else ("upstream_disconnected" if upstream_broken else None))
-            self._record(path, model, target_id, resp.status, _ms(t0), len(upstream_body), sent,
+            self._record(path, model, target_id, rec_status, _ms(t0), len(upstream_body), sent,
                          error, ttft_ms=ttft, tokens_in=tokens_in,
                          tokens_in_cached=tokens_cached, tokens_out=tokens_out)
+
+        def _bridge_sse_pump(self, resp, scanner, machine):
+            """桥接 SSE 泵：上游 data 行喂转换机，事件字节写客户端。
+            [DONE] 终态后停读不发；上游断流 → abort（event:error，不伪装成功）。"""
+            sent = 0
+            client_broken = False
+            upstream_broken = False
+            buf = b""
+            done = False
+            first = True
+
+            def emit(events):
+                nonlocal sent, client_broken
+                if client_broken or not events:
+                    return
+                blob = b"".join(translate_mod.sse_event_bytes(e) for e in events)
+                try:
+                    self.wfile.write(blob)
+                    self.wfile.flush()
+                    sent += len(blob)
+                except OSError:
+                    client_broken = True
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            try:
+                for chunk in resp.iter_chunks():
+                    if first:
+                        scanner.mark_first_byte()
+                        first = False
+                    scanner.feed(chunk)  # 记账吃 OpenAI 原始 chunk
+                    if done or client_broken:
+                        break  # [DONE] 终态：其后字节不读不发
+                    buf += chunk
+                    while b"\n" in buf and not done and not client_broken:
+                        line, buf = buf.split(b"\n", 1)
+                        s = line.strip()
+                        if not s.startswith(b"data:"):
+                            continue
+                        payload = s[5:].strip()
+                        if payload == b"[DONE]":
+                            emit(machine.feed("[DONE]"))
+                            done = True
+                            break
+                        try:
+                            obj = json.loads(payload)
+                        except ValueError:
+                            continue  # 心跳/非 JSON data 行容忍
+                        emit(machine.feed(obj))
+                else:
+                    if not client_broken:
+                        emit(machine.finish())  # EOF 无 [DONE]：见过 finish 才收尾
+            except OSError:
+                upstream_broken = True
+                if not client_broken:
+                    emit(machine.abort("upstream disconnected mid-stream"))
+            return sent, client_broken, upstream_broken
+
+        def _bridge_json_response(self, resp, scanner, model, acc):
+            """桥接非流式：读全（≤1MB 采账，原始体进 acc 供 usage 解析）
+            → 转换 → Anthropic 信封。"""
+            cap = 1 << 20
+            client_broken = False
+            upstream_broken = False
+            scanner.mark_first_byte()
+            try:
+                for chunk in resp.iter_chunks():
+                    if len(acc) < cap:
+                        acc += chunk
+            except OSError:
+                upstream_broken = True
+            raw = bytes(acc)
+            code = resp.status
+            try:
+                obj = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                obj = None
+            if code == 200 and obj is not None:
+                env = translate_mod.openai_to_anthropic(obj, model=model)
+            else:
+                _, env = translate_mod.map_upstream_error(code, raw)
+                if code == 200:
+                    code = 502  # 200 但体不可解析 → 502 api_error 信封
+            body = json.dumps(env).encode()
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                client_broken = True
+            return (0 if client_broken else len(body)), client_broken, upstream_broken, code
 
     srv = GatewayServer((host, port), Handler)
     srv.mgr = mgr  # 测试/视图经 server.mgr 访问互斥态（switch_target 等）
@@ -1510,6 +1703,9 @@ def _validate_upstreams(upstreams) -> list[str]:
         if not isinstance(models, list) or not models or \
                 not all(isinstance(m, str) and m for m in models):
             issues.append(f"{uid}: models must be a non-empty list of strings")
+        an = spec.get("anthropic_native")  # 0.1.6 桥：缺省容忍，非 bool 拒绝
+        if an is not None and not isinstance(an, bool):
+            issues.append(f"{uid}: anthropic_native must be a boolean")
     return issues
 
 
@@ -1668,6 +1864,9 @@ def _validate_engines(engines) -> list[str]:
         api_key = spec.get("api_key")
         if api_key is not None and not isinstance(api_key, str):
             issues.append(f"{eid}: api_key must be a string")
+        an = spec.get("anthropic_native")  # 0.1.6 桥：缺省容忍，非 bool 拒绝
+        if an is not None and not isinstance(an, bool):
+            issues.append(f"{eid}: anthropic_native must be a boolean")
     return issues
 
 

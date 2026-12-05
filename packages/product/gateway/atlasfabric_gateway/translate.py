@@ -702,6 +702,13 @@ class SseToAnthropic:
         self._tools = {}
         if self._pending_delta is not None:
             events.append(self._pending_delta)
+        elif self._started:
+            # [DONE] 即上游成功宣告：未见 finish_reason 也合成 end_turn 收尾
+            # （Anthropic 客户端需要 stop_reason；本地适配，cc-switch 原样只发 stop）
+            events.append(("message_delta", {
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                "usage": _usage_buckets(self._usage)}))
         events.append(("message_stop", {"type": "message_stop"}))
         self._terminal = True
         return events
