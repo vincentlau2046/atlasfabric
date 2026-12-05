@@ -7,12 +7,12 @@
 ### 新增（③-4 四块：云端 / 安全深化 / 能力包 / 部署向导）
 
 **云端（P1）**
-- 云端配置域 `/admin/cloud/*`（10 端点）：9 家预设（包内 `cloud_presets.json`，用户可覆盖）、CAS 修订写入、secret dotenv 0600、per-provider 配置指纹、floor 模型、别名校验、resolve（别名→spec 短名→精确）与探针。
+- 云端配置域 `/admin/cloud/*`（10 路径 11 操作）：9 家预设（包内 `cloud_presets.json`，用户可覆盖）、CAS 修订写入、secret dotenv 0600、per-provider 配置指纹、floor 模型、别名校验、resolve（别名→spec 短名→精确）与探针。
 - 第三路由类（engine→upstream→cloud）：云端转发按端点后缀拼接（修复 /v1 双前缀）；别名命中记账原名；provider 删除即 404 no_route，不静默回退。
 
 **安全深化（P2）**
 - `security.json` 策略域两态 `all|off`（null≡all fail-closed）+ `/admin/security/{status,enable,keys,keys/revoke}`；生成 key `sk-af-` 前缀、明文一次性返回 + `Cache-Control: no-store`。
-- keys 条目扩展 name/expires_at/enabled（旧形态兼容）；数据面 401 原因细分（缺失/停用/过期/过期时间非法 fail-closed）入异常账；请求日志 v4 新增 `key_name` 审计列（name 优先回落 id，401 行 NULL，明文永不落盘）。
+- keys 条目扩展 name/expires_at/enabled（旧形态兼容）；数据面 401 原因细分（缺失/停用/过期/过期时间非法 fail-closed）入异常账；请求日志 v4 新增 `key_name` 审计列（name 优先回落 id；身份不可识别的 401 行为 NULL，已知 key 被拒的 401 照记身份；明文永不落盘）。
 
 **能力包（P3）**
 - packs 域：manifest 严格子集解析（未知键逐层拒绝）、内置目录 fail-closed、状态机 `data/packs-state.json`（preflight→preparing_runtime→writing_config→installed，失败落 failed 自解释行）、准入策略 [1024,65536]。
@@ -26,7 +26,8 @@
 - 控制台：向导路由挂载 WizardPanel（options 不可达明示 fail-closed），能力包页「部署向导」入口成活（packs→wizard→packs 深链闭环）；次级区「建设中」徽章全撤（五路由皆真实页）。
 
 ### 质量
-- gateway 套件 238/238、console 530/530 + tsc + lint、PRODUCT-E2E 23 步（新增步骤 22 能力包全生命周期、步骤 23 向导契约）。
+- gateway 套件 270/270、console 530/530 + tsc + lint、PRODUCT-E2E 23 步（新增步骤 22 能力包全生命周期、步骤 23 向导契约）。
+- 发布前 fresh-context 终审裁决 NO → 单轮 TDD 修复通道：4 Critical（换域凭据闸门/包桥所有权/secrets 强化/本机写守卫）+ 7 Important 全部 RED→GREEN 修复，Minor 入账不扩线；gateway 套件 238→270（+32 终审回归测）。
 
 ## [0.1.4] — 2026-12-05（正式发布）
 
