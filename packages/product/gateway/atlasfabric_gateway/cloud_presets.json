@@ -1,0 +1,68 @@
+{
+  "presets": {
+    "baidu-qianfan": {
+      "display_name": "百度千帆 Coding Plan",
+      "icon": "🟦",
+      "openai_base": "https://qianfan.baidubce.com/v2/coding",
+      "anthropic_base": "https://qianfan.baidubce.com/anthropic/coding/v1",
+      "env_var": "ATLASFABRIC_BAIDU_QIANFAN_KEY",
+      "discovery": false,
+      "timeout": 600
+    },
+    "volcengine": {
+      "display_name": "火山方舟",
+      "icon": "🌋",
+      "openai_base": "https://ark.cn-beijing.volces.com/api/v3",
+      "env_var": "ATLASFABRIC_VOLCENGINE_KEY",
+      "discovery": true
+    },
+    "ali-bailian": {
+      "display_name": "阿里百炼",
+      "icon": "🟦",
+      "openai_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "env_var": "ATLASFABRIC_ALI_BAILIAN_KEY",
+      "discovery": true
+    },
+    "deepseek": {
+      "display_name": "DeepSeek 官方",
+      "icon": "🐋",
+      "openai_base": "https://api.deepseek.com/v1",
+      "env_var": "ATLASFABRIC_DEEPSEEK_KEY",
+      "discovery": true
+    },
+    "zhipu": {
+      "display_name": "智谱AI",
+      "icon": "🐋",
+      "openai_base": "https://open.bigmodel.cn/api/paas/v4",
+      "env_var": "ATLASFABRIC_ZHIPU_KEY",
+      "discovery": true
+    },
+    "moonshot": {
+      "display_name": "Moonshot (Kimi)",
+      "icon": "🌙",
+      "openai_base": "https://api.moonshot.cn/v1",
+      "env_var": "ATLASFABRIC_MOONSHOT_KEY",
+      "discovery": true
+    },
+    "openai": {
+      "display_name": "OpenAI",
+      "icon": "🟢",
+      "openai_base": "https://api.openai.com/v1",
+      "env_var": "ATLASFABRIC_OPENAI_KEY",
+      "discovery": true
+    },
+    "anthropic": {
+      "display_name": "Anthropic",
+      "icon": "🟠",
+      "anthropic_base": "https://api.anthropic.com/v1",
+      "env_var": "ATLASFABRIC_ANTHROPIC_KEY",
+      "discovery": false
+    },
+    "custom": {
+      "display_name": "自定义 / 中转站",
+      "icon": "🔗",
+      "env_var": "",
+      "discovery": true
+    }
+  }
+}
