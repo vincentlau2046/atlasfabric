@@ -562,12 +562,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             confirmed = payload.get("confirmed", False)
             overwrite = payload.get("overwrite", False)
-            if not isinstance(confirmed, bool) or not isinstance(overwrite, bool):
+            expected_fp = payload.get("expected_fingerprint")
+            if not isinstance(confirmed, bool) or not isinstance(overwrite, bool) \
+                    or not (expected_fp is None or isinstance(expected_fp, str)):
                 self._json(400, {"error": "invalid request"})
                 return
             try:
-                out = importer_mod.apply(root, source,
-                                         confirmed=confirmed, overwrite=overwrite)
+                out = importer_mod.apply(root, source, confirmed=confirmed,
+                                         overwrite=overwrite,
+                                         expected_fingerprint=expected_fp)
             except importer_mod.ImportConfirmationRequired:
                 self._json(400, {"error": "confirmation_required"})
                 return
@@ -1440,8 +1443,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 0.1.6 桥：Anthropic 客户端 × OpenAI-only 引擎 → 转发前转 OpenAI 形；
                 # anthropic_native: true 声明引擎原生说 Anthropic → verbatim 直通
                 if path == ANTHROPIC_MESSAGES and not es.get("anthropic_native"):
-                    upstream_body = json.dumps(
-                        translate_mod.anthropic_to_openai(payload)).encode()
+                    upstream_body = self._translate_messages_or_none(payload)
+                    if upstream_body is None:
+                        # 畸形 /v1/messages → 400 Anthropic 信封，不 500（I18）
+                        self._record(path, model, eng_id, 400, _ms(t0),
+                                     len(body), 0, "invalid_request")
+                        self._emit("routing", "warning", model, 400,
+                                   "invalid_request",
+                                   "/v1/messages 请求体形状非法（转换桥拒收）")
+                        self._json(400, translate_mod.map_upstream_error(
+                            400, b"invalid request body")[1])
+                        return
                     upstream_path = CHAT_COMPLETIONS
                     bridge = True
                 else:
@@ -1486,8 +1498,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     eng_key = upstream["api_key"]
                     # 0.1.6 桥：upstream 记录同款 anthropic_native 声明
                     if path == ANTHROPIC_MESSAGES and not upstream.get("anthropic_native"):
-                        upstream_body = json.dumps(
-                            translate_mod.anthropic_to_openai(payload)).encode()
+                        upstream_body = self._translate_messages_or_none(payload)
+                        if upstream_body is None:
+                            # 畸形 /v1/messages → 400 Anthropic 信封，不 500（I18）
+                            self._record(path, model, target_id, 400, _ms(t0),
+                                         len(body), 0, "invalid_request")
+                            self._emit("routing", "warning", model, 400,
+                                       "invalid_request",
+                                       "/v1/messages 请求体形状非法（转换桥拒收）")
+                            self._json(400, translate_mod.map_upstream_error(
+                                400, b"invalid request body")[1])
+                            return
                         upstream_path = CHAT_COMPLETIONS
                         bridge = True
                     else:
@@ -1536,7 +1557,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             client_broken = False
             upstream_broken = False
             rec_status = resp.status
-            if bridge and is_sse:
+            if bridge and is_sse and resp.status == 200:
+                # 状态先行（I13）：非 200 的 SSE 体走错误映射，不按 200 泵给客户端
                 # 原始 chunk 喂 scanner（记账不丢），转换事件写客户端
                 sent, client_broken, upstream_broken = self._bridge_sse_pump(
                     resp, scanner, translate_mod.SseToAnthropic(model=model))
@@ -1579,9 +1601,20 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                          error, ttft_ms=ttft, tokens_in=tokens_in,
                          tokens_in_cached=tokens_cached, tokens_out=tokens_out)
 
+        @staticmethod
+        def _translate_messages_or_none(payload):
+            """Anthropic 请求体 → OpenAI JSON 字节；形状非法 → None（I18：400 信封）。"""
+            try:
+                return json.dumps(
+                    translate_mod.anthropic_to_openai(payload)).encode()
+            except (TypeError, ValueError, AttributeError, KeyError):
+                return None
+
         def _bridge_sse_pump(self, resp, scanner, machine):
             """桥接 SSE 泵：上游 data 行喂转换机，事件字节写客户端。
-            [DONE] 终态后停读不发；上游断流 → abort（event:error，不伪装成功）。"""
+            [DONE] 终态后停读停计账（I15）；超长 data 行封顶（I17）；
+            流内错误帧/截断由转换机产出 event:error（I12），不伪装成功。"""
+            _SSE_LINE_CAP = 1 << 20  # 单条 data 行缓冲上限（I17）
             sent = 0
             client_broken = False
             upstream_broken = False
@@ -1609,12 +1642,21 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     if first:
                         scanner.mark_first_byte()
                         first = False
-                    scanner.feed(chunk)  # 记账吃 OpenAI 原始 chunk
                     if done or client_broken:
-                        break  # [DONE] 终态：其后字节不读不发
+                        break  # [DONE] 终态：其后字节不读不计账（I15）
                     buf += chunk
+                    if len(buf) > _SSE_LINE_CAP:
+                        # 超长 data 行封顶（I17）：不无界缓冲，按上游故障收场
+                        upstream_broken = True
+                        if not client_broken:
+                            emit(machine.abort(
+                                "upstream SSE data line exceeds buffer limit"))
+                        break
                     while b"\n" in buf and not done and not client_broken:
                         line, buf = buf.split(b"\n", 1)
+                        # 记账逐行喂（I15）：与原始字节流等价，但 [DONE] 行之后
+                        # 的同 chunk 尾部不再进账
+                        scanner.feed(line + b"\n")
                         s = line.strip()
                         if not s.startswith(b"data:"):
                             continue
@@ -1630,7 +1672,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         emit(machine.feed(obj))
                 else:
                     if not client_broken:
-                        emit(machine.finish())  # EOF 无 [DONE]：见过 finish 才收尾
+                        if buf and not done:
+                            scanner.feed(buf)  # EOF 尾部不完整行照记，machine 判截断
+                        emit(machine.finish())  # EOF：machine 判截断/收尾（I12）
             except OSError:
                 upstream_broken = True
                 if not client_broken:
@@ -1639,7 +1683,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
         def _bridge_json_response(self, resp, scanner, model, acc):
             """桥接非流式：读全（≤1MB 采账，原始体进 acc 供 usage 解析）
-            → 转换 → Anthropic 信封。"""
+            → 转换 → Anthropic 信封。200 内嵌错误体同样映射（I13）。"""
             cap = 1 << 20
             client_broken = False
             upstream_broken = False
@@ -1656,12 +1700,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 obj = json.loads(raw.decode("utf-8", "replace"))
             except ValueError:
                 obj = None
-            if code == 200 and obj is not None:
+            inband_err = isinstance(obj, dict) and obj.get("error") is not None
+            if code == 200 and obj is not None and not inband_err:
                 env = translate_mod.openai_to_anthropic(obj, model=model)
             else:
-                _, env = translate_mod.map_upstream_error(code, raw)
                 if code == 200:
-                    code = 502  # 200 但体不可解析 → 502 api_error 信封
+                    code = 502  # 200 但体不可解析 / 内嵌错误对象 → 502 api_error
+                _, env = translate_mod.map_upstream_error(code, raw)
             body = json.dumps(env).encode()
             try:
                 self.send_response(code)

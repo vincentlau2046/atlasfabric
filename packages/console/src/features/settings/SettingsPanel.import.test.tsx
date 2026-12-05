@@ -125,7 +125,7 @@ describe("SettingsPanel 配置导入卡", () => {
     await waitFor(() => expect(screen.getByText("relay-a")).toBeTruthy());
     await user.click(screen.getByRole("button", { name: "确认导入" }));
     await waitFor(() => expect(screen.getByText(/已导入/)).toBeTruthy());
-    expect(applyCalls[0]).toEqual({ source_path: "/tmp/ifroot", confirmed: true, overwrite: false });
+    expect(applyCalls[0]).toEqual({ source_path: "/tmp/ifroot", confirmed: true, overwrite: false, expected_fingerprint: "fp-1" });
     expect(screen.getByText(/请在 AF 重新发放/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "确认导入" }));
     await waitFor(() => expect(screen.getByText(/无副本|未变化|已是最新/)).toBeTruthy());
@@ -156,7 +156,7 @@ describe("SettingsPanel 配置导入卡", () => {
     expect(screen.queryByText("已导入")).toBeNull();
     await user.click(screen.getByRole("button", { name: "覆盖导入" }));
     await waitFor(() => expect(screen.getByText(/已导入/)).toBeTruthy());
-    expect(applyCalls[1]).toEqual({ source_path: "/tmp/ifroot", confirmed: true, overwrite: true });
+    expect(applyCalls[1]).toEqual({ source_path: "/tmp/ifroot", confirmed: true, overwrite: true, expected_fingerprint: "fp-1" });
   });
 
   it("引擎模型冲突：fail-closed，不提供覆盖导入入口", async () => {

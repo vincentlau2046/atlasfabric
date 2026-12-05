@@ -332,11 +332,15 @@ class SseTest(unittest.TestCase):
         self.assertEqual([n for n, _ in t.finish()], [])
 
     def test_natural_end_without_finish_still_closes(self):
-        # 无 finish_reason 的纯截断：已收内容必须下发（冲刷），不发终止事件
+        # 无 finish_reason 的纯截断（终审 I12 裁决）：已收内容冲刷下发 + event:error，
+        # 不伪装成功终止（不发 message_delta/message_stop）
         t = tr.SseToAnthropic(model="m")
         evs = t.feed(_chunk(delta={"content": "半截"}))
         self.assertEqual([n for n, _ in evs][-1], "content_block_delta")
-        self.assertEqual([n for n, _ in t.finish()], [])   # 无 finish → 不补 message_delta/stop
+        evs = t.finish()
+        self.assertEqual([n for n, _ in evs], ["error"])
+        self.assertEqual(evs[-1][1]["error"]["type"], "stream_error")
+        self.assertFalse(any(n == "message_stop" for n, _ in evs))
 
     def test_cache_tokens_in_message_start_when_present(self):
         t = tr.SseToAnthropic(model="m")
@@ -368,6 +372,108 @@ class ErrorMapTest(unittest.TestCase):
     def test_non_json_body_included(self):
         code, body = tr.map_upstream_error(502, b"<html>bad gateway</html>")
         self.assertIn("bad gateway", body["error"]["message"])
+
+
+class MalformedRequestTest(unittest.TestCase):
+    """终审 I18（translate 侧）：畸形输入 fail-closed 抛 TypeError（服务层转 400）；
+    裸字符串块规整为 text（不静默丢弃）。"""
+
+    def test_bare_string_in_user_content_normalized_to_text(self):
+        out = tr.anthropic_to_openai({"model": "m", "max_tokens": 5,
+                                      "messages": [{"role": "user",
+                                                    "content": ["hi", 42]}]})
+        self.assertEqual(out["messages"][0]["content"],
+                         [{"type": "text", "text": "hi"}])
+
+    def test_bare_string_in_assistant_content_normalized(self):
+        out = tr.anthropic_to_openai({"model": "m", "max_tokens": 5,
+                                      "messages": [{"role": "assistant",
+                                                    "content": ["前文", {"type": "text", "text": "后文"}]}]})
+        self.assertEqual(out["messages"][0]["content"], "前文\n后文")
+
+    def test_image_source_non_mapping_raises(self):
+        with self.assertRaises(TypeError):
+            tr.anthropic_to_openai({"model": "m", "max_tokens": 5,
+                                    "messages": [{"role": "user", "content": [
+                                        {"type": "image",
+                                         "source": "https://x.example/y.png"}]}]})
+
+    def test_messages_non_iterable_raises(self):
+        with self.assertRaises(TypeError):
+            tr.anthropic_to_openai({"model": "m", "max_tokens": 5,
+                                    "messages": 5})
+
+    def test_sse_inband_error_object_yields_error_event(self):
+        m = tr.SseToAnthropic(model="m")
+        events = m.feed({"error": {"message": "inband-boom"}})
+        self.assertEqual(events[0][0], "error")
+        self.assertIn("inband-boom", json.dumps(events))
+        self.assertEqual(m.feed("[DONE]"), [])  # 已终态，不伪装成功收尾
+
+    def test_sse_premature_eof_yields_error(self):
+        m = tr.SseToAnthropic(model="m")
+        m.feed({"id": "c1", "choices": [
+            {"delta": {"content": "partial"}, "finish_reason": None}]})
+        events = m.finish()  # 未见过 finish_reason 的 EOF = 截断
+        self.assertTrue(any(name == "error" for name, _ in events), events)
+        self.assertFalse(any(name == "message_stop" for name, _ in events))
+
+    def test_sse_usage_after_finish_reason_not_lost(self):
+        m = tr.SseToAnthropic(model="m")
+        m.feed({"id": "c1", "choices": [
+            {"delta": {"content": "hi"}, "finish_reason": None}]})
+        m.feed({"id": "c1", "choices": [{"delta": {}, "finish_reason": "stop"}]})
+        m.feed({"id": "c1", "choices": [],
+                "usage": {"prompt_tokens": 9, "completion_tokens": 2}})
+        events = m.feed("[DONE]")
+        deltas = [d for name, d in events if name == "message_delta"]
+        self.assertEqual(len(deltas), 1)
+        self.assertEqual(deltas[0]["delta"]["stop_reason"], "end_turn")
+        self.assertEqual(deltas[0]["usage"]["input_tokens"], 9)
+        self.assertEqual(deltas[0]["usage"]["output_tokens"], 2)
+
+    def test_sse_tool_id_name_split_across_chunks(self):
+        m = tr.SseToAnthropic(model="m")
+        evs = []
+        evs += m.feed({"id": "c1", "choices": [{"delta": {"tool_calls": [
+            {"index": 0, "id": "call_x",
+             "function": {"arguments": '{"a"'}}]}, "finish_reason": None}]})
+        evs += m.feed({"id": "c1", "choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"name": "get_x", "arguments": ":1}"}}]},
+            "finish_reason": None}]})
+        evs += m.feed("[DONE]")
+        starts = [d for name, d in evs if name == "content_block_start"]
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(starts[0]["content_block"]["id"], "call_x")
+        self.assertEqual(starts[0]["content_block"]["name"], "get_x")
+        args = "".join(d["delta"]["partial_json"]
+                       for name, d in evs if name == "content_block_delta")
+        self.assertEqual(args, '{"a":1}')
+
+    def test_sse_whitespace_bomb_across_chunks(self):
+        m = tr.SseToAnthropic(model="m")
+        evs = []
+        evs += m.feed({"id": "c1", "choices": [{"delta": {"tool_calls": [
+            {"index": 0, "id": "call_w",
+             "function": {"arguments": " " * 499}}]}, "finish_reason": None}]})
+        evs += m.feed({"id": "c1", "choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"name": "fn_w", "arguments": "  y"}}]},
+            "finish_reason": None}]})
+        evs += m.feed("[DONE]")
+        args = "".join(d["delta"]["partial_json"]
+                       for name, d in evs if name == "content_block_delta")
+        self.assertEqual(args, " " * 499)  # 跨块累计 501 ≥ 500：炸弹块中止
+
+    def test_sse_pending_args_bounded(self):
+        m = tr.SseToAnthropic(model="m")
+        for _ in range(40):  # 40 × 64KB，无 id/name 永不启动
+            m.feed({"id": "c1", "choices": [{"delta": {"tool_calls": [
+                {"index": 0, "function": {"arguments": "x" * 65536}}]},
+                "finish_reason": None}]})
+        events = m.feed("[DONE]")
+        self.assertFalse(any(
+            d.get("content_block", {}).get("type") == "tool_use"
+            for name, d in events if name == "content_block_start"), events)
 
 
 if __name__ == "__main__":

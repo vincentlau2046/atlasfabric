@@ -24,12 +24,21 @@ export interface ImportConflict {
   reason: string;
 }
 
+export interface ImportInvalid {
+  name: string;
+  reason: string;
+}
+
 export interface ImportPreview {
   source_fingerprint: string;
   upstreams: ImportUpstreamRow[];
   keys: ImportKeysInfo;
   conflicts: ImportConflict[];
   unparseable: Array<{ file: string; error: string }>;
+  /** 无效 provider（无 base/无模型/引用不可解析）——apply 拒写（fail-closed） */
+  invalid?: ImportInvalid[];
+  /** IF 侧 enabled:false 如实跳过（不在 AF 激活） */
+  skipped?: ImportInvalid[];
 }
 
 export type ApplyVerdict =
@@ -47,14 +56,24 @@ export function previewImport(sourcePath: string) {
 }
 
 /** 确认导入：恒带 confirmed:true（网关对缺省确认 400 拒绝）；
- * overwrite 只由用户在看到冲突清单后显式触发（UI 不自动重试）。 */
-export async function applyImport(sourcePath: string, overwrite: boolean): Promise<ApplyVerdict> {
+ * overwrite 只由用户在看到冲突清单后显式触发（UI 不自动重试）；
+ * expectedFingerprint 绑定预览时的源现状（I7）：不符网关 400 拒写。 */
+export async function applyImport(
+  sourcePath: string,
+  overwrite: boolean,
+  expectedFingerprint?: string,
+): Promise<ApplyVerdict> {
   let res: Response;
   try {
     res = await fetch("/admin/import/apply", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source_path: sourcePath, confirmed: true, overwrite }),
+      body: JSON.stringify({
+        source_path: sourcePath,
+        confirmed: true,
+        overwrite,
+        ...(expectedFingerprint ? { expected_fingerprint: expectedFingerprint } : {}),
+      }),
     });
   } catch (e) {
     return { ok: false, kind: "failed", status: 0, message: e instanceof Error ? e.message : String(e) };

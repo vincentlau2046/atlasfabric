@@ -111,7 +111,8 @@ def read_upstreams(root: Path) -> dict[str, Any]:
 
 
 def write_upstreams(root: Path, next_map: dict[str, Any], expected_revision: int) -> int:
-    return _cas_write(upstreams_path(root), "upstreams", "upstreams", next_map, expected_revision)
+    # upstreams 条目含 api_key（导入/手工均可带）——0600 与 keys.json 同级
+    return _cas_write(upstreams_path(root), "upstreams", "upstreams", next_map, expected_revision, mode=0o600)
 
 
 def keys_path(root: Path) -> Path:
@@ -162,4 +163,5 @@ def read_engines(root: Path) -> dict[str, Any]:
 
 
 def write_engines(root: Path, engines: dict[str, Any], expected_revision: int) -> int:
-    return _cas_write(engines_path(root), "engines", "engines", engines, expected_revision)
+    # 引擎 spec 可含 api_key/密钥 env——0600 与 keys.json 同级
+    return _cas_write(engines_path(root), "engines", "engines", engines, expected_revision, mode=0o600)

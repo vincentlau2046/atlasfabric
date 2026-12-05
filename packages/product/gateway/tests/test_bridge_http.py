@@ -73,6 +73,9 @@ class _BodyStubHandler(BaseHTTPRequestHandler):
             self._send(status, [json.dumps(obj).encode()])
         elif kind == "sse":
             self._send(200, [payload], ctype="text/event-stream")
+        elif kind == "raw":
+            status, chunks, ctype = payload
+            self._send(status, chunks, ctype=ctype)
 
     def _send(self, status, chunks, ctype="application/json"):
         self.send_response(status)
@@ -284,12 +287,18 @@ class BridgeHttpTest(unittest.TestCase):
                "messages": [{"role": "user", "content": "x"}]}
         status, out = call(f"{self.gw.base_url}{MSG}", "POST", msg)
         self.assertEqual(status, 200)
-        self.assertEqual(out["type"], "message")  # echo 体被转成 Anthropic 形
+        # 桩真 OpenAI 信封（终审 I13）被转成 Anthropic 形
+        self.assertEqual(out["type"], "message")
+        self.assertEqual(out["content"][0], {"type": "text", "text": "stub-echo"})
+        self.assertEqual(out["stop_reason"], "end_turn")
+        self.assertEqual(out["usage"]["input_tokens"], 5)
+        self.assertEqual(out["usage"]["output_tokens"], 2)
         msg2 = {"model": "native-eng-model", "max_tokens": 8,
                 "messages": [{"role": "user", "content": "x"}]}
         status, out2 = call(f"{self.gw.base_url}{MSG}", "POST", msg2)
         self.assertEqual(status, 200)
-        self.assertEqual(out2.get("echo_engine"), "stub")  # verbatim 透传
+        self.assertEqual(out2["choices"][0]["message"]["content"],
+                         "stub-echo")  # verbatim 透传
 
     # ---------- 错误路径 ----------
 
@@ -314,6 +323,238 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(status, 502)
         self.assertEqual(out["type"], "error")
         self.assertEqual(out["error"]["type"], "api_error")
+
+
+def _chunk_frame(obj) -> bytes:
+    return _sse_frame(obj)
+
+
+def _tool_delta_frame(args, tc_id=None, name=None, finish=None):
+    tc = {"index": 0, "function": {"arguments": args}}
+    if tc_id is not None:
+        tc["id"] = tc_id
+    fn = tc["function"]
+    if name is not None:
+        fn["name"] = name
+    return _sse_frame({"id": "c1",
+                       "choices": [{"delta": {"tool_calls": [tc]},
+                                    "finish_reason": finish}]})
+
+
+_FINISH_STOP = _chunk_frame({"id": "c1",
+                             "choices": [{"delta": {}, "finish_reason": "stop"}]})
+
+
+class BridgeFixPassTest(unittest.TestCase):
+    """0.1.6 终审 I12–I18：流式错误路径/终态记账/工具块聚合/解析健壮性。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        self.stub = BodyStub()
+        self.stub.start()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+
+    def tearDown(self):
+        self.stub.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _put_upstream(self, uid, model, base_url=None, **over):
+        spec = {"base_url": base_url or self.stub.base_url,
+                "api_key": "sk-upstream-0001", "models": [model]}
+        spec.update(over)
+        return call(f"{self.gw.base_url}/admin/upstreams", "PUT",
+                    {"expected_revision": 0, "upstreams": {uid: spec}})
+
+    def _latest_row(self):
+        with urllib.request.urlopen(
+                f"{self.gw.base_url}/api/requests?limit=1", timeout=5) as r:
+            return json.loads(r.read())["requests"][0]
+
+    def _stream(self, payload):
+        body = {"model": "conv-model", "max_tokens": 50, "stream": True,
+                "messages": [{"role": "user", "content": "你好"}]}
+        return call(f"{self.gw.base_url}{MSG}", "POST", body)
+
+    # ---------- I12：流内错误帧 / 截断不伪装成功 ----------
+
+    def test_sse_inband_error_frame_yields_error_event(self):
+        stream = b"".join([
+            _chunk_frame({"id": "c1", "choices": [
+                {"delta": {"content": "par"}, "finish_reason": None}]}),
+            b'data: {"error": {"message": "inband-boom"}}\n\n',
+            b"data: [DONE]\n\n",
+        ])
+        self.stub.behavior = {CHAT: ("sse", stream)}
+        self._put_upstream("u1", "conv-model")
+        status, text, _ = self._stream(None)
+        self.assertEqual(status, 200)
+        self.assertIn("event: error", text)
+        self.assertIn("inband-boom", text)
+        self.assertNotIn("message_stop", text)  # 不伪装成功终止
+
+    def test_sse_premature_eof_yields_error_not_fake_success(self):
+        stream = _chunk_frame({"id": "c1", "choices": [
+            {"delta": {"content": "partial"}, "finish_reason": None}]})
+        self.stub.behavior = {CHAT: ("sse", stream)}
+        self._put_upstream("u1", "conv-model")
+        status, text, _ = self._stream(None)
+        self.assertIn("event: error", text)
+        self.assertNotIn("message_stop", text)
+
+    # ---------- I13：状态先行 + 200 内嵌错误体 ----------
+
+    def test_json_200_with_error_body_maps_to_502(self):
+        self.stub.behavior = {CHAT: ("json", (200, {"error": {
+            "message": "exploded"}}))}
+        self._put_upstream("u1", "conv-model")
+        status, out = call(f"{self.gw.base_url}{MSG}", "POST",
+                           {"model": "conv-model", "max_tokens": 5,
+                            "messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual(status, 502)
+        self.assertEqual(out["type"], "error")
+        self.assertIn("exploded", out["error"]["message"])
+
+    def test_non_200_sse_upstream_maps_error(self):
+        self.stub.behavior = {CHAT: ("raw", (500, [b'{"error": {"message": "boom5"}}'],
+                                             "text/event-stream"))}
+        self._put_upstream("u1", "conv-model")
+        status, out = call(f"{self.gw.base_url}{MSG}", "POST",
+                           {"model": "conv-model", "max_tokens": 5,
+                            "stream": True,
+                            "messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual(status, 500)
+        self.assertEqual(out["type"], "error")
+        self.assertEqual(out["error"]["type"], "api_error")
+
+    # ---------- I14：finish 在前 usage 在后不丢账 ----------
+
+    def test_usage_after_finish_reason_not_lost(self):
+        stream = b"".join([
+            _chunk_frame({"id": "c1", "choices": [
+                {"delta": {"content": "hi"}, "finish_reason": None}]}),
+            _FINISH_STOP,
+            _chunk_frame({"id": "c1", "choices": [],
+                          "usage": {"prompt_tokens": 9, "completion_tokens": 2}}),
+            b"data: [DONE]\n\n",
+        ])
+        self.stub.behavior = {CHAT: ("sse", stream)}
+        self._put_upstream("u1", "conv-model")
+        status, text, _ = self._stream(None)
+        md = None
+        for block in text.split("\n\n"):
+            for line in block.splitlines():
+                if line.startswith("data: ") and '"message_delta"' in line:
+                    d = json.loads(line[len("data: "):])
+                    if d.get("type") == "message_delta":
+                        md = d
+        self.assertIsNotNone(md)
+        self.assertEqual(md["delta"]["stop_reason"], "end_turn")
+        self.assertEqual(md["usage"]["input_tokens"], 9)
+        self.assertEqual(md["usage"]["output_tokens"], 2)
+
+    # ---------- I15：[DONE] 后停读停计账 ----------
+
+    def test_pump_stops_accounting_after_done(self):
+        extra = _chunk_frame({"id": "c1", "choices": [],
+                              "usage": {"prompt_tokens": 999,
+                                        "completion_tokens": 999}})
+        self.stub.behavior = {CHAT: ("sse", _SSE_STREAM + extra)}
+        self._put_upstream("u1", "conv-model")
+        status, text, _ = self._stream(None)
+        self.assertIn("message_stop", text)
+        row = self._latest_row()
+        self.assertEqual(row["tokens_in"], 9)   # [DONE] 后的 chunk 不计账
+        self.assertEqual(row["tokens_out"], 2)
+
+    # ---------- I16：工具块 id/name 跨 chunk 聚合 + 跨块空白炸弹 + pending 上限 ----------
+
+    def test_tool_id_name_split_across_chunks_starts_block(self):
+        stream = b"".join([
+            _tool_delta_frame('{"a"', tc_id="call_x"),      # id 先到，无 name
+            _tool_delta_frame(":1}", name="get_x"),         # name 后到，无 id
+            _tool_delta_frame("", finish="tool_calls"),
+            b"data: [DONE]\n\n",
+        ])
+        self.stub.behavior = {CHAT: ("sse", stream)}
+        self._put_upstream("u1", "conv-model")
+        status, text, _ = self._stream(None)
+        self.assertIn('"tool_use"', text)
+        self.assertIn("call_x", text)
+        self.assertIn("get_x", text)
+        args = "".join(
+            json.loads(line[len("data: "):])["delta"]["partial_json"]
+            for block in text.split("\n\n")
+            for line in block.splitlines()
+            if line.startswith("data: ") and '"input_json_delta"' in line
+            for _ in [0])
+        self.assertEqual(args, '{"a":1}')
+
+    def test_whitespace_bomb_detected_across_chunks(self):
+        stream = b"".join([
+            _tool_delta_frame(" " * 499, tc_id="call_w"),   # 块内 499 < 500
+            _tool_delta_frame("  y", name="fn_w"),          # 跨块累计 501 ≥ 500
+            _FINISH_STOP,
+            b"data: [DONE]\n\n",
+        ])
+        self.stub.behavior = {CHAT: ("sse", stream)}
+        self._put_upstream("u1", "conv-model")
+        status, text, _ = self._stream(None)
+        args = "".join(
+            json.loads(line[len("data: "):])["delta"]["partial_json"]
+            for block in text.split("\n\n")
+            for line in block.splitlines()
+            if line.startswith("data: ") and '"input_json_delta"' in line
+            for _ in [0])
+        self.assertEqual(args, " " * 499)  # 炸弹增量丢弃，y 不转发
+
+    def test_pending_args_bounded(self):
+        # 2MB args 永不到 id/name：pending 有上限，块中止、流仍完整收尾
+        stream = b"".join(
+            [_tool_delta_frame("x" * 65536) for _ in range(32)]
+            + [_FINISH_STOP, b"data: [DONE]\n\n"])
+        self.stub.behavior = {CHAT: ("sse", stream)}
+        self._put_upstream("u1", "conv-model")
+        status, text, _ = self._stream(None)
+        self.assertNotIn('"tool_use"', text)  # 从未启动块
+        self.assertIn("message_stop", text)
+
+    # ---------- I17：超长 data 行封顶 ----------
+
+    def test_oversized_data_line_capped(self):
+        big = json.dumps({"id": "c1", "choices": [
+            {"delta": {"content": "x" * (2 << 20)}, "finish_reason": None}]}
+        ).encode()
+        stream = b"data: " + big + b"\n\n" + b"data: [DONE]\n\n"
+        self.stub.behavior = {CHAT: ("sse", stream)}
+        self._put_upstream("u1", "conv-model")
+        status, text, _ = self._stream(None)
+        self.assertIn("event: error", text)
+        self.assertNotIn("message_stop", text)
+
+    # ---------- I18：畸形 /v1/messages → 400 不 500 ----------
+
+    def test_malformed_messages_non_iterable_400(self):
+        self._put_upstream("u1", "conv-model")
+        status, out = call(f"{self.gw.base_url}{MSG}", "POST",
+                           {"model": "conv-model", "max_tokens": 5,
+                            "messages": 5})
+        self.assertEqual(status, 400)
+        self.assertEqual(out["type"], "error")
+        self.assertEqual(out["error"]["type"], "invalid_request_error")
+
+    def test_malformed_image_source_400(self):
+        self._put_upstream("u1", "conv-model")
+        status, out = call(f"{self.gw.base_url}{MSG}", "POST",
+                           {"model": "conv-model", "max_tokens": 5,
+                            "messages": [{"role": "user", "content": [
+                                {"type": "image",
+                                 "source": "https://x.example/y.png"}]}]})
+        self.assertEqual(status, 400)
+        self.assertEqual(out["error"]["type"], "invalid_request_error")
 
 
 if __name__ == "__main__":

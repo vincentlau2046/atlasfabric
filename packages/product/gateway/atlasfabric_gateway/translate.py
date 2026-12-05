@@ -151,16 +151,23 @@ def _system_text(system):
 
 
 def _content_parts_to_chat(blocks):
-    """Anthropic blocks → OpenAI 多模态 content 数组（user 消息用）。"""
+    """Anthropic blocks → OpenAI 多模态 content 数组（user 消息用）。
+    裸字符串块规整为 text（终审 I18）；image source 非映射 → TypeError（服务层转 400）。"""
     parts = []
     for b in blocks or []:
+        if isinstance(b, str):
+            if b:
+                parts.append({"type": "text", "text": b})
+            continue
         if not isinstance(b, dict):
             continue
         btype = b.get("type")
         if btype == "text" and isinstance(b.get("text"), str):
             parts.append({"type": "text", "text": b["text"]})
         elif btype == "image":
-            src = b.get("source") or {}
+            src = b.get("source")
+            if not isinstance(src, dict):
+                raise TypeError("image source must be a mapping")
             if src.get("type") == "base64":
                 url = "data:%s;base64,%s" % (src.get("media_type") or "",
                                              src.get("data") or "")
@@ -180,6 +187,9 @@ def _convert_assistant(m, preserve_reasoning_content):
         texts.append(blocks)
     elif isinstance(blocks, list):
         for b in blocks:
+            if isinstance(b, str):  # 裸字符串块规整为 text（终审 I18）
+                texts.append(b)
+                continue
             if not isinstance(b, dict):
                 continue
             bt = b.get("type")
@@ -213,6 +223,9 @@ def _convert_user(m):
     msgs = []
     tail = []
     for b in blocks:
+        if isinstance(b, str):  # 裸字符串块规整为 text（终审 I18）
+            tail.extend(_content_parts_to_chat([b]))
+            continue
         if not isinstance(b, dict):
             continue
         if b.get("type") == "tool_result":
@@ -594,11 +607,18 @@ class _InlineThinkSplitter:
 
 
 class _ToolBlock:
-    __slots__ = ("anthropic_index", "pending")
+    __slots__ = ("anthropic_index", "pending", "upstream_id", "name", "ws_run")
 
     def __init__(self, anthropic_index):
         self.anthropic_index = anthropic_index  # -1 = 未启动（迟到启动缓冲）
         self.pending = ""
+        self.upstream_id = None  # id/name 分片到达：逐位记忆（终审 I16）
+        self.name = None
+        self.ws_run = 0          # 跨 chunk 连续空白累计（终审 I16）
+
+
+# 迟到启动缓冲上限：id/name 永不到达的 args 流不无界累积（终审 I16）
+_TOOL_PENDING_CAP = 1 << 20
 
 
 class SseToAnthropic:
@@ -613,7 +633,7 @@ class SseToAnthropic:
         self._started = False
         self._terminal = False
         self._finish_seen = False
-        self._pending_delta = None
+        self._stop_reason = None  # finish_reason 冻结；message_delta 终态单发
         self._usage = None
         self._next_index = 0
         self._open_think = None
@@ -632,6 +652,10 @@ class SseToAnthropic:
             return []
         if not isinstance(chunk, dict):
             return []
+        err = chunk.get("error")
+        if err is not None:
+            # 流内错误帧（部分后端把错误混进 200 SSE）：event:error，不伪装成功
+            return self._abort_events(_error_message(err))
         events = []
         usage = chunk.get("usage")
         if isinstance(usage, dict) and usage:
@@ -652,38 +676,35 @@ class SseToAnthropic:
                     events.extend(self._tool_events(delta))
                 fr = choice.get("finish_reason")
                 if fr:
-                    # 重复 finish_reason（kimi 系）去重：usage 更新到最后一个
+                    # 冻结 stop_reason（重复 finish 去重：末者胜）；
+                    # message_delta 终态一次性发出，usage 取最终权值（I14）
                     self._finish_seen = True
-                    self._pending_delta = ("message_delta", {
-                        "type": "message_delta",
-                        "delta": {"stop_reason": map_finish_reason(fr)
-                                  or "end_turn",
-                                  "stop_sequence": None},
-                        "usage": _usage_buckets(self._usage)})
+                    self._stop_reason = map_finish_reason(fr) or "end_turn"
         return events
 
     def finish(self):
-        """上游 EOF：见过 finish_reason → 正常收尾；纯截断 → 只冲刷残留。"""
+        """上游 EOF：见过 finish_reason → 正常收尾；纯截断 → event:error（I12）。"""
         if self._terminal:
             return []
         if self._finish_seen:
             return self._terminate()
-        events = self._flush_splitter()
-        self._terminal = True
-        return events
+        return self._abort_events("upstream stream ended without completion")
 
     def abort(self, message):
         """错误路径：冲刷残留 + event:error；不伪装成功终止。"""
         if self._terminal:
             return []
+        return self._abort_events(message)
+
+    # ── 内部 ──
+
+    def _abort_events(self, message):
         events = self._flush_splitter()
         events.append(("error", {"type": "error",
                                  "error": {"type": "stream_error",
                                            "message": str(message)}}))
         self._terminal = True
         return events
-
-    # ── 内部 ──
 
     def _message_start(self):
         return {"type": "message_start",
@@ -700,14 +721,14 @@ class SseToAnthropic:
                            {"type": "content_block_stop", "index": idx}))
         self._open_think = self._open_text = None
         self._tools = {}
-        if self._pending_delta is not None:
-            events.append(self._pending_delta)
-        elif self._started:
-            # [DONE] 即上游成功宣告：未见 finish_reason 也合成 end_turn 收尾
-            # （Anthropic 客户端需要 stop_reason；本地适配，cc-switch 原样只发 stop）
+        if self._started:
+            # 终态单发 message_delta：stop_reason 冻结自 finish_reason（缺省
+            # [DONE] 即成功宣告 → 合成 end_turn，Anthropic 客户端需要
+            # stop_reason）；usage 取最终权值——finish 在前 usage 在后不丢账
             events.append(("message_delta", {
                 "type": "message_delta",
-                "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                "delta": {"stop_reason": self._stop_reason or "end_turn",
+                          "stop_sequence": None},
                 "usage": _usage_buckets(self._usage)}))
         events.append(("message_stop", {"type": "message_stop"}))
         self._terminal = True
@@ -813,36 +834,45 @@ class SseToAnthropic:
             if state is None:
                 state = _ToolBlock(-1)
                 self._tools[idx] = state
+            tid = tc.get("id")       # id/name 分片到达：逐位记忆，双齐才开块
+            if isinstance(tid, str) and tid and not state.upstream_id:
+                state.upstream_id = tid
+            nm = fn.get("name")
+            if isinstance(nm, str) and nm and not state.name:
+                state.name = nm
             if state.anthropic_index < 0:
-                tid, name = tc.get("id"), fn.get("name")
-                if isinstance(tid, str) and tid and isinstance(name, str) \
-                        and name:
-                    state.anthropic_index = self._next_index
-                    self._next_index += 1
-                    events.append(("content_block_start", {
-                        "type": "content_block_start",
-                        "index": state.anthropic_index,
-                        "content_block": {"type": "tool_use", "id": tid,
-                                          "name": name, "input": {}}}))
-                    if state.pending:
-                        pending, state.pending = state.pending, ""
-                        if self._is_whitespace_bomb(pending):
+                if not (state.upstream_id and state.name):
+                    # 迟到启动缓冲：id/name 未齐先攒 args（有上限，不无界）
+                    if args is not None:
+                        if len(state.pending) + len(args) > _TOOL_PENDING_CAP:
                             self._dead_tools.add(idx)
                             continue
-                        events.append(self._arg_delta(state, pending))
-            if args is None:
+                        state.pending += args
+                    continue
+                state.anthropic_index = self._next_index
+                self._next_index += 1
+                events.append(("content_block_start", {
+                    "type": "content_block_start",
+                    "index": state.anthropic_index,
+                    "content_block": {"type": "tool_use",
+                                      "id": state.upstream_id,
+                                      "name": state.name, "input": {}}}))
+                pending, state.pending = state.pending, ""
+                if pending:
+                    bomb, text = self._ws_scan(state, pending)
+                    if bomb:
+                        self._dead_tools.add(idx)
+                        continue
+                    if text:
+                        events.append(self._arg_delta(state, text))
+            if args is None or state.anthropic_index < 0:
                 continue
-            if state.anthropic_index < 0:
-                # 迟到启动缓冲：id/name 未到先攒 args
-                if self._is_whitespace_bomb(args):
-                    self._dead_tools.add(idx)
-                    continue
-                state.pending += args
-            else:
-                if self._is_whitespace_bomb(args):
-                    self._dead_tools.add(idx)  # 无限空白 bug：整块中止
-                    continue
-                events.append(self._arg_delta(state, args))
+            bomb, text = self._ws_scan(state, args)
+            if bomb:
+                self._dead_tools.add(idx)  # 无限空白 bug：整块中止
+                continue
+            if text:
+                events.append(self._arg_delta(state, text))
         return events
 
     @staticmethod
@@ -852,17 +882,29 @@ class SseToAnthropic:
             "delta": {"type": "input_json_delta", "partial_json": args}})
 
     @staticmethod
-    def _is_whitespace_bomb(args):
-        """≥500 连续空白（Copilot 无限空白 bug）→ 丢弃该增量并中止块。"""
-        run = 0
+    def _ws_scan(state, args):
+        """跨 chunk 连续空白累计（终审 I16）：≥500 连续空白（Copilot 无限空白
+        bug）→ 整增量丢弃并中止块。返回 (bomb, text)。"""
+        run = state.ws_run
         for ch in args:
             if ch in " \t\r\n":
                 run += 1
                 if run >= 500:
-                    return True
+                    return True, None
             else:
                 run = 0
-        return False
+        state.ws_run = run
+        return False, args
+
+
+def _error_message(err):
+    """流内错误对象 → 人类可读消息（不回显全量结构）。"""
+    if isinstance(err, dict) and isinstance(err.get("message"), str) \
+            and err["message"]:
+        return err["message"]
+    if isinstance(err, str) and err:
+        return err
+    return canonical_json_string(err)[:2000]
 
 
 def map_upstream_error(status, body):

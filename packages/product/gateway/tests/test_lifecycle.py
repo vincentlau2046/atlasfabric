@@ -83,7 +83,7 @@ class LifecycleApiTest(unittest.TestCase):
         code, out, _ = call(f"{self.gw.base_url}/v1/chat/completions", "POST",
                             {"model": "stub-model", "messages": []}, self.auth)
         self.assertEqual(code, 200)
-        self.assertTrue(out.get("echo"))
+        self.assertEqual(out["choices"][0]["message"]["content"], "stub-echo")
 
     def test_inference_stopped_engine_503(self):
         self.put_engines({"e1": engine_spec(fresh_port())})

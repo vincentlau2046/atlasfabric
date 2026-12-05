@@ -2,8 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Button, Card } from "@atlaswork/ui-kit";
 import { ApiError } from "../../api/client";
-import { applyImport, previewImport, type ApplyVerdict, type ImportPreview } from "../../api/af/import";
 import { enableSecurity, fetchSecurityStatus, type SecurityStatus } from "../../api/security";
+import { ImportCard } from "./ImportCard";
 import {
   changeConsolePassword,
   consoleLogin,
@@ -105,12 +105,6 @@ export function SettingsPanel({ active = true, activeSeq = 0 }: {
   const revealGen = useRef(0);
   const [pw, setPw] = useState({ cur: "", p1: "", p2: "" });
   const [gw, setGw] = useState<GwSnapshot>(() => readStore());
-  // 0.1.6 显式导入卡：预览（只读）→ 确认导入 → 冲突显式呈现不自动重试
-  const [importPath, setImportPath] = useState("");
-  const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
-  const [importPreviewErr, setImportPreviewErr] = useState<string | null>(null);
-  const [importBusy, setImportBusy] = useState<"" | "preview" | "apply">("");
-  const [importVerdict, setImportVerdict] = useState<ApplyVerdict | null>(null);
 
   function clearReveal() {
     revealGen.current += 1;   // 代次自增：迟到响应按代次丢弃
@@ -406,114 +400,6 @@ export function SettingsPanel({ active = true, activeSeq = 0 }: {
     );
   }
 
-  async function runImportPreview() {
-    if (!importPath.trim() || importBusy) return;
-    setImportBusy("preview");
-    setImportVerdict(null);
-    setImportPreviewErr(null);
-    try {
-      setImportPreview(await previewImport(importPath.trim()));
-    } catch (err) {
-      setImportPreview(null);   // 失败不留旧预览
-      setImportPreviewErr(errMessage(err));
-    } finally {
-      setImportBusy("");
-    }
-  }
-
-  async function runImportApply(overwrite: boolean) {
-    if (importBusy) return;
-    setImportBusy("apply");
-    try {
-      const v = await applyImport(importPath.trim(), overwrite);
-      setImportVerdict(v);
-      if (v.ok) await qc.invalidateQueries({ queryKey: ["af-upstreams"] });
-    } finally {
-      setImportBusy("");
-    }
-  }
-
-  function renderImportCard() {
-    const p = importPreview;
-    return (
-      <>
-        <p className="af-packs__hint">
-          输入 InferFabric 配置根目录路径（含 cloud_provider.yaml 与 security.db），
-          先预览候选 upstream 与冲突，确认后写入 AF upstreams。密钥明文不可迁移（IF 仅存摘要）。
-        </p>
-        <div className="af-set__pwrow">
-          <input className="af-packs__input" aria-label="IF 配置根路径"
-            placeholder="/path/to/inferfabric 配置根目录"
-            value={importPath} onChange={(e) => setImportPath(e.target.value)} />
-          <Button variant="ghost" disabled={!importPath.trim() || importBusy !== ""}
-            onClick={() => void runImportPreview()}>预览</Button>
-        </div>
-        {importPreviewErr && (
-          <p className="af-packs__note" role="status">预览失败：{importPreviewErr}</p>
-        )}
-        {p && (
-          <>
-            <p className="af-packs__hint">
-              候选 {p.upstreams.length} 个 upstream · 冲突 {p.conflicts.length} ·
-              密钥 {p.keys.count} 把（不可迁移）
-            </p>
-            <table className="af-set__import">
-              <tbody>
-                {p.upstreams.map((u) => (
-                  <tr key={u.name}>
-                    <td>{u.name}</td>
-                    <td className="af-packs__mono">{u.base_url}</td>
-                    <td>{u.models.length} 模型</td>
-                    <td>{u.has_key
-                      ? <span className="af-badge af-badge--ok">有密钥</span>
-                      : <span className="af-badge">无密钥</span>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {p.unparseable.length > 0 && (
-              <p className="af-packs__note" role="status">
-                源不可解析：{p.unparseable.map((u) => `${u.file}（${u.error}）`).join("；")}
-              </p>
-            )}
-            <div className="af-wiz__actions">
-              <Button variant="primary" disabled={importBusy !== ""}
-                onClick={() => void runImportApply(false)}>确认导入</Button>
-            </div>
-          </>
-        )}
-        {importVerdict?.ok && (
-          <p className="af-packs__note" role="status">
-            {importVerdict.status === "applied"
-              ? `已导入：${importVerdict.imported.join("、") || "（无变更）"} — 密钥不可迁移，请在 AF 重新发放`
-              : "源未变化 — 已是最新（无副本写入）"}
-          </p>
-        )}
-        {importVerdict && !importVerdict.ok && importVerdict.kind === "conflict" && (
-          <>
-            <p className="af-packs__note" role="status">存在冲突 — 已停止，不自动重试：</p>
-            <ul className="af-packs__hint">
-              {importVerdict.conflicts.map((c, i) => (
-                <li key={`${c.name}-${i}`}><strong>{c.name}</strong>（{c.kind}）：{c.reason}</li>
-              ))}
-            </ul>
-            {importVerdict.conflicts.every((c) => c.kind === "upstream") ? (
-              <div className="af-wiz__actions">
-                <Button variant="primary" disabled={importBusy !== ""}
-                  onClick={() => void runImportApply(true)}>覆盖导入</Button>
-              </div>
-            ) : (
-              <p className="af-packs__hint">含引擎模型冲突 — 覆盖导入不可旁路（fail-closed）。</p>
-            )}
-          </>
-        )}
-        {importVerdict && !importVerdict.ok && importVerdict.kind !== "conflict" && (
-          <p className="af-packs__note" role="status">导入失败：{importVerdict.message}</p>
-        )}
-      </>
-    );
-  }
-
   function renderAboutCard() {
     const rev = typeof gw.syncMeta.rev === "string" ? gw.syncMeta.rev : "";
     return (
@@ -555,7 +441,7 @@ export function SettingsPanel({ active = true, activeSeq = 0 }: {
       </Card>
 
       <Card title="配置导入" actions={<span className="af-packs__count">InferFabric 配置根 → AtlasFabric（预览 → 确认 → 写入；密钥不可迁移）</span>}>
-        {renderImportCard()}
+        <ImportCard />
       </Card>
 
       <Card title="关于" actions={<span className="af-packs__count">InferFabric 网关</span>}>

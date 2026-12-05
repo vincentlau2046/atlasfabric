@@ -4,6 +4,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from atlasfabric_gateway import config, importer
@@ -209,3 +210,391 @@ class ApplyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ── 终审修复通道（0.1.6 fresh review）──
+
+
+class RefResolutionTest(unittest.TestCase):
+    """C1：IF 导出器把明文密钥转 ${ENV_VAR} 引用 + secrets.env 明文——
+    导入只从显式提供的快照解析引用（secrets.env），绝不回落网关进程环境；
+    不可解析 fail-closed 拒写。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_reference_resolved_from_source_secrets_env(self):
+        src = _make_if_root(self.base)
+        yaml_text = (src / "cloud_provider.yaml").read_text().replace(
+            "api_key: sk-if-synthetic-0001", "api_key: ${IF_RELAY_A_KEY}")
+        (src / "cloud_provider.yaml").write_text(yaml_text, encoding="utf-8")
+        (src / "secrets.env").write_text("IF_RELAY_A_KEY=sk-resolved-0001\n", encoding="utf-8")
+        p = importer.preview(self.root, src)
+        self.assertTrue(p["upstreams"][0]["has_key"])
+        self.assertNotIn("sk-resolved-0001", json.dumps(p))  # 预览仍无密钥值
+        out = importer.apply(self.root, src, confirmed=True)
+        self.assertEqual(out["status"], "applied")
+        view = config.read_upstreams(self.root)
+        self.assertEqual(view["upstreams"]["relay-a"]["api_key"], "sk-resolved-0001")
+
+    def test_unresolvable_reference_fails_closed(self):
+        src = _make_if_root(self.base)
+        yaml_text = (src / "cloud_provider.yaml").read_text().replace(
+            "api_key: sk-if-synthetic-0001", "api_key: ${IF_MISSING_KEY}")
+        (src / "cloud_provider.yaml").write_text(yaml_text, encoding="utf-8")
+        p = importer.preview(self.root, src)
+        self.assertFalse(p["upstreams"][0]["has_key"])
+        self.assertTrue(any(i["name"] == "relay-a" for i in p["invalid"]), p)
+        with self.assertRaises(importer.ImportSourceError):
+            importer.apply(self.root, src, confirmed=True)
+        self.assertEqual(config.read_upstreams(self.root)["upstreams"], {})
+
+
+class PermTest(unittest.TestCase):
+    """C2：upstreams.json 承载明文凭据——CAS 写入必须 0600。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_upstreams_json_mode_0600(self):
+        config.write_upstreams(self.root, {
+            "u": {"base_url": "https://x.example", "api_key": "sk-x", "models": ["m"]}}, 0)
+        self.assertEqual(
+            (self.root / "config" / "upstreams.json").stat().st_mode & 0o777, 0o600)
+        # 既有 0644 文件被后续重写收紧
+        p = self.root / "config" / "upstreams.json"
+        p.chmod(0o644)
+        config.write_upstreams(self.root, {
+            "u": {"base_url": "https://x.example", "api_key": "sk-x", "models": ["m"]}}, 1)
+        self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+
+
+class EngineConflictRegressionTest(unittest.TestCase):
+    """C3：同名 upstream 冲突曾使引擎模型检查被 continue 跳过——
+    overwrite 从此旁路了「引擎冲突永不可覆盖」。修复后引擎检查独立成立。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+        self.src = _make_if_root(self.base)
+        # relay-a（源模型 model-a）与 AF 引擎 e1 的 model-a 冲突；
+        # 同时 relay-a 在 AF 已有同名不同值 upstream（触发旧缺陷的 continue 路径）
+        config.write_upstreams(self.root, {
+            "relay-a": {"base_url": "https://other.example", "api_key": "x", "models": ["m"]}}, 0)
+        config.write_engines(self.root, {
+            "e1": {"type": "vllm", "models": ["model-a"], "port": 28003,
+                   "gpu_role": "exclusive",
+                   "launch": {"argv": ["x"]}, "ready_timeout": 10}}, 0)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_both_conflicts_listed(self):
+        p = importer.preview(self.root, self.src)
+        kinds = sorted(c["kind"] for c in p["conflicts"] if c["name"] == "relay-a")
+        self.assertEqual(kinds, ["engine", "upstream"])
+
+    def test_overwrite_still_refused(self):
+        with self.assertRaises(importer.ImportConflict) as ctx:
+            importer.apply(self.root, self.src, confirmed=True, overwrite=True)
+        self.assertTrue(any(c["kind"] == "engine" for c in ctx.exception.conflicts))
+        self.assertEqual(
+            config.read_upstreams(self.root)["upstreams"]["relay-a"]["base_url"],
+            "https://other.example")  # 零写入
+
+
+class KeyConflictTest(unittest.TestCase):
+    """I5：同名同址同模型但密钥不同 → 冲突（密钥值内部比较、预览不显示）；
+    overwrite 写入时保留 AF 侧专有字段（anthropic_native 等）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+        self.src = _make_if_root(self.base)
+        config.write_upstreams(self.root, {
+            "relay-a": {"base_url": "https://relay-a.example",
+                        "api_key": "sk-different-key",
+                        "models": ["model-a", "model-b"],
+                        "anthropic_native": True}}, 0)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_key_only_difference_is_conflict(self):
+        p = importer.preview(self.root, self.src)
+        self.assertEqual([c["name"] for c in p["conflicts"]], ["relay-a"])
+        self.assertNotIn("sk-different-key", json.dumps(p))  # 冲突理由不含密钥值
+
+    def test_overwrite_preserves_af_only_fields(self):
+        out = importer.apply(self.root, self.src, confirmed=True, overwrite=True)
+        self.assertEqual(out["status"], "applied")
+        rec = config.read_upstreams(self.root)["upstreams"]["relay-a"]
+        self.assertEqual(rec["api_key"], "sk-if-synthetic-0001")
+        self.assertTrue(rec.get("anthropic_native"))  # AF 专有字段不丢
+
+
+class CasRaceTest(unittest.TestCase):
+    """I6：冲突判定绑定被提交的 revision——每次 CAS 尝试内重分析（引擎域同查），
+    累加器逐次重置；重试后用新视图判定。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+        self.src = _make_if_root(self.base)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_retry_reanalyzes_against_new_revision(self):
+        real_read_upstreams = config.read_upstreams
+        real_write = config.write_upstreams
+        state = {"writes": 0}
+
+        def read_upstreams(root):
+            view = real_read_upstreams(root)
+            if state["writes"] >= 1:
+                # 第一次写入被并发顶掉后：新 revision 里出现同名不同值 → 应判冲突
+                view["upstreams"]["relay-a"] = {
+                    "base_url": "https://race.example", "api_key": "r", "models": ["z"]}
+            return view
+
+        def write_upstreams(root, next_map, expected_revision):
+            state["writes"] += 1
+            if state["writes"] == 1:
+                raise config.RevisionConflict(expected_revision + 1)
+            return real_write(root, next_map, expected_revision)
+
+        with unittest.mock.patch.object(config, "read_upstreams", read_upstreams), \
+                unittest.mock.patch.object(config, "write_upstreams", write_upstreams):
+            with self.assertRaises(importer.ImportConflict):
+                importer.apply(self.root, self.src, confirmed=True)
+        # 零写入：被顶掉的 revision 之后没有再写
+        self.assertEqual(state["writes"], 1)
+        self.assertNotIn("relay-a", real_read_upstreams(self.root)["upstreams"])
+
+
+class FingerprintBindingTest(unittest.TestCase):
+    """I7：确认绑定预览——apply 携带 expected_fingerprint，与源现状不符即拒。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+        self.src = _make_if_root(self.base)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_stale_fingerprint_refused(self):
+        p = importer.preview(self.root, self.src)
+        (self.src / "cloud_provider.yaml").write_text(
+            (self.src / "cloud_provider.yaml").read_text() + "\n# touched\n",
+            encoding="utf-8")
+        with self.assertRaises(importer.ImportSourceError):
+            importer.apply(self.root, self.src, confirmed=True,
+                           expected_fingerprint=p["source_fingerprint"])
+
+    def test_matching_fingerprint_applies(self):
+        p = importer.preview(self.root, self.src)
+        out = importer.apply(self.root, self.src, confirmed=True,
+                             expected_fingerprint=p["source_fingerprint"])
+        self.assertEqual(out["status"], "applied")
+
+
+class SnapshotConsistencyTest(unittest.TestCase):
+    """I8：指纹与被导入数据同源——解析与指纹来自同一次读取（含 -wal 变更）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+        self.src = _make_if_root(self.base)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_whitespace_change_invalidates_fingerprint(self):
+        importer.apply(self.root, self.src, confirmed=True)
+        (self.src / "cloud_provider.yaml").write_text(
+            (self.src / "cloud_provider.yaml").read_text() + "\n", encoding="utf-8")
+        out = importer.apply(self.root, self.src, confirmed=True)
+        self.assertEqual(out["status"], "applied")  # 不再伪 noop
+
+    def test_wal_change_invalidates_fingerprint(self):
+        importer.apply(self.root, self.src, confirmed=True)
+        con = sqlite3.connect(self.src / "security.db")
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("INSERT INTO api_keys VALUES ('k-9','d-9','w',NULL,"
+                    "'2026-01-01T00:00:00Z',NULL,NULL)")
+        con.commit()
+        con.close()
+        out = importer.apply(self.root, self.src, confirmed=True)
+        self.assertEqual(out["status"], "applied")  # -wal 变了 → 不 noop
+
+
+class NoopContentVerifyTest(unittest.TestCase):
+    """I9：noop 需内容复核——导入后被删的 upstream 再次 apply 必须真导入。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+        self.src = _make_if_root(self.base)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_deleted_upstream_reimports_not_noop(self):
+        importer.apply(self.root, self.src, confirmed=True)
+        view = config.read_upstreams(self.root)["upstreams"]
+        del view["relay-b"]
+        config.write_upstreams(self.root, view, 1)
+        out = importer.apply(self.root, self.src, confirmed=True)
+        self.assertEqual(out["status"], "applied")
+        self.assertIn("relay-b", out["imported_upstreams"])
+        self.assertEqual(config.read_upstreams(self.root)["upstreams"]["relay-b"]["models"],
+                         ["model-c"])
+
+
+class EnabledAndInvalidTest(unittest.TestCase):
+    """I10：IF enabled:false 如实跳过（不激活）；无 base/无模型的坏 provider
+    进 invalid 清单，apply 拒写（导入不绕过 AF 校验语义）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_disabled_provider_skipped(self):
+        src = self.base / "ifroot"
+        src.mkdir()
+        (src / "cloud_provider.yaml").write_text(
+            "providers:\n"
+            "  off-relay:\n"
+            "    openai_base: https://off.example/v1\n"
+            "    api_key: sk-off-0001\n"
+            "    enabled: false\n"
+            "    enabled_models:\n"
+            "      - m1\n"
+            "  on-relay:\n"
+            "    openai_base: https://on.example/v1\n"
+            "    api_key: sk-on-0001\n"
+            "    enabled_models:\n"
+            "      - m2\n", encoding="utf-8")
+        p = importer.preview(self.root, src)
+        self.assertEqual([u["name"] for u in p["upstreams"]], ["on-relay"])
+        self.assertIn("off-relay", [s["name"] for s in p["skipped"]])
+        out = importer.apply(self.root, src, confirmed=True)
+        view = config.read_upstreams(self.root)["upstreams"]
+        self.assertNotIn("off-relay", view)
+        self.assertIn("on-relay", view)
+
+    def test_provider_without_base_is_invalid(self):
+        src = self.base / "ifroot2"
+        src.mkdir()
+        (src / "cloud_provider.yaml").write_text(
+            "providers:\n"
+            "  broken-relay:\n"
+            "    api_key: sk-broken\n"
+            "    enabled_models:\n"
+            "      - m1\n", encoding="utf-8")
+        p = importer.preview(self.root, src)
+        self.assertTrue(any(i["name"] == "broken-relay" for i in p["invalid"]))
+        with self.assertRaises(importer.ImportSourceError):
+            importer.apply(self.root, src, confirmed=True)
+
+
+class ParserHardeningTest(unittest.TestCase):
+    """I11：锚点/别名/多行指示符/重复键一律拒绝（fail-closed 边界补全）。"""
+
+    def test_anchor_rejected(self):
+        with self.assertRaises(importer._YamlError):
+            importer._parse_yaml_subset("a: &cred secret\nb: *cred\n")
+
+    def test_alias_rejected(self):
+        with self.assertRaises(importer._YamlError):
+            importer._parse_yaml_subset("a: *alias\n")
+
+    def test_bare_multiline_indicator_rejected(self):
+        with self.assertRaises(importer._YamlError):
+            importer._parse_yaml_subset("a: |\n")
+
+    def test_duplicate_key_rejected(self):
+        with self.assertRaises(importer._YamlError):
+            importer._parse_yaml_subset("a: 1\na: 2\n")
+
+
+class SourceAccessTest(unittest.TestCase):
+    """I19：源访问边界——URI 转义（?/# 目录名）、symlink 成员拒、
+    不可读成员入 unparseable 而非崩、预览 base_url 脱 userinfo。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_path_with_special_chars_readable(self):
+        weird = self.base / "we?rd#dir"
+        src = _make_if_root(weird, keys=0)
+        p = importer.preview(self.root, src)  # 不抛 = URI 转义正确
+        self.assertEqual(p["keys"]["count"], 0)
+
+    def test_symlinked_member_rejected(self):
+        src = _make_if_root(self.base, keys=0)
+        real = self.base / "real.db"
+        real.write_bytes(b"x")
+        (src / "security.db").symlink_to(real)
+        p = importer.preview(self.root, src)
+        self.assertIn("security.db", [u["file"] for u in p["unparseable"]])
+
+    def test_unreadable_yaml_is_unparseable_not_crash(self):
+        src = _make_if_root(self.base, keys=0)
+        (src / "cloud_provider.yaml").chmod(0o000)
+        try:
+            p = importer.preview(self.root, src)
+            self.assertIn("cloud_provider.yaml", [u["file"] for u in p["unparseable"]])
+        finally:
+            (src / "cloud_provider.yaml").chmod(0o644)
+
+    def test_userinfo_redacted_in_preview(self):
+        src = self.base / "ifroot3"
+        src.mkdir()
+        (src / "cloud_provider.yaml").write_text(
+            "providers:\n"
+            "  cred-url:\n"
+            "    openai_base: https://user:pass99@cred.example/v1\n"
+            "    api_key: sk-x\n"
+            "    enabled_models:\n"
+            "      - m1\n", encoding="utf-8")
+        p = importer.preview(self.root, src)
+        self.assertNotIn("pass99", json.dumps(p))
+        self.assertEqual(p["upstreams"][0]["base_url"], "https://cred.example")
