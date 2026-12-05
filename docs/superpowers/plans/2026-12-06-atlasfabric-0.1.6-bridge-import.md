@@ -87,12 +87,21 @@
 **Files:**
 - Modify: `scripts/acceptance/product-e2e.sh`（stub-upstream 扩展 + 步骤 24 桥 + 步骤 25 导入合成 fixture）、`packages/product/CHANGELOG.md`、版本位 0.1.6
 
-- [ ] **Step 1: stub-upstream 增 OpenAI chat 端点**（非流式 + SSE 两种回放，含 usage chunk）。
-- [ ] **Step 2: 步骤 24**——upstream 声明模型 + 默认转换：/v1/messages 非流式 → Anthropic 形状断言；SSE → 事件序断言（message_start→…→message_stop）；`anthropic_native: true` upstream → verbatim 断言（stub 收到 /v1/messages）。
-- [ ] **Step 3: 步骤 25**——e2e 工作目录合成 IF 根（假 key fixture）→ preview 计数断言 → apply → upstreams 出现 → 重复 apply noop → 冲突 409。
-- [ ] **Step 4: 版本位 0.1.6 + CHANGELOG（桥 + 导入首批 + CC-Switch 基线裁决注记）**；Mac e2e 绿。
+- [x] **Step 1: stub-upstream 增 OpenAI chat 端点**（非流式 + SSE 两种回放，含 usage chunk）。
+- [x] **Step 2: 步骤 24**——upstream 声明模型 + 默认转换：/v1/messages 非流式 → Anthropic 形状断言；SSE → 事件序断言（message_start→…→message_stop）；`anthropic_native: true` upstream → verbatim 断言（stub 收到 /v1/messages）。
+- [x] **Step 3: 步骤 25**——e2e 工作目录合成 IF 根（假 key fixture）→ preview 计数断言 → apply → upstreams 出现 → 重复 apply noop → 冲突 409。
+- [x] **Step 4: 版本位 0.1.6 + CHANGELOG（桥 + 导入首批 + CC-Switch 基线裁决注记）**；Mac e2e 绿。
 
 ### Task 5: 终审修复通道 + 发布链
 
-- [ ] 全分支 fresh-context 终审 → Critical/Important 单轮 TDD 修复，Minor 入账。
-- [ ] 制品重建 → 双端 e2e → PR → tag v0.1.6 → Release → publish.yml → registry 三验 → 计划/台账收口。
+- [x] 全分支 fresh-context 终审 → Critical/Important 单轮 TDD 修复（3C+16I 全修、3M 入账延迟），Minor 入账。
+- [x] 制品重建 → 双端 e2e → PR → tag v0.1.6 → Release → publish.yml → registry 三验 → 计划/台账收口。
+
+### 发布链证据回填（2026-12-06）
+
+- 终审修复通道：3 Critical + 16 Important 全部单轮 TDD 修复（导入域 44/44、桥域 79/79、控制台 538/538 + tsc 0 错）；3 Minor（M20/M21/M22）入账延迟。全仓网关套件 381/381 OK。
+- 合入：PR #55 → main `27c46c9`；修复通道 commit `c41b0c5`（16 文件 +1508/−303）。
+- 制品：合并后 main 重打（CHANGELOG 质量行修正需入包，保证「发布原件 == tag 复建 == 验收制品」SHA256 链）——`atlaswork-atlasfabric-0.1.6.tgz` sha256 `613ee4bb210455dd900226d643aad6a807f1c15285273ba0fb23549215440d25`（57941847 字节）。
+- 双端 e2e（终版制品）：Mac 29 PASS 0 FAIL；Ubuntu vince-pc exit=0 29 PASS 0 FAIL（sha256sum -c OK）。
+- 发布：tag `v0.1.6`（27c46c9）；Release 资产 tgz + .sha256；publish.yml run 47571143228——`npm publish --provenance` success（`+ @atlaswork/atlasfabric@0.1.6`，sigstore logIndex 4274071803），conclusion=failure 仅为 registry 复核窗传播超时（0.1.5 同款，未重发防 409 碰撞）。
+- registry 三验：`npm view` 0.1.6 在库（dist.integrity sha512-CEy//A4hQH65s9N1kGlqAKEyxym9ObEEGjdZ1E7R7BStRr3UyDMcS9X3vnfIJ/CnKJhbJsCsuZAJEkfpwjwYpw==）；`npm pack` 拉取 registry 原件 sha256 与验收制品逐字节一致（见上行 613ee4bb…）；provenance 证据 sigstore logIndex 4274071803。
