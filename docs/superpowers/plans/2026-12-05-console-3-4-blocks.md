@@ -88,7 +88,27 @@ _待块开工时成文：网关 cloud 配置域 + 端点 + console CloudPanel �
 - [ ] **Step 7: PR → 合并 → 台账**。
 
 
-## Task P3: 能力包块（同上待成文）
+## Task P3: 能力包块（0.1.5）
+
+调研锚点：console `api/packs.ts`（8 函数就位）+ `schema.ts:2558-2680`（形状钉死）+ `PacksPanel.tsx`（13 态渲染、3s 轮询、显式确认卸载）。核心重定义：IF「manifest → models.d YAML → 注册表」桥改为 **「manifest → engines.json engine spec（CAS）→ 既有引擎路由」——数据面零新路由代码**。
+
+**裁断（E1-E8）**
+- **E1 目录**：gateway 包内 `packs_catalog.json`（cloud_presets 同模式，损坏 fail-closed），仅一个 `llm.stub-echo` 演示包（免下载；launch_argv 模板 `{python}`/`{port}` 占位，{python}=sys.executable）。配套 `atlasfabric_gateway/_stub_engine.py`（stdlib 桩引擎，/healthz + chat 回 `atlasfabric-pack-ok`）随产品发布。
+- **E2 manifest AF 子集**：pack_id（`<capability>.<name>`、capability 7 枚举）、pack_version、model{id, parameter_count_b}、runtime{engine, launch_argv[]}、resources{gpu_role∈exclusive|shared|none, disk_mb}、lifecycle{mode:"on_demand"}；未知键任何层级拒绝（对齐 IF fail-closed）。
+- **E3 状态机**：`data/packs-state.json`（PackStore）+ `data/packs-policy.json`（PolicyStore）；实现 stage 子集 preflight→preparing_runtime→writing_config→installed + failed/removing/removed；失败行带 reason/kind/message/action；进行中实时覆盖。
+- **E4 端点**（形状 = schema.ts）：GET catalog/status/policy、POST policy（越界 400 invalid_config）、POST install（400 形态/404 unknown_pack_id/409 已装或在装/422 admission {error,message,decision}/202 {pack_id,status:"preflight"} 后台线程推进）、GET uninstall-preview（{affected_pools:[]} 诚实零）、POST uninstall（confirmed≠true → 409 {affected_pools:[]} 安全默认——比 IF「无候选即执行」更保守，记账；confirmed → 停引擎 + CAS 移除 engines.json 条目 + state removed → 200 {pack_id,status:"removed",affected_pools:[]}）。
+- **E5 准入两维**：平台（目录 platforms 收窄， darwin/linux 皆过）+ 资源（disk_usage ≥ disk_mb、parameter_count_b ≤ policy 上限 → 422 decision{dimension,...}）；SBPL 沙箱维裁。
+- **E6 桥**：安装事务末尾 engine spec `{type:"generic", models:[model.id], port:空闲端口, gpu_role, launch:{argv:解析后}, ready_timeout:10}` 经 `_validate_engines` + `_engine_upstream_model_conflicts` 复用校验后 CAS 写 engines.json；**记账先于响应**：state 先登记所有权，engines.json 写失败 → failed 行（reason/kind/message/action）。
+- **E7 卸载在途**：engine 分支前置检查 pack state removing → 503 `pack_uninstalling`（IF handler.py:862-871 语义）；卸载序列 = state removing → EngineManager.stop（EngineOpError 尽力吞）→ CAS 移除 → state removed。
+- **E8 策略默认**：`{max_model_parameters_b: 65536, system_reserved_memory_mb: 8192}`（AF 裁定，IF 默认值未从源码证实）；范围校验 [1024, 65536] 两字段。
+- 裁掉：custom 安装（依赖 llama.cpp 校验链）、真实下载器（接口留 fetcher 注入位）、TTS/ASR/OCR 目录项（IF 自身模板未实现）、resident 生命周期。
+
+- [ ] **Step 1: packs.py 域 TDD**——目录加载 fail-closed、manifest 严格解析（未知键拒）、state/policy store、stage 推进。
+- [ ] **Step 2: 端点 TDD**（test_packs_http.py）——七端点逐字段对照 schema.ts；错误契约（400/404/409/422/202）；准入拒绝 decision；卸载 409/200 序列。
+- [ ] **Step 3: 桥 TDD**——install 后 engines.json 出现 spec（revision+1、模型冲突 fail-closed 422/400）；卸载后消失；stub 引擎可 start/stop。
+- [ ] **Step 4: console 接线**（Shell packs → PacksPanel）+ 套件绿。
+- [ ] **Step 5: e2e 步 22**（catalog → install 202 → 轮询 installed → 引擎出现 → start → 数据面 200 → stop 503 → preview/409/removed → 重装路径）→ Mac 跑绿。
+- [ ] **Step 6: PR → 合并 → 台账**。
 
 ## Task P4: 向导块 + 0.1.5 版本位 + CHANGELOG（同上待成文）
 
