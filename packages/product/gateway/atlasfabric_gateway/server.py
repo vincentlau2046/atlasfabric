@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, config, proxy
 from . import engines as engine_mod
+from . import observability as obs
 from .requestlog import RequestLog
 
 CHAT_COMPLETIONS = "/v1/chat/completions"
@@ -84,10 +85,14 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
         def _record(self, route: str, model, upstream, status: int,
                     duration_ms: int, request_bytes: int, response_bytes: int,
-                    error: str | None = None) -> None:
+                    error: str | None = None, *, ttft_ms: int | None = None,
+                    tokens_in: int = 0, tokens_in_cached: int = 0,
+                    tokens_out: int = 0) -> None:
             log.record(route=route, model=model, upstream=upstream, status=status,
                        duration_ms=duration_ms, request_bytes=request_bytes,
-                       response_bytes=response_bytes, error=error)
+                       response_bytes=response_bytes, error=error, ttft_ms=ttft_ms,
+                       tokens_in=tokens_in, tokens_in_cached=tokens_in_cached,
+                       tokens_out=tokens_out)
 
         # ---------- 路由 ----------
         def do_GET(self):
@@ -361,19 +366,38 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
 
             # 统一 close-delimited 透传：Content-Type 原样、逐块写回、字节序保真
+            is_sse = "event-stream" in (resp.content_type or "").lower()
+            scanner = obs.SseUsageScanner()
+            acc = bytearray()  # 非 SSE 响应体累积（上限内）供 usage 解析；超限即停采不扰透传
+            _USAGE_CAP = 1 << 20
             self.close_connection = True
             self.send_response(resp.status)
             self.send_header("Content-Type", resp.content_type or "application/json")
             self.end_headers()
             sent = 0
+            first = True
             try:
                 for chunk in resp.iter_chunks():
+                    if first:
+                        scanner.mark_first_byte()
+                        first = False
+                    if is_sse:
+                        scanner.feed(chunk)
+                    elif len(acc) < _USAGE_CAP:
+                        acc += chunk
                     self.wfile.write(chunk)
                     self.wfile.flush()
                     sent += len(chunk)
             except OSError:
                 pass  # 客户端先断：上游连接由 iter_chunks 的 finally 收口
-            self._record(path, model, target_id, resp.status, _ms(t0), len(body), sent)
+            if is_sse:
+                tokens_in, tokens_cached, tokens_out = scanner.result
+            else:
+                tokens_in, tokens_cached, tokens_out = obs.parse_usage(bytes(acc), resp.content_type or "")
+            ttft = scanner.ttft_ms
+            self._record(path, model, target_id, resp.status, _ms(t0), len(body), sent,
+                         ttft_ms=ttft, tokens_in=tokens_in,
+                         tokens_in_cached=tokens_cached, tokens_out=tokens_out)
 
     srv = GatewayServer((host, port), Handler)
     srv.mgr = mgr  # 测试/视图经 server.mgr 访问互斥态（switch_target 等）

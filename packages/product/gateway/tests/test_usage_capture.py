@@ -1,0 +1,167 @@
+# usage/TTFT 采集层（③-3 Task 2）：双协议解析 + SSE 旁路扫描；失败记 0 不扰数据面。
+import http.client
+import json
+import time
+import unittest
+import urllib.request
+
+from atlasfabric_gateway import config
+from atlasfabric_gateway.observability import SseUsageScanner, parse_usage
+
+from tests._harness import GatewayFixture
+from tests._stub import StubUpstream
+
+CHAT = "/v1/chat/completions"
+MSG = "/v1/messages"
+KEY = "sk-e2e-local-0000000000000000"
+
+
+class ParseUsageTest(unittest.TestCase):
+    def test_openai_non_stream(self):
+        body = b'{"usage":{"prompt_tokens":10,"completion_tokens":5,'
+        body += b'"prompt_tokens_details":{"cached_tokens":4}}}'
+        self.assertEqual(parse_usage(body, "application/json"), (10, 4, 5))
+
+    def test_if_style_cached_field(self):
+        body = b'{"usage":{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_cached":4}}'
+        self.assertEqual(parse_usage(body, "application/json"), (10, 4, 5))
+
+    def test_anthropic_non_stream(self):
+        body = b'{"usage":{"input_tokens":7,"output_tokens":3,"cache_read_input_tokens":2}}'
+        self.assertEqual(parse_usage(body, "application/json"), (7, 2, 3))
+
+    def test_missing_or_malformed_yields_zero(self):
+        self.assertEqual(parse_usage(b'{"choices":[]}', "application/json"), (0, 0, 0))
+        self.assertEqual(parse_usage(b'not json at all', "application/json"), (0, 0, 0))
+        self.assertEqual(parse_usage(b'', "application/json"), (0, 0, 0))
+        self.assertEqual(parse_usage(b'{"usage":{"prompt_tokens":"x"}}', "application/json"), (0, 0, 0))
+
+    def test_non_json_content_type_ignored(self):
+        body = b'{"usage":{"prompt_tokens":10}}'
+        self.assertEqual(parse_usage(body, "text/event-stream"), (0, 0, 0))
+
+
+class SseUsageScannerTest(unittest.TestCase):
+    def test_openai_stream_single_usage_chunk(self):
+        s = SseUsageScanner()
+        s.feed(b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n')
+        s.feed(b'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8,'
+               b'"prompt_tokens_details":{"cached_tokens":6}}}\n\n')
+        s.feed(b'data: [DONE]\n\n')
+        self.assertEqual(s.result, (12, 6, 8))
+
+    def test_split_across_chunks(self):
+        s = SseUsageScanner()
+        s.feed(b'data: {"choices":[],"usage":{"prompt_tok')
+        s.feed(b'ens":9,"completion_tokens":2}}\n\n')
+        self.assertEqual(s.result, (9, 0, 2))
+
+    def test_anthropic_stream_accumulates(self):
+        s = SseUsageScanner()
+        s.feed(b'event: message_start\n')
+        s.feed(b'data: {"type":"message_start","message":{"usage":{"input_tokens":25,"output_tokens":1,'
+               b'"cache_read_input_tokens":4}}}\n\n')
+        s.feed(b'event: message_delta\n')
+        s.feed(b'data: {"type":"message_delta","usage":{"output_tokens":17}}\n\n')
+        self.assertEqual(s.result, (25, 4, 17))
+
+    def test_plain_text_stream_yields_zero(self):
+        s = SseUsageScanner()
+        s.feed(b'data: hello\n\n')
+        s.feed(b': keepalive\n\n')
+        self.assertEqual(s.result, (0, 0, 0))
+
+    def test_malformed_lines_do_not_raise(self):
+        s = SseUsageScanner()
+        s.feed(b'data: {broken json\n\n')
+        s.feed(b'\x00\xff irregular bytes\n\n')
+        self.assertEqual(s.result, (0, 0, 0))
+
+    def test_ttft_marked_before_first_feed(self):
+        s = SseUsageScanner()
+        t0 = time.monotonic()
+        s.mark_first_byte()
+        s.feed(b'data: {"choices":[{"delta":{"content":"x"}}]}\n\n')
+        self.assertIsNotNone(s.ttft_ms)
+        self.assertGreaterEqual(s.ttft_ms, 0)
+        self.assertLessEqual(s.ttft_ms, int((time.monotonic() - t0) * 1000) + 50)
+
+    def test_ttft_unset_before_mark(self):
+        s = SseUsageScanner()
+        s.feed(b'data: x\n\n')
+        self.assertIsNone(s.ttft_ms)
+
+
+class UsageCaptureHttpTest(unittest.TestCase):
+    """server 集成：转发路径接旁路采集，token/TTFT 入请求日志；透传字节不变。"""
+
+    SSE_CHUNKS = [
+        b'event: message_start\n',
+        b'data: {"type":"message_start","message":{"usage":{"input_tokens":25,"output_tokens":1,"cache_read_input_tokens":4}}}\n\n',
+        b'event: message_delta\n',
+        b'data: {"type":"message_delta","usage":{"output_tokens":17}}\n\n',
+        b'event: message_stop\n',
+        b'data: {"type":"message_stop"}\n\n',
+    ]
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        self.stub = StubUpstream()
+        self.stub.start({
+            CHAT: ("json", (200, {"choices": [],
+                                  "usage": {"prompt_tokens": 10, "completion_tokens": 5,
+                                            "prompt_tokens_details": {"cached_tokens": 4}}})),
+            MSG: ("sse", self.SSE_CHUNKS),
+        })
+        config.write_keys(self.gw.root, [{"id": "k1", "key": KEY}], 0)
+        config.write_upstreams(self.gw.root, {
+            "u1": {"base_url": self.stub.base_url, "api_key": "sk-upstream", "models": ["demo-model"]},
+        }, 0)
+
+    def tearDown(self):
+        self.gw.stop()
+        self.stub.stop()
+        self.gw.cleanup()
+
+    def _post(self, path, model="demo-model"):
+        conn = http.client.HTTPConnection("127.0.0.1", self.gw.port, timeout=5)
+        conn.request("POST", path, body=json.dumps({"model": model, "messages": [], "stream": True}).encode(),
+                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {KEY}"})
+        resp = conn.getresponse()
+        body = resp.read()
+        status = resp.status
+        conn.close()
+        return status, body
+
+    def _latest_row(self):
+        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=1", timeout=5) as r:
+            return json.loads(r.read())["requests"][0]
+
+    def test_non_stream_json_tokens_recorded(self):
+        status, _ = self._post(CHAT)
+        self.assertEqual(status, 200)
+        row = self._latest_row()
+        self.assertEqual(row["tokens_in"], 10)
+        self.assertEqual(row["tokens_in_cached"], 4)
+        self.assertEqual(row["tokens_out"], 5)
+        self.assertIsNotNone(row["ttft_ms"])
+
+    def test_stream_passthrough_bytes_unchanged_and_tokens_recorded(self):
+        status, body = self._post(MSG)
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"".join(self.SSE_CHUNKS))  # 旁路采集不破坏透传字节序
+        row = self._latest_row()
+        self.assertEqual(row["tokens_in"], 25)
+        self.assertEqual(row["tokens_in_cached"], 4)
+        self.assertEqual(row["tokens_out"], 17)
+
+    def test_no_usage_json_records_zero(self):
+        self.stub.behavior[CHAT] = ("json", (200, {"choices": []}))
+        status, _ = self._post(CHAT)
+        self.assertEqual(status, 200)
+        row = self._latest_row()
+        self.assertEqual((row["tokens_in"], row["tokens_in_cached"], row["tokens_out"]), (0, 0, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()
