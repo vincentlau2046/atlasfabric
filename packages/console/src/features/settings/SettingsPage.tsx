@@ -9,9 +9,11 @@ import {
   type PutVerdict,
 } from "../../api/af/keys";
 import { apiErrorMessage } from "../../api/client";
+import { ImportCard } from "./ImportCard";
 
-/** 配置页（③-1 首批）：连接信息 + 访问密钥 CAS 管理 + 请求试验台
- * （TryCard 逻辑吸收）。keys 列表只渲染 id + 掩码，完整值任何路径不出现。 */
+/** 配置页（③-1 首批）：连接信息 + 访问密钥 CAS 管理 + 配置导入（0.1.6 I4：
+ * 与岛设置页共享 ImportCard）+ 请求试验台（TryCard 逻辑吸收）。
+ * keys 列表只渲染 id + 掩码，完整值任何路径不出现。 */
 export function SettingsPage() {
   const qc = useQueryClient();
   const { data: view, isError } = useQuery({
@@ -144,6 +146,10 @@ export function SettingsPage() {
         {verdict && !verdict.ok && verdict.kind === "failed" && (
           <p className="af-product__warn" data-testid="key-failed" role="alert">保存失败：{verdict.message}</p>
         )}
+      </Card>
+
+      <Card title="配置导入" actions={<span className="af-packs__count">InferFabric 配置根 → AtlasFabric（预览 → 确认 → 写入；密钥不可迁移）</span>}>
+        <ImportCard />
       </Card>
 
       <TryCard />

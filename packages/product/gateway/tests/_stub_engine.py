@@ -7,6 +7,7 @@
 #   sleepy   — healthy + POST /sleep?level=2 返回 200（睡眠 hook 场景）
 #   slowbind — 1.5s 后才 bind（start 就绪窗内并发读路径的竞态复现场景）
 import http.server
+import json
 import signal
 import sys
 import time
@@ -40,7 +41,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
         elif self.path in ("/v1/chat/completions", "/v1/messages"):
-            body = b'{"echo": true, "echo_engine": "stub"}'
+            # 真 OpenAI chat 信封（终审 I13）：桥转换/native 直通测试都以现实形状为准
+            body = json.dumps({
+                "id": "chatcmpl-stub", "model": "stub-model",
+                "choices": [{"index": 0, "finish_reason": "stop",
+                             "message": {"role": "assistant",
+                                         "content": "stub-echo"}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2,
+                          "total_tokens": 7},
+            }).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))

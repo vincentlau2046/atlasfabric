@@ -2,6 +2,24 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.6] — 2026-12-06（正式发布）
+
+### 新增（③-5：协议转换桥 + 显式导入首批）
+
+**协议转换桥（CC-Switch 语义基线）**
+- `/v1/messages`（Anthropic 形）→ OpenAI-only 后端（engine/upstream）双向转换：请求（billing-header 首行剥离、system 数组合一、tool_use/tool_result 映射、thinking 标签内联块、tool_choice 映射、o 系 `max_completion_tokens`、`stream_options.include_usage` 注入）；响应（`{"data":{choices}}` 解包、reasoning_content→thinking、finish_reason 映射、usage 三桶恒等）；SSE 事件机（message_start/content_block_*/message_delta/message_stop，usage 记账吃上游原始 chunk）。
+- 语义基线为 2026-12-06 用户裁决：弃 IF `anthropic_translate.py` 旧语义，移植 CC-Switch（farion1231/cc-switch）成熟方案并做本地适配——`[DONE]` 终态未见 finish_reason 时合成 end_turn 收尾（Anthropic 客户端需要 stop_reason）。
+- per-后端 `anthropic_native` 声明（缺省 false=转换；true=verbatim 直通 x-api-key + anthropic-version）；cloud 路由不进桥（per-protocol base 即显式协议声明）；错误统一 Anthropic error 信封（401/403/429/4xx 映射）。
+
+**显式导入首批（IF 配置根 → AF）**
+- `POST /admin/import/preview|apply`：IF `cloud_provider.yaml` + `security.db` 只读快照预览（不含密钥值）→ 显式确认 → CAS 写入 upstreams；同源指纹重复导入 noop（无副本）。
+- 适配规则：IF `openai_base` 含 `/v1` 自动剥离（AF base_url 约定）；`enabled_models` 空回退 models 字典键；鉴权域如实不可迁移（IF security.db 仅存 digest，keys 域绝不写入）。
+- 冲突语义：同名 upstream 内容不同须显式 overwrite（409 清单呈现）；引擎模型冲突 fail-closed，overwrite 永不可旁路；源不可解析拒写入。
+- 控制台设置页「配置导入」卡：路径输入 → 预览表（候选/冲突/密钥不可迁移提示）→ 确认导入 → 结果文案；409 冲突不自动重试。
+
+### 质量
+- 网关 381 项单测/集成全绿（桥 67、导入 44，含终审修复通道 45 项新增）；控制台 538 项 vitest + tsc 全绿；产品 e2e 步骤 24（桥三态：非流式转换/流式事件序/native 直通）与步骤 25（导入五验：预览/确认门/写入/noop）纳入双端验收链。
+
 ## [0.1.5] — 2026-12-06（正式发布）
 
 ### 新增（③-4 四块：云端 / 安全深化 / 能力包 / 部署向导）

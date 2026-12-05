@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Card } from "@atlaswork/ui-kit";
 import { ApiError } from "../../api/client";
 import { enableSecurity, fetchSecurityStatus, type SecurityStatus } from "../../api/security";
+import { ImportCard } from "./ImportCard";
 import {
   changeConsolePassword,
   consoleLogin,
@@ -437,6 +438,10 @@ export function SettingsPanel({ active = true, activeSeq = 0 }: {
 
       <Card title="网关控制" actions={<span className="af-packs__count">响应缓存 · 自动切换 · 速率限制</span>}>
         {renderGatewayCard()}
+      </Card>
+
+      <Card title="配置导入" actions={<span className="af-packs__count">InferFabric 配置根 → AtlasFabric（预览 → 确认 → 写入；密钥不可迁移）</span>}>
+        <ImportCard />
       </Card>
 
       <Card title="关于" actions={<span className="af-packs__count">InferFabric 网关</span>}>

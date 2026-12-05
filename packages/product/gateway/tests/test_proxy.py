@@ -78,6 +78,12 @@ class ProxyPassthroughTest(ProxyTestBase):
         self.assertEqual(self.stub.header_of(CHAT, "authorization"), "Bearer sk-upstream")
 
     def test_anthropic_headers(self):
+        # 0.1.6 桥后 /v1/messages 默认转换（Bearer → /v1/chat/completions）；
+        # anthropic 原生头契约由 anthropic_native: true 声明的 verbatim 路径钉住
+        config.write_upstreams(self.gw.root, {
+            "u1": {"base_url": self.stub.base_url, "api_key": "sk-upstream",
+                   "models": ["demo-model"], "anthropic_native": True},
+        }, 1)
         self.stub.behavior = {MESSAGES: ("json", (200, {"id": "msg-1"}))}
         status, _, body = self.post(MESSAGES, {"model": "demo-model", "messages": []})
         self.assertEqual(status, 200)

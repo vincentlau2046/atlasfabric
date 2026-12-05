@@ -1,0 +1,573 @@
+"""0.1.6 显式导入首批：IF 配置根 → AF（快照预览 → 确认 → CAS 写入）。
+
+语义（delivery 文档 §5 + 0.1.6 终审修复）：
+- 只读一致快照：解析与指纹来自**同一次字节读取**（单读快照，解析中转/重放
+  不产生「A 数据挂 B 指纹」）；预览不含密钥值；确认后才写 AF 根（仅 config
+  域，绝不写源）。
+- 源指纹 = 关键文件集 sha256（cloud_provider.yaml / security.db / security.db-wal
+  / secrets.env，缺文件按 missing 参与）；同指纹且目标内容复核一致 → noop；
+  目标缺项则真导入（noop 永不以指纹单独放行）。
+- 密钥引用：IF 导出器把明文转 `${ENV_VAR}` 引用 + secrets.env 明文（v4.7.0）。
+  引用**只**从显式提供的快照内 secrets.env 解析，绝不回落网关进程环境；
+  不可解析 → invalid 清单 + apply 拒写（fail-closed）。
+- 鉴权域例外：IF security.db 仅存 digest（不可逆哈希），明文密钥不可迁移——
+  如实返回 migratable=false，绝不伪造凭据。
+- IF enabled: false 的 provider 如实跳过（不在 AF 激活）；无 base / 无模型 /
+  不可解析引用的 provider 进 invalid 清单，apply 拒写（导入不绕过校验语义）。
+- 冲突（同名不同值，含密钥差异——内部比较不显示）必须显式 overwrite；
+  overwrite 保留 AF 侧专有字段（anthropic_native 等源外字段）；
+  引擎模型冲突 fail-closed 永不旁路，且**独立于**同名冲突被检查。
+- 冲突判定绑定被提交的 revision：每次 CAS 尝试内对当次读到的视图重分析
+  （upstreams 与 engines 两域同查），累加器逐次重置。
+- 失败不半写：CAS 驱动；状态账本原子替换；apply 可选绑定 expected_fingerprint
+  （确认必须对应预览时的源现状）。
+
+源解析：cloud_provider.yaml 为 IF yaml.safe_dump 块风格——本模块带一个
+**最小 YAML 子集解析器**（网关 stdlib-only 红线，不引第三方）。支持块映射、
+标量块序列、plain/引号标量、注释、空行、空 flow（[] / {}）；锚点 / 别名 /
+flow 集合 / 多行指示符 / Tab 缩进 / 重复键一律拒绝（fail-closed → unparseable）。
+"""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import tempfile
+import urllib.parse
+from pathlib import Path
+
+from . import config
+
+# 快照成员（单次读取；指纹与解析共用同一份字节）
+_IMPORT_FILES = ("cloud_provider.yaml", "security.db", "security.db-wal", "secrets.env")
+_KEYS_NOTE = ("IF security.db 仅存 digest（不可逆哈希），明文密钥不可迁移；"
+              "请在 AF 重新生成并发放")
+_REF_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
+
+
+class ImportSourceError(Exception):
+    """源路径/内容不可用（→ 端点 400 invalid_import_source）。"""
+
+
+class ImportConfirmationRequired(Exception):
+    """缺 confirmed=true（→ 端点 400 confirmation_required）。"""
+
+
+class ImportConflict(Exception):
+    """存在冲突（→ 端点 409 import_conflict）。"""
+
+    def __init__(self, message, conflicts):
+        super().__init__(message)
+        self.conflicts = conflicts
+
+
+class _YamlError(Exception):
+    pass
+
+
+# ── 最小 YAML 子集解析器 ────────────────────────────────────────────────
+
+
+def _strip_comment(line):
+    in_quote = None
+    for i, ch in enumerate(line):
+        if in_quote:
+            if ch == in_quote:
+                in_quote = None
+        elif ch in "\"'":
+            in_quote = ch
+        elif ch == "#" and (i == 0 or line[i - 1] in " \t"):
+            return line[:i]
+    return line
+
+
+def _unquote(s):
+    q = s[0]
+    body = s[1:-1] if s.endswith(q) and len(s) >= 2 else s[1:]
+    if q == "'":
+        return body.replace("''", "'")
+    return body.replace('\\"', '"').replace("\\\\", "\\")
+
+
+def _parse_scalar(s):
+    if not s:
+        return ""
+    if s[0] in "{[":
+        # IF yaml.safe_dump 把空列表/空映射写成 flow 风格 —— 仅空的 [] / {} 放行，
+        # 非空 flow 一律拒绝（fail-closed）
+        if s == "[]":
+            return []
+        if s == "{}":
+            return {}
+        raise _YamlError("flow style not supported（IF 导出为块风格）")
+    if s[0] in "\"'":
+        if len(s) < 2 or not s.endswith(s[0]):
+            raise _YamlError("unterminated quoted scalar")
+        return _unquote(s)
+    if s[0] in "&*|>":
+        # 锚点 / 别名 / 多行指示符：本解析器不支持，绝不静默变字面量
+        raise _YamlError("unsupported YAML indicator %r（锚点/别名/多行不支持）" % s[0])
+    if s in ("~", "null", "Null", "NULL"):
+        return None
+    if s in ("true", "True", "TRUE"):
+        return True
+    if s in ("false", "False", "FALSE"):
+        return False
+    try:
+        return int(s)
+    except ValueError:
+        pass
+    try:
+        return float(s)
+    except ValueError:
+        pass
+    return s
+
+
+def _split_key(s):
+    if s[0] in "\"'":
+        end = s.find(s[0], 1)
+        if end == -1:
+            raise _YamlError("unterminated quoted key")
+        key = _unquote(s[:end + 1])
+        rest = s[end + 1:]
+        if not rest.startswith(":"):
+            raise _YamlError("expected ':' after quoted key")
+        return key, rest[1:].strip()
+    pos = s.find(":")
+    if pos == -1:
+        raise _YamlError("mapping line without ':'")
+    key = s[:pos].strip()
+    rest = s[pos + 1:]
+    if rest and not rest[0] in " \t":
+        raise _YamlError("plain key with inline colon")
+    return key, rest.strip()
+
+
+def _indent_of(line):
+    return len(line) - len(line.lstrip(" "))
+
+
+def _parse_seq(lines, idx, indent):
+    out = []
+    while idx < len(lines):
+        line = lines[idx]
+        if _indent_of(line) != indent or not line.lstrip().startswith("-"):
+            break
+        rest = line.strip()[1:].strip()
+        if not rest:
+            idx += 1
+            if idx < len(lines) and _indent_of(lines[idx]) > indent:
+                item, idx = _parse_block(lines, idx, _indent_of(lines[idx]))
+                out.append(item)
+            else:
+                out.append(None)
+            continue
+        if rest[0] in "\"'":
+            out.append(_parse_scalar(rest))
+            idx += 1
+            continue
+        if ": " in rest or rest.endswith(":"):
+            raise _YamlError("sequence of mappings not supported（IF 导出为标量序列）")
+        out.append(_parse_scalar(rest))
+        idx += 1
+    return out, idx
+
+
+def _parse_map(lines, idx, indent):
+    out = {}
+    while idx < len(lines):
+        line = lines[idx]
+        cur = _indent_of(line)
+        if cur < indent:
+            break
+        if cur > indent:
+            raise _YamlError("unexpected indent")
+        s = line.strip()
+        if s.startswith("- "):
+            break
+        key, rest = _split_key(s)
+        if key in out:
+            raise _YamlError("duplicate mapping key（fail-closed）")
+        if rest:
+            out[key] = _parse_scalar(rest)
+            idx += 1
+            continue
+        idx += 1
+        if idx < len(lines) and _indent_of(lines[idx]) > indent:
+            out[key], idx = _parse_block(lines, idx, _indent_of(lines[idx]))
+        elif idx < len(lines) and _indent_of(lines[idx]) == indent \
+                and lines[idx].lstrip().startswith("- "):
+            out[key], idx = _parse_seq(lines, idx, indent)  # 同缩进序列
+        else:
+            out[key] = None
+    return out, idx
+
+
+def _parse_block(lines, idx, indent):
+    if lines[idx].lstrip().startswith("- "):
+        return _parse_seq(lines, idx, indent)
+    return _parse_map(lines, idx, indent)
+
+
+def _parse_yaml_subset(text):
+    lines = []
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = _strip_comment(raw).rstrip()
+        if not line.strip():
+            continue
+        lead = line[:len(line) - len(line.lstrip())]
+        if "\t" in lead:
+            raise _YamlError("tab indentation not supported")
+        lines.append(line)
+    if not lines:
+        return None
+    value, idx = _parse_block(lines, 0, _indent_of(lines[0]))
+    if idx != len(lines):
+        raise _YamlError("unconsumed content at line %d" % (idx + 1))
+    return value
+
+
+# ── secrets.env（IF 导出器 v4.7.0 起的明文宿主）─────────────────────────
+
+
+def _parse_secrets_env(blob):
+    """KEY=VALUE 行式解析（容忍 CRLF/注释/成对引号）；仅用于源内引用解析。"""
+    out = {}
+    for raw in (blob or b"").decode("utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        k = k.strip()
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+            v = v[1:-1]
+        if k:
+            out[k] = v
+    return out
+
+
+# ── 单读快照 ────────────────────────────────────────────────────────────
+
+
+def _snapshot(source):
+    """单次读取源成员 → (blobs, unparseable)。symlink 成员拒收（fail-closed）。"""
+    blobs = {}
+    unparseable = []
+    for name in _IMPORT_FILES:
+        p = source / name
+        try:
+            if p.is_symlink():
+                unparseable.append({"file": name, "error": "symlink 成员不纳入快照"})
+                continue
+            if p.is_file():
+                blobs[name] = p.read_bytes()
+        except OSError as exc:
+            unparseable.append({"file": name, "error": str(exc)})
+    return blobs, unparseable
+
+
+def _fingerprint(blobs):
+    h = hashlib.sha256()
+    for name in _IMPORT_FILES:
+        h.update(name.encode())
+        h.update(hashlib.sha256(blobs.get(name, b"\x00missing")).digest())
+    return h.hexdigest()
+
+
+def _scan_keys(main_blob, wal_blob=None):
+    """security.db 单读快照 → api_keys 计数。
+
+    main+wal 字节并置落 0700 私有临时目录后按 SQLite 原生打开——WAL 模式
+    源（含已提交未 checkpoint 的 -wal 帧）的恢复语义与真实读取一致；
+    不用 URI 拼源路径（特殊字符目录名天然安全）。
+    """
+    if main_blob is None:
+        return {"count": 0, "migratable": False,
+                "note": "源根无 security.db（无 API Key 元数据）"}
+    tmpdir = Path(tempfile.mkdtemp(prefix="af-import-keys-"))
+    try:
+        os.chmod(tmpdir, 0o700)
+        dbp = tmpdir / "security.db"
+        dbp.write_bytes(main_blob)
+        if wal_blob is not None:
+            (tmpdir / "security.db-wal").write_bytes(wal_blob)
+        con = sqlite3.connect(str(dbp))
+        try:
+            row = con.execute("SELECT COUNT(*) FROM api_keys").fetchone()
+            count = int(row[0]) if row else 0
+        finally:
+            con.close()
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    return {"count": count, "migratable": False, "note": _KEYS_NOTE}
+
+
+# ── 源规整（引用解析 + enabled/invalid 语义）────────────────────────────
+
+
+def _af_base_url(openai_base):
+    """IF openai_base 含 /v1（转发自拼），AF base_url 不带 /v1（网关自拼）——剥离。"""
+    b = (openai_base or "").strip().rstrip("/")
+    if b.endswith("/v1"):
+        b = b[:-3]
+    return b
+
+
+def _redact_base(url):
+    """预览展示用：剥 userinfo（凭据不进预览）；导入仍用完整 URL。"""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return url
+    if parts.username is None and parts.password is None:
+        return url
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = "[%s]" % host
+    netloc = host + (":%d" % parts.port if parts.port else "")
+    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+
+def _provider_records(doc, secrets_map):
+    """providers 段 → (records, disabled, invalid)。引用只从快照内 secrets.env 解析。"""
+    if doc is None:
+        return [], [], []
+    if not isinstance(doc, dict) or not isinstance(doc.get("providers"), dict):
+        raise _YamlError("providers mapping missing")
+    records, skipped, invalid = [], [], []
+    for name, rec in doc["providers"].items():
+        name = str(name)
+        if not isinstance(rec, dict):
+            invalid.append({"name": name, "reason": "provider 段不是映射"})
+            continue
+        if rec.get("enabled") is False:
+            skipped.append({"name": name,
+                            "reason": "IF 侧 enabled: false（不在 AF 激活）"})
+            continue
+        raw_key = rec.get("api_key")
+        raw_key = raw_key if isinstance(raw_key, str) else ""
+        ref = _REF_RE.match(raw_key.strip())
+        if ref:
+            resolved = secrets_map.get(ref.group(1))
+            if not resolved:
+                # fail-closed：行保留（has_key=False）、进 invalid 清单，apply 拒写
+                invalid.append({"name": name,
+                                "reason": "密钥引用 ${%s} 在源 secrets.env 中无法解析"
+                                          % ref.group(1)})
+                api_key = ""
+            else:
+                api_key = resolved
+        else:
+            api_key = raw_key
+        base = rec.get("openai_base")
+        base = base.strip() if isinstance(base, str) else ""
+        if not base.startswith(("http://", "https://")):
+            invalid.append({"name": name,
+                            "reason": "openai_base 缺失或非 http(s) URL"})
+            continue
+        enabled = rec.get("enabled_models")
+        if isinstance(enabled, list) and enabled:
+            models = [m for m in enabled if isinstance(m, str) and m]
+        else:
+            mdict = rec.get("models")
+            models = sorted(mdict.keys()) if isinstance(mdict, dict) else []
+        if not models:
+            invalid.append({"name": name, "reason": "无可导入模型（enabled_models 与 models 均空）"})
+            continue
+        records.append({"name": name, "openai_base": base,
+                        "api_key": api_key, "models": models})
+    return records, skipped, invalid
+
+
+def _load(source):
+    """单读快照 → (records, skipped, invalid, keys, unparseable, fingerprint)。"""
+    source = Path(source)
+    if not source.is_dir():
+        raise ImportSourceError("source_path 不是目录: %s" % source)
+    blobs, unparseable = _snapshot(source)
+    records, skipped, invalid = [], [], []
+    if "cloud_provider.yaml" not in blobs:
+        unparseable.append({"file": "cloud_provider.yaml", "error": "文件不存在"})
+    else:
+        try:
+            doc = _parse_yaml_subset(
+                blobs["cloud_provider.yaml"].decode("utf-8"))
+            records, skipped, invalid = _provider_records(
+                doc, _parse_secrets_env(blobs.get("secrets.env")))
+        except (_YamlError, UnicodeDecodeError) as exc:
+            unparseable.append({"file": "cloud_provider.yaml", "error": str(exc)})
+    try:
+        keys = _scan_keys(blobs.get("security.db"), blobs.get("security.db-wal"))
+    except (sqlite3.Error, ValueError, OSError) as exc:
+        unparseable.append({"file": "security.db", "error": str(exc)})
+        keys = {"count": 0, "migratable": False, "note": "security.db 不可读"}
+    return records, skipped, invalid, keys, unparseable, _fingerprint(blobs)
+
+
+# ── 分析与写入 ──────────────────────────────────────────────────────────
+
+
+def _engine_model_owner(engines, model):
+    for eid, spec in engines.items():
+        if isinstance(spec, dict) and model in (spec.get("models") or []):
+            return eid
+    return None
+
+
+def _record_equal(existing, base, api_key, models):
+    return (isinstance(existing, dict)
+            and existing.get("base_url") == base
+            and (existing.get("api_key") or "") == api_key
+            and list(existing.get("models") or []) == models)
+
+
+def _analyze_views(af, engines, records):
+    """候选 × 指定视图 → (预览行（无密钥值）, conflicts)。
+
+    引擎模型冲突**独立于**同名冲突检查（终审 C3：不得因 upstream 冲突短路）。
+    """
+    rows = []
+    conflicts = []
+    for rec in records:
+        base = _af_base_url(rec["openai_base"])
+        rows.append({"name": rec["name"], "base_url": _redact_base(base),
+                     "models": rec["models"], "has_key": bool(rec["api_key"])})
+        existing = af.get(rec["name"])
+        if existing is not None and not _record_equal(existing, base, rec["api_key"],
+                                                      rec["models"]):
+            # 同名才是冲突；AF 尚不存在的新上游不是冲突
+            conflicts.append({"name": rec["name"], "kind": "upstream",
+                              "reason": "同名 upstream 内容不同（base_url/models/密钥）"})
+        for m in rec["models"]:
+            owner = _engine_model_owner(engines, m)
+            if owner is not None:
+                conflicts.append({"name": rec["name"], "kind": "engine",
+                                  "reason": "模型 %s 与引擎(engine) %s 声明冲突"
+                                            "（路由 fail-closed，overwrite 不可旁路）"
+                                            % (m, owner)})
+                break
+    return rows, conflicts
+
+
+def _candidate_for(rec, existing):
+    """写入候选：源三字段 + 保留 AF 侧专有字段（overwrite 不丢 anthropic_native 等）。"""
+    base = _af_base_url(rec["openai_base"])
+    cand = {"base_url": base, "api_key": rec["api_key"], "models": list(rec["models"])}
+    if isinstance(existing, dict):
+        for k, v in existing.items():
+            if k not in cand:
+                cand[k] = v
+    return cand
+
+
+def preview(root, source):
+    """只读预览：候选 upstream（无密钥值）+ keys 元数据 + 冲突 + 不可解析/无效/停用清单。"""
+    records, skipped, invalid, keys, unparseable, fp = _load(source)
+    af = config.read_upstreams(root)["upstreams"]
+    engines = config.read_engines(root)["engines"]
+    rows, conflicts = _analyze_views(af, engines, records)
+    return {"source_fingerprint": fp, "upstreams": rows, "keys": keys,
+            "conflicts": conflicts, "unparseable": unparseable,
+            "invalid": invalid, "skipped": skipped}
+
+
+def _state_load(state_path):
+    try:
+        return json.loads(state_path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+
+
+def _state_write(state_path, payload):
+    """状态账本原子替换（终审 I9：不做截断式写入）。"""
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = state_path.with_name(state_path.name + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, state_path)
+
+
+def _content_current(root, records):
+    """目标内容复核：所有候选（含 AF 专有字段等价）都已在位 → True（noop 依据）。"""
+    cur = config.read_upstreams(root)["upstreams"]
+    for rec in records:
+        base = _af_base_url(rec["openai_base"])
+        if not _record_equal(cur.get(rec["name"]), base, rec["api_key"], rec["models"]):
+            return False
+    return True
+
+
+def apply(root, source, confirmed=False, overwrite=False, expected_fingerprint=None):
+    """确认后 CAS 写入 AF 根（仅 upstreams 域；keys 域绝不写入）。
+
+    - confirmed=false → ImportConfirmationRequired（端点 400）。
+    - invalid / unparseable → ImportSourceError（端点 400）。
+    - expected_fingerprint 绑定预览：与源现状不符 → ImportSourceError（端点 400）。
+    - 引擎冲突 → ImportConflict（端点 409，overwrite 不可旁路）。
+    - upstream 冲突未 overwrite → ImportConflict（端点 409）。
+    - 同指纹且目标内容复核一致 → noop；目标缺项 → 真导入。
+    """
+    if not confirmed:
+        raise ImportConfirmationRequired("缺少 confirmed=true 显式确认")
+    records, _skipped, invalid, keys, unparseable, fp = _load(source)
+    if unparseable:
+        raise ImportSourceError("源不可解析: "
+                                + json.dumps(unparseable, ensure_ascii=False))
+    if invalid:
+        raise ImportSourceError("源含无效 provider: "
+                                + json.dumps(invalid, ensure_ascii=False))
+    if expected_fingerprint is not None and expected_fingerprint != fp:
+        raise ImportSourceError("预览指纹与源现状不符（stale preview，请重新预览）")
+
+    state_path = Path(root) / "data" / "import_state.json"
+    if state_path.exists():
+        prev = _state_load(state_path)
+        if (prev.get("source_fingerprint") == fp and prev.get("status") == "applied"
+                and _content_current(root, records)):
+            return {"status": "noop", "imported_upstreams": [], "skipped": [],
+                    "fingerprint": fp, "applied_at": prev.get("applied_at"),
+                    "keys": keys}
+
+    imported, skipped = [], []
+    for _ in range(3):
+        imported, skipped = [], []  # 累加器逐次重置（终审 I6）
+        # 冲突判定绑定被提交的 revision：当次读到的视图内分析（两域同查）
+        view = config.read_upstreams(root)
+        engines = config.read_engines(root)["engines"]
+        _, conflicts = _analyze_views(view["upstreams"], engines, records)
+        engine_conflicts = [c for c in conflicts if c["kind"] == "engine"]
+        if engine_conflicts:
+            raise ImportConflict("引擎模型冲突（fail-closed，不可 overwrite）",
+                                 engine_conflicts)
+        upstream_conflicts = [c for c in conflicts if c["kind"] == "upstream"]
+        if upstream_conflicts and not overwrite:
+            raise ImportConflict("存在同名冲突且未指定 overwrite", upstream_conflicts)
+        cur = dict(view["upstreams"])
+        for rec in records:
+            name = rec["name"]
+            existing = cur.get(name)
+            base = _af_base_url(rec["openai_base"])
+            if _record_equal(existing, base, rec["api_key"], rec["models"]):
+                skipped.append(name)  # 同内容幂等，不重写
+                continue
+            imported.append(name)
+            cur[name] = _candidate_for(rec, existing)
+        try:
+            config.write_upstreams(root, cur, view["revision"])
+            break
+        except config.RevisionConflict:
+            continue  # 重试：对下个 revision 重分析
+    else:
+        raise ImportSourceError("upstreams CAS 争用（重试 3 次未成功）")
+
+    applied_at = config.now_iso()
+    _state_write(state_path, {
+        "source_fingerprint": fp, "status": "applied", "applied_at": applied_at,
+        "imported_upstreams": imported, "skipped": skipped,
+        "keys_note": keys.get("note", "")})
+    return {"status": "applied", "imported_upstreams": imported,
+            "skipped": skipped, "fingerprint": fp, "applied_at": applied_at,
+            "keys": keys}
