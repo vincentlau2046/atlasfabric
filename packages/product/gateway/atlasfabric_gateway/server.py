@@ -23,6 +23,7 @@ from . import cloud as cloud_mod
 from . import engines as engine_mod
 from . import observability as obs
 from . import packs as packs_mod
+from . import deploy_wizard as deploy_wizard_mod
 from .observability import AnomalyCollector
 from .requestlog import RequestLog
 
@@ -203,6 +204,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     self._json(200, {"affected_pools": []})  # AF 无路由池，诚实零（E4）
             elif path == "/admin/engines":
                 self._json(200, config.read_engines(root))
+            elif path == "/admin/deploy/options":
+                # P4 向导（W2）：available 由 engines.json 声明派生；探测有界
+                self._json(200, deploy_wizard_mod.deploy_options(
+                    config.read_engines(root)["engines"]))
+            elif path == "/admin/deploy/search":
+                self._handle_deploy_search()
             elif path == "/api/engines":
                 self._json(200, mgr.view(config.read_engines(root)["engines"]))
             elif path == "/api/gpu":
@@ -630,6 +637,21 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "issues": ["target must be an engine id or \"idle\""]})
                 return
             self._eng_call(lambda: mgr.switch(target, config.read_engines(root)["engines"]))
+
+        # ---------- P4 部署向导：search 代理（W3；no-store + 错误归一） ----------
+        def _handle_deploy_search(self) -> None:
+            qs = parse_qs(urlsplit(self.path).query)
+            q = qs.get("q", [""])[0]
+            try:
+                page = int(qs.get("page", ["1"])[0])
+            except ValueError:
+                self._json(400, {"error": "invalid page", "code": "invalid_request"},
+                           headers={"Cache-Control": "no-store"})
+                return
+            result = deploy_wizard_mod.search_models(q=q, page=page)
+            code = 400 if result.get("code") == "invalid_request" \
+                else (502 if result.get("code") == "search_failed" else 200)
+            self._json(code, result, headers={"Cache-Control": "no-store"})
 
         # ---------- 请求日志查询 ----------
         def _handle_requests_list(self) -> None:

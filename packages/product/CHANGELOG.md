@@ -2,6 +2,32 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.5] — 2026-12-06（正式发布）
+
+### 新增（③-4 四块：云端 / 安全深化 / 能力包 / 部署向导）
+
+**云端（P1）**
+- 云端配置域 `/admin/cloud/*`（10 端点）：9 家预设（包内 `cloud_presets.json`，用户可覆盖）、CAS 修订写入、secret dotenv 0600、per-provider 配置指纹、floor 模型、别名校验、resolve（别名→spec 短名→精确）与探针。
+- 第三路由类（engine→upstream→cloud）：云端转发按端点后缀拼接（修复 /v1 双前缀）；别名命中记账原名；provider 删除即 404 no_route，不静默回退。
+
+**安全深化（P2）**
+- `security.json` 策略域两态 `all|off`（null≡all fail-closed）+ `/admin/security/{status,enable,keys,keys/revoke}`；生成 key `sk-af-` 前缀、明文一次性返回 + `Cache-Control: no-store`。
+- keys 条目扩展 name/expires_at/enabled（旧形态兼容）；数据面 401 原因细分（缺失/停用/过期/过期时间非法 fail-closed）入异常账；请求日志 v4 新增 `key_name` 审计列（name 优先回落 id，401 行 NULL，明文永不落盘）。
+
+**能力包（P3）**
+- packs 域：manifest 严格子集解析（未知键逐层拒绝）、内置目录 fail-closed、状态机 `data/packs-state.json`（preflight→preparing_runtime→writing_config→installed，失败落 failed 自解释行）、准入策略 [1024,65536]。
+- `/admin/packs/*` 六端点：install 202 + 后台装配——桥 = engines.json CAS 写入（数据面零新路由），模型冲突 fail-closed；卸载安全默认（未确认 409）；卸载在途数据面 503 `pack_uninstalling`；removed 后可重装。
+- 演示包 `llm.stub-echo`（stdlib 桩引擎）随产品发布，装载即端到端验证能力包全生命周期。
+- 控制台能力包页实装（目录/策略/状态/安装/卸载确认）。
+
+**部署向导（P4）**
+- `GET /admin/deploy/options`（AF 适配：engines 三框架恒列，available 由 engines.json 声明派生，不做二进制探测收窄；deployment_modes 仅 packs-catalog——GGUF 下载链路与 local-dir 本版本全裁，UI 不开走不通的通道）。
+- `GET /admin/deploy/search`（ModelScope 代理：transport 注入、5s 超时、单行垃圾跳过、invalid_request→400 / search_failed→502、no-store）。
+- 控制台：向导路由挂载 WizardPanel（options 不可达明示 fail-closed），能力包页「部署向导」入口成活（packs→wizard→packs 深链闭环）；次级区「建设中」徽章全撤（五路由皆真实页）。
+
+### 质量
+- gateway 套件 238/238、console 530/530 + tsc + lint、PRODUCT-E2E 23 步（新增步骤 22 能力包全生命周期、步骤 23 向导契约）。
+
 ## [0.1.4] — 2026-12-05（正式发布）
 
 ### 新增（③-3 观测块）
