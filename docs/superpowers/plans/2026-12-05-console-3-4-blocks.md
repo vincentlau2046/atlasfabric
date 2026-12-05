@@ -58,14 +58,14 @@ _待块开工时成文：网关 cloud 配置域 + 端点 + console CloudPanel �
 - Consumes: config.py CAS 三件套模式；proxy.py 转发；obs._known_secrets；console `api/cloud.ts` IF 形状契约（钉死，不改）。
 - Produces: `/admin/cloud/*` 11 端点中 10 个（provider-impact 缓）；第三路由类；`cloud.json`/`cloud_secrets.env`/`cloud_presets.json` 三文件布局；e2e 步 18-20。
 
-- [ ] **Step 1: cloud.py 骨架 TDD**——CloudConfig 读写/CAS 409/损坏 fail-closed/未知字段保留；SecretsStore 0600 + dotenv 原子重写；预设加载（包内默认 + 用户覆盖）。
-- [ ] **Step 2: 注册表语义 TDD**——floor（specs ∪ enabled_models 不收缩）、别名校验（字符集/保留前缀 ATLASFABRIC-?/冲突/退役）、指纹（记录哈希，编辑即变、无关编辑不变）。
-- [ ] **Step 3: 端点 TDD**（test_cloud_http.py）——10 端点请求/响应逐字段对照 console 客户端钉死形状；加 provider 先 secret 后 config；删 provider 退役别名；provider-update 指纹 409 `config_conflict` + probe 词族；provider-alias 窄 409。
-- [ ] **Step 4: 第三路由类 TDD**——engine → upstream → cloud 顺序；别名/短名解析；不可达 → 404 no_route（不静默 fallback）；云转发走 proxy.py；脱敏（secrets 值进 _known_secrets）。
-- [ ] **Step 5: 全套件绿**（gateway py3.11.18 + console 不动套件仍绿）。
-- [ ] **Step 6: Shell 接线**（cloud/anomaly 两页）+ console 套件绿。
-- [ ] **Step 7: e2e 步 18-20**（预设非空 → preset+manual 双路径加 provider（fake key、stub 为 base）→ 云路由推理打 stub → provider-models enable → 删除退役）→ 双端跑绿。
-- [ ] **Step 8: PR → 合并 → 台账**。
+- [x] **Step 1: cloud.py 骨架 TDD**——CloudConfig 读写/CAS 409/损坏 fail-closed/未知字段保留；SecretsStore 0600 + dotenv 原子重写；预设加载（包内默认 + 用户覆盖）。
+- [x] **Step 2: 注册表语义 TDD**——floor（specs ∪ enabled_models 不收缩）、别名校验（字符集/保留前缀 ATLASFABRIC-?/冲突/退役）、指纹（记录哈希，编辑即变、无关编辑不变）。
+- [x] **Step 3: 端点 TDD**（test_cloud_http.py）——10 端点请求/响应逐字段对照 console 客户端钉死形状；加 provider 先 secret 后 config；删 provider 退役别名；provider-update 指纹 409 `config_conflict` + probe 词族；provider-alias 窄 409。
+- [x] **Step 4: 第三路由类 TDD**——engine → upstream → cloud 顺序；别名/短名解析；不可达 → 404 no_route（不静默 fallback）；云转发走 proxy.py；脱敏（secrets 值进 _known_secrets）。
+- [x] **Step 5: 全套件绿**（gateway py3.11.18 + console 不动套件仍绿）。
+- [x] **Step 6: Shell 接线**（cloud/anomaly 两页）+ console 套件绿。
+- [x] **Step 7: e2e 步 18-20**（预设非空 → preset+manual 双路径加 provider（fake key、stub 为 base）→ 云路由推理打 stub → provider-models enable → 删除退役）→ 双端跑绿。
+- [x] **Step 8: PR → 合并 → 台账**。
 
 ## Task P2: 安全深化块（0.1.5）
 
@@ -79,13 +79,13 @@ _待块开工时成文：网关 cloud 配置域 + 端点 + console CloudPanel �
 - **D5 审计列**：requestlog 增 `key_name`（JSONL + SQLite，PRAGMA 检查幂等 ALTER），401 行携带命中的 key 名；本项为 P2 指定切割线（schema 搅动风险超预期时记账后移）。
 - **D6 console 只接线**：Shell.tsx security → SecurityPanel（挂载适配同 CloudPage）；schema.ts 类型不动（gateway 只回 all|off|null，pools 分支自然死）；面板若含口令 UI 则隐藏（口令/会话/CSRF 全套裁掉——回环威胁模型裁定）。
 
-- [ ] **Step 1: config.py keys 域字段 TDD**——扩展字段往返、旧条目容忍、`_validate_keys` 收紧（name ≤100 无控制字符、expires ISO timezone-aware、enabled 布尔）；security.json CAS 域三件套（读默认 policy:null、409、损坏 fail-closed、load_root 纳入）。
-- [ ] **Step 2: /admin/security/* TDD**（test_security_http.py）——status/enable/keys/revoke 逐字段对照 schema.ts；enable 空表首把一次性明文 + no-store 头；revoke 后 status 元数据消失；policy 写入 security.json 经 CAS。
-- [ ] **Step 3: 数据面 TDD**——policy off 放行（仍记账）、enabled=false 401、过期 401、生成 key 可直接推理；异常账带原因。
-- [ ] **Step 4: requestlog key_name 列 TDD**——401 行与正常行均带 key 名；旧库幂等迁移。
-- [ ] **Step 5: console 接线**（Shell.tsx）+ console 套件绿；全套件绿（gateway）。
-- [ ] **Step 6: e2e 步 21**（status 初态 → enable 首把一次性 → create/revoke → off 放行 → 复 enable）→ Mac 跑绿。
-- [ ] **Step 7: PR → 合并 → 台账**。
+- [x] **Step 1: config.py keys 域字段 TDD**——扩展字段往返、旧条目容忍、`_validate_keys` 收紧（name ≤100 无控制字符、expires ISO timezone-aware、enabled 布尔）；security.json CAS 域三件套（读默认 policy:null、409、损坏 fail-closed、load_root 纳入）。
+- [x] **Step 2: /admin/security/* TDD**（test_security_http.py）——status/enable/keys/revoke 逐字段对照 schema.ts；enable 空表首把一次性明文 + no-store 头；revoke 后 status 元数据消失；policy 写入 security.json 经 CAS。
+- [x] **Step 3: 数据面 TDD**——policy off 放行（仍记账）、enabled=false 401、过期 401、生成 key 可直接推理；异常账带原因。
+- [x] **Step 4: requestlog key_name 列 TDD**——401 行与正常行均带 key 名；旧库幂等迁移。
+- [x] **Step 5: console 接线**（Shell.tsx）+ console 套件绿；全套件绿（gateway）。
+- [x] **Step 6: e2e 步 21**（status 初态 → enable 首把一次性 → create/revoke → off 放行 → 复 enable）→ Mac 跑绿。
+- [x] **Step 7: PR → 合并 → 台账**。
 
 
 ## Task P3: 能力包块（0.1.5）
@@ -103,12 +103,12 @@ _待块开工时成文：网关 cloud 配置域 + 端点 + console CloudPanel �
 - **E8 策略默认**：`{max_model_parameters_b: 65536, system_reserved_memory_mb: 8192}`（AF 裁定，IF 默认值未从源码证实）；范围校验 [1024, 65536] 两字段。
 - 裁掉：custom 安装（依赖 llama.cpp 校验链）、真实下载器（接口留 fetcher 注入位）、TTS/ASR/OCR 目录项（IF 自身模板未实现）、resident 生命周期。
 
-- [ ] **Step 1: packs.py 域 TDD**——目录加载 fail-closed、manifest 严格解析（未知键拒）、state/policy store、stage 推进。
-- [ ] **Step 2: 端点 TDD**（test_packs_http.py）——七端点逐字段对照 schema.ts；错误契约（400/404/409/422/202）；准入拒绝 decision；卸载 409/200 序列。
-- [ ] **Step 3: 桥 TDD**——install 后 engines.json 出现 spec（revision+1、模型冲突 fail-closed 422/400）；卸载后消失；stub 引擎可 start/stop。
-- [ ] **Step 4: console 接线**（Shell packs → PacksPanel）+ 套件绿。
-- [ ] **Step 5: e2e 步 22**（catalog → install 202 → 轮询 installed → 引擎出现 → start → 数据面 200 → stop 503 → preview/409/removed → 重装路径）→ Mac 跑绿。
-- [ ] **Step 6: PR → 合并 → 台账**。
+- [x] **Step 1: packs.py 域 TDD**——目录加载 fail-closed、manifest 严格解析（未知键拒）、state/policy store、stage 推进。
+- [x] **Step 2: 端点 TDD**（test_packs_http.py）——七端点逐字段对照 schema.ts；错误契约（400/404/409/422/202）；准入拒绝 decision；卸载 409/200 序列。
+- [x] **Step 3: 桥 TDD**——install 后 engines.json 出现 spec（revision+1、模型冲突 fail-closed 422/400）；卸载后消失；stub 引擎可 start/stop。
+- [x] **Step 4: console 接线**（Shell packs → PacksPanel）+ 套件绿。
+- [x] **Step 5: e2e 步 22**（catalog → install 202 → 轮询 installed → 引擎出现 → start → 数据面 200 → stop 503 → preview/409/removed → 重装路径）→ Mac 跑绿。
+- [x] **Step 6: PR → 合并 → 台账**。
 
 ## Task P4: 向导块 + 0.1.5 版本位 + CHANGELOG
 
@@ -147,14 +147,15 @@ Modify `server.py`（两 GET 路由）、`Shell.tsx`、`PacksPanel` 调用处（
 onOpenWizard）、`packages/product/package.json`、`CHANGELOG.md`、
 `scripts/acceptance/product-e2e.sh`。
 
-- [ ] **Step 1: 域 TDD**——options 形状/available 派生/nvidia 注入；search
+- [x] **Step 1: 域 TDD**——options 形状/available 派生/nvidia 注入；search
   归一化/参数门/transport 失败/行垃圾跳过。
-- [ ] **Step 2: HTTP TDD**——两路由 + no-store + 错误契约；全仓 suite 绿。
-- [ ] **Step 3: console 接线**——WizardPage + onOpenWizard + 徽章撤除 +
+- [x] **Step 2: HTTP TDD**——两路由 + no-store + 错误契约；全仓 suite 绿。
+- [x] **Step 3: console 接线**——WizardPage + onOpenWizard + 徽章撤除 +
   shell 测试更新；tsc/vitest/lint 绿。
-- [ ] **Step 4: 版本位 + CHANGELOG + e2e 步骤 23**。
-- [ ] **Step 5: 制品重建 + 全量 e2e 绿 → PR → 合并 → 台账**。
+- [x] **Step 4: 版本位 + CHANGELOG + e2e 步骤 23**。
+- [x] **Step 5: 制品重建 + 全量 e2e 绿 → PR → 合并 → 台账**。
 - [ ] **Step 6: 全分支（P1–P4）新上下文终审 → 发布链**。
+  - 终审已完成（2026-12-06）：裁决 NO → 单轮 TDD 修复通道（fix/015-review，4C+7I RED→GREEN，gateway 270/270 + console 530/530 + 双端 e2e 23/23 @ 制品 f43fd936…）；剩余：PR 合入 → 重打 tag v0.1.5 → Release + publish.yml → registry 三验。
 
 ## Review Focus（全轮）
 
