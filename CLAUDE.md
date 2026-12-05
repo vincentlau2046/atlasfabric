@@ -17,6 +17,10 @@
 - **双机**：Mac（darwin-arm）+ vince-pc（Linux）交替开发，与 InferFabric 同一套
   开工/收工交接清单（fetch 对齐 main、WIP 先推、一切经 PR）；
   workdir：Mac `/Users/Apple/Projects/atlasfabric`，vince-pc `/home/vince/projects/atlasfabric`；
+- **新 session 一律 worktree 隔离**：接手即 `git worktree add /tmp/<dir> <branch> <显式基点>`，
+  绝不切共享树 HEAD、绝不在共享树新增未提交改动；worktree 放 /tmp（禁共享树内建目录，
+  会被对方 `add -A` 扫入）；`git add` 只用显式路径；共享树遗留 M 文件先快照+diff 落 /tmp
+  再拆弹（2026-12-05 单 worktree 双 session 事故裁决）；
 - **方案评审**：fresh-context cross-review 惯例移植（dual-machine-collaboration.md §4）——
   方案由 Mac 端独立 session `fabric-reviewer` 评审，重大 PR 用 fresh-context subagent 交叉；
 - **fixture 脱敏**：公开仓 fixture 不夹带真实模型名/价格/provider 组合/密钥；
