@@ -54,11 +54,21 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           VERSION="${TAG#v}"
-          for i in 1 2 3 4 5; do
+          # 指数退避复核窗：8 轮，退避序列 15→30→60→120×4（封顶），检查点约
+          # 0/15/45/105/225/345/465/585s（累计 ≈9.75min）。实测 0.1.2/0.1.3/0.1.4
+          # 三连发布 packument/blob 传播滞后约 5 分钟，旧 5×15s=75s 窗口必假红；
+          # 本窗为观测值 2 倍余量，效果由 0.1.5 发布实测收口（Task 3，2026-12-05 放行）。
+          ATTEMPTS=8
+          BACKOFFS=(15 30 60 120 120 120 120)
+          for i in $(seq 1 "$ATTEMPTS"); do
             if npm view "@atlaswork/atlasfabric@$VERSION" dist.integrity dist.attestations; then
               exit 0
             fi
-            echo "registry 传播中，重试 $i/5"; sleep 15
+            if [ "$i" -lt "$ATTEMPTS" ]; then
+              WAIT_S="${BACKOFFS[$((i - 1))]}"
+              echo "registry 传播中，退避 ${WAIT_S}s 后重试 $((i + 1))/$ATTEMPTS"
+              sleep "$WAIT_S"
+            fi
           done
-          echo "registry 复核超时" >&2
+          echo "registry 复核超时（8 轮累计约 585s）：npm 传播偶发超过本窗，请本地 npm view 复核后再判，勿直接重发（重发会 409 碰撞）" >&2
           exit 1
