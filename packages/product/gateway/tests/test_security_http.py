@@ -1,0 +1,201 @@
+# 安全深化块（0.1.5 P2）Step 2+3：/admin/security/* 线契约（console schema.ts 钉死）
+# + 数据面升级（policy off 放行 / enabled=false 401 / 过期 401）。
+import json
+import unittest
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+from tests._harness import GatewayFixture
+
+
+def call(url: str, method: str = "GET", body: dict | None = None, headers: dict | None = None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    if data:
+        req.add_header("Content-Type", "application/json")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, json.loads(r.read()), dict(r.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read()), dict(e.headers)
+
+
+class SecurityHttpTest(unittest.TestCase):
+    def setUp(self):
+        self.f = GatewayFixture()
+        self.base = self.f.base_url
+        call(f"{self.base}/admin/keys", "PUT",
+             {"expected_revision": 0, "keys": [{"id": "t", "key": "gw-sec-key"}]})
+
+    def tearDown(self):
+        self.f.stop()
+        self.f.cleanup()
+
+    # ---------- status ----------
+
+    def test_status_shape_before_enable(self):
+        code, body, _ = call(f"{self.base}/admin/security/status")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {"active": False, "policy": None, "enforced": False,
+                                "key_count": 1, "password_set": False,
+                                "keys": [{"id": "t", "name": None, "created_at": None}]})
+
+    def test_status_metadata_never_has_plaintext(self):
+        call(f"{self.base}/admin/security/keys", "POST", {"name": "ops"})
+        _, body, _ = call(f"{self.base}/admin/security/status")
+        self.assertNotIn("gw-sec-key", json.dumps(body))
+        self.assertNotIn("sk-af-", json.dumps(body))
+
+    # ---------- enable ----------
+
+    def test_enable_off_writes_policy(self):
+        code, body, _ = call(f"{self.base}/admin/security/enable", "POST", {"enforce": False})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["policy"], "off")
+        self.assertIs(body["enforced"], False)
+        self.assertIs(body["key"], None)
+        _, status, _ = call(f"{self.base}/admin/security/status")
+        self.assertEqual(status["policy"], "off")
+        self.assertIs(status["active"], True)
+
+    def test_enable_all_with_existing_keys_no_issue(self):
+        code, body, _ = call(f"{self.base}/admin/security/enable", "POST", {"enforce": True})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["policy"], "all")
+        self.assertIs(body["key"], None)  # 已有 key，不发新把
+        _, status, _ = call(f"{self.base}/admin/security/status")
+        self.assertIs(status["enforced"], True)
+
+    def test_enable_all_empty_keys_issues_first_key_once(self):
+        call(f"{self.base}/admin/keys", "PUT", {"expected_revision": 1, "keys": []})
+        code, body, hdrs = call(f"{self.base}/admin/security/enable", "POST",
+                                {"enforce": True, "key_name": "first"})
+        self.assertEqual(code, 200)
+        self.assertTrue(body["key"].startswith("sk-af-"))
+        self.assertEqual(hdrs.get("Cache-Control"), "no-store")
+        _, status, _ = call(f"{self.base}/admin/security/status")
+        self.assertEqual(status["key_count"], 1)
+        self.assertEqual(status["keys"][0]["name"], "first")
+        self.assertIsNotNone(status["keys"][0]["created_at"])
+        # 一次性：明文只此一次，status 无明文
+        self.assertNotIn(body["key"], json.dumps(status))
+
+    # ---------- create / revoke ----------
+
+    def test_create_key_named_once_plaintext(self):
+        code, body, hdrs = call(f"{self.base}/admin/security/keys", "POST", {"name": "ops"})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["status"], "ok")
+        self.assertTrue(body["key"].startswith("sk-af-"))
+        self.assertEqual(body["name"], "ops")
+        self.assertEqual(hdrs.get("Cache-Control"), "no-store")
+        # 同名冲突 400
+        code, dup, _ = call(f"{self.base}/admin/security/keys", "POST", {"name": "ops"})
+        self.assertEqual(code, 400)
+
+    def test_revoke_by_id_then_404(self):
+        _, created, _ = call(f"{self.base}/admin/security/keys", "POST", {"name": "tmp"})
+        code, body, _ = call(f"{self.base}/admin/security/keys/revoke", "POST", {"id": "t"})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["status"], "ok")
+        _, status, _ = call(f"{self.base}/admin/security/status")
+        self.assertEqual(status["key_count"], 1)  # 只剩 tmp
+        code, err, _ = call(f"{self.base}/admin/security/keys/revoke", "POST", {"id": "t"})
+        self.assertEqual(code, 404)
+        self.assertIn("t", err["error"])
+
+    def test_invalid_inputs(self):
+        code, body, _ = call(f"{self.base}/admin/security/enable", "POST", {})
+        self.assertEqual(code, 400)  # 缺 enforce
+        code, body, _ = call(f"{self.base}/admin/security/keys", "POST", {"name": "x" * 101})
+        self.assertEqual(code, 400)
+        code, body, _ = call(f"{self.base}/admin/security/keys", "POST", {"name": "bad\x01name"})
+        self.assertEqual(code, 400)
+
+    # ---------- PUT /admin/keys 校验收紧（D1） ----------
+
+    def test_put_keys_validators(self):
+        future = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+        code, body, _ = call(f"{self.base}/admin/keys", "PUT", {
+            "expected_revision": 1,
+            "keys": [{"id": "t", "key": "gw-sec-key", "name": "n" * 101}]})
+        self.assertEqual(code, 400)
+        code, body, _ = call(f"{self.base}/admin/keys", "PUT", {
+            "expected_revision": 1,
+            "keys": [{"id": "t", "key": "gw-sec-key", "expires_at": "not-a-date"}]})
+        self.assertEqual(code, 400)
+        code, body, _ = call(f"{self.base}/admin/keys", "PUT", {
+            "expected_revision": 1,
+            "keys": [{"id": "t", "key": "gw-sec-key", "enabled": "yes"}]})
+        self.assertEqual(code, 400)
+        code, body, _ = call(f"{self.base}/admin/keys", "PUT", {
+            "expected_revision": 1,
+            "keys": [{"id": "t", "key": "gw-sec-key", "name": "ops",
+                      "expires_at": future, "enabled": True}]})
+        self.assertEqual(code, 200)
+
+    # ---------- 数据面（Step 3） ----------
+
+    def _chat(self, key=None):
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        try:
+            req = urllib.request.Request(
+                f"{self.base}/v1/chat/completions",
+                data=json.dumps({"model": "no-such-model", "messages": []}).encode(),
+                method="POST", headers={"Content-Type": "application/json", **headers})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def test_data_plane_expired_key_401(self):
+        past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        call(f"{self.base}/admin/keys", "PUT", {
+            "expected_revision": 1,
+            "keys": [{"id": "t", "key": "gw-sec-key", "expires_at": past}]})
+        self.assertEqual(self._chat("gw-sec-key"), 401)
+
+    def test_data_plane_disabled_key_401(self):
+        call(f"{self.base}/admin/keys", "PUT", {
+            "expected_revision": 1,
+            "keys": [{"id": "t", "key": "gw-sec-key", "enabled": False}]})
+        self.assertEqual(self._chat("gw-sec-key"), 401)
+
+    def test_data_plane_policy_off_allows_any(self):
+        call(f"{self.base}/admin/security/enable", "POST", {"enforce": False})
+        self.assertEqual(self._chat(None), 404)  # 鉴权跳过 → 到路由层 404 no_route
+        self.assertEqual(self._chat("whatever"), 404)
+
+    def test_data_plane_generated_key_works(self):
+        call(f"{self.base}/admin/keys", "PUT", {"expected_revision": 1, "keys": []})
+        _, body, _ = call(f"{self.base}/admin/security/enable", "POST",
+                          {"enforce": True, "key_name": "gen"})
+        self.assertEqual(self._chat(body["key"]), 404)  # 鉴权过 → 路由 404
+        self.assertEqual(self._chat("wrong"), 401)
+
+    # ---------- requestlog key_name 审计列（Step 4 / D5） ----------
+
+    def test_requestlog_carries_key_name(self):
+        self.assertEqual(self._chat("gw-sec-key"), 404)   # 有效 key：行带其名
+        self.assertEqual(self._chat("bogus"), 401)        # 无效：无身份 → None
+        rows = call(f"{self.base}/api/requests?limit=5")[1]["requests"]
+        by_status = {r["status"]: r for r in rows}
+        self.assertEqual(by_status[404]["key_name"], "t")
+        self.assertIsNone(by_status[401]["key_name"])
+
+    def test_requestlog_key_name_created_key_and_off(self):
+        _, body, _ = call(f"{self.base}/admin/security/keys", "POST", {"name": "ops"})
+        self.assertEqual(self._chat(body["key"]), 404)
+        rows = call(f"{self.base}/api/requests?limit=3")[1]["requests"]
+        self.assertEqual(rows[0]["key_name"], "ops")
+        call(f"{self.base}/admin/security/enable", "POST", {"enforce": False})
+        self.assertEqual(self._chat(None), 404)
+        rows = call(f"{self.base}/api/requests?limit=2")[1]["requests"]
+        self.assertIsNone(rows[0]["key_name"])
+
+
+if __name__ == "__main__":
+    unittest.main()

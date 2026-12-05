@@ -94,5 +94,59 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(view["upstreams"]["u1"]["api_key"], results[0][0])  # 落盘者=胜者
 
 
+class SecurityConfigTest(unittest.TestCase):
+    """P2 安全深化：security.json CAS 域 + keys 域扩展字段（计划 Task P2 Step 1）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_security_domain_default_and_roundtrip(self):
+        # 缺省：policy 为 null（数据面视 null ≡ all，fail-closed 不变）
+        view = config.read_security(self.root)
+        self.assertEqual(view, {"revision": 0, "security": {"policy": None}})
+        rev = config.write_security(self.root, {"policy": "all"}, 0)
+        self.assertEqual(rev, 1)
+        view = config.read_security(self.root)
+        self.assertEqual(view["security"]["policy"], "all")
+        with self.assertRaises(RevisionConflict) as ctx:
+            config.write_security(self.root, {"policy": "off"}, 0)
+        self.assertEqual(ctx.exception.current_revision, 1)
+
+    def test_security_domain_corrupt_fail_closed(self):
+        (self.root / "config" / "security.json").write_text('{"revision": 1, "secu', encoding="utf-8")
+        with self.assertRaises(ConfigError):
+            config.read_security(self.root)
+
+    def test_security_domain_unknown_fields_preserved(self):
+        config.write_security(self.root, {"policy": "all", "future_field": 1}, 0)
+        self.assertEqual(config.read_security(self.root)["security"].get("future_field"), 1)
+
+    def test_load_root_validates_security_json(self):
+        (self.root / "config" / "security.json").write_text("not-json", encoding="utf-8")
+        with self.assertRaises(ConfigError):
+            config.load_root(self.root)
+
+    def test_keys_extended_fields_roundtrip(self):
+        entry = {"id": "k1", "key": "sk-af-test", "name": "ops",
+                 "created_at": "2026-12-05T00:00:00+00:00",
+                 "expires_at": "2027-01-01T00:00:00+00:00", "enabled": True}
+        config.write_keys(self.root, [entry], 0)
+        read_back = config.read_keys(self.root)["keys"][0]
+        self.assertEqual(read_back, entry)
+
+    def test_keys_legacy_entry_tolerance(self):
+        # 0.1.x 旧条目只有 {id, key}：读取不容错失败
+        (self.root / "config" / "keys.json").write_text(
+            json.dumps({"revision": 3, "keys": [{"id": "k1", "key": "sk-legacy"}]}), encoding="utf-8")
+        view = config.read_keys(self.root)
+        self.assertEqual(view["revision"], 3)
+        self.assertEqual(view["keys"][0]["key"], "sk-legacy")
+
+
 if __name__ == "__main__":
     unittest.main()
