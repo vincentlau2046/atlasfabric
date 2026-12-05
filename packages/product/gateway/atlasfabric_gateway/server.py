@@ -7,6 +7,10 @@ import fnmatch
 import json
 import os
 import secrets
+import shutil
+import socket
+import sys
+import threading
 import time
 import urllib.request
 from datetime import datetime, timezone
@@ -18,6 +22,7 @@ from . import __version__, config, proxy
 from . import cloud as cloud_mod
 from . import engines as engine_mod
 from . import observability as obs
+from . import packs as packs_mod
 from .observability import AnomalyCollector
 from .requestlog import RequestLog
 
@@ -181,6 +186,21 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(200, config.read_keys(root))
             elif path == "/admin/security/status":
                 self._handle_security_status()
+            elif path == "/admin/packs/catalog":
+                self._json(200, {"packs": packs_mod.load_catalog()})
+            elif path == "/admin/packs/status":
+                self._handle_packs_status()
+            elif path == "/admin/packs/policy":
+                self._json(200, packs_mod.read_policy(root))
+            elif path == "/admin/packs/uninstall-preview":
+                q = parse_qs(urlsplit(self.path).query)
+                pack_id = (q.get("pack_id") or [""])[0]
+                if not pack_id:
+                    self._json(400, {"error": "invalid request"})
+                elif not any(p["pack_id"] == pack_id for p in packs_mod.load_catalog()):
+                    self._json(404, {"error": "unknown_pack_id"})
+                else:
+                    self._json(200, {"affected_pools": []})  # AF 无路由池，诚实零（E4）
             elif path == "/admin/engines":
                 self._json(200, config.read_engines(root))
             elif path == "/api/engines":
@@ -251,6 +271,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._handle_security_create_key(self._read_body())
             elif path == "/admin/security/keys/revoke":
                 self._handle_security_revoke(self._read_body())
+            elif path == "/admin/packs/policy":
+                self._handle_packs_policy(self._read_body())
+            elif path == "/admin/packs/install":
+                self._handle_packs_install(self._read_body())
+            elif path == "/admin/packs/uninstall":
+                self._handle_packs_uninstall(self._read_body())
             elif path.startswith("/admin/engines/"):
                 self._handle_engine_action(path)
             elif path == "/admin/cloud/providers":
@@ -434,6 +460,109 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 except config.RevisionConflict:
                     continue
             raise RuntimeError("keys CAS contention")
+
+        # ---------- P3 能力包：/admin/packs/*（console schema.ts 契约） ----------
+
+        def _handle_packs_status(self) -> None:
+            state = packs_mod.read_state(root)["packs"]
+            self._json(200, {"packs": [_packs_status_record(pid, rec)
+                                       for pid, rec in state.items()]})
+
+        def _handle_packs_policy(self, body: bytes) -> None:
+            payload = self._cloud_parse(body)
+            if payload is None:
+                self._json(400, {"error": "invalid_json"})
+                return
+            policy = {"max_model_parameters_b": payload.get("max_model_parameters_b",
+                                                             packs_mod.POLICY_DEFAULT["max_model_parameters_b"]),
+                      "system_reserved_memory_mb": payload.get("system_reserved_memory_mb",
+                                                               packs_mod.POLICY_DEFAULT["system_reserved_memory_mb"])}
+            try:
+                packs_mod.write_policy(root, policy)
+            except (TypeError, ValueError):
+                self._json(400, {"error": "invalid_config",
+                                 "issues": [f"策略值须在 [{packs_mod.POLICY_MIN}, {packs_mod.POLICY_MAX}] 内"]})
+                return
+            self._json(200, packs_mod.read_policy(root))
+
+        def _handle_packs_install(self, body: bytes) -> None:
+            payload = self._cloud_parse(body)
+            if payload is None:
+                self._json(400, {"error": "invalid_json"})
+                return
+            pid = payload.get("pack_id")
+            if not isinstance(pid, str) or not pid:
+                self._json(400, {"error": "invalid request"})
+                return
+            if payload.get("gpu_devices"):
+                self._json(400, {"error": "invalid request",
+                                 "message": "本版本不支持设备域（gpu_devices）"})
+                return
+            entry = next((p for p in packs_mod.load_catalog() if p["pack_id"] == pid), None)
+            if entry is None:
+                self._json(404, {"error": "unknown_pack_id", "pack_id": pid})
+                return
+            if packs_mod.active_record(root, pid) is not None:
+                self._json(409, {"error": "already_installed_or_installing", "pack_id": pid})
+                return
+            manifest = entry["manifest"]
+            decision = packs_mod.admit(manifest, packs_mod.read_policy(root),
+                                       _disk_free_mb(root))
+            if decision is not None:
+                self._json(422, {"error": "admission_rejected", "pack_id": pid,
+                                 "message": decision.get("message", "准入拒绝"),
+                                 "decision": decision})
+                return
+            # 记账先于响应：所有权登记（installed_at 先空，worker 完成时补）
+            state = packs_mod.read_state(root)["packs"]
+            state[pid] = {"pack_version": manifest["pack_version"], "status": "installing",
+                          "stage": "preflight", "installed_at": None}
+            packs_mod.write_state(root, state)
+            threading.Thread(target=_packs_install_worker, args=(root, pid, manifest),
+                             daemon=True).start()
+            self._json(202, {"pack_id": pid, "status": "preflight"})
+
+        def _handle_packs_uninstall(self, body: bytes) -> None:
+            payload = self._cloud_parse(body)
+            if payload is None:
+                self._json(400, {"error": "invalid_json"})
+                return
+            pid = payload.get("pack_id")
+            if not isinstance(pid, str) or not pid:
+                self._json(400, {"error": "invalid request"})
+                return
+            rec = packs_mod.active_record(root, pid)
+            if rec is None:
+                self._json(404, {"error": "not_installed", "pack_id": pid})
+                return
+            if payload.get("confirmed") is not True:
+                # E4 安全默认（比 IF「无候选即执行」保守，记账）：未显式确认一律 409
+                self._json(409, {"affected_pools": []})
+                return
+            # 卸载序列（E7）：removing → 停引擎（尽力）→ CAS 移除 → removed
+            state = packs_mod.read_state(root)["packs"]
+            state[pid]["stage"] = "removing"
+            state[pid]["status"] = "removing"
+            packs_mod.write_state(root, state)
+            try:
+                es = config.read_engines(root)["engines"].get(pid)
+                if es:
+                    mgr.stop(pid, es)  # 尽力停；不用 _eng_call（其会先发错误响应 → 与 200 双写）
+            except Exception:  # noqa: BLE001 — 引擎已停/不存在均视为可移除
+                pass
+            for _ in range(3):
+                view = config.read_engines(root)
+                engines = dict(view["engines"])
+                engines.pop(pid, None)
+                try:
+                    config.write_engines(root, engines, view["revision"])
+                    break
+                except config.RevisionConflict:
+                    continue
+            state = packs_mod.read_state(root)["packs"]
+            state[pid].update({"stage": "removed", "status": "removed"})
+            packs_mod.write_state(root, state)
+            self._json(200, {"pack_id": pid, "status": "removed", "affected_pools": []})
 
         # ---------- 引擎配置域（③-2 Task 1） ----------
         def _handle_put_engines(self, body: bytes) -> None:
@@ -973,6 +1102,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                            if model in s.get("models", [])), None)
             if eng_id is not None:
                 es = engines_cfg[eng_id]
+                # E7：能力包卸载在途 → 数据面 503（窗口可见；卸载完成自然 404 化）
+                prec = packs_mod.read_state(root)["packs"].get(eng_id)
+                if prec and prec.get("stage") == "removing":
+                    self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
+                                 "pack_uninstalling")
+                    self._json(503, {"error": "pack_uninstalling", "engine": eng_id})
+                    return
                 if mgr.switch_target is not None and mgr.switch_target != eng_id:
                     self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
                                  "engine_switching")
@@ -1154,6 +1290,92 @@ def _validate_upstreams(upstreams) -> list[str]:
 
 
 _VALID_GPU_ROLES = ("exclusive", "shared", "none")
+
+
+# ---------- P3 能力包模块级辅助（类作用域对方法不可见，故置于模块层） ----------
+
+def _free_tcp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _disk_free_mb(root) -> int:
+    return shutil.disk_usage(root).free // (1024 * 1024)
+
+
+def _packs_status_record(pid: str, rec: dict) -> dict:
+    out = {
+        "pack_id": pid,
+        "pack_version": rec.get("pack_version", ""),
+        "status": rec.get("status", ""),
+        "stage": rec.get("stage", ""),
+        "error": rec.get("error"),
+        "sandbox_degraded": False,  # E5：沙箱维裁（SBPL macOS 特有）
+        "install_path": None,
+        "installed_at": rec.get("installed_at"),
+        "affected_pools": [],
+    }
+    for k in ("reason", "kind", "message", "action"):
+        if rec.get(k) is not None:
+            out[k] = rec[k]
+    return out
+
+
+def _packs_fail(root, pid: str, rec: dict, *, reason: str, kind: str,
+                message: str, action: str) -> None:
+    rec.update({"status": "failed", "stage": "failed", "reason": reason,
+                "kind": kind, "message": message, "action": action})
+    state = packs_mod.read_state(root)["packs"]
+    state[pid] = rec
+    packs_mod.write_state(root, state)
+
+
+def _packs_install_worker(root, pid: str, manifest: dict) -> None:
+    # 后台线程推进 preflight → preparing_runtime → writing_config → installed
+    # （记账先于响应：所有权已在受理时落 state；engines.json 写失败 → failed 自解释行）
+    def set_stage(stage: str) -> None:
+        state = packs_mod.read_state(root)["packs"]
+        state[pid]["stage"] = stage
+        packs_mod.write_state(root, state)
+
+    try:
+        set_stage("preparing_runtime")
+        port = _free_tcp_port()
+        argv = [a.replace("{python}", sys.executable).replace("{port}", str(port))
+                for a in manifest["runtime"]["launch_argv"]]
+        spec = packs_mod.build_engine_spec(manifest, engine_id=pid, port=port, argv=argv)
+        set_stage("writing_config")
+        for _ in range(3):
+            view = config.read_engines(root)
+            engines = dict(view["engines"])
+            engines[pid] = spec
+            issues = _validate_engines(engines)
+            if not issues:
+                issues = _engine_upstream_model_conflicts(
+                    engines, config.read_upstreams(root)["upstreams"])
+            if issues:
+                _packs_fail(root, pid, {"pack_version": manifest["pack_version"],
+                                        "installed_at": None},
+                            reason="model_conflict", kind="conflict",
+                            message="；".join(issues),
+                            action="改用其他模型名或移除既有声明后重试")
+                return
+            try:
+                config.write_engines(root, engines, view["revision"])
+                break
+            except config.RevisionConflict:
+                continue
+        else:
+            raise RuntimeError("engines CAS contention")
+        state = packs_mod.read_state(root)["packs"]
+        state[pid].update({"stage": "installed", "status": "installed",
+                           "installed_at": int(time.time()), "port": port})
+        packs_mod.write_state(root, state)
+    except Exception as exc:  # noqa: BLE001 — 状态机终态必须落盘
+        _packs_fail(root, pid, packs_mod.read_state(root)["packs"].get(pid, {}),
+                    reason="install_error", kind="unknown",
+                    message=str(exc), action="检查日志后重试")
 
 
 def _validate_engines(engines) -> list[str]:

@@ -1,0 +1,153 @@
+# 能力包域测试（0.1.5 P3 Step 1）：目录/manifest 严格解析/状态机/策略/准入/spec 生成。
+import tempfile
+import unittest
+from pathlib import Path
+
+from atlasfabric_gateway import packs
+from atlasfabric_gateway.packs import ManifestError
+
+VALID_MANIFEST = {
+    "pack_id": "llm.stub-echo",
+    "pack_version": "1.0.0",
+    "capability": "llm",
+    "model": {"id": "stub-pack-model", "parameter_count_b": 1},
+    "runtime": {"engine": "generic",
+                "launch_argv": ["{python}", "-m", "x", "--port", "{port}"]},
+    "resources": {"gpu_role": "none", "disk_mb": 10},
+    "lifecycle": {"mode": "on_demand"},
+}
+
+
+class CatalogTest(unittest.TestCase):
+    def test_bundled_catalog_loads_and_validates(self):
+        packs_list = packs.load_catalog()
+        self.assertEqual(len(packs_list), 1)
+        entry = packs_list[0]
+        self.assertEqual(entry["pack_id"], "llm.stub-echo")
+        self.assertIs(entry["builtin"], True)
+        self.assertEqual(entry["manifest"]["model"]["id"], "stub-pack-model")
+
+
+class ManifestTest(unittest.TestCase):
+    def test_valid_passes(self):
+        self.assertIsNone(packs.validate_manifest(VALID_MANIFEST) or None)
+
+    def test_unknown_top_level_key_rejected(self):
+        bad = dict(VALID_MANIFEST, artifacts=[{"id": "x"}])
+        with self.assertRaises(ManifestError):
+            packs.validate_manifest(bad)
+
+    def test_unknown_nested_keys_rejected(self):
+        for where, patch in (
+            ("model", {"model": {"id": "m", "parameter_count_b": 1, "extra": 1}}),
+            ("runtime", {"runtime": {"engine": "generic", "launch_argv": ["a"], "extra": 1}}),
+            ("resources", {"resources": {"gpu_role": "none", "disk_mb": 1, "extra": 1}}),
+            ("lifecycle", {"lifecycle": {"mode": "on_demand", "extra": 1}}),
+        ):
+            with self.assertRaises(ManifestError):
+                packs.validate_manifest(dict(VALID_MANIFEST, **patch))
+
+    def test_pack_id_constraints(self):
+        with self.assertRaises(ManifestError):
+            packs.validate_manifest(dict(VALID_MANIFEST, pack_id="no-dot"))
+        with self.assertRaises(ManifestError):
+            packs.validate_manifest(dict(VALID_MANIFEST, pack_id="bogus.x"))
+
+    def test_capability_prefix_mismatch(self):
+        with self.assertRaises(ManifestError):
+            packs.validate_manifest(dict(VALID_MANIFEST, pack_id="tts.stub-echo"))
+
+    def test_resource_and_lifecycle_constraints(self):
+        with self.assertRaises(ManifestError):
+            packs.validate_manifest(dict(VALID_MANIFEST,
+                                         resources={"gpu_role": "bogus", "disk_mb": 1}))
+        with self.assertRaises(ManifestError):
+            packs.validate_manifest(dict(VALID_MANIFEST,
+                                         resources={"gpu_role": "none", "disk_mb": True}))
+        with self.assertRaises(ManifestError):
+            packs.validate_manifest(dict(VALID_MANIFEST,
+                                         lifecycle={"mode": "resident"}))
+
+    def test_parameter_count_positive(self):
+        with self.assertRaises(ManifestError):
+            packs.validate_manifest(dict(VALID_MANIFEST,
+                                         model={"id": "m", "parameter_count_b": 0}))
+
+
+class StateTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "afroot"
+        from atlasfabric_gateway import config
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_default_and_roundtrip(self):
+        self.assertEqual(packs.read_state(self.root), {"packs": {}})
+        packs.write_state(self.root, {"llm.stub-echo": {"status": "installed", "stage": "installed"}})
+        self.assertEqual(packs.read_state(self.root)["packs"]["llm.stub-echo"]["status"], "installed")
+
+    def test_active_record_excludes_removed(self):
+        packs.write_state(self.root, {"llm.stub-echo": {"status": "installed"}})
+        self.assertIsNotNone(packs.active_record(self.root, "llm.stub-echo"))
+        packs.write_state(self.root, {"llm.stub-echo": {"status": "removed"}})
+        self.assertIsNone(packs.active_record(self.root, "llm.stub-echo"))
+        self.assertIsNone(packs.active_record(self.root, "nope"))
+
+
+class PolicyTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "afroot"
+        from atlasfabric_gateway import config
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_default_and_roundtrip(self):
+        self.assertEqual(packs.read_policy(self.root), packs.POLICY_DEFAULT)
+        packs.write_policy(self.root, {"max_model_parameters_b": 4096,
+                                       "system_reserved_memory_mb": 2048})
+        self.assertEqual(packs.read_policy(self.root)["max_model_parameters_b"], 4096)
+
+    def test_range_enforced(self):
+        for bad in ({"max_model_parameters_b": 1023, "system_reserved_memory_mb": 8192},
+                    {"max_model_parameters_b": 65537, "system_reserved_memory_mb": 8192},
+                    {"max_model_parameters_b": 4096, "system_reserved_memory_mb": True}):
+            with self.assertRaises(ValueError):
+                packs.write_policy(self.root, bad)
+
+
+class AdmitTest(unittest.TestCase):
+    POLICY = {"max_model_parameters_b": 65536, "system_reserved_memory_mb": 8192}
+
+    def test_pass_returns_none(self):
+        self.assertIsNone(packs.admit(VALID_MANIFEST, self.POLICY, disk_free_mb=100000))
+
+    def test_model_too_large(self):
+        decision = packs.admit(dict(VALID_MANIFEST,
+                                    model={"id": "m", "parameter_count_b": 99999}),
+                               self.POLICY, disk_free_mb=100000)
+        self.assertEqual(decision["dimension"], "resources")
+        self.assertEqual(decision["reason"], "model_too_large")
+
+    def test_insufficient_disk(self):
+        decision = packs.admit(VALID_MANIFEST, self.POLICY, disk_free_mb=1)
+        self.assertEqual(decision["reason"], "insufficient_disk")
+
+
+class BuildSpecTest(unittest.TestCase):
+    def test_spec_shape(self):
+        spec = packs.build_engine_spec(VALID_MANIFEST, engine_id="llm.stub-echo",
+                                       port=9100, argv=["py", "-m", "x", "--port", "9100"])
+        self.assertEqual(spec, {"type": "generic", "models": ["stub-pack-model"],
+                                "port": 9100, "gpu_role": "none",
+                                "launch": {"argv": ["py", "-m", "x", "--port", "9100"]},
+                                "ready_timeout": 10})
+
+
+if __name__ == "__main__":
+    unittest.main()
