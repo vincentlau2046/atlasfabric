@@ -192,5 +192,160 @@ class PacksHttpTest(unittest.TestCase):
         self.assertEqual(payload["error"], "pack_uninstalling")
 
 
+    # ---------- 终审修复（C2/I-A）：所有权与并发防护 ----------
+
+    def _put_engine(self, eid: str, spec: dict, revision: int):
+        return call(f"{self.base}/admin/engines", "PUT",
+                    {"expected_revision": revision, "engines": {eid: spec}})
+
+    def test_install_rejects_occupied_engine_id(self):
+        from tests._harness import engine_spec, fresh_port
+        user_spec = engine_spec(fresh_port())
+        _, eng = call(f"{self.base}/admin/engines")
+        code, _ = self._put_engine("llm.stub-echo", user_spec, eng["revision"])
+        self.assertEqual(code, 200)
+        code, body = call(f"{self.base}/admin/packs/install", "POST",
+                          {"pack_id": "llm.stub-echo"})
+        self.assertEqual(code, 409)
+        self.assertEqual(body["error"], "engine_id_occupied")
+        # 装配不得推进：要么无行，要么终态 failed=engine_id_occupied；
+        # engines.json 不得被包桥覆盖（C2）
+        deadline = time.time() + 3
+        rec = None
+        while time.time() < deadline:
+            _, status = call(f"{self.base}/admin/packs/status")
+            rec = next((r for r in status["packs"]
+                        if r["pack_id"] == "llm.stub-echo"), None)
+            if rec is None or rec.get("stage") in ("failed", "installed"):
+                break
+            time.sleep(0.1)
+        self.assertTrue(rec is None or (rec["stage"] == "failed"
+                                        and rec.get("reason") == "engine_id_occupied"),
+                        f"装配不得占用既有引擎（rec={rec}）")
+        _, eng2 = call(f"{self.base}/admin/engines")
+        self.assertEqual(eng2["engines"]["llm.stub-echo"], user_spec)
+
+    def test_failed_row_allows_reinstall(self):
+        # failed 终态不占用：恢复冲突源后可重装（I-A：failed 行不得永久 409）
+        call(f"{self.base}/admin/upstreams", "PUT",
+             {"expected_revision": 1,
+              "upstreams": {"u1": {"base_url": "http://127.0.0.1:9", "api_key": "k",
+                                   "models": ["stub-pack-model"]}}})
+        call(f"{self.base}/admin/packs/install", "POST", {"pack_id": "llm.stub-echo"})
+        rec = wait_installed(self.base, "llm.stub-echo")
+        self.assertEqual(rec["stage"], "failed")
+        # failed 未写入引擎域 → 无可卸载（404），重装是恢复路径
+        code, body = call(f"{self.base}/admin/packs/uninstall", "POST",
+                          {"pack_id": "llm.stub-echo", "confirmed": True})
+        self.assertEqual(code, 404)
+        call(f"{self.base}/admin/upstreams", "PUT",
+             {"expected_revision": 2,
+              "upstreams": {"u1": {"base_url": "http://127.0.0.1:9", "api_key": "k",
+                                   "models": ["demo-model"]}}})
+        code, _ = call(f"{self.base}/admin/packs/install", "POST",
+                       {"pack_id": "llm.stub-echo"})
+        self.assertEqual(code, 202)
+        rec = wait_installed(self.base, "llm.stub-echo")
+        self.assertEqual(rec["stage"], "installed")
+
+    def test_uninstall_engine_modified_409(self):
+        # C2 所有权核验：engines 声明在安装后被外部改动 → 拒卸且保留现场
+        self._install_and_start()
+        _, eng = call(f"{self.base}/admin/engines")
+        spec = dict(eng["engines"]["llm.stub-echo"])
+        spec["port"] = spec["port"] + 1
+        code, _ = self._put_engine("llm.stub-echo", spec, eng["revision"])
+        self.assertEqual(code, 200)
+        code, body = call(f"{self.base}/admin/packs/uninstall", "POST",
+                          {"pack_id": "llm.stub-echo", "confirmed": True})
+        self.assertEqual(code, 409)
+        self.assertEqual(body["error"], "engine_modified_since_install")
+        _, eng2 = call(f"{self.base}/admin/engines")
+        self.assertIn("llm.stub-echo", eng2["engines"])  # 外部改动保留
+        _, status = call(f"{self.base}/admin/packs/status")
+        rec = next(r for r in status["packs"] if r["pack_id"] == "llm.stub-echo")
+        self.assertEqual(rec["status"], "installed")  # 不误删、不回退
+        # 现场清理：先停引擎（进程归我），声明留给临时根
+        call(f"{self.base}/admin/engines/llm.stub-echo/stop", "POST")
+
+    def test_uninstall_rejects_in_progress_states(self):
+        # 装配/卸载在途 → 卸载拒绝（并发窗口不与 worker 争写）
+        from atlasfabric_gateway import packs as packs_mod
+        state = packs_mod.read_state(self.f.root)
+        state["packs"]["llm.stub-echo"] = {"pack_version": "0.1.0",
+                                           "status": "installing",
+                                           "stage": "writing_config",
+                                           "installed_at": None}
+        packs_mod.write_state(self.f.root, state["packs"])
+        code, body = call(f"{self.base}/admin/packs/uninstall", "POST",
+                          {"pack_id": "llm.stub-echo", "confirmed": True})
+        self.assertEqual(code, 409)
+        self.assertEqual(body["error"], "install_in_progress")
+        state = packs_mod.read_state(self.f.root)
+        state["packs"]["llm.stub-echo"] = {"pack_version": "0.1.0",
+                                           "status": "removing",
+                                           "stage": "removing",
+                                           "installed_at": None}
+        packs_mod.write_state(self.f.root, state["packs"])
+        code, body = call(f"{self.base}/admin/packs/uninstall", "POST",
+                          {"pack_id": "llm.stub-echo", "confirmed": True})
+        self.assertEqual(code, 409)
+        self.assertEqual(body["error"], "uninstall_in_progress")
+
+    def test_uninstall_cas_exhaust_503(self):
+        # CAS 耗尽 ≠ removed：503 + 回滚 installed（可重试），engines 不动
+        from unittest import mock
+        from atlasfabric_gateway import config as cfg
+        self._install_and_start()
+        call(f"{self.base}/admin/engines/llm.stub-echo/stop", "POST")
+        with mock.patch.object(cfg, "write_engines",
+                               side_effect=cfg.RevisionConflict(current_revision=99)):
+            code, body = call(f"{self.base}/admin/packs/uninstall", "POST",
+                              {"pack_id": "llm.stub-echo", "confirmed": True})
+        self.assertEqual(code, 503)
+        self.assertEqual(body["error"], "remove_failed")
+        _, eng = call(f"{self.base}/admin/engines")
+        self.assertIn("llm.stub-echo", eng["engines"])
+        _, status = call(f"{self.base}/admin/packs/status")
+        rec = next(r for r in status["packs"] if r["pack_id"] == "llm.stub-echo")
+        self.assertEqual(rec["status"], "installed")  # 回滚，可重试
+        code, _ = call(f"{self.base}/admin/packs/uninstall", "POST",
+                       {"pack_id": "llm.stub-echo", "confirmed": True})
+        self.assertEqual(code, 200)
+
+    def test_startup_reconcile_marks_orphan_installing_failed(self):
+        # 重启孤儿：上次进程的 installing 行随进程消亡 → 启动时标 failed（可重装）。
+        # 同根起新服务实例（GatewayFixture 会换临时根，不能用）。
+        import threading
+        from atlasfabric_gateway import packs as packs_mod
+        from atlasfabric_gateway import server as server_mod
+        state = packs_mod.read_state(self.f.root)
+        state["packs"]["llm.stub-echo"] = {"pack_version": "0.1.0",
+                                           "status": "installing",
+                                           "stage": "preparing_runtime",
+                                           "installed_at": None}
+        packs_mod.write_state(self.f.root, state["packs"])
+        self.f.stop()  # 保留下临时根与 state 文件
+        s2 = server_mod.make_server(self.f.root, "127.0.0.1", 0, "test-token", None)
+        base2 = f"http://127.0.0.1:{s2.server_address[1]}"
+        t2 = threading.Thread(target=s2.serve_forever, daemon=True)
+        t2.start()
+        try:
+            _, status = call(f"{base2}/admin/packs/status")
+            rec = next((r for r in status["packs"]
+                        if r["pack_id"] == "llm.stub-echo"), None)
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec["status"], "failed")
+            self.assertEqual(rec.get("reason"), "interrupted")
+            code, _ = call(f"{base2}/admin/packs/install", "POST",
+                           {"pack_id": "llm.stub-echo"})
+            self.assertEqual(code, 202)
+        finally:
+            s2.shutdown()
+            s2.server_close()
+            t2.join(timeout=3)
+            self.f.cleanup()
+
+
 if __name__ == "__main__":
     unittest.main()

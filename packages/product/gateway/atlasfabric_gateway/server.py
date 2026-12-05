@@ -66,6 +66,23 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     anomalies = AnomalyCollector()  # ③-3：纯内存环形缓冲；引擎健康断连事件经 sink 注入
     mgr.anomaly_sink = anomalies.record
 
+    # 终审 I-A 启动对账：上次进程的 in-flight 装配行随进程消亡，标 failed
+    # （自解释 + 可重装）；worker 只在本进程内存活，重启后 installing 必为孤儿。
+    try:
+        _pst = packs_mod.read_state(root)["packs"]
+        _dirty = False
+        for _pid, _rec in _pst.items():
+            if isinstance(_rec, dict) and _rec.get("status") == "installing":
+                _rec.update({"status": "failed", "stage": "failed",
+                             "reason": "interrupted", "kind": "unknown",
+                             "message": "网关重启时装配中断",
+                             "action": "重试安装"})
+                _dirty = True
+        if _dirty:
+            packs_mod.write_state(root, _pst)
+    except Exception:  # noqa: BLE001 — 对账失败不阻断启动（状态机读取自身容错）
+        pass
+
     # 云端块（0.1.5 P1）进程内态：发现候选与最近发现时刻（重启即失，按需重发现）
     _cloud_candidates: dict[str, list] = {}
     _cloud_last_discovery: list = [None]
@@ -512,6 +529,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if packs_mod.active_record(root, pid) is not None:
                 self._json(409, {"error": "already_installed_or_installing", "pack_id": pid})
                 return
+            # 终审 C2：包桥只许占用自己写入的引擎声明——engines.json 已有同名
+            # 声明（用户手工引擎/另一包）时拒绝，绝不静默覆盖
+            if pid in config.read_engines(root)["engines"]:
+                self._json(409, {"error": "engine_id_occupied", "pack_id": pid,
+                                 "message": "engines.json 已有同名引擎声明，"
+                                            "包不得占用（请改名或先移除该声明）"})
+                return
             manifest = entry["manifest"]
             decision = packs_mod.admit(manifest, packs_mod.read_policy(root),
                                        _disk_free_mb(root))
@@ -538,34 +562,62 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if not isinstance(pid, str) or not pid:
                 self._json(400, {"error": "invalid request"})
                 return
-            rec = packs_mod.active_record(root, pid)
-            if rec is None:
+            state = packs_mod.read_state(root)["packs"]
+            rec = state.get(pid)
+            if rec is None or rec.get("status") in ("removed", "failed"):
                 self._json(404, {"error": "not_installed", "pack_id": pid})
+                return
+            # 终审 I-A：在途状态不与 worker 争写（装配窗/卸载窗显式拒绝）
+            if rec.get("status") == "installing":
+                self._json(409, {"error": "install_in_progress", "pack_id": pid,
+                                 "message": "装配进行中，等待 installed/failed 终态后再卸载"})
+                return
+            if rec.get("status") == "removing":
+                self._json(409, {"error": "uninstall_in_progress", "pack_id": pid})
                 return
             if payload.get("confirmed") is not True:
                 # E4 安全默认（比 IF「无候选即执行」保守，记账）：未显式确认一律 409
                 self._json(409, {"affected_pools": []})
                 return
+            # 终审 C2 所有权核验：只删自己写入的 spec。engines 声明在安装后被
+            # 外部改动（或包从未写入该声明）→ 拒卸并保留现场
+            engines_view = config.read_engines(root)
+            es = engines_view["engines"].get(pid)
+            snap = rec.get("engine_spec")
+            if es is not None and (snap is None or es != snap):
+                self._json(409, {"error": "engine_modified_since_install", "pack_id": pid,
+                                 "message": "引擎声明在安装后被外部修改，包卸载不会删除它"
+                                            "（请先在引擎域处理该声明）"})
+                return
             # 卸载序列（E7）：removing → 停引擎（尽力）→ CAS 移除 → removed
-            state = packs_mod.read_state(root)["packs"]
             state[pid]["stage"] = "removing"
             state[pid]["status"] = "removing"
             packs_mod.write_state(root, state)
-            try:
-                es = config.read_engines(root)["engines"].get(pid)
-                if es:
+            if es is not None:
+                try:
                     mgr.stop(pid, es)  # 尽力停；不用 _eng_call（其会先发错误响应 → 与 200 双写）
-            except Exception:  # noqa: BLE001 — 引擎已停/不存在均视为可移除
-                pass
+                except Exception:  # noqa: BLE001 — 引擎已停/不存在均视为可移除
+                    pass
+            removed = False
             for _ in range(3):
                 view = config.read_engines(root)
                 engines = dict(view["engines"])
                 engines.pop(pid, None)
                 try:
                     config.write_engines(root, engines, view["revision"])
+                    removed = True
                     break
                 except config.RevisionConflict:
                     continue
+            if not removed:
+                # 终审 I-A：CAS 耗尽 ≠ removed——回滚 installed，可重试
+                state = packs_mod.read_state(root)["packs"]
+                state[pid].update({"stage": "installed", "status": "installed"})
+                packs_mod.write_state(root, state)
+                self._json(503, {"error": "remove_failed", "pack_id": pid,
+                                 "message": "engines.json 持续并发冲突，卸载未生效"
+                                            "（已回滚到 installed，可重试）"})
+                return
             state = packs_mod.read_state(root)["packs"]
             state[pid].update({"stage": "removed", "status": "removed"})
             packs_mod.write_state(root, state)
@@ -1371,6 +1423,14 @@ def _packs_install_worker(root, pid: str, manifest: dict) -> None:
         for _ in range(3):
             view = config.read_engines(root)
             engines = dict(view["engines"])
+            if pid in engines:
+                # 终审 C2 兜底：受理后同名声明并发出现 → 绝不覆盖
+                _packs_fail(root, pid, {"pack_version": manifest["pack_version"],
+                                        "installed_at": None},
+                            reason="engine_id_occupied", kind="conflict",
+                            message="engines.json 已有同名引擎声明（与受理时并发出现）",
+                            action="移除同名引擎后重试")
+                return
             engines[pid] = spec
             issues = _validate_engines(engines)
             if not issues:
@@ -1392,7 +1452,9 @@ def _packs_install_worker(root, pid: str, manifest: dict) -> None:
             raise RuntimeError("engines CAS contention")
         state = packs_mod.read_state(root)["packs"]
         state[pid].update({"stage": "installed", "status": "installed",
-                           "installed_at": int(time.time()), "port": port})
+                           "installed_at": int(time.time()), "port": port,
+                           # 所有权快照（终审 C2）：卸载只删与此逐字相等的声明
+                           "engine_spec": spec})
         packs_mod.write_state(root, state)
     except Exception as exc:  # noqa: BLE001 — 状态机终态必须落盘
         _packs_fail(root, pid, packs_mod.read_state(root)["packs"].get(pid, {}),
