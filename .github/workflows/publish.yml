@@ -54,11 +54,13 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           VERSION="${TAG#v}"
+          # 指数退避（adjudication Task 3）：累计 ≈7.75min，覆盖实测 ~5min packument 传播 + 尾部余量
+          DELAYS=(15 30 60 120 240)
           for i in 1 2 3 4 5; do
             if npm view "@atlaswork/atlasfabric@$VERSION" dist.integrity dist.attestations; then
               exit 0
             fi
-            echo "registry 传播中，重试 $i/5"; sleep 15
+            echo "registry 传播中，重试 $i/5（下次等 ${DELAYS[$((i-1))]}s）"; sleep "${DELAYS[$((i-1))]}"
           done
           echo "registry 复核超时" >&2
           exit 1
