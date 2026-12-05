@@ -33,8 +33,9 @@ class Handler(BaseHTTPRequestHandler):
             for i in range(3):
                 self.wfile.write(f'data: {json.dumps({"chunk": i, "text": "atlasfabric-e2e-ok"})}\n\n'.encode())
                 self.wfile.flush()
-            self.wfile.write(b'data: {"usage": {"prompt_tokens": 11, "completion_tokens": 7,'
-                             b' "prompt_tokens_details": {"cached_tokens": 3}}}\n\n')
+            # 终审 Important：SSE 与非流式用量取不同值——步 17 才能证明两条采集路径各自落行
+            self.wfile.write(b'data: {"usage": {"prompt_tokens": 13, "completion_tokens": 5,'
+                             b' "prompt_tokens_details": {"cached_tokens": 1}}}\n\n')
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
             self.close_connection = True

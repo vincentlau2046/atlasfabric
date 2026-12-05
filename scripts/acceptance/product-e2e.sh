@@ -278,14 +278,15 @@ echo "$PROM" | grep -q "^atlasfabric_requests_total " || fail_exit "/metrics 缺
 echo "$PROM" | grep -q "^atlasfabric_anomalies_total{" || fail_exit "/metrics 缺 anomalies_total"
 pass "16 /api/metrics 聚合 + /metrics Prometheus"
 
-# 17. token/TTFT 落库：流式行 tokens_out=7（SSE usage 旁路）、非流式行 tokens_in=11
+# 17. token/TTFT 落库：流式行 in=13/out=5/cached=1（SSE usage 旁路，取值与非流式不同——
+#     两个 find 不可命中同一行，SSE 采集失效即发布门拦截）、非流式行 in=11/cached=3/out=7
 REQLOG2="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=50")"
 TOK_JSON="$(echo "$REQLOG2" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
   const rows=JSON.parse(s).requests;
-  const stream=rows.find(r=>r.tokens_out===7 && r.ttft_ms!=null);
-  const nonstream=rows.find(r=>r.tokens_in===11 && r.tokens_in_cached===3);
-  console.log([!!stream, !!nonstream].join(' '))})")"
-expect_eq "$TOK_JSON" "true true" "token 落库缺项（流式 out=7+ttft / 非流式 in=11 cached=3）"
-pass "17 token/TTFT 采集落库（SSE 旁路 + 非流式解析）"
+  const stream=rows.find(r=>r.tokens_in===13 && r.tokens_out===5 && r.tokens_in_cached===1 && r.ttft_ms!=null);
+  const nonstream=rows.find(r=>r.tokens_in===11 && r.tokens_in_cached===3 && r.tokens_out===7);
+  console.log([!!stream, !!nonstream, stream&&nonstream ? stream.id!==nonstream.id : false].join(' '))})")"
+expect_eq "$TOK_JSON" "true true true" "token 落库缺项（流式 13/5/1+ttft / 非流式 11/3/7 须为两行）"
+pass "17 token/TTFT 采集落库（SSE 旁路 + 非流式解析，双路径区分）"
 
 echo "PRODUCT-E2E PASS"
