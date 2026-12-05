@@ -34,7 +34,41 @@
 
 _待块开工时成文：网关 cloud 配置域 + 端点 + console CloudPanel 接线 + e2e 步骤。_
 
+## Task P1: 云端能力块
+
+**裁决（2026-12-05，据设计简报）：**
+- **D1 配置域**：新建 `cloud.json` CAS 域（config.py 三件套模式，0644），providers 一级 `{revision, providers: {<name>: {...}}}` + `retired_aliases`。**不用** upstreams 记录扩展（两个概念不混）；**不用** IF 文件字节指纹——`config_fingerprint` = 该 provider 记录规范化 JSON 的 sha256 前 16 hex（逐实体 CAS，避免无关编辑互扰）。
+- **D2 路由**：云为第三路由类 `engine → upstream → cloud`（复用 proxy.py 转发；匹配 = 别名 → 注册表精确全名 → 短名，first-wins；可达集 = `model_specs ∪ enabled_models` 地板语义，发现失败不收缩）。新增 `ATLASFABRIC_*_KEY` 命名（AF 不读 IF env）。
+- **D3 预设**：`atlasfabric_gateway/cloud_presets.json`（包内数据，随 vendor 拷贝自带；stdlib json）。9 预设同 IF（id/bases/env_var/discovery），**不含** models 目录（P1 剪裁，模型知识来自 discover/manual specs——台账记剪裁）。`<root>/config/cloud_presets.json` 用户覆盖优先。
+- **D4 密钥**：`<root>/secrets/cloud_secrets.env`（0600，dotenv，锁内全量重写）；provider 记录存 `key_env_var` 不存明文；key_source = managed/external/unset；加 provider 先写 secret 后写 config（IF 顺序）；`_known_secrets()` 纳入 secrets 文件值。upstreams.json 明文 api_key 为既有 wart，本块不动（台账记）。
+- **D5 端点**：IF 路径与响应形状**逐字保留**（11 端点；error-in-200 业务通道、逐 provider 指纹 CAS、DELETE 带 body、probe 词族）——console 客户端 34+29+12 测试钉死的契约即网关验收契约。`GET /admin/cloud/provider-impact` P1 不实现（客户端不调用；台账记）。
+- **D6 console 接线**：`api/cloud.ts` 零改动；`PAGES.cloud → CloudPanel`。附带 Ruling 4：`PAGES.anomaly → AnomalyPanel`（面板已移植且吃 AF 原生 /api/anomalies）。
+- **剪裁**：后台发现轮询线程 P1 不做（discovery_interval 存而不用；发现 = discover/reload 按需）——台账记。
+
+**Files:**
+- Create: `packages/product/gateway/atlasfabric_gateway/cloud.py`（PresetsStore + CloudConfig CAS + SecretsStore + registry/别名/地板 + 指纹）
+- Create: `packages/product/gateway/atlasfabric_gateway/cloud_presets.json`
+- Create: `packages/product/gateway/tests/test_cloud.py`（+ `test_cloud_http.py`）
+- Modify: `packages/product/gateway/atlasfabric_gateway/server.py`（cloud 端点 + 第三路由类 + _known_secrets 扩展）
+- Modify: `packages/console/src/shell/Shell.tsx`（cloud/anomaly 两占位接线）
+- Modify: `scripts/acceptance/product-e2e.sh`（步 18-20）
+- Plan/Ledger: 本文件 + workspace ledger
+
+**Interfaces:**
+- Consumes: config.py CAS 三件套模式；proxy.py 转发；obs._known_secrets；console `api/cloud.ts` IF 形状契约（钉死，不改）。
+- Produces: `/admin/cloud/*` 11 端点中 10 个（provider-impact 缓）；第三路由类；`cloud.json`/`cloud_secrets.env`/`cloud_presets.json` 三文件布局；e2e 步 18-20。
+
+- [ ] **Step 1: cloud.py 骨架 TDD**——CloudConfig 读写/CAS 409/损坏 fail-closed/未知字段保留；SecretsStore 0600 + dotenv 原子重写；预设加载（包内默认 + 用户覆盖）。
+- [ ] **Step 2: 注册表语义 TDD**——floor（specs ∪ enabled_models 不收缩）、别名校验（字符集/保留前缀 ATLASFABRIC-?/冲突/退役）、指纹（记录哈希，编辑即变、无关编辑不变）。
+- [ ] **Step 3: 端点 TDD**（test_cloud_http.py）——10 端点请求/响应逐字段对照 console 客户端钉死形状；加 provider 先 secret 后 config；删 provider 退役别名；provider-update 指纹 409 `config_conflict` + probe 词族；provider-alias 窄 409。
+- [ ] **Step 4: 第三路由类 TDD**——engine → upstream → cloud 顺序；别名/短名解析；不可达 → 404 no_route（不静默 fallback）；云转发走 proxy.py；脱敏（secrets 值进 _known_secrets）。
+- [ ] **Step 5: 全套件绿**（gateway py3.11.18 + console 不动套件仍绿）。
+- [ ] **Step 6: Shell 接线**（cloud/anomaly 两页）+ console 套件绿。
+- [ ] **Step 7: e2e 步 18-20**（预设非空 → preset+manual 双路径加 provider（fake key、stub 为 base）→ 云路由推理打 stub → provider-models enable → 删除退役）→ 双端跑绿。
+- [ ] **Step 8: PR → 合并 → 台账**。
+
 ## Task P2: 安全深化块（同上待成文）
+
 
 ## Task P3: 能力包块（同上待成文）
 
