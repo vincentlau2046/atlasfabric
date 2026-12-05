@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Badge, Button, Card } from "@atlaswork/ui-kit";
-import { UnderConstruction } from "../../shell/UnderConstruction";
 import { fetchGatewayStatus } from "../../api/af/status";
+import { fetchAnomalies, type AnomalyEventView } from "../../api/af/anomalies";
+import { fetchMetrics } from "../../api/af/metrics";
 import {
   engineAction,
   fetchEnginesRuntime,
@@ -21,6 +22,20 @@ const OWNERSHIP_TONE: Record<string, "ok" | "warn" | "neutral" | "info"> = {
 };
 const MODE_LABEL: Record<string, string> = { idle: "空闲", exclusive: "独占", shared: "共享" };
 
+const SEVERITY_LABEL: Record<string, string> = {
+  info: "信息", warning: "警告", error: "错误", critical: "严重",
+};
+const SEVERITY_TONE: Record<string, "ok" | "warn" | "neutral" | "info"> = {
+  info: "neutral", warning: "warn", error: "warn", critical: "warn",
+};
+const CATEGORY_LABEL: Record<string, string> = {
+  routing: "路由", model: "模型", auth: "鉴权", config: "配置", cloud: "云端",
+};
+
+function anomalyKey(e: AnomalyEventView): string {
+  return e.id;
+}
+
 function verdictText(v: EngineActionVerdict): string {
   if (v.ok) return "";
   if (v.kind === "conflict") return `冲突（${v.error}${v.detail ? `：${v.detail}` : ""}）`;
@@ -36,9 +51,9 @@ function actionLabel(e: EngineRuntime): "wake" | "sleep" | "stop" | "start" | nu
   return null;
 }
 
-/** 状态页（③-2）：网关状态 + 引擎生命周期 + GPU + 运维操作实卡；
- * 异常/指标块仍「建设中（阶段③-3）」。不伪造数值：VRAM 读不到显示
- * 「不可用」而非 0；外部持有引擎零信号（只读徽标）。 */
+/** 状态页（③-3）：网关状态 + 引擎生命周期 + GPU + 运维操作 + 异常事件 + 指标
+ * 实卡。不伪造数值：VRAM 读不到显示「不可用」而非 0；异常缓冲空显示
+ * 「暂无异常事件」；外部持有引擎零信号（只读徽标）。 */
 export function StatusPage() {
   const qc = useQueryClient();
   const { data: status, isError } = useQuery({
@@ -55,6 +70,16 @@ export function StatusPage() {
     queryKey: ["af-gpu"],
     queryFn: fetchGpuView,
     refetchInterval: 5000,
+  });
+  const anomaliesQ = useQuery({
+    queryKey: ["af-anomalies"],
+    queryFn: () => fetchAnomalies(20),
+    refetchInterval: 10000,
+  });
+  const metricsQ = useQuery({
+    queryKey: ["af-metrics-1h"],
+    queryFn: () => fetchMetrics("1h"),
+    refetchInterval: 15000,
   });
   const [opsOut, setOpsOut] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
@@ -245,11 +270,73 @@ export function StatusPage() {
         </Card>
       </div>
 
-      <div data-testid="uc-anomaly">
-        <UnderConstruction title="异常事件" stage="阶段③-3 可观测能力块" />
+      <div data-testid="anomaly-block">
+        <Card title="异常事件">
+          {anomaliesQ.isError ? (
+            <p className="af-product__muted" data-testid="anomaly-block-error" role="alert">
+              异常事件读取失败（/api/anomalies）
+            </p>
+          ) : !anomaliesQ.data ? (
+            <p className="af-product__muted">加载中…</p>
+          ) : anomaliesQ.data.length === 0 ? (
+            <p className="af-product__muted" data-testid="anomaly-block-empty">
+              暂无异常事件——环形缓冲保留最近 500 条（纯内存，重启即清）。
+            </p>
+          ) : (
+            <table className="af-table" data-testid="anomaly-table">
+              <thead>
+                <tr><th>级别</th><th>类别</th><th>事件</th><th>可能原因</th><th>时间</th></tr>
+              </thead>
+              <tbody>
+                {anomaliesQ.data.map((e) => (
+                  <tr key={anomalyKey(e)} data-testid={`anomaly-row-${e.id}`}>
+                    <td><Badge tone={SEVERITY_TONE[e.severity] ?? "neutral"}>{SEVERITY_LABEL[e.severity] ?? e.severity}</Badge></td>
+                    <td>{CATEGORY_LABEL[e.category] ?? e.category}</td>
+                    <td>
+                      {e.message}
+                      {e.model && <span className="af-product__muted">（{e.model}）</span>}
+                      {e.status_code != null && <span className="af-product__muted"> HTTP {e.status_code}</span>}
+                    </td>
+                    <td className="af-product__muted">{e.possible_cause ?? "—"}</td>
+                    <td className="af-product__muted">{e.ts}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Card>
       </div>
-      <div data-testid="uc-metrics">
-        <UnderConstruction title="指标" stage="阶段③-3 可观测能力块" />
+
+      <div data-testid="metrics-block">
+        <Card title="指标（近 1 小时）">
+          {metricsQ.isError ? (
+            <p className="af-product__muted" data-testid="metrics-block-error" role="alert">
+              指标聚合读取失败（/api/metrics）
+            </p>
+          ) : !metricsQ.data ? (
+            <p className="af-product__muted">加载中…</p>
+          ) : (
+            <dl className="af-product__kv" data-testid="metrics-kpi">
+              <div>
+                <dt>请求</dt>
+                <dd data-testid="metrics-requests">{metricsQ.data.totals.requests}</dd>
+              </div>
+              <div>
+                <dt>错误</dt>
+                <dd data-testid="metrics-errors">{metricsQ.data.totals.errors}</dd>
+              </div>
+              <div>
+                <dt>Tokens 入/出</dt>
+                <dd data-testid="metrics-tokens">
+                  {metricsQ.data.totals.tokens_in} / {metricsQ.data.totals.tokens_out}
+                </dd>
+              </div>
+            </dl>
+          )}
+          <p className="af-product__muted">
+            <a href="#/usage" data-testid="metrics-usage-link">查看用量 →</a>
+          </p>
+        </Card>
       </div>
     </div>
   );
