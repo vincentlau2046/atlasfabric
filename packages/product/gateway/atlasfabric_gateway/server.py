@@ -3,13 +3,17 @@
 # 409 revision_conflict / 502 upstream_unreachable；代理响应统一 close-delimited 字节透传。
 from __future__ import annotations
 
+import fnmatch
 import json
+import os
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, config, proxy
+from . import cloud as cloud_mod
 from . import engines as engine_mod
 from . import observability as obs
 from .observability import AnomalyCollector
@@ -25,6 +29,15 @@ class GatewayServer(ThreadingHTTPServer):
     # 对「活监听」的占用仍报错（exit 3 语义不变，posix 不因 REUSEADDR 抢占监听）。
     allow_reuse_address = True
     daemon_threads = True
+
+
+class _CloudHttpError(Exception):
+    """云端管理面处理器内短路错误（http 状态 + 响应载荷）。"""
+
+    def __init__(self, http: int, payload: dict):
+        self.http = http
+        self.payload = payload
+        super().__init__(payload.get("error", ""))
 
 
 def _default_console_path() -> Path:
@@ -45,6 +58,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     anomalies = AnomalyCollector()  # ③-3：纯内存环形缓冲；引擎健康断连事件经 sink 注入
     mgr.anomaly_sink = anomalies.record
 
+    # 云端块（0.1.5 P1）进程内态：发现候选与最近发现时刻（重启即失，按需重发现）
+    _cloud_candidates: dict[str, list] = {}
+    _cloud_last_discovery: list = [None]
+
     # 观测面脱敏（终审 Important）：model 值若与任何已知凭据相同（客户端误配置把
     # 密钥填进模型字段），日志/异常/指标一律以 [redacted] 呈现；路由仍用原值。
     # 凭据集带 1s TTL 缓存：避免每请求三次配置读，密钥轮换 1s 内生效。
@@ -60,6 +77,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                       if u.get("api_key")}
                 s |= {e.get("api_key") for e in config.read_engines(root).get("engines", {}).values()
                       if e.get("api_key")}
+                s |= {v for v in cloud_mod.secrets_all(root).values() if v}  # 云端块 secrets
             except Exception:
                 pass  # 配置读取失败不扰观测（脱敏按当前已知集）
             _secrets_cache[0] = now
@@ -150,6 +168,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 })
             elif path == "/admin/upstreams":
                 self._json(200, config.read_upstreams(root))
+            elif path == "/admin/cloud/providers":
+                self._json(200, self._cloud_view())
+            elif path == "/admin/cloud/presets":
+                presets = cloud_mod.load_presets(root)
+                self._json(200, {"presets": [dict(p, id=pid, model_count=len(p.get("models") or {}))
+                                             for pid, p in presets.items()]})
             elif path == "/admin/keys":
                 self._json(200, config.read_keys(root))
             elif path == "/admin/engines":
@@ -218,6 +242,29 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._eng_call(lambda: mgr.reset(config.read_engines(root)["engines"]))
             elif path.startswith("/admin/engines/"):
                 self._handle_engine_action(path)
+            elif path == "/admin/cloud/providers":
+                self._handle_cloud_add(self._read_body())
+            elif path == "/admin/cloud/reload":
+                self._json(200, dict(self._cloud_view(), cloud_models=self._cloud_view()["models"]))
+            elif path == "/admin/cloud/discover":
+                self._handle_cloud_discover(self._read_body())
+            elif path == "/admin/cloud/test":
+                self._handle_cloud_test(self._read_body())
+            elif path == "/admin/cloud/provider-test":
+                self._handle_cloud_provider_test(self._read_body())
+            elif path == "/admin/cloud/provider-models":
+                self._handle_cloud_provider_models(self._read_body())
+            elif path == "/admin/cloud/provider-update":
+                self._handle_cloud_provider_update(self._read_body())
+            elif path == "/admin/cloud/provider-alias":
+                self._handle_cloud_provider_alias(self._read_body())
+            else:
+                self._json(404, {"error": "not_found", "path": path})
+
+        def do_DELETE(self):
+            path = urlsplit(self.path).path
+            if path == "/admin/cloud/providers":
+                self._handle_cloud_delete(self._read_body())
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
@@ -349,6 +396,415 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             limit = max(1, min(limit, 500))
             self._json(200, {"requests": log.recent(limit)})
 
+        # ---------- 云端块（0.1.5 P1）：/admin/cloud IF 契约原样 ----------
+        def _cloud_body(self) -> dict:
+            data = cloud_mod.read_cloud(root)
+            return {"providers": data["providers"], "retired_aliases": data["retired_aliases"],
+                    "revision": data["revision"]}
+
+        def _cloud_mutate(self, fn) -> None:
+            """读-改-写（进程内 CAS 重试；gateway.lock 保证跨进程单写者）。"""
+            last: Exception | None = None
+            for _ in range(3):
+                body = self._cloud_body()
+                fn(body)
+                try:
+                    cloud_mod.write_cloud(root, {"providers": body["providers"],
+                                                 "retired_aliases": body["retired_aliases"]},
+                                          body["revision"])
+                    return
+                except config.RevisionConflict as exc:
+                    last = exc
+            raise RuntimeError(f"cloud config CAS retry exhausted: {last}")
+
+        def _cloud_view(self) -> dict:
+            body = self._cloud_body()
+            return cloud_mod.serialize_providers(
+                body["providers"], cloud_mod.secrets_all(root),
+                _cloud_candidates, _cloud_last_discovery[0])
+
+        def _cloud_key(self, rec: dict) -> str:
+            env_name = rec.get("key_env_var") or ""
+            if not env_name:
+                return ""
+            return cloud_mod.secrets_get(root, env_name) or os.environ.get(env_name) or ""
+
+        @staticmethod
+        def _cloud_parse(body: bytes) -> dict | None:
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                return None
+            return payload if isinstance(payload, dict) else None
+
+        def _handle_cloud_add(self, body: bytes) -> None:
+            payload = self._cloud_parse(body)
+            if payload is None:
+                self._json(400, {"error": "invalid_json"})
+                return
+            api_key = payload.get("api_key")
+            if not isinstance(api_key, str) or not api_key:
+                self._json(400, {"error": "api_key_required", "kind": "probe"})
+                return
+            presets = cloud_mod.load_presets(root)
+            if "preset" in payload:
+                preset_id = payload.get("preset")
+                preset = presets.get(preset_id) if isinstance(preset_id, str) else None
+                if preset is None:
+                    self._json(400, {"error": "unknown_preset", "preset": preset_id})
+                    return
+                name = preset_id
+                rec = {"preset_id": preset_id,
+                       "display_name": preset.get("display_name"),
+                       "openai_base": preset.get("openai_base"),
+                       "anthropic_base": preset.get("anthropic_base"),
+                       "timeout": preset.get("timeout", 600),
+                       "enabled": True,
+                       "discovery_enabled": bool(preset.get("discovery", True)),
+                       "key_env_var": preset.get("env_var") or cloud_mod.env_key_for_provider(name)}
+            else:
+                name = payload.get("name")
+                if not isinstance(name, str) or not name:
+                    self._json(400, {"error": "missing_name"})
+                    return
+                for attr in ("openai_base", "anthropic_base"):
+                    v = payload.get(attr)
+                    if v is not None and (not isinstance(v, str)
+                                          or not v.startswith(("http://", "https://"))):
+                        self._json(400, {"error": "invalid_base", "detail": attr})
+                        return
+                rec = {"openai_base": payload.get("openai_base"),
+                       "anthropic_base": payload.get("anthropic_base"),
+                       "timeout": payload.get("timeout", 600),
+                       "enabled": payload.get("enabled", True),
+                       "discovery_enabled": payload.get("discovery_enabled", True),
+                       "discovery_interval": payload.get("discovery_interval", 3600),
+                       "include_pattern": payload.get("include_pattern"),
+                       "key_env_var": cloud_mod.env_key_for_provider(name)}
+            if name in self._cloud_body()["providers"]:
+                self._json(400, {"error": "duplicate_provider", "provider": name})
+                return
+            env_name = rec["key_env_var"]
+            old_secret = cloud_mod.secrets_get(root, env_name) if env_name else None
+            if env_name:
+                # 先写 secret 后落配置（IF 顺序）：secret 写失败 → 配置不动
+                cloud_mod.secrets_set(root, env_name, api_key)
+
+            def mutate(b: dict) -> None:
+                if name in b["providers"]:  # 竞态后查：回滚本轮 secret 写
+                    if old_secret is None:
+                        cloud_mod.secrets_delete(root, env_name)
+                    else:
+                        cloud_mod.secrets_set(root, env_name, old_secret)
+                    raise _CloudHttpError(400, {"error": "duplicate_provider", "provider": name})
+                b["providers"][name] = rec
+
+            try:
+                self._cloud_mutate(mutate)
+            except _CloudHttpError as exc:
+                self._json(exc.http, exc.payload)
+                return
+            except RuntimeError:
+                self._json(500, {"error": "save_failed"})
+                return
+            self._json(200, {"status": "added", "provider": name})
+
+        def _handle_cloud_delete(self, body: bytes) -> None:
+            payload = self._cloud_parse(body)
+            if payload is None:
+                self._json(400, {"error": "invalid_json"})
+                return
+            name = payload.get("name")
+            found: dict | None = None
+
+            def mutate(b: dict) -> None:
+                nonlocal found
+                rec = b["providers"].pop(name, None) if isinstance(name, str) else None
+                if rec is not None:
+                    found = rec
+                    if rec.get("aliases"):
+                        b["retired_aliases"].setdefault(name, {}).update(rec["aliases"])
+
+            try:
+                self._cloud_mutate(mutate)
+            except RuntimeError:
+                self._json(500, {"error": "save_failed"})
+                return
+            if found is None:
+                self._json(404, {"error": "no_such_provider", "provider": name})
+                return
+            # P1 剪裁：AF 模型池尚无云端候选（kind=cloud），池级联清空为诚实零值（台账记）
+            self._json(200, {"status": "deleted", "provider": name,
+                             "pool_candidates_purged": 0, "pool_revision": None,
+                             "pool_purge_error": None})
+
+        def _handle_cloud_discover(self, body: bytes) -> None:
+            payload = self._cloud_parse(body) or {}
+            providers = self._cloud_body()["providers"]
+            only = payload.get("provider")
+            results: list[dict] = []
+            errors: list[str] = []
+            for name, rec in providers.items():
+                if only and name != only:
+                    continue
+                if not rec.get("enabled", True) or not rec.get("discovery_enabled", True):
+                    continue
+                base = rec.get("openai_base")
+                if not base:
+                    continue
+                url = base.rstrip("/") + "/models"
+                headers = {"Authorization": f"Bearer {self._cloud_key(rec)}"}
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(url, headers=headers),
+                                                timeout=min(rec.get("timeout", 600), 30)) as r:
+                        ids = [m.get("id") for m in (json.loads(r.read()).get("data") or [])
+                               if isinstance(m, dict) and m.get("id")]
+                except Exception as exc:
+                    errors.append(f"{name}: {exc}")
+                    continue
+                pat = rec.get("include_pattern")
+                if pat:
+                    ids = [i for i in ids if fnmatch.fnmatch(i, pat)]
+                _cloud_candidates[name] = ids
+                results.extend({"provider": name, "model_id": i,
+                                "openai_available": True,
+                                "anthropic_available": bool(rec.get("anthropic_base"))}
+                               for i in ids)
+            _cloud_last_discovery[0] = config.now_iso()
+            resp: dict = {"cloud_models": results}
+            if errors and not results:
+                resp["error"] = "; ".join(errors)
+            self._json(200, resp)
+
+        def _handle_cloud_test(self, body: bytes) -> None:
+            payload = self._cloud_parse(body) or {}
+            url = payload.get("url") or ""
+            protocol = payload.get("protocol") or "openai"
+            try:
+                result = cloud_mod.probe(url, payload.get("api_key") or "", protocol,
+                                         payload.get("probe_model") or "gpt-4o-mini")
+            except Exception as exc:  # 探针永不抛（IF 语义：响应永不 throw）
+                result = {"status": "error", "pass": False, "message": str(exc)}
+            self._json(200, {"status": result["status"], "pass": result["pass"],
+                             "protocol": protocol, "url": url,
+                             "http_status": result.get("http_status"),
+                             "model_count": result.get("model_count", 0),
+                             "message": result.get("message", "")})
+
+        def _handle_cloud_provider_test(self, body: bytes) -> None:
+            payload = self._cloud_parse(body) or {}
+            name = payload.get("name") or payload.get("provider")
+            rec = self._cloud_body()["providers"].get(name)
+            if rec is None:
+                self._json(404, {"error": "no_such_provider", "provider": name})
+                return
+            key = self._cloud_key(rec)
+            results = []
+            probe_model = payload.get("probe_model") or "gpt-4o-mini"
+            timeout = min(rec.get("timeout", 600), 60)
+            if rec.get("openai_base"):
+                results.append(dict(cloud_mod.probe(rec["openai_base"], key, "openai",
+                                                    probe_model, timeout), base="openai"))
+            if rec.get("anthropic_base"):
+                results.append(dict(cloud_mod.probe(rec["anthropic_base"], key, "anthropic",
+                                                    probe_model, timeout), base="anthropic"))
+            if not results:
+                results = [{"status": "error", "pass": False, "message": "未配置任何 base"}]
+            self._json(200, {"provider": name, "key_set": bool(key), "results": results,
+                             "ok": all(r["pass"] for r in results)})
+
+        _SPEC_ATTRS = (("supports_vision", bool), ("supports_tools", bool),
+                       ("context_window", int), ("max_output_tokens", int),
+                       ("price_input", float), ("price_output", float))
+
+        def _handle_cloud_provider_models(self, body: bytes) -> None:
+            payload = self._cloud_parse(body)
+            if payload is None:
+                self._json(400, {"error": "invalid_json"})
+                return
+            name = payload.get("provider")
+            action = payload.get("action")
+            model = payload.get("model")
+            if action not in ("enable", "disable", "add", "remove", "tag"):
+                self._json(400, {"error": "invalid_action", "action": action})
+                return
+            if not isinstance(model, str) or not model:
+                self._json(400, {"error": "invalid_model"})
+                return
+
+            def mutate(b: dict) -> None:
+                rec = b["providers"].get(name)
+                if rec is None:
+                    raise _CloudHttpError(404, {"error": "no_such_provider", "provider": name})
+                specs = rec.setdefault("model_specs", {})
+                if action == "enable":
+                    em = rec.setdefault("enabled_models", [])
+                    if model not in em:
+                        em.append(model)
+                elif action == "disable":
+                    rec["enabled_models"] = [m for m in rec.get("enabled_models") or [] if m != model]
+                elif action == "add":
+                    spec: dict = {"model_id": model, "manual": True}
+                    for attr, cast in self._SPEC_ATTRS:
+                        if attr not in payload:
+                            continue
+                        v = payload[attr]
+                        if cast is bool:
+                            if isinstance(v, bool):
+                                spec[attr] = v
+                        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+                            spec[attr] = cast(v)
+                    specs[model] = spec
+                elif action == "remove":
+                    spec = specs.get(model)
+                    if spec is None:
+                        raise _CloudHttpError(404, {"error": "model_not_found", "model": model})
+                    if not spec.get("manual"):
+                        raise _CloudHttpError(400, {"error": "not_manual", "model": model})
+                    del specs[model]
+                elif action == "tag":
+                    spec = specs.setdefault(model, {"model_id": model, "manual": True})
+                    for attr in ("supports_vision", "supports_tools"):
+                        if attr in payload:
+                            spec[attr] = bool(payload[attr])
+
+            try:
+                self._cloud_mutate(mutate)
+            except _CloudHttpError as exc:
+                self._json(exc.http, exc.payload)
+                return
+            except RuntimeError:
+                self._json(500, {"error": "save_failed"})
+                return
+            rec = self._cloud_body()["providers"][name]
+            self._json(200, {"status": "ok", "provider": name, "model": model, "action": action,
+                             "routable_count": len(cloud_mod.floor_models(rec))})
+
+        def _handle_cloud_provider_update(self, body: bytes) -> None:
+            payload = self._cloud_parse(body)
+            if payload is None:
+                self._json(400, {"error": "invalid_json"})
+                return
+            name = payload.get("name")
+            body_now = self._cloud_body()
+            rec = body_now["providers"].get(name)
+            if rec is None:
+                self._json(404, {"error": "no_such_provider", "provider": name})
+                return
+            current_fp = cloud_mod.provider_fingerprint(rec)
+            if payload.get("expected_config_fingerprint") != current_fp:
+                self._json(409, {"error": "config_conflict", "config_fingerprint": current_fp})
+                return
+            changes = {attr: payload[attr] for attr in
+                       ("display_name", "timeout", "discovery_enabled", "discovery_interval",
+                        "openai_base", "anthropic_base", "include_pattern")
+                       if attr in payload and payload[attr] != rec.get(attr)}
+            base_changed = any(a in changes for a in ("openai_base", "anthropic_base"))
+            key_action = payload.get("key_action") or "keep"
+            replace_key = key_action == "replace"
+            new_key = payload.get("api_key")
+            if replace_key:
+                if not isinstance(new_key, str) or not new_key:
+                    self._json(400, {"error": "api_key_required", "kind": "probe"})
+                    return
+                if cloud_mod.key_source_of(rec, cloud_mod.secrets_all(root)) == "external":
+                    self._json(400, {"error": "external_key_managed", "kind": "probe",
+                                     "detail": "key 由环境变量管理（secrets 未接管），请经环境侧更换"})
+                    return
+            if base_changed or replace_key:
+                probe_base = changes.get("openai_base") or rec.get("openai_base")
+                probe_proto = "openai"
+                if not probe_base:
+                    probe_base = changes.get("anthropic_base") or rec.get("anthropic_base")
+                    probe_proto = "anthropic"
+                if not probe_base:
+                    self._json(400, {"error": "probe_target_missing", "kind": "probe"})
+                    return
+                eff_key = new_key if replace_key else self._cloud_key(rec)
+                result = cloud_mod.probe(probe_base, eff_key, probe_proto,
+                                         payload.get("probe_model") or "gpt-4o-mini", timeout=30)
+                if not cloud_mod.probe_passes_for_update(result):
+                    self._json(400, {"error": "probe_failed", "kind": "probe",
+                                     "probe": result, "config_fingerprint": current_fp})
+                    return
+            if replace_key and rec.get("key_env_var"):
+                cloud_mod.secrets_set(root, rec["key_env_var"], new_key)
+
+            def mutate(b: dict) -> None:
+                b["providers"][name].update(changes)
+
+            try:
+                self._cloud_mutate(mutate)
+            except RuntimeError:
+                self._json(500, {"error": "save_failed"})
+                return
+            new_fp = cloud_mod.provider_fingerprint(self._cloud_body()["providers"][name])
+            self._json(200, {"status": "updated", "provider": name,
+                             "config_fingerprint": new_fp})
+
+        def _handle_cloud_provider_alias(self, body: bytes) -> None:
+            payload = self._cloud_parse(body)
+            if payload is None:
+                self._json(400, {"error": "invalid_json"})
+                return
+            name = payload.get("provider")
+            model_id = payload.get("model_id")
+            alias = payload.get("alias")
+            body_now = self._cloud_body()
+            rec = body_now["providers"].get(name)
+            if rec is None:
+                self._json(404, {"error": "no_such_provider", "provider": name})
+                return
+            current_fp = cloud_mod.provider_fingerprint(rec)
+            if payload.get("expected_config_fingerprint") != current_fp:
+                self._json(409, {"error": "config_conflict", "config_fingerprint": current_fp})
+                return
+            status: str
+            if not alias:  # 空别名 = 移除该模型行（幂等）
+                had = model_id in (rec.get("aliases") or {}).values()
+                status = "removed" if had else "not_set"
+
+                def mutate(b: dict) -> None:
+                    r = b["providers"][name]
+                    r["aliases"] = {a: m for a, m in (r.get("aliases") or {}).items()
+                                    if m != model_id}
+            else:
+                floor = cloud_mod.floor_models(rec)
+                if model_id not in floor:
+                    self._json(400, {"error": "model_not_routable", "model": model_id})
+                    return
+                all_providers = body_now["providers"]
+                local_names = {m for s in config.read_engines(root)["engines"].values()
+                               for m in s.get("models", [])}
+                local_names |= {m for s in config.read_upstreams(root)["upstreams"].values()
+                                for m in s.get("models", [])}
+                other_aliases = {a for p in all_providers.values()
+                                 for a in (p.get("aliases") or {})}
+                other_aliases -= {a for a, m in (rec.get("aliases") or {}).items()
+                                  if m == model_id}
+                retired = {a for m in body_now["retired_aliases"].values()
+                           for a in m}
+                reason = cloud_mod.validate_alias(
+                    alias, local_names=local_names, pool_names=set(),
+                    provider_floor=set(floor), other_aliases=other_aliases,
+                    retired_aliases=retired)
+                if reason:
+                    self._json(400, {"error": "invalid_alias", "detail": reason})
+                    return
+                status = "updated"
+
+                def mutate(b: dict) -> None:
+                    r = b["providers"][name]
+                    r.setdefault("aliases", {})[alias] = model_id
+            try:
+                self._cloud_mutate(mutate)
+            except RuntimeError:
+                self._json(500, {"error": "save_failed"})
+                return
+            new_fp = cloud_mod.provider_fingerprint(self._cloud_body()["providers"][name])
+            self._json(200, {"status": status, "provider": name, "model_id": model_id,
+                             "config_fingerprint": new_fp})
+
         # ---------- 双协议推理代理 ----------
         def _handle_inference(self, path: str) -> None:
             t0 = time.monotonic()
@@ -425,19 +881,42 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 target_id = eng_id
                 base_url = f"http://127.0.0.1:{es['port']}"
                 eng_key = es.get("api_key") or ""
+                upstream_body = body
             else:
                 view = config.read_upstreams(root)
                 found = next(((uid, spec) for uid, spec in view["upstreams"].items()
                               if model in spec.get("models", [])), None)
                 if found is None:
-                    self._record(path, model, None, 404, _ms(t0), len(body), 0, "no_route")
-                    self._emit("routing", "warning", model, 404, "no_route",
-                               "模型未声明于任何引擎或上游（检查路由配置）")
-                    self._json(404, {"error": "no_route", "model": model})
-                    return
-                target_id, upstream = found
-                base_url = upstream["base_url"]
-                eng_key = upstream["api_key"]
+                    # 第三路由类（0.1.5 P1）：engine → upstream → cloud
+                    cproviders = cloud_mod.read_cloud(root)["providers"]
+                    hit = cloud_mod.resolve_cloud_model(cproviders, model) if model else None
+                    if hit is None:
+                        self._record(path, model, None, 404, _ms(t0), len(body), 0, "no_route")
+                        self._emit("routing", "warning", model, 404, "no_route",
+                                   "模型未声明于任何引擎、上游或云端（检查路由配置）")
+                        self._json(404, {"error": "no_route", "model": model})
+                        return
+                    provider_name, target_model = hit
+                    crec = cproviders[provider_name]
+                    base_url = crec.get("anthropic_base" if path == ANTHROPIC_MESSAGES
+                                        else "openai_base")
+                    if not base_url:
+                        self._record(path, model, provider_name, 404, _ms(t0), len(body), 0,
+                                     "no_route")
+                        self._emit("routing", "warning", model, 404, "no_route",
+                                   "云端 provider 未配置该协议的 base（检查 provider 编辑）",
+                                   f"cloud={provider_name}")
+                        self._json(404, {"error": "no_route", "model": model})
+                        return
+                    target_id = f"cloud:{provider_name}"
+                    eng_key = self._cloud_key(crec)
+                    payload["model"] = target_model  # 别名/短名 → 转发全名（记账用原名）
+                    upstream_body = json.dumps(payload).encode()
+                else:
+                    target_id, upstream = found
+                    base_url = upstream["base_url"]
+                    eng_key = upstream["api_key"]
+                    upstream_body = body
 
             if path == ANTHROPIC_MESSAGES:
                 headers = {"Content-Type": "application/json",
@@ -450,9 +929,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     headers["Authorization"] = f"Bearer {eng_key}"
 
             try:
-                resp = proxy.forward(base_url, path, body, headers)
+                resp = proxy.forward(base_url, path, upstream_body, headers)
             except proxy.UpstreamUnreachable as exc:
-                self._record(path, model, target_id, 502, _ms(t0), len(body), 0,
+                self._record(path, model, target_id, 502, _ms(t0), len(upstream_body), 0,
                              "upstream_unreachable")
                 self._emit("model", "error", model, 502, "upstream_unreachable",
                            "上游引擎/服务不可达（检查进程与端口）", f"target={target_id}")
@@ -499,7 +978,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             ttft = scanner.ttft_ms
             error = ("client_write_failed" if client_broken
                      else ("upstream_disconnected" if upstream_broken else None))
-            self._record(path, model, target_id, resp.status, _ms(t0), len(body), sent,
+            self._record(path, model, target_id, resp.status, _ms(t0), len(upstream_body), sent,
                          error, ttft_ms=ttft, tokens_in=tokens_in,
                          tokens_in_cached=tokens_cached, tokens_out=tokens_out)
 

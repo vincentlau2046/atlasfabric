@@ -188,3 +188,165 @@ def resolve_cloud_model(providers: dict[str, dict[str, Any]], name: str) -> tupl
         if name in floor_models(rec):
             return (pname, name)
     return None
+
+
+# ---------- 密钥 env 命名（AF 前缀；IF _env_key_for_provider 同构） ----------
+
+def env_key_for_provider(name: str) -> str:
+    return "ATLASFABRIC_" + name.upper().replace("-", "_") + "_KEY"
+
+
+def key_source_of(rec: dict[str, Any], secrets: dict[str, str], environ=None) -> str:
+    """managed（secrets 文件在管）/ external（仅环境变量）/ unset。"""
+    import os as _os
+    env = environ if environ is not None else _os.environ
+    key_env = rec.get("key_env_var") or ""
+    if not key_env:
+        return "unset"
+    if key_env in secrets:
+        return "managed"
+    if env.get(key_env):
+        return "external"
+    return "unset"
+
+
+# ---------- 序列化（GET /admin/cloud/providers 形状；明文 key 永不出响应） ----------
+
+def serialize_providers(
+    providers: dict[str, dict[str, Any]],
+    secrets: dict[str, str],
+    candidates: dict[str, list[str]] | None = None,
+    last_discovery: str | None = None,
+    environ=None,
+) -> dict[str, Any]:
+    candidates = candidates or {}
+    out_providers: list[dict[str, Any]] = []
+    models: list[dict[str, Any]] = []
+    for name, rec in providers.items():
+        floor = floor_models(rec)
+        specs = rec.get("model_specs") or {}
+        routable_caps = {}
+        for short, spec in specs.items():
+            caps: dict[str, Any] = {}
+            for attr in ("supports_vision", "supports_tools"):
+                if attr in spec:
+                    caps[attr] = spec[attr]
+            if caps:
+                routable_caps[spec.get("model_id") or short] = caps
+        entry = {
+            "name": name,
+            "enabled": rec.get("enabled", True),
+            "preset_id": rec.get("preset_id"),
+            "display_name": rec.get("display_name"),
+            "openai_base": rec.get("openai_base"),
+            "anthropic_base": rec.get("anthropic_base"),
+            "timeout": rec.get("timeout", 600),
+            "discovery_enabled": rec.get("discovery_enabled", True),
+            "discovery_interval": rec.get("discovery_interval", 3600),
+            "include_pattern": rec.get("include_pattern"),
+            "enabled_models": list(rec.get("enabled_models") or []),
+            "model_specs": dict(specs),
+            "aliases": dict(rec.get("aliases") or {}),
+            "routable_caps": routable_caps,
+            "candidates": list(candidates.get(name) or []),
+            "routable_count": len(floor),
+            "model_count": len(floor),
+            "key_env_var": rec.get("key_env_var"),
+            "key_source": key_source_of(rec, secrets, environ),
+            "key_env_set": bool(rec.get("key_env_var")
+                                and (rec["key_env_var"] in secrets
+                                     or (environ or os.environ).get(rec["key_env_var"]))),
+            "config_fingerprint": provider_fingerprint(rec),
+        }
+        out_providers.append(entry)
+        for m in floor:
+            models.append({
+                "provider": name,
+                "model_id": m,
+                "openai_available": bool(rec.get("openai_base")),
+                "anthropic_available": bool(rec.get("anthropic_base")),
+            })
+    return {"providers": out_providers, "models": models,
+            "total_cloud_models": len(models), "last_discovery": last_discovery}
+
+
+# ---------- 连通性探针（urllib；SSRF 守卫拒 metadata 地址） ----------
+
+_PASS_STATUSES = ("ok", "ok_no_listing", "rate_limited")
+
+
+def probe(url: str, api_key: str, protocol: str, probe_model: str = "gpt-4o-mini",
+          timeout: float = 30.0) -> dict[str, Any]:
+    """对 base 探测：列模型 + 1-token 补全。pass = ok|ok_no_listing|rate_limited（IF 词族）。"""
+    import urllib.error as _ue
+    import urllib.request as _ur
+
+    base = (url or "").rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        return {"status": "error", "pass": False, "message": "URL 必须以 http(s):// 开头"}
+    host = base.split("//", 1)[1].split("/", 1)[0].split(":")[0]
+    if host == "169.254.169.254":
+        return {"status": "error", "pass": False, "message": "拒绝探测云元数据地址"}
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        if protocol == "anthropic":
+            headers["x-api-key"] = api_key
+            headers["anthropic-version"] = "2023-06-01"
+        else:
+            headers["Authorization"] = f"Bearer {api_key}"
+    listed = 0
+    listing_ok = False
+    try:
+        req = _ur.Request(base + "/models", headers=headers)
+        with _ur.urlopen(req, timeout=timeout) as r:
+            if r.status == 200:
+                listing_ok = True
+                try:
+                    listed = len(json.loads(r.read()).get("data") or [])
+                except Exception:
+                    listed = 0
+    except _ue.HTTPError as e:
+        if e.code in (401, 403):
+            return {"status": "auth_failed", "pass": False, "http_status": e.code,
+                    "message": "鉴权失败（检查 key）"}
+        if e.code == 429:
+            return {"status": "rate_limited", "pass": True, "http_status": e.code,
+                    "message": "限流（key 有效性的旁证）"}
+        if e.code == 404:
+            listing_ok = False  # 无列模型端点：靠补全探测
+        # 其余按补全结果判
+    except Exception:
+        pass  # 列表失败不终判：仍试补全（ok_no_listing 语义）
+    # 1-token 补全
+    if protocol == "anthropic":
+        probe_url, body = base + "/messages", {"model": probe_model, "max_tokens": 1,
+                                               "messages": [{"role": "user", "content": "ping"}]}
+    else:
+        probe_url, body = base + "/chat/completions", {"model": probe_model, "max_tokens": 1,
+                                                       "messages": [{"role": "user", "content": "ping"}]}
+    try:
+        req = _ur.Request(probe_url, data=json.dumps(body).encode(), headers=headers)
+        with _ur.urlopen(req, timeout=timeout) as r:
+            status = "ok" if listing_ok or listed else "ok_no_listing"
+            return {"status": status, "pass": True, "http_status": r.status,
+                    "model_count": listed, "message": "探测通过"}
+    except _ue.HTTPError as e:
+        if e.code in (401, 403):
+            return {"status": "auth_failed", "pass": False, "http_status": e.code,
+                    "message": "鉴权失败（检查 key）"}
+        if e.code == 429:
+            return {"status": "rate_limited", "pass": True, "http_status": e.code,
+                    "message": "限流（key 有效性的旁证）"}
+        if e.code == 404:
+            return {"status": "model_unavailable", "pass": False, "http_status": e.code,
+                    "message": f"探测模型不可用（{probe_model}）"}
+        return {"status": "error", "pass": False, "http_status": e.code,
+                "message": f"上游返回 {e.code}"}
+    except Exception as e:
+        return {"status": "error", "pass": False, "message": f"上游不可达：{e}"}
+
+
+def probe_passes_for_update(result: dict[str, Any]) -> bool:
+    """provider-update 探针门（IF 语义）：pass = ok 或 model_unavailable+403（key 有效但模型不在）。"""
+    return bool(result.get("pass")) or (
+        result.get("status") == "model_unavailable" and result.get("http_status") == 403)
