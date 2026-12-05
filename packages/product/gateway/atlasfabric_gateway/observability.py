@@ -5,7 +5,88 @@ from __future__ import annotations
 import json
 import threading
 import time
-from dataclasses import dataclass, field
+from collections import deque
+from dataclasses import dataclass
+from itertools import count as _counter
+
+CATEGORIES = ("routing", "model", "auth", "config", "cloud")
+SEVERITIES = ("info", "warning", "error", "critical")
+
+
+@dataclass
+class AnomalyEvent:
+    id: str
+    ts: str
+    category: str
+    severity: str
+    model: str | None
+    message: str
+    status_code: int | None
+    possible_cause: str | None
+    detail: str | None
+    epoch: float = 0.0  # 查询用原始纪元秒；不进 as_dict（API 形状固定 9 键）
+
+    def as_dict(self) -> dict:
+        return {"id": self.id, "ts": self.ts, "category": self.category,
+                "severity": self.severity, "model": self.model,
+                "message": self.message, "status_code": self.status_code,
+                "possible_cause": self.possible_cause, "detail": self.detail}
+
+
+class AnomalyCollector:
+    """异常事件环形缓冲（IF R9 语义对齐）：maxsize 默认 500、纯内存不持久化。"""
+
+    def __init__(self, maxsize: int = 500):
+        self._events: deque[AnomalyEvent] = deque(maxlen=maxsize)
+        self._seq = _counter()
+        self._lock = threading.Lock()
+
+    def record(self, category: str, severity: str, model: str | None = None,
+               message: str = "", status_code: int | None = None,
+               possible_cause: str | None = None, detail: str | None = None,
+               ts: float | None = None) -> AnomalyEvent:
+        epoch = time.time() if ts is None else ts
+        with self._lock:
+            seq = next(self._seq) & 0xFFFF
+            ev = AnomalyEvent(
+                id=f"{int(epoch * 1000):x}-{seq:04x}",
+                ts=time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(epoch)) + "Z",
+                category=category, severity=severity, model=model,
+                message=message, status_code=status_code,
+                possible_cause=possible_cause, detail=detail, epoch=epoch,
+            )
+            self._events.append(ev)
+            return ev
+
+    def query(self, since: float = 0.0, limit: int = 100,
+              category: str | None = None, severity: str | None = None) -> list[AnomalyEvent]:
+        want = max(0, int(limit))
+        if want == 0:
+            return []
+        with self._lock:
+            out = []
+            for ev in reversed(self._events):  # 插入序倒序 = 最新在前
+                if ev.epoch < since:
+                    continue
+                if (category is None or ev.category == category) and \
+                        (severity is None or ev.severity == severity):
+                    out.append(ev)
+                    if len(out) >= want:
+                        break
+            return out
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._events)
+
+    def counts_by(self) -> dict[str, int]:
+        """按 (category, severity) 计数，供 Prometheus 导出。"""
+        with self._lock:
+            out: dict[str, int] = {}
+            for ev in self._events:
+                key = f'{ev.category}|{ev.severity}'
+                out[key] = out.get(key, 0) + 1
+            return out
 
 
 def _as_int(value) -> int:

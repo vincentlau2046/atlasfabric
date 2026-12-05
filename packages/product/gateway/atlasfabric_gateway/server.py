@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import __version__, config, proxy
 from . import engines as engine_mod
 from . import observability as obs
+from .observability import AnomalyCollector
 from .requestlog import RequestLog
 
 CHAT_COMPLETIONS = "/v1/chat/completions"
@@ -41,6 +42,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     started_at = config.now_iso()
     # 引擎管理器（③-2）：网关进程内单实例；跨进程由 gateway.lock 单写者保证。
     mgr = engine_mod.EngineManager(root)
+    anomalies = AnomalyCollector()  # ③-3：纯内存环形缓冲；引擎健康断连事件经 sink 注入
+    mgr.anomaly_sink = anomalies.record
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -94,6 +97,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                        tokens_in=tokens_in, tokens_in_cached=tokens_in_cached,
                        tokens_out=tokens_out)
 
+        def _emit(self, category: str, severity: str, model, status_code,
+                  message: str, possible_cause: str, detail: str | None = None) -> None:
+            # ③-3 异常发射点：只带元数据（model/status/code），不带请求体与密钥
+            anomalies.record(category=category, severity=severity, model=model,
+                             message=message, status_code=status_code,
+                             possible_cause=possible_cause, detail=detail)
+
         # ---------- 路由 ----------
         def do_GET(self):
             path = urlsplit(self.path).path
@@ -123,6 +133,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(200, mgr.gpu_view(config.read_engines(root)["engines"]))
             elif path == "/api/requests":
                 self._handle_requests_list()
+            elif path == "/api/anomalies":
+                q = parse_qs(urlsplit(self.path).query)
+                since = float((q.get("since") or ["0"])[0])
+                limit = int((q.get("limit") or ["100"])[0])
+                category = (q.get("category") or [None])[0]
+                severity = (q.get("severity") or [None])[0]
+                events = anomalies.query(since=since, limit=max(0, min(limit, 500)),
+                                         category=category, severity=severity)
+                self._json(200, {"events": [e.as_dict() for e in events],
+                                 "count": len(events)})
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
@@ -286,6 +306,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             except json.JSONDecodeError:
                 self._json(400, {"error": "invalid_json"})
                 self._record(path, None, None, 400, _ms(t0), len(body), 0, "invalid_json")
+                self._emit("config", "info", None, 400, "invalid_json",
+                           "请求体不是合法 JSON（客户端序列化问题）")
                 return
 
             key = ""
@@ -296,6 +318,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if not key or key not in valid:
                 self._json(401, {"error": "invalid_api_key"})
                 self._record(path, model, None, 401, _ms(t0), len(body), 0, "invalid_api_key")
+                self._emit("auth", "warning", model, 401, "invalid_api_key 拒绝",
+                           "密钥缺失或不在授权清单（检查 agent 配置的 key）")
                 return
 
             # 引擎路由优先（③-2）：模型被自有引擎声明时按引擎态处置，不落 upstream
@@ -309,28 +333,39 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                headers={"Retry-After": "30"})
                     self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
                                  "engine_switching")
+                    self._emit("routing", "warning", model, 503, "switching（引擎切换进行中）",
+                               "模型切换未完成（Retry-After 后重试）", f"engine={eng_id}")
                     return
                 try:
                     kind, _ = mgr.classify(eng_id, es)
                 except engine_mod.EngineOpError as exc:
                     self._json(exc.http, {"error": exc.code, "detail": exc.detail})
+                    if exc.http == 409:
+                        self._emit("config", "info", model, 409, exc.code,
+                                   "生命周期操作并发冲突（操作方为管理面）", f"engine={eng_id}")
                     return
                 if mgr.store.get_sleeping() == eng_id:
                     self._json(503, {"error": "engine_sleeping", "engine": eng_id})
                     self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
                                  "engine_sleeping")
+                    self._emit("routing", "info", model, 503, "engine_sleeping",
+                               "引擎处于睡眠态（经控制台 wake 或直接请求唤醒）", f"engine={eng_id}")
                     return
                 if kind == "foreign":
                     self._json(503, {"error": "engine_foreign", "engine": eng_id,
                                      "detail": "端口由非 AF 账本进程持有（只读观测）"})
                     self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
                                  "engine_foreign")
+                    self._emit("routing", "info", model, 503, "engine_foreign",
+                               "引擎端口被外部进程持有（AF 不越权处置）", f"engine={eng_id}")
                     return
                 if kind != "owned":
                     self._json(503, {"error": "engine_unavailable", "engine": eng_id,
                                      "detail": "引擎未运行（控制台可启动）"})
                     self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
                                  "engine_unavailable")
+                    self._emit("routing", "warning", model, 503, "engine_unavailable",
+                               "引擎未启动（控制台启动或检查引擎配置）", f"engine={eng_id}")
                     return
                 target_id = eng_id
                 base_url = f"http://127.0.0.1:{es['port']}"
@@ -342,6 +377,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 if found is None:
                     self._json(404, {"error": "no_route", "model": model})
                     self._record(path, model, None, 404, _ms(t0), len(body), 0, "no_route")
+                    self._emit("routing", "warning", model, 404, "no_route",
+                               "模型未声明于任何引擎或上游（检查路由配置）")
                     return
                 target_id, upstream = found
                 base_url = upstream["base_url"]
@@ -363,6 +400,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(502, {"error": "upstream_unreachable", "detail": str(exc)})
                 self._record(path, model, target_id, 502, _ms(t0), len(body), 0,
                              "upstream_unreachable")
+                self._emit("model", "error", model, 502, "upstream_unreachable",
+                           "上游引擎/服务不可达（检查进程与端口）", f"target={target_id}")
                 return
 
             # 统一 close-delimited 透传：Content-Type 原样、逐块写回、字节序保真
@@ -401,6 +440,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
     srv = GatewayServer((host, port), Handler)
     srv.mgr = mgr  # 测试/视图经 server.mgr 访问互斥态（switch_target 等）
+    srv.anomalies = anomalies  # ③-3：异常缓冲（测试与诊断入口）
     return srv
 
 
