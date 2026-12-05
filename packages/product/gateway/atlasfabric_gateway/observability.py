@@ -9,6 +9,132 @@ from collections import deque
 from dataclasses import dataclass
 from itertools import count as _counter
 
+WINDOW_SECONDS = {"1h": 3600, "24h": 86400, "7d": 604800, "all": None}
+
+
+def resolve_window(window: str | None, now: float | None = None) -> tuple[str, str | None]:
+    """窗口名 → (规范名, from_iso)；非法值回退 24h；all → None（全历史）。"""
+    now = time.time() if now is None else now
+    seconds = WINDOW_SECONDS.get(window or "", WINDOW_SECONDS["24h"])
+    name = window if window in WINDOW_SECONDS else "24h"
+    if seconds is None:
+        return (name, None)
+    from_epoch = now - seconds
+    return (name, time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(from_epoch)) + "Z")
+
+
+def quantile(values: list[int | float], q: float):
+    """原始值线性内插分位（排序 pos=(n-1)*q）；空集 → None。"""
+    if not values:
+        return None
+    vs = sorted(values)
+    if len(vs) == 1:
+        return vs[0]
+    pos = (len(vs) - 1) * q
+    lo, hi = int(pos // 1), min(int(pos // 1) + 1, len(vs) - 1)
+    frac = pos - lo
+    return vs[lo] + (vs[hi] - vs[lo]) * frac
+
+
+def _num(value) -> int:
+    return 0 if value is None else int(value)
+
+
+def aggregate_metrics(rows: list[dict], window: str, from_ts: str, to_ts: str) -> dict:
+    """请求日志窗口聚合（纯函数；无伪造：无数据 → 零值结构，TTFT 缺失 → null）。"""
+    totals = {"requests": 0, "errors": 0, "error_rate": 0.0,
+              "tokens_in": 0, "tokens_in_cached": 0, "tokens_out": 0}
+    by_model_acc: dict[str, dict] = {}
+    by_status = {"2xx": 0, "4xx": 0, "5xx": 0}
+    for r in rows:
+        status = int(r.get("status") or 0)
+        model = r.get("model") or "(unknown)"
+        totals["requests"] += 1
+        if status >= 400 or r.get("error"):
+            totals["errors"] += 1
+        totals["tokens_in"] += _num(r.get("tokens_in"))
+        totals["tokens_in_cached"] += _num(r.get("tokens_in_cached"))
+        totals["tokens_out"] += _num(r.get("tokens_out"))
+        cls = f"{status // 100}xx" if status // 100 in (2, 4, 5) else "other"
+        if cls in by_status:
+            by_status[cls] += 1
+        else:
+            by_status[cls] = 1
+        acc = by_model_acc.setdefault(model, {
+            "requests": 0, "errors": 0, "tokens_in": 0, "tokens_in_cached": 0,
+            "tokens_out": 0, "durations": [], "ttfts": []})
+        acc["requests"] += 1
+        if status >= 400 or r.get("error"):
+            acc["errors"] += 1
+        acc["tokens_in"] += _num(r.get("tokens_in"))
+        acc["tokens_in_cached"] += _num(r.get("tokens_in_cached"))
+        acc["tokens_out"] += _num(r.get("tokens_out"))
+        acc["durations"].append(int(r.get("duration_ms") or 0))
+        if r.get("ttft_ms") is not None:
+            acc["ttfts"].append(int(r["ttft_ms"]))
+    if totals["requests"]:
+        totals["error_rate"] = round(totals["errors"] / totals["requests"], 6)
+    by_model = []
+    for model, acc in by_model_acc.items():
+        by_model.append({
+            "model": model, "requests": acc["requests"], "errors": acc["errors"],
+            "tokens_in": acc["tokens_in"], "tokens_in_cached": acc["tokens_in_cached"],
+            "tokens_out": acc["tokens_out"],
+            "duration_sum_ms": sum(acc["durations"]),
+            "duration_p50_ms": quantile(acc["durations"], 0.50),
+            "duration_p95_ms": quantile(acc["durations"], 0.95),
+            "ttft_p50_ms": quantile(acc["ttfts"], 0.50),
+            "ttft_p95_ms": quantile(acc["ttfts"], 0.95),
+        })
+    by_model.sort(key=lambda m: (-m["requests"], m["model"]))
+    return {"window": window, "from_ts": from_ts, "to_ts": to_ts,
+            "totals": totals, "by_model": by_model, "by_status": by_status}
+
+
+def _escape_label(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def render_prometheus(stats: dict, anomalies_count: int, anomalies_by: dict[str, int],
+                      engines_owned: int, version: str) -> str:
+    """Prometheus 文本 0.0.4 导出（指标族见测试）。"""
+    lines: list[str] = []
+    totals = stats["totals"]
+
+    lines.append("# TYPE atlasfabric_requests_total counter")
+    lines.append(f"atlasfabric_requests_total {totals['requests']}")
+    lines.append("# TYPE atlasfabric_requests_by_model_total counter")
+    for m in stats["by_model"]:
+        esc = _escape_label(str(m["model"]))
+        lines.append(f'atlasfabric_requests_by_model_total{{model="{esc}"}} {m["requests"]}')
+    lines.append("# TYPE atlasfabric_request_errors_by_model_total counter")
+    for m in stats["by_model"]:
+        if m["errors"]:
+            esc = _escape_label(str(m["model"]))
+            lines.append(f'atlasfabric_request_errors_by_model_total{{model="{esc}"}} {m["errors"]}')
+    lines.append("# TYPE atlasfabric_request_duration_ms summary")
+    dur_sum = sum(m.get("duration_sum_ms", 0) for m in stats["by_model"])
+    lines.append(f"atlasfabric_request_duration_ms_sum {dur_sum}")
+    lines.append(f"atlasfabric_request_duration_ms_count {totals['requests']}")
+    lines.append("# TYPE atlasfabric_tokens_total counter")
+    for direction, value in (("in", totals["tokens_in"]),
+                             ("in_cached", totals["tokens_in_cached"]),
+                             ("out", totals["tokens_out"])):
+        lines.append(f'atlasfabric_tokens_total{{direction="{direction}"}} {value}')
+    lines.append("# TYPE atlasfabric_anomalies_active gauge")
+    lines.append(f"atlasfabric_anomalies_active {anomalies_count}")
+    lines.append("# TYPE atlasfabric_anomalies_total counter")
+    for key, n in sorted(anomalies_by.items()):
+        cat, sev = key.split("|", 1)
+        lines.append(f'atlasfabric_anomalies_total{{category="{_escape_label(cat)}",'
+                     f'severity="{_escape_label(sev)}"}} {n}')
+    lines.append("# TYPE atlasfabric_engines_owned gauge")
+    lines.append(f"atlasfabric_engines_owned {engines_owned}")
+    lines.append("# TYPE atlasfabric_build_info gauge")
+    lines.append(f'atlasfabric_build_info{{version="{_escape_label(version)}"}} 1')
+    return "\n".join(lines) + "\n"
+
+
 CATEGORIES = ("routing", "model", "auth", "config", "cloud")
 SEVERITIES = ("info", "warning", "error", "critical")
 

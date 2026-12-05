@@ -143,6 +143,25 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                          category=category, severity=severity)
                 self._json(200, {"events": [e.as_dict() for e in events],
                                  "count": len(events)})
+            elif path == "/api/metrics":
+                q = parse_qs(urlsplit(self.path).query)
+                window, from_ts = obs.resolve_window((q.get("window") or [None])[0])
+                to_ts = config.now_iso()
+                stats = obs.aggregate_metrics(log.window_rows(from_ts), window, from_ts, to_ts)
+                self._json(200, stats)
+            elif path == "/metrics":
+                stats = obs.aggregate_metrics(log.window_rows(None), "all", None, config.now_iso())
+                engines_cfg = config.read_engines(root)["engines"]
+                owned = sum(1 for e in mgr.view(engines_cfg)["engines"].values()
+                            if e.get("ownership") == "owned")
+                text = obs.render_prometheus(stats, anomalies.count(), anomalies.counts_by(),
+                                             owned, __version__)
+                body = text.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
