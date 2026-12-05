@@ -126,6 +126,21 @@ class SearchTest(unittest.TestCase):
         r = dw.search_models(transport=lambda u, p: _page(models, 1), q="embed")
         self.assertEqual(r["models"][0]["capability_guess"], "embedding")
 
+    def test_row_id_component_and_pipeline_type_guards(self):
+        # 终审 Minor：id 恒两段（Path/Name 各自不得含 /）；pipeline 仅收字符串项
+        models = [
+            _row(name="a/b"),                       # Name 含 / → 三段 id，跳过
+            _row(pipelines=[{"k": 1}]),             # 非字符串项滤除 → pipeline None，能力按名猜
+            _row(pipelines=["Chat"]),               # 正常
+        ]
+        r = dw.search_models(transport=lambda u, p: _page(models, 3), q="q")
+        self.assertEqual(len(r["models"]), 2)       # 仅 Name 含 / 的行跳过
+        m0 = r["models"][0]
+        self.assertEqual(m0["id"], "org/m1")
+        self.assertIsNone(m0["pipeline"])                # 对象项不外泄
+        self.assertEqual(m0["capability_guess"], "llm")  # blob 不受对象项影响
+        self.assertEqual(r["models"][1]["pipeline"], "Chat")
+
 
 if __name__ == "__main__":
     unittest.main()

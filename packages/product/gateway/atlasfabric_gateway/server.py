@@ -6,6 +6,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -65,6 +66,23 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     mgr = engine_mod.EngineManager(root)
     anomalies = AnomalyCollector()  # ③-3：纯内存环形缓冲；引擎健康断连事件经 sink 注入
     mgr.anomaly_sink = anomalies.record
+
+    # 终审 I-A 启动对账：上次进程的 in-flight 装配行随进程消亡，标 failed
+    # （自解释 + 可重装）；worker 只在本进程内存活，重启后 installing 必为孤儿。
+    try:
+        _pst = packs_mod.read_state(root)["packs"]
+        _dirty = False
+        for _pid, _rec in _pst.items():
+            if isinstance(_rec, dict) and _rec.get("status") == "installing":
+                _rec.update({"status": "failed", "stage": "failed",
+                             "reason": "interrupted", "kind": "unknown",
+                             "message": "网关重启时装配中断",
+                             "action": "重试安装"})
+                _dirty = True
+        if _dirty:
+            packs_mod.write_state(root, _pst)
+    except Exception:  # noqa: BLE001 — 对账失败不阻断启动（状态机读取自身容错）
+        pass
 
     # 云端块（0.1.5 P1）进程内态：发现候选与最近发现时刻（重启即失，按需重发现）
     _cloud_candidates: dict[str, list] = {}
@@ -184,7 +202,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(200, {"presets": [dict(p, id=pid, model_count=len(p.get("models") or {}))
                                              for pid, p in presets.items()]})
             elif path == "/admin/keys":
-                self._json(200, config.read_keys(root))
+                # 终审 I-D：密钥清单（含明文域）不进任何缓存
+                self._json(200, config.read_keys(root),
+                           headers={"Cache-Control": "no-store"})
             elif path == "/admin/security/status":
                 self._handle_security_status()
             elif path == "/admin/packs/catalog":
@@ -251,6 +271,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(404, {"error": "not_found", "path": path})
 
         def do_PUT(self):
+            if not self._guard_local():
+                return
             path = urlsplit(self.path).path
             body = self._read_body()
             if path == "/admin/upstreams":
@@ -263,6 +285,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(404, {"error": "not_found", "path": path})
 
         def do_POST(self):
+            if not self._guard_local():
+                return
             path = urlsplit(self.path).path
             if path in INFERENCE_PATHS:
                 self._handle_inference(path)
@@ -289,7 +313,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path == "/admin/cloud/providers":
                 self._handle_cloud_add(self._read_body())
             elif path == "/admin/cloud/reload":
-                self._json(200, dict(self._cloud_view(), cloud_models=self._cloud_view()["models"]))
+                # 终审 I-E9：CloudReloadResponse = {status, providers: n, cloud_models: n}
+                _view = self._cloud_view()
+                self._json(200, {"status": "reloaded",
+                                 "providers": len(_view["providers"]),
+                                 "cloud_models": len(_view["models"])})
             elif path == "/admin/cloud/discover":
                 self._handle_cloud_discover(self._read_body())
             elif path == "/admin/cloud/test":
@@ -306,11 +334,32 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(404, {"error": "not_found", "path": path})
 
         def do_DELETE(self):
+            if not self._guard_local():
+                return
             path = urlsplit(self.path).path
             if path == "/admin/cloud/providers":
                 self._handle_cloud_delete(self._read_body())
             else:
                 self._json(404, {"error": "not_found", "path": path})
+
+        def _guard_local(self) -> bool:
+            """终审 C4：非安全方法逐请求校验 Origin（若带）与 Host 须回环。
+            0.1.x admin 无鉴权（回环 + 本机控制台裁定），浏览器跨源 CSRF 是
+            主要残面：恶意页面可用用户浏览器对 127.0.0.1 发 POST。curl/SDK
+            （无 Origin、Host=回环）不受影响；控制台同源（回环 Origin）放行。"""
+            host_name = _host_header_name(self.headers.get("Host") or "")
+            if host_name and not _is_loopback_name(host_name):
+                self._json(403, {"error": "untrusted_origin",
+                                 "detail": "Host 非回环（拒绝跨源管理写）"})
+                return False
+            origin = self.headers.get("Origin")
+            if origin:
+                o = urlsplit(origin).hostname or ""
+                if not _is_loopback_name(o):
+                    self._json(403, {"error": "untrusted_origin",
+                                     "detail": "Origin 非回环（拒绝跨源写）"})
+                    return False
+            return True
 
         # ---------- 管理：CAS 写入 ----------
         def _handle_put_upstreams(self, body: bytes) -> None:
@@ -392,8 +441,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             self._json(200, {
                 "active": policy is not None,
                 "policy": policy,
-                "enforced": policy == "all",
+                # 终审 I-D：null≡all（fail-closed）——enforced 语义对齐数据面实际
+                # 行为（sec_policy != "off" 即强制），只有显式 off 才是免密。
+                "enforced": policy != "off",
                 "key_count": len(keys),
+                "effective_keys": sum(1 for e in keys if _key_effective(e)),
                 "password_set": False,  # D6：口令/会话套件裁掉（回环威胁模型）
                 "keys": [{"id": e.get("id"), "name": e.get("name"),
                           "created_at": e.get("created_at")} for e in keys],
@@ -512,6 +564,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if packs_mod.active_record(root, pid) is not None:
                 self._json(409, {"error": "already_installed_or_installing", "pack_id": pid})
                 return
+            # 终审 C2：包桥只许占用自己写入的引擎声明——engines.json 已有同名
+            # 声明（用户手工引擎/另一包）时拒绝，绝不静默覆盖
+            if pid in config.read_engines(root)["engines"]:
+                self._json(409, {"error": "engine_id_occupied", "pack_id": pid,
+                                 "message": "engines.json 已有同名引擎声明，"
+                                            "包不得占用（请改名或先移除该声明）"})
+                return
             manifest = entry["manifest"]
             decision = packs_mod.admit(manifest, packs_mod.read_policy(root),
                                        _disk_free_mb(root))
@@ -538,34 +597,62 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if not isinstance(pid, str) or not pid:
                 self._json(400, {"error": "invalid request"})
                 return
-            rec = packs_mod.active_record(root, pid)
-            if rec is None:
+            state = packs_mod.read_state(root)["packs"]
+            rec = state.get(pid)
+            if rec is None or rec.get("status") in ("removed", "failed"):
                 self._json(404, {"error": "not_installed", "pack_id": pid})
+                return
+            # 终审 I-A：在途状态不与 worker 争写（装配窗/卸载窗显式拒绝）
+            if rec.get("status") == "installing":
+                self._json(409, {"error": "install_in_progress", "pack_id": pid,
+                                 "message": "装配进行中，等待 installed/failed 终态后再卸载"})
+                return
+            if rec.get("status") == "removing":
+                self._json(409, {"error": "uninstall_in_progress", "pack_id": pid})
                 return
             if payload.get("confirmed") is not True:
                 # E4 安全默认（比 IF「无候选即执行」保守，记账）：未显式确认一律 409
                 self._json(409, {"affected_pools": []})
                 return
+            # 终审 C2 所有权核验：只删自己写入的 spec。engines 声明在安装后被
+            # 外部改动（或包从未写入该声明）→ 拒卸并保留现场
+            engines_view = config.read_engines(root)
+            es = engines_view["engines"].get(pid)
+            snap = rec.get("engine_spec")
+            if es is not None and (snap is None or es != snap):
+                self._json(409, {"error": "engine_modified_since_install", "pack_id": pid,
+                                 "message": "引擎声明在安装后被外部修改，包卸载不会删除它"
+                                            "（请先在引擎域处理该声明）"})
+                return
             # 卸载序列（E7）：removing → 停引擎（尽力）→ CAS 移除 → removed
-            state = packs_mod.read_state(root)["packs"]
             state[pid]["stage"] = "removing"
             state[pid]["status"] = "removing"
             packs_mod.write_state(root, state)
-            try:
-                es = config.read_engines(root)["engines"].get(pid)
-                if es:
+            if es is not None:
+                try:
                     mgr.stop(pid, es)  # 尽力停；不用 _eng_call（其会先发错误响应 → 与 200 双写）
-            except Exception:  # noqa: BLE001 — 引擎已停/不存在均视为可移除
-                pass
+                except Exception:  # noqa: BLE001 — 引擎已停/不存在均视为可移除
+                    pass
+            removed = False
             for _ in range(3):
                 view = config.read_engines(root)
                 engines = dict(view["engines"])
                 engines.pop(pid, None)
                 try:
                     config.write_engines(root, engines, view["revision"])
+                    removed = True
                     break
                 except config.RevisionConflict:
                     continue
+            if not removed:
+                # 终审 I-A：CAS 耗尽 ≠ removed——回滚 installed，可重试
+                state = packs_mod.read_state(root)["packs"]
+                state[pid].update({"stage": "installed", "status": "installed"})
+                packs_mod.write_state(root, state)
+                self._json(503, {"error": "remove_failed", "pack_id": pid,
+                                 "message": "engines.json 持续并发冲突，卸载未生效"
+                                            "（已回滚到 installed，可重试）"})
+                return
             state = packs_mod.read_state(root)["packs"]
             state[pid].update({"stage": "removed", "status": "removed"})
             packs_mod.write_state(root, state)
@@ -734,6 +821,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 if not isinstance(name, str) or not name:
                     self._json(400, {"error": "missing_name"})
                     return
+                # 终审 C3：provider 名白名单（charset 保证 env 槽名合法且可往返）
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
+                    self._json(400, {"error": "invalid_name",
+                                     "detail": "provider 名只允许字母数字与 - _（≤64 字符）"})
+                    return
                 for attr in ("openai_base", "anthropic_base"):
                     v = payload.get(attr)
                     if v is not None and (not isinstance(v, str)
@@ -752,10 +844,22 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(400, {"error": "duplicate_provider", "provider": name})
                 return
             env_name = rec["key_env_var"]
+            # 终审 C3：env 槽独占——两个 provider 名归一化到同一环境变量时后者拒绝
+            # （否则第二家 secrets_set 会静默覆盖第一家的凭据）
+            holder = next((p2 for p2, r2 in self._cloud_body()["providers"].items()
+                           if r2.get("key_env_var") == env_name and p2 != name), None)
+            if holder is not None:
+                self._json(400, {"error": "secret_slot_conflict", "provider": name,
+                                 "detail": f"密钥环境槽 {env_name} 已被 provider {holder} 占用"})
+                return
             old_secret = cloud_mod.secrets_get(root, env_name) if env_name else None
             if env_name:
                 # 先写 secret 后落配置（IF 顺序）：secret 写失败 → 配置不动
-                cloud_mod.secrets_set(root, env_name, api_key)
+                try:
+                    cloud_mod.secrets_set(root, env_name, api_key)
+                except ValueError as exc:
+                    self._json(400, {"error": "invalid_secret", "detail": str(exc)})
+                    return
 
             def mutate(b: dict) -> None:
                 if name in b["providers"]:  # 竞态后查：回滚本轮 secret 写
@@ -833,13 +937,19 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 if pat:
                     ids = [i for i in ids if fnmatch.fnmatch(i, pat)]
                 _cloud_candidates[name] = ids
-                results.extend({"provider": name, "model_id": i,
-                                "openai_available": True,
-                                "anthropic_available": bool(rec.get("anthropic_base"))}
+                now = int(time.time())
+                # 终审 I-E9：线形状对齐 CloudDiscoverResponse——cloud_models=计数，
+                # models=行数组（id/provider/openai/anthropic/discovered_at）
+                results.extend({"id": i, "provider": name,
+                                "openai": True,
+                                "anthropic": bool(rec.get("anthropic_base")),
+                                "discovered_at": now}
                                for i in ids)
             _cloud_last_discovery[0] = config.now_iso()
-            resp: dict = {"cloud_models": results}
-            if errors and not results:
+            resp: dict = {"status": "ok", "cloud_models": len(results),
+                          "models": results}
+            if errors:
+                resp["status"] = "error" if not results else "partial"
                 resp["error"] = "; ".join(errors)
             self._json(200, resp)
 
@@ -847,9 +957,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             payload = self._cloud_parse(body) or {}
             url = payload.get("url") or ""
             protocol = payload.get("protocol") or "openai"
+            if protocol not in ("openai", "anthropic"):
+                self._json(400, {"error": "invalid_protocol", "protocol": protocol})
+                return
+            # 终审 I-E6：未带 probe_model → listing-only（onboarding 连通性不猜补全模型）
             try:
                 result = cloud_mod.probe(url, payload.get("api_key") or "", protocol,
-                                         payload.get("probe_model") or "gpt-4o-mini")
+                                         payload.get("probe_model") or None)
             except Exception as exc:  # 探针永不抛（IF 语义：响应永不 throw）
                 result = {"status": "error", "pass": False, "message": str(exc)}
             self._json(200, {"status": result["status"], "pass": result["pass"],
@@ -962,13 +1076,29 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if payload.get("expected_config_fingerprint") != current_fp:
                 self._json(409, {"error": "config_conflict", "config_fingerprint": current_fp})
                 return
+            if "enabled" in payload and not isinstance(payload["enabled"], bool):
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["enabled must be a boolean"]})
+                return
+            for attr in ("openai_base", "anthropic_base"):
+                v = payload.get(attr)
+                if v is not None and (not isinstance(v, str)
+                                      or not v.startswith(("http://", "https://"))):
+                    self._json(400, {"error": "invalid_base", "detail": attr})
+                    return
+            # 终审 I-E7：enabled 入白名单（此前被静默丢弃）
             changes = {attr: payload[attr] for attr in
                        ("display_name", "timeout", "discovery_enabled", "discovery_interval",
-                        "openai_base", "anthropic_base", "include_pattern")
+                        "openai_base", "anthropic_base", "include_pattern", "enabled")
                        if attr in payload and payload[attr] != rec.get(attr)}
             base_changed = any(a in changes for a in ("openai_base", "anthropic_base"))
             key_action = payload.get("key_action") or "keep"
+            if key_action not in ("keep", "replace", "none"):
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["key_action 须为 keep|replace|none"]})
+                return
             replace_key = key_action == "replace"
+            clear_key = key_action == "none"
             new_key = payload.get("api_key")
             if replace_key:
                 if not isinstance(new_key, str) or not new_key:
@@ -978,30 +1108,71 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     self._json(400, {"error": "external_key_managed", "kind": "probe",
                                      "detail": "key 由环境变量管理（secrets 未接管），请经环境侧更换"})
                     return
-            if base_changed or replace_key:
-                probe_base = changes.get("openai_base") or rec.get("openai_base")
-                probe_proto = "openai"
-                if not probe_base:
-                    probe_base = changes.get("anthropic_base") or rec.get("anthropic_base")
-                    probe_proto = "anthropic"
-                if not probe_base:
-                    self._json(400, {"error": "probe_target_missing", "kind": "probe"})
+            if clear_key:
+                if not rec.get("key_env_var"):
+                    clear_key = False  # 无 key 槽：置空即无操作
+                elif cloud_mod.key_source_of(rec, cloud_mod.secrets_all(root)) == "external":
+                    self._json(400, {"error": "external_key_managed", "kind": "probe",
+                                     "detail": "key 由环境变量管理，网关侧无 secret 可置空"})
                     return
-                eff_key = new_key if replace_key else self._cloud_key(rec)
-                result = cloud_mod.probe(probe_base, eff_key, probe_proto,
-                                         payload.get("probe_model") or "gpt-4o-mini", timeout=30)
+
+            # 拟应用密钥（写后视角，终审 C1）：replace → 新值；none → 环境回退
+            # （secrets 移除后 provider 实际会用的值）；keep → 现值
+            def eff_key() -> str:
+                if replace_key:
+                    return new_key
+                env_name = rec.get("key_env_var") or ""
+                if clear_key:
+                    return os.environ.get(env_name, "") if env_name else ""
+                return self._cloud_key(rec)
+
+            # 终审 C1 门禁：换域 + 沿用旧 Key + 旧 Key 在管 → 旧凭据绝不自动发往新域
+            if base_changed and key_action == "keep" and self._cloud_key(rec):
+                self._json(400, {"error": "destination_key_unconfirmed", "kind": "probe",
+                                 "message": "换域但沿用旧 Key——旧凭据绝不自动发往新域；"
+                                            "请用 key_action=replace 提交新 Key",
+                                 "config_fingerprint": current_fp})
+                return
+            # 探针门：换域/换 key 时对每个受影响目的地用拟应用值探测（任一失败零写入）
+            changed_protocols = {a[:-5] for a in ("openai_base", "anthropic_base") if a in changes}
+            if replace_key or clear_key:
+                changed_protocols |= {p for p in ("openai", "anthropic") if rec.get(f"{p}_base")}
+            probe_model = payload.get("probe_model") or "gpt-4o-mini"
+            timeout = min(rec.get("timeout", 600), 60)
+            for proto in ("openai", "anthropic"):
+                if proto not in changed_protocols:
+                    continue
+                post_base = changes.get(f"{proto}_base", rec.get(f"{proto}_base"))
+                if not post_base:
+                    continue
+                result = cloud_mod.probe(post_base, eff_key(), proto, probe_model,
+                                         timeout=timeout)
                 if not cloud_mod.probe_passes_for_update(result):
                     self._json(400, {"error": "probe_failed", "kind": "probe",
-                                     "probe": result, "config_fingerprint": current_fp})
+                                     "probe": result, "protocol": proto,
+                                     "config_fingerprint": current_fp})
                     return
             if replace_key and rec.get("key_env_var"):
                 cloud_mod.secrets_set(root, rec["key_env_var"], new_key)
+            if clear_key and rec.get("key_env_var"):
+                cloud_mod.secrets_delete(root, rec["key_env_var"])
 
             def mutate(b: dict) -> None:
-                b["providers"][name].update(changes)
+                r = b["providers"].get(name)
+                if r is None:
+                    raise _CloudHttpError(404, {"error": "no_such_provider", "provider": name})
+                # 终审 I-B：指纹在提交闭包内重查（预检查与写入间不设窗）
+                fp_now = cloud_mod.provider_fingerprint(r)
+                if fp_now != current_fp:
+                    raise _CloudHttpError(409, {"error": "config_conflict",
+                                                "config_fingerprint": fp_now})
+                r.update(changes)
 
             try:
                 self._cloud_mutate(mutate)
+            except _CloudHttpError as exc:
+                self._json(exc.http, exc.payload)
+                return
             except RuntimeError:
                 self._json(500, {"error": "save_failed"})
                 return
@@ -1032,7 +1203,14 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 status = "removed" if had else "not_set"
 
                 def mutate(b: dict) -> None:
-                    r = b["providers"][name]
+                    r = b["providers"].get(name)
+                    if r is None:
+                        raise _CloudHttpError(404, {"error": "no_such_provider",
+                                                    "provider": name})
+                    _fp_now = cloud_mod.provider_fingerprint(r)
+                    if _fp_now != current_fp:
+                        raise _CloudHttpError(409, {"error": "config_conflict",
+                                                    "config_fingerprint": _fp_now})
                     r["aliases"] = {a: m for a, m in (r.get("aliases") or {}).items()
                                     if m != model_id}
             else:
@@ -1051,20 +1229,41 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                   if m == model_id}
                 retired = {a for m in body_now["retired_aliases"].values()
                            for a in m}
+                # 终审 I-E8：显式重设与退役条目同名 = 用户确认（契约），放行并出退役区；
+                # 其余退役名仍拒绝
                 reason = cloud_mod.validate_alias(
                     alias, local_names=local_names, pool_names=set(),
                     provider_floor=set(floor), other_aliases=other_aliases,
-                    retired_aliases=retired)
+                    retired_aliases=retired - {alias})
                 if reason:
                     self._json(400, {"error": "invalid_alias", "detail": reason})
                     return
                 status = "updated"
 
                 def mutate(b: dict) -> None:
-                    r = b["providers"][name]
+                    r = b["providers"].get(name)
+                    if r is None:
+                        raise _CloudHttpError(404, {"error": "no_such_provider",
+                                                    "provider": name})
+                    _fp_now = cloud_mod.provider_fingerprint(r)
+                    if _fp_now != current_fp:
+                        raise _CloudHttpError(409, {"error": "config_conflict",
+                                                    "config_fingerprint": _fp_now})
+                    # 一行一别名：该 (provider, model_id) 行已有别名时重设即让位
+                    r["aliases"] = {a: m for a, m in (r.get("aliases") or {}).items()
+                                    if m != model_id}
                     r.setdefault("aliases", {})[alias] = model_id
+                    # 显式确认 → 从退役区移除同名条目（不自动复活，须走本端点）
+                    ret_for = b["retired_aliases"].get(name)
+                    if isinstance(ret_for, dict) and alias in ret_for:
+                        ret_for.pop(alias)
+                        if not ret_for:
+                            b["retired_aliases"].pop(name, None)
             try:
                 self._cloud_mutate(mutate)
+            except _CloudHttpError as exc:
+                self._json(exc.http, exc.payload)
+                return
             except RuntimeError:
                 self._json(500, {"error": "save_failed"})
                 return
@@ -1075,6 +1274,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
         # ---------- 双协议推理代理 ----------
         def _handle_inference(self, path: str) -> None:
             t0 = time.monotonic()
+            # 终审 I-C：审计名逐请求重置——keep-alive 连接上前一请求的 key_name
+            # 不得残留到无凭据的后继请求
+            self._req_key_name = None
             body = self._read_body()
             try:
                 payload = json.loads(body)
@@ -1371,6 +1573,14 @@ def _packs_install_worker(root, pid: str, manifest: dict) -> None:
         for _ in range(3):
             view = config.read_engines(root)
             engines = dict(view["engines"])
+            if pid in engines:
+                # 终审 C2 兜底：受理后同名声明并发出现 → 绝不覆盖
+                _packs_fail(root, pid, {"pack_version": manifest["pack_version"],
+                                        "installed_at": None},
+                            reason="engine_id_occupied", kind="conflict",
+                            message="engines.json 已有同名引擎声明（与受理时并发出现）",
+                            action="移除同名引擎后重试")
+                return
             engines[pid] = spec
             issues = _validate_engines(engines)
             if not issues:
@@ -1392,7 +1602,9 @@ def _packs_install_worker(root, pid: str, manifest: dict) -> None:
             raise RuntimeError("engines CAS contention")
         state = packs_mod.read_state(root)["packs"]
         state[pid].update({"stage": "installed", "status": "installed",
-                           "installed_at": int(time.time()), "port": port})
+                           "installed_at": int(time.time()), "port": port,
+                           # 所有权快照（终审 C2）：卸载只删与此逐字相等的声明
+                           "engine_spec": spec})
         packs_mod.write_state(root, state)
     except Exception as exc:  # noqa: BLE001 — 状态机终态必须落盘
         _packs_fail(root, pid, packs_mod.read_state(root)["packs"].get(pid, {}),
@@ -1487,6 +1699,44 @@ def _parse_expires_at(value) -> datetime | None:
     except ValueError:
         return None
     return dt if dt.tzinfo is not None else None
+
+
+def _key_effective(e: dict) -> bool:
+    """终审 I-D：该 key 此刻能否真实通过数据面闸（判据与 _handle_inference 逐字同源：
+    停用 / 过期 / 过期时间非法（fail-closed）都算无效）。"""
+    if e.get("enabled") is False:
+        return False
+    exp = _parse_expires_at(e.get("expires_at"))
+    if exp is None and e.get("expires_at") is not None:
+        return False
+    if exp is not None and exp <= datetime.now(timezone.utc):
+        return False
+    return True
+
+
+def _is_loopback_name(name: str) -> bool:
+    """终审 C4：回环名判定（ipaddress 语义，无 startswith 前缀陷阱）。"""
+    if not name:
+        return False
+    n = name.strip("[]")
+    if n == "localhost":
+        return True
+    try:
+        import ipaddress
+        return ipaddress.ip_address(n).is_loopback
+    except ValueError:
+        return False
+
+
+def _host_header_name(value: str) -> str:
+    """Host 头取主机名（剥端口；IPv6 兼容 [::1]:port 与裸 ::1）。"""
+    v = (value or "").strip()
+    if v.startswith("["):
+        end = v.find("]")
+        return v[1:end] if end != -1 else v[1:]
+    if v.count(":") == 1:  # host:port（IPv4/主机名）
+        return v.rsplit(":", 1)[0]
+    return v
 
 
 def _validate_keys(keys) -> list[str]:

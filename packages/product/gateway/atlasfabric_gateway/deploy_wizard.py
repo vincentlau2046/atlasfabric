@@ -124,11 +124,12 @@ def _normalize_row(m) -> dict:
     if not path or not name:
         raise ValueError("row missing Path/Name")
     mid = f"{path}/{name}"
-    # ModelScope id 形态恒为 org/name 两段：Path 段含 / 或整体不过
-    # 白名单形态的条目跳过
-    if "/" in str(path) or not _SEARCH_ID_RE.match(mid):
+    # ModelScope id 形态恒为 org/name 两段：Path/Name 任一段含 / 或整体不过
+    # 白名单形态的条目跳过（终审 Minor：防三段 id）
+    if "/" in str(path) or "/" in str(name) or not _SEARCH_ID_RE.match(mid):
         raise ValueError("row id rejected")
-    pipelines = m.get("Pipelines") or []
+    # 仅字符串 pipeline 参与 blob/首选项（对象项会经 map(str) 泄入能力猜测与 pipeline 字段）
+    pipelines = [p for p in (m.get("Pipelines") or []) if isinstance(p, str)]
     blob = f"{name} {' '.join(map(str, pipelines))}".lower()
     return {
         "id": mid,

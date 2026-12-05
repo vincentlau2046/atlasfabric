@@ -37,11 +37,37 @@ class SecurityHttpTest(unittest.TestCase):
     # ---------- status ----------
 
     def test_status_shape_before_enable(self):
+        # 终审 I-D：null≡all（数据面 fail-closed），enforced 必须如实为 True；
+        # active 仍表示「已显式写过策略」。effective_keys = 现在真能过闸的键数。
         code, body, _ = call(f"{self.base}/admin/security/status")
         self.assertEqual(code, 200)
-        self.assertEqual(body, {"active": False, "policy": None, "enforced": False,
-                                "key_count": 1, "password_set": False,
+        self.assertEqual(body, {"active": False, "policy": None, "enforced": True,
+                                "key_count": 1, "effective_keys": 1,
+                                "password_set": False,
                                 "keys": [{"id": "t", "name": None, "created_at": None}]})
+
+    def test_status_enforced_false_only_for_off(self):
+        code, _, _ = call(f"{self.base}/admin/security/enable", "POST", {"enforce": False})
+        self.assertEqual(code, 200)
+        _, body, _ = call(f"{self.base}/admin/security/status")
+        self.assertIs(body["active"], True)
+        self.assertIs(body["enforced"], False)  # off = 本机免密推理（诚实呈现）
+
+    def test_status_effective_keys_excludes_disabled_and_expired(self):
+        call(f"{self.base}/admin/keys", "PUT",
+             {"expected_revision": 1,
+              "keys": [{"id": "t", "key": "gw-sec-key"},
+                       {"id": "off", "key": "k-off", "enabled": False},
+                       {"id": "old", "key": "k-old",
+                        "expires_at": "2020-01-01T00:00:00+00:00"}]})
+        _, body, _ = call(f"{self.base}/admin/security/status")
+        self.assertEqual(body["key_count"], 3)
+        self.assertEqual(body["effective_keys"], 1)
+
+    def test_admin_keys_get_no_store(self):
+        code, _, hdrs = call(f"{self.base}/admin/keys")
+        self.assertEqual(code, 200)
+        self.assertIn("no-store", (hdrs.get("Cache-Control") or "").lower())
 
     def test_status_metadata_never_has_plaintext(self):
         call(f"{self.base}/admin/security/keys", "POST", {"name": "ops"})

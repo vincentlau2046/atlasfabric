@@ -130,9 +130,9 @@ def write_state(root: Path, packs: dict[str, Any]) -> None:
 
 
 def active_record(root: Path, pack_id: str) -> dict[str, Any] | None:
-    """已装或在装（409 判据）：removed 终态不算。"""
+    """已装或在装（409 判据）：removed/failed 终态不算（failed 行重装即恢复）。"""
     rec = read_state(root)["packs"].get(pack_id)
-    if rec and rec.get("status") not in ("removed",):
+    if rec and rec.get("status") not in ("removed", "failed"):
         return rec
     return None
 

@@ -19,7 +19,7 @@ function errText(e: unknown): string {
 }
 
 /** 三态分立（legacy security.js 行为契约）：active=存储可用 / policy=新策略 /
- * enforced=实际拦截。policy off 是迁移宽限，绝不渲染成「无需鉴权」。 */
+ * enforced=实际拦截。policy off = 本机免密推理（诚实呈现，不粉饰）。 */
 function statusBadges(s: SecurityStatus) {
   return (
     <div className="af-sec__badges">
@@ -27,7 +27,7 @@ function statusBadges(s: SecurityStatus) {
         {s.active ? "密钥存储可用" : "未初始化"}
       </Badge>
       {s.policy === "all" && <Badge tone="info">策略 all（新请求需 key）</Badge>}
-      {s.policy === "off" && <Badge tone="warn">策略 off（迁移宽限，非「无需鉴权」）</Badge>}
+      {s.policy === "off" && <Badge tone="warn">策略 off（本机免密推理，无 key 门禁）</Badge>}
       {s.policy === null && <Badge tone="neutral">策略未设置</Badge>}
       <Badge tone={s.enforced ? "ok" : "neutral"}>{s.enforced ? "已拦截" : "未拦截"}</Badge>
     </div>
@@ -102,10 +102,12 @@ export function SecurityPanel() {
     <>
       <Card
         title="鉴权状态"
-        actions={<span className="af-sec__count">{s.key_count} 把有效 key</span>}
+        actions={<span className="af-sec__count">
+          {s.effective_keys ?? s.key_count} 把有效 key{s.effective_keys != null && s.effective_keys !== s.key_count ? `（共 ${s.key_count} 把）` : ""}
+        </span>}
       >
         {statusBadges(s)}
-        {s.active && s.key_count === 0 && (
+        {s.active && (s.effective_keys ?? s.key_count) === 0 && (
           <p className="af-sec__hint">已初始化但无有效 key — 开启鉴权将生成首个 key。</p>
         )}
         <div className="af-sec__actions">

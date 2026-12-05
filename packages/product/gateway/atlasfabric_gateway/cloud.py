@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import tempfile
 import threading
 from pathlib import Path
@@ -82,11 +83,22 @@ def _secrets_rewrite(root: Path, secrets: dict[str, str]) -> None:
         raise
 
 
+_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
 def secrets_set(root: Path, name: str, value: str) -> None:
+    # 终审 C3：env 名/值形态先验（name 形态保证 dotenv 往返；值不得含换行）
+    if not isinstance(name, str) or not _ENV_NAME_RE.match(name):
+        raise ValueError(f"非法 secret 名（须形如 ATLASFABRIC_*_KEY）：{name!r}")
+    if not isinstance(value, str) or "\n" in value or "\r" in value:
+        raise ValueError("secret 值不得包含换行")
     with _secrets_lock:
         secrets = secrets_all(root)
         secrets[name] = value
         _secrets_rewrite(root, secrets)
+        # 回读校验：重写后必须能取回同值（半写/编码事故当场暴露）
+        if secrets_all(root).get(name) != value:
+            raise RuntimeError("secrets 回读校验失败（写入未生效）")
 
 
 def secrets_delete(root: Path, name: str) -> None:
@@ -245,7 +257,8 @@ def serialize_providers(
             "discovery_interval": rec.get("discovery_interval", 3600),
             "include_pattern": rec.get("include_pattern"),
             "enabled_models": list(rec.get("enabled_models") or []),
-            "model_specs": dict(specs),
+            # 终审 I-E5：线形状 = 数组（console CloudModelSpec[]，id 键为主键）
+            "model_specs": [{"id": short, **spec} for short, spec in specs.items()],
             "aliases": dict(rec.get("aliases") or {}),
             "routable_caps": routable_caps,
             "candidates": list(candidates.get(name) or []),
@@ -275,9 +288,10 @@ def serialize_providers(
 _PASS_STATUSES = ("ok", "ok_no_listing", "rate_limited")
 
 
-def probe(url: str, api_key: str, protocol: str, probe_model: str = "gpt-4o-mini",
+def probe(url: str, api_key: str, protocol: str, probe_model: str | None = "gpt-4o-mini",
           timeout: float = 30.0) -> dict[str, Any]:
-    """对 base 探测：列模型 + 1-token 补全。pass = ok|ok_no_listing|rate_limited（IF 词族）。"""
+    """对 base 探测：列模型 + 1-token 补全。pass = ok|ok_no_listing|rate_limited（IF 词族）。
+    probe_model=None → listing-only（onboarding 连通性：列模型 200 即通过，不猜补全）。"""
     import urllib.error as _ue
     import urllib.request as _ur
 
@@ -317,6 +331,13 @@ def probe(url: str, api_key: str, protocol: str, probe_model: str = "gpt-4o-mini
         # 其余按补全结果判
     except Exception:
         pass  # 列表失败不终判：仍试补全（ok_no_listing 语义）
+    if probe_model is None:
+        # listing-only（终审 I-E6）：onboarding 连通性以列模型为准，不猜补全模型
+        if listing_ok:
+            return {"status": "ok", "pass": True, "http_status": 200,
+                    "model_count": listed,
+                    "message": "列模型探针通过（未指定 probe_model，跳过补全）"}
+        return {"status": "error", "pass": False, "message": "列模型不可用（未指定 probe_model）"}
     # 1-token 补全
     if protocol == "anthropic":
         probe_url, body = base + "/messages", {"model": probe_model, "max_tokens": 1,

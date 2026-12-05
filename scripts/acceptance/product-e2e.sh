@@ -353,8 +353,8 @@ curl -s -o /dev/null -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
   -d '{"model":"cm1","messages":[]}'
 ALIAS_ROW="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).requests[0];console.log([r.model,r.upstream].join(' '))})")"
 expect_eq "$ALIAS_ROW" "cm1 cloud:relay-e2e" "别名路由（记账用原名 cm1）缺项"
-DISC="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/discover" -H 'Content-Type: application/json' -d '{}' | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).cloud_models.some(m=>m.model_id==='discovered-e2e-model'))})")"
-expect_eq "$DISC" "true" "discover 未列出桩模型"
+DISC="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/discover" -H 'Content-Type: application/json' -d '{"provider":"relay-e2e"}' | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const row=j.models.find(m=>m.id==='discovered-e2e-model');console.log([j.status,typeof j.cloud_models,row&&row.provider==='relay-e2e'].join(' '))})")"
+expect_eq "$DISC" "ok number true" "discover（provider 过滤 + cloud_models 计数 + 行 id/provider）缺项"
 PT="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/provider-test" -H 'Content-Type: application/json' -d '{"provider":"relay-e2e"}' | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.key_set,j.ok].join(' '))})")"
 expect_eq "$PT" "true true" "provider-test（key 在管 + 探针过）缺项"
 curl -sf -X DELETE "http://127.0.0.1:$GW_PORT/admin/cloud/providers" \
@@ -366,8 +366,8 @@ expect_eq "$CODE_GONE" "404" "删除后云模型应 404 no_route（不静默 fal
 pass "20 管理闭环（别名/discover/provider-test/删除即 404）"
 
 # 21. 安全深化（0.1.5 P2）：初态 → off 放行 → enable 首把一次性 → create/revoke → 过期拒 → 审计列
-SEC0="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/security/status" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.active,String(j.policy),j.enforced,j.key_count].join(' '))})")"
-expect_eq "$SEC0" "false null false 1" "security 初态缺项"
+SEC0="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/security/status" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.active,String(j.policy),j.enforced,j.key_count,j.effective_keys].join(' '))})")"
+expect_eq "$SEC0" "false null true 1 1" "security 初态缺项（终审 I-D：null≡all fail-closed，enforced=真；effective_keys=数据面有效数）"
 EN_OFF="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/security/enable" \
   -H 'Content-Type: application/json' -d '{"enforce":false}' \
   | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).policy)})")"
@@ -439,6 +439,10 @@ CHAT_PACK="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
 expect_eq "$CHAT_PACK" "atlasfabric-pack-ok" "包引擎数据面缺项"
 STOPPED="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/llm.stub-echo/stop" | PACKS_JQ "j=>j.status")"
 expect_eq "$STOPPED" "stopped" "包引擎停止失败"
+CODE_PACK503="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
+  -d '{"model":"stub-pack-model","messages":[]}')"
+expect_eq "$CODE_PACK503" "503" "包引擎停止后数据面应 503（终审 I-15）"
 PREV="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/uninstall-preview?pack_id=llm.stub-echo" | PACKS_JQ "j=>j.affected_pools.length")"
 expect_eq "$PREV" "0" "卸载预览缺项"
 CODE_U409="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/admin/packs/uninstall" \

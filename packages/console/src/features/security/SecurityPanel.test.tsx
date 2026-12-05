@@ -46,14 +46,14 @@ function renderPanel() {
 }
 
 describe("SecurityPanel（P1b security island）", () => {
-  it("三态分立渲染：active/policy/enforced；off 是迁移宽限措辞", async () => {
+  it("三态分立渲染：active/policy/enforced；off 是免密措辞（诚实呈现）", async () => {
     const { fn } = fetchRouter({
       "/admin/security/status": statusOf({ ...baseStatus, policy: "off", enforced: false }),
     });
     vi.stubGlobal("fetch", fn);
     renderPanel();
     expect(await screen.findByText("密钥存储可用")).toBeInTheDocument();
-    expect(screen.getByText(/迁移宽限，非「无需鉴权」/)).toBeInTheDocument();
+    expect(screen.getByText(/本机免密推理，无 key 门禁/)).toBeInTheDocument();
     expect(screen.getByText("未拦截")).toBeInTheDocument();
   });
 
