@@ -466,3 +466,5 @@
 .mp-cand-full code { display: block; color: var(--ink-2); word-break: break-all; margin: 2px 0; }
 .mp-unconfigured-badge {
   flex: none; font-size: 11px; padding: 1px 8px;
+}
+
