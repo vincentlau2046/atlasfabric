@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, config, proxy
+from . import engines as engine_mod
 from .requestlog import RequestLog
 
 CHAT_COMPLETIONS = "/v1/chat/completions"
@@ -37,6 +38,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     log = log if log is not None else RequestLog(root / "data" / "requests.db")
     console_file = Path(console_path) if console_path is not None else _default_console_path()
     started_at = config.now_iso()
+    # 引擎管理器（③-2）：网关进程内单实例；跨进程由 gateway.lock 单写者保证。
+    mgr = engine_mod.EngineManager(root)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -46,10 +49,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             pass
 
         # ---------- 响应助手 ----------
-        def _json(self, code: int, payload: dict) -> None:
+        def _json(self, code: int, payload: dict, headers: dict | None = None) -> None:
             body = json.dumps(payload).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -105,6 +110,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(200, config.read_upstreams(root))
             elif path == "/admin/keys":
                 self._json(200, config.read_keys(root))
+            elif path == "/admin/engines":
+                self._json(200, config.read_engines(root))
+            elif path == "/api/engines":
+                self._json(200, mgr.view(config.read_engines(root)["engines"]))
+            elif path == "/api/gpu":
+                self._json(200, mgr.gpu_view(config.read_engines(root)["engines"]))
             elif path == "/api/requests":
                 self._handle_requests_list()
             else:
@@ -117,6 +128,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._handle_put_upstreams(body)
             elif path == "/admin/keys":
                 self._handle_put_keys(body)
+            elif path == "/admin/engines":
+                self._handle_put_engines(body)
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
@@ -124,6 +137,14 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             path = urlsplit(self.path).path
             if path in INFERENCE_PATHS:
                 self._handle_inference(path)
+            elif path == "/admin/engines/switch":
+                self._handle_engines_switch(self._read_body())
+            elif path == "/admin/ops/reconcile":
+                self._eng_call(lambda: mgr.reconcile(config.read_engines(root)["engines"]))
+            elif path == "/admin/ops/reset":
+                self._eng_call(lambda: mgr.reset(config.read_engines(root)["engines"]))
+            elif path.startswith("/admin/engines/"):
+                self._handle_engine_action(path)
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
@@ -140,6 +161,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "issues": ["expected_revision must be an integer"]})
                 return
             issues = _validate_upstreams(payload.get("upstreams"))
+            if not issues:
+                # 模型冲突双向 fail-closed（计划 R1）：upstream 不得与自有引擎声明同一模型。
+                issues = _engine_upstream_model_conflicts(
+                    config.read_engines(root)["engines"], payload.get("upstreams"))
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
@@ -174,6 +199,68 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             self._json(200, {"revision": revision})
 
+        # ---------- 引擎配置域（③-2 Task 1） ----------
+        def _handle_put_engines(self, body: bytes) -> None:
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid_json"})
+                return
+            expected = payload.get("expected_revision")
+            if not isinstance(expected, int) or isinstance(expected, bool):
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["expected_revision must be an integer"]})
+                return
+            issues = _validate_engines(payload.get("engines"))
+            if not issues:
+                issues = _engine_upstream_model_conflicts(
+                    payload.get("engines"), config.read_upstreams(root)["upstreams"])
+            if issues:
+                self._json(400, {"error": "invalid_config", "issues": issues})
+                return
+            try:
+                revision = config.write_engines(root, payload["engines"], expected)
+            except config.RevisionConflict as exc:
+                self._json(409, {"error": "revision_conflict",
+                                 "current_revision": exc.current_revision})
+                return
+            self._json(200, {"revision": revision})
+
+        # ---------- 引擎生命周期（③-2 Task 3） ----------
+        _ENGINE_ACTIONS = ("start", "stop", "sleep", "wake", "adopt")
+
+        def _eng_call(self, fn) -> None:
+            try:
+                self._json(200, fn())
+            except engine_mod.EngineOpError as exc:
+                self._json(exc.http, {"error": exc.code, "detail": exc.detail, **exc.extra})
+
+        def _handle_engine_action(self, path: str) -> None:
+            parts = path.split("/")  # /admin/engines/<id>/<action>
+            if len(parts) != 5 or parts[4] not in self._ENGINE_ACTIONS:
+                self._json(404, {"error": "not_found", "path": path})
+                return
+            eid, action = parts[3], parts[4]
+            engines_cfg = config.read_engines(root)["engines"]
+            spec = engines_cfg.get(eid)
+            if spec is None:
+                self._json(404, {"error": "no_such_engine", "engine": eid})
+                return
+            self._eng_call(lambda: getattr(mgr, action)(eid, spec))
+
+        def _handle_engines_switch(self, body: bytes) -> None:
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid_json"})
+                return
+            target = payload.get("target")
+            if not isinstance(target, str) or not target:
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["target must be an engine id or \"idle\""]})
+                return
+            self._eng_call(lambda: mgr.switch(target, config.read_engines(root)["engines"]))
+
         # ---------- 请求日志查询 ----------
         def _handle_requests_list(self) -> None:
             qs = parse_qs(urlsplit(self.path).query)
@@ -206,26 +293,67 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._record(path, model, None, 401, _ms(t0), len(body), 0, "invalid_api_key")
                 return
 
-            view = config.read_upstreams(root)
-            target_id, target = next(
-                ((uid, spec) for uid, spec in view["upstreams"].items()
-                 if model in spec.get("models", [])),
-                (None, None))
-            if target is None:
-                self._json(404, {"error": "no_route", "model": model})
-                self._record(path, model, None, 404, _ms(t0), len(body), 0, "no_route")
-                return
+            # 引擎路由优先（③-2）：模型被自有引擎声明时按引擎态处置，不落 upstream
+            engines_cfg = config.read_engines(root)["engines"]
+            eng_id = next((eid for eid, s in engines_cfg.items()
+                           if model in s.get("models", [])), None)
+            if eng_id is not None:
+                es = engines_cfg[eng_id]
+                if mgr.switch_target is not None and mgr.switch_target != eng_id:
+                    self._json(503, {"error": "switching", "model": model},
+                               headers={"Retry-After": "30"})
+                    self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
+                                 "engine_switching")
+                    return
+                try:
+                    kind, _ = mgr.classify(eng_id, es)
+                except engine_mod.EngineOpError as exc:
+                    self._json(exc.http, {"error": exc.code, "detail": exc.detail})
+                    return
+                if mgr.store.get_sleeping() == eng_id:
+                    self._json(503, {"error": "engine_sleeping", "engine": eng_id})
+                    self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
+                                 "engine_sleeping")
+                    return
+                if kind == "foreign":
+                    self._json(503, {"error": "engine_foreign", "engine": eng_id,
+                                     "detail": "端口由非 AF 账本进程持有（只读观测）"})
+                    self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
+                                 "engine_foreign")
+                    return
+                if kind != "owned":
+                    self._json(503, {"error": "engine_unavailable", "engine": eng_id,
+                                     "detail": "引擎未运行（控制台可启动）"})
+                    self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
+                                 "engine_unavailable")
+                    return
+                target_id = eng_id
+                base_url = f"http://127.0.0.1:{es['port']}"
+                eng_key = es.get("api_key") or ""
+            else:
+                view = config.read_upstreams(root)
+                found = next(((uid, spec) for uid, spec in view["upstreams"].items()
+                              if model in spec.get("models", [])), None)
+                if found is None:
+                    self._json(404, {"error": "no_route", "model": model})
+                    self._record(path, model, None, 404, _ms(t0), len(body), 0, "no_route")
+                    return
+                target_id, upstream = found
+                base_url = upstream["base_url"]
+                eng_key = upstream["api_key"]
 
             if path == ANTHROPIC_MESSAGES:
                 headers = {"Content-Type": "application/json",
-                           "x-api-key": target["api_key"],
                            "anthropic-version": "2023-06-01"}
+                if eng_key:
+                    headers["x-api-key"] = eng_key
             else:
-                headers = {"Content-Type": "application/json",
-                           "Authorization": f"Bearer {target['api_key']}"}
+                headers = {"Content-Type": "application/json"}
+                if eng_key:
+                    headers["Authorization"] = f"Bearer {eng_key}"
 
             try:
-                resp = proxy.forward(target["base_url"], path, body, headers)
+                resp = proxy.forward(base_url, path, body, headers)
             except proxy.UpstreamUnreachable as exc:
                 self._json(502, {"error": "upstream_unreachable", "detail": str(exc)})
                 self._record(path, model, target_id, 502, _ms(t0), len(body), 0,
@@ -247,7 +375,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 pass  # 客户端先断：上游连接由 iter_chunks 的 finally 收口
             self._record(path, model, target_id, resp.status, _ms(t0), len(body), sent)
 
-    return GatewayServer((host, port), Handler)
+    srv = GatewayServer((host, port), Handler)
+    srv.mgr = mgr  # 测试/视图经 server.mgr 访问互斥态（switch_target 等）
+    return srv
 
 
 def _ms(t0: float) -> int:
@@ -274,6 +404,81 @@ def _validate_upstreams(upstreams) -> list[str]:
         if not isinstance(models, list) or not models or \
                 not all(isinstance(m, str) and m for m in models):
             issues.append(f"{uid}: models must be a non-empty list of strings")
+    return issues
+
+
+_VALID_GPU_ROLES = ("exclusive", "shared", "none")
+
+
+def _validate_engines(engines) -> list[str]:
+    if not isinstance(engines, dict):
+        return ["engines must be an object"]
+    issues: list[str] = []
+    ports: dict[int, str] = {}
+    models_seen: dict[str, str] = {}
+    for eid, spec in engines.items():
+        if not isinstance(eid, str) or not eid:
+            issues.append("engine id must be a non-empty string")
+            continue
+        if eid == "idle":
+            issues.append("engine id 'idle' is reserved（switch 逃生保留字）")  # M4
+        if not isinstance(spec, dict):
+            issues.append(f"{eid}: engine must be an object")
+            continue
+        if not isinstance(spec.get("type"), str) or not spec["type"]:
+            issues.append(f"{eid}: type must be a non-empty string")
+        models = spec.get("models")
+        if not isinstance(models, list) or not models or \
+                not all(isinstance(m, str) and m for m in models):
+            issues.append(f"{eid}: models must be a non-empty list of strings")
+        else:
+            for m in models:  # M1：引擎间模型重复 fail-closed（路由不得静默先到者优先）
+                if m in models_seen:
+                    issues.append(f"model_conflict: {m} declared in engines "
+                                  f"{models_seen[m]} and {eid}")
+                else:
+                    models_seen[m] = eid
+        port = spec.get("port")
+        if isinstance(port, bool) or not isinstance(port, int) or not (1024 <= port <= 65535):
+            issues.append(f"{eid}: port must be an integer in [1024, 65535]")
+        elif port in ports:
+            issues.append(f"port_conflict: {eid} and {ports[port]} share port {port}")
+        else:
+            ports[port] = eid
+        if spec.get("gpu_role") not in _VALID_GPU_ROLES:
+            issues.append(f"{eid}: gpu_role must be one of exclusive/shared/none")
+        launch = spec.get("launch")
+        if not isinstance(launch, dict) or not isinstance(launch.get("argv"), list) or \
+                not launch["argv"] or not all(isinstance(a, str) and a for a in launch["argv"]):
+            issues.append(f"{eid}: launch.argv must be a non-empty list of strings")
+        else:
+            env = launch.get("env", {})
+            if not isinstance(env, dict) or not all(
+                    isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+                issues.append(f"{eid}: launch.env must be an object of string to string")
+        sleep = spec.get("sleep")
+        if sleep is not None and \
+                (not isinstance(sleep, dict) or not isinstance(sleep.get("enabled"), bool)):
+            issues.append(f"{eid}: sleep must be an object with boolean enabled")
+        rt = spec.get("ready_timeout")  # M3：类型化——非数字会在账本写入后 ValueError 漏杀子进程
+        if rt is not None and (isinstance(rt, bool) or not isinstance(rt, int) or rt < 1):
+            issues.append(f"{eid}: ready_timeout must be a positive integer")
+        api_key = spec.get("api_key")
+        if api_key is not None and not isinstance(api_key, str):
+            issues.append(f"{eid}: api_key must be a string")
+    return issues
+
+
+def _engine_upstream_model_conflicts(engines, upstreams) -> list[str]:
+    declared: dict[str, str] = {}
+    for uid, spec in (upstreams or {}).items():
+        for m in spec.get("models", []):
+            declared.setdefault(m, f"upstream {uid}")
+    issues: list[str] = []
+    for eid, spec in (engines or {}).items():
+        for m in spec.get("models", []):
+            if m in declared:
+                issues.append(f"model_conflict: {m} declared in engine {eid} and {declared[m]}")
     return issues
 
 

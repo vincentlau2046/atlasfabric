@@ -50,7 +50,7 @@ def load_root(root: Path) -> None:
     (root / "logs").mkdir(exist_ok=True)
     secrets = root / "secrets"
     secrets.mkdir(mode=0o700, exist_ok=True)
-    for name in ("upstreams.json", "keys.json"):
+    for name in ("upstreams.json", "keys.json", "engines.json"):
         path = root / "config" / name
         if path.exists():
             _read_json(path)
@@ -128,3 +128,19 @@ def read_keys(root: Path) -> dict[str, Any]:
 
 def write_keys(root: Path, keys: list[dict[str, Any]], expected_revision: int) -> int:
     return _cas_write(keys_path(root), "keys", "keys", keys, expected_revision, mode=0o600)
+
+
+def engines_path(root: Path) -> Path:
+    return root / "config" / "engines.json"
+
+
+def read_engines(root: Path) -> dict[str, Any]:
+    path = engines_path(root)
+    if not path.exists():
+        return {"revision": 0, "engines": {}}
+    data = _read_json(path)
+    return {"revision": int(data.get("revision", 0)), "engines": data.get("engines", {})}
+
+
+def write_engines(root: Path, engines: dict[str, Any], expected_revision: int) -> int:
+    return _cas_write(engines_path(root), "engines", "engines", engines, expected_revision)

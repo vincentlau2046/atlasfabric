@@ -2,6 +2,21 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.3] — 2026-12-05（正式发布）
+
+### 新增（③-2 引擎生命周期块）
+- 引擎配置域 `/admin/engines`：CAS 修订写入、形态校验（argv/env/端口/ready_timeout 类型化）、引擎间与引擎↔上游模型冲突 fail-closed（`model_conflict` 400）、引擎端口冲突、损坏配置拒启动；引擎 id 保留字 `idle` 拒绝（switch 逃生）。
+- 引擎生命周期管理：三类归属判定（owned/foreign/stopped，账本 PID + 端口归属双证）；`start/stop/sleep/wake/adopt` 动作；`switch` 独占换血（先停后起 + 失败回滚旧引擎 + 已运行目标 `already_active` + `idle` 逃生）；`_LifecycleMutex` 非阻塞互斥——切换进行中并发操作显式 `409 concurrent_switch`，`idle` 逃生保留。
+- Switch Guard：切换期间非目标模型推理请求 `503 switching` + `Retry-After: 30`。
+- 数据面引擎路由：owned 引擎直连转发；stopped/foreign/sleeping 分别 `503 engine_unavailable/engine_foreign/engine_sleeping`，外部持有引擎零信号（只读，不探测、不写入）。
+- GPU 视图 `/api/gpu`：模式由 AF 自有引擎派生（idle/exclusive/shared）+ 独立 `nvidia-smi` 读数 + 外部占用提示；不采信外部进程归属。
+- 降级运维 `/admin/ops/reconcile|reset`：仅 AF 自有范围（reconcile 对账确认、reset 停自有引擎）；显式不含 CUDA 清理与外部进程处置。
+- 控制台：状态页新增引擎生命周期块（归属/健康/动作按钮 + sleeping/切换提示）、GPU 块（模式/显存/槽位）、运维块（reconcile/reset，含降级边界说明）；模型目录并入引擎来源（来源列：引擎/上游）。
+- 引擎失败仅置错误标记（连续 5 次健康失败），无自动重启 watchdog；adopt 为显式人工交接端点。
+
+### 质量
+- fresh-context 终审 FIX-FIRST → 4 项 Important（读路径副作用、switch 外部/已运行目标、切换互斥）全部 TDD 修复（RED→GREEN），gateway 套件 82/82、PRODUCT-E2E 14/14、NVIDIA 真机签收（RTX 5090 D，ollama llama3.2 实机链）。
+
 ## [0.1.2] — 2026-12-04（正式发布）
 
 0.1.2-rc.1 候选经 Mac e2e 14/14、NVIDIA 真机签收（vince-pc 11 步 PASS）、fresh-context 评审 SHIP 后，按同内容转正（仅版本戳与新增 repository 字段差异，字段为 npm provenance 所需）。本次发布经一次性 GitHub Actions run（`.github/workflows/publish.yml`）对已验收 tgz 原件执行 `npm publish --provenance`，SHA256 链不断（§6⑥ 纪律）。
