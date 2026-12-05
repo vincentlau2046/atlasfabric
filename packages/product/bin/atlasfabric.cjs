@@ -113,24 +113,38 @@ async function cmdStart(args) {
         if (!lock) await sleep(100);
       }
       if (lock && lock.pid === child.pid) {
-        const state = { pid: child.pid, token: lock.token, port, root, started_at: new Date().toISOString() };
-        try {
-          fs.writeFileSync(path.join(root, 'launcher.json'), JSON.stringify(state, null, 2), { mode: 0o600 });
-        } catch (e) {
-          fail(1, `无法写入 launcher 状态：${e.message}`);
+        // 归属二次核验（0.1.4）：子进程先拿锁后绑口——bind 失败的子进程会在
+        // 拿锁后毫秒级释放并退出 3，首轮 lock 读取可能撞上释放前的窗口。
+        // settle 后重读锁（pid+token 须一致），并核 /api/status 的 root 归属
+        // （异 root 同口时 healthz 由外部实例应答，其 root 必不同）。
+        await sleep(300);
+        const lock2 = readJson(path.join(root, 'gateway.lock'));
+        const st = await fetchOk(`http://${HOST}:${port}/api/status`, 1000);
+        const stRoot = st ? await st.json().then((j) => j?.root).catch(() => null) : null;
+        // root 比对带 realpath 兜底（macOS /var→/private/var 类软链差异）
+        const sameRoot = stRoot != null && (stRoot === root || (() => {
+          try { return fs.realpathSync(stRoot) === fs.realpathSync(root); } catch { return false; }
+        })());
+        if (lock2 && lock2.pid === child.pid && lock2.token === lock.token && sameRoot) {
+          const state = { pid: child.pid, token: lock.token, port, root, started_at: new Date().toISOString() };
+          try {
+            fs.writeFileSync(path.join(root, 'launcher.json'), JSON.stringify(state, null, 2), { mode: 0o600 });
+          } catch (e) {
+            fail(1, `无法写入 launcher 状态：${e.message}`);
+          }
+          // 后台化收尾：销毁管道引用，让本进程事件循环清空、自然退出
+          child.stdout.destroy();
+          child.stderr.destroy();
+          child.removeAllListeners();
+          process.stdout.write(`${JSON.stringify({
+            console_url: `http://${HOST}:${port}/`,
+            api_url: `http://${HOST}:${port}/v1`,
+            pid: child.pid,
+            root,
+            port,
+          })}\n`);
+          return;
         }
-        // 后台化收尾：销毁管道引用，让本进程事件循环清空、自然退出
-        child.stdout.destroy();
-        child.stderr.destroy();
-        child.removeAllListeners();
-        process.stdout.write(`${JSON.stringify({
-          console_url: `http://${HOST}:${port}/`,
-          api_url: `http://${HOST}:${port}/v1`,
-          pid: child.pid,
-          root,
-          port,
-        })}\n`);
-        return;
       }
     }
     await sleep(HEALTHZ_INTERVAL_MS);
