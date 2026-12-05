@@ -50,7 +50,7 @@ def load_root(root: Path) -> None:
     (root / "logs").mkdir(exist_ok=True)
     secrets = root / "secrets"
     secrets.mkdir(mode=0o700, exist_ok=True)
-    for name in ("upstreams.json", "keys.json", "engines.json"):
+    for name in ("upstreams.json", "keys.json", "engines.json", "cloud.json"):
         path = root / "config" / name
         if path.exists():
             _read_json(path)

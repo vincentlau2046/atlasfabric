@@ -8,6 +8,8 @@ import { RequestsPage } from "../features/requests/RequestsPage";
 import { UsagePage } from "../features/usage/UsagePage";
 import { RoutingPage } from "../features/routing/RoutingPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
+import { CloudPanel } from "../features/cloud/CloudPanel";
+import { AnomalyPanel } from "../features/anomaly/AnomalyPanel";
 import "./shell.css";
 
 /** 六区 IA（③-1 裁决）：标签对齐 .47 dashboard 能力对照基准
@@ -36,12 +38,17 @@ const PAGES: Record<string, () => JSX.Element> = {
   usage: () => <UsagePage />,
   routing: () => <RoutingPage />,
   settings: () => <SettingsPage />,
-  cloud: () => <UnderConstruction title="云端" stage="阶段③-4 云路由能力块" />,
+  cloud: () => <CloudPage />,
   security: () => <UnderConstruction title="安全" stage="阶段③-3 鉴权加固能力块" />,
-  anomaly: () => <UnderConstruction title="异常" stage="阶段③-3 可观测能力块" />,
+  anomaly: () => <AnomalyPanel />,
   packs: () => <UnderConstruction title="能力包" stage="阶段③-4 非对话引擎能力块" />,
   wizard: () => <UnderConstruction title="向导" stage="阶段③ 完整能力迁移后期" />,
 };
+
+/** AF 壳挂载适配：壳按路由按需渲染（挂载即活动）；activeSeq 恒 0（重挂载即重取）。 */
+function CloudPage() {
+  return <CloudPanel active activeSeq={0} />;
+}
 
 export function Shell() {
   const [route, navigate] = useHashRoute();

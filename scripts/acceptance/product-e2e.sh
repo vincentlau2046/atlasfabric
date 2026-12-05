@@ -289,4 +289,80 @@ TOK_JSON="$(echo "$REQLOG2" | node -e "let s='';process.stdin.on('data',d=>s+=d)
 expect_eq "$TOK_JSON" "true true" "token 落库缺项（流式 13/5/1+ttft / 非流式 11/3/7，谓词互斥保证两行）"
 pass "17 token/TTFT 采集落库（SSE 旁路 + 非流式解析，双路径区分）"
 
+# ── ③-4 云端块（0.1.5 P1：步 18-20） ──
+
+# 18. 预设面 + 双路径加 provider + secret 0600 + 响应零泄漏
+PRESets_LEN="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/cloud/presets" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const ds=j.presets.find(p=>p.id==='deepseek');console.log([j.presets.length, ds?ds.env_var:null].join(' '))})")"
+expect_eq "$PRESets_LEN" "9 ATLASFABRIC_DEEPSEEK_KEY" "预设面（9 预设 + AF env 命名）缺项"
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/providers" \
+  -H 'Content-Type: application/json' -d '{"preset":"deepseek","api_key":"sk-cloud-fake-1"}' \
+  | grep -q '"added"' || fail_exit "preset 加 provider 失败"
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/providers" \
+  -H 'Content-Type: application/json' \
+  -d "{\"name\":\"relay-e2e\",\"api_key\":\"sk-cloud-fake-2\",\"openai_base\":\"http://127.0.0.1:$STUB_PORT/v1\"}" \
+  | grep -q '"added"' || fail_exit "manual 加 provider 失败"
+CLOUD_VIEW="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/cloud/providers")"
+echo "$CLOUD_VIEW" | grep -q "sk-cloud-fake" && fail_exit "GET providers 泄漏明文 key"
+CLOUD_JSON="$(echo "$CLOUD_VIEW" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+  const j=JSON.parse(s);const p=j.providers.find(x=>x.name==='relay-e2e');
+  console.log([p?p.key_source:null, p?(p.config_fingerprint||'').length:0].join(' '))})")"
+expect_eq "$CLOUD_JSON" "managed 16" "provider 视图（key_source=managed + 16 位指纹）缺项"
+SEC_MODE="$(node -e "const fs=require('fs');console.log(fs.statSync(process.argv[1]).mode & 0o777)" "$GW_ROOT/secrets/cloud_secrets.env")"
+expect_eq "$SEC_MODE" "384" "cloud_secrets.env 权限非 0600"
+pass "18 云端预设 + 双路径加 provider + secret 0600 + 零泄漏"
+
+# 19. 第三路由类 engine→upstream→cloud：云路由命中 / upstream 优先 / 移除后回落云
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/provider-models" \
+  -H 'Content-Type: application/json' \
+  -d '{"provider":"relay-e2e","action":"enable","model":"cloud-model-1"}' \
+  | grep -q '"routable_count": 1' || fail_exit "enable 模型失败"
+CODE_CLOUD="$(curl -s -o "$T/cloud_body" -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
+  -d '{"model":"cloud-model-1","messages":[]}')"
+expect_eq "$CODE_CLOUD" "200" "云路由推理期望 200"
+grep -q "atlasfabric-e2e-ok" "$T/cloud_body" || fail_exit "云路由响应体异常"
+REQ_ROW="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=5" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).requests[0];console.log([r.model,r.upstream].join(' '))})")"
+expect_eq "$REQ_ROW" "cloud-model-1 cloud:relay-e2e" "云路由记账行（upstream=cloud:relay-e2e）缺项"
+# upstream 同模型双声明 → upstream 优先
+UPBODY="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);j.upstreams['u-cloud']={base_url:'http://127.0.0.1:$STUB_PORT/v1',api_key:'up-e2e-key',models:['cloud-model-1']};console.log(JSON.stringify({expected_revision:j.revision,upstreams:j.upstreams}))})")"
+curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/upstreams" -H 'Content-Type: application/json' -d "$UPBODY" >/dev/null
+curl -s -o /dev/null -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
+  -d '{"model":"cloud-model-1","messages":[]}'
+REQ_ROW2="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).requests[0].upstream)})")"
+expect_eq "$REQ_ROW2" "u-cloud" "upstream 应优先于云路由"
+# 移除 upstream → 回落云路由
+UPBODY2="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);delete j.upstreams['u-cloud'];console.log(JSON.stringify({expected_revision:j.revision,upstreams:j.upstreams}))})")"
+curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/upstreams" -H 'Content-Type: application/json' -d "$UPBODY2" >/dev/null
+curl -s -o /dev/null -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
+  -d '{"model":"cloud-model-1","messages":[]}'
+REQ_ROW3="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).requests[0].upstream)})")"
+expect_eq "$REQ_ROW3" "cloud:relay-e2e" "upstream 移除后应回落云路由"
+pass "19 第三路由类（云命中 / upstream 优先 / 回落）"
+
+# 20. 管理闭环：别名解析（记账原名）/ discover / provider-test / 删除后 404
+# 指纹取现值（enable 改过记录，步 18 的视图已过期）
+FP="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/cloud/providers" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).providers.find(x=>x.name==='relay-e2e').config_fingerprint)})")"
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/provider-alias" \
+  -H 'Content-Type: application/json' \
+  -d "{\"provider\":\"relay-e2e\",\"model_id\":\"cloud-model-1\",\"alias\":\"cm1\",\"expected_config_fingerprint\":\"$FP\"}" \
+  | grep -q '"updated"' || fail_exit "设别名失败"
+curl -s -o /dev/null -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
+  -d '{"model":"cm1","messages":[]}'
+ALIAS_ROW="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).requests[0];console.log([r.model,r.upstream].join(' '))})")"
+expect_eq "$ALIAS_ROW" "cm1 cloud:relay-e2e" "别名路由（记账用原名 cm1）缺项"
+DISC="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/discover" -H 'Content-Type: application/json' -d '{}' | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).cloud_models.some(m=>m.model_id==='discovered-e2e-model'))})")"
+expect_eq "$DISC" "true" "discover 未列出桩模型"
+PT="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/provider-test" -H 'Content-Type: application/json' -d '{"provider":"relay-e2e"}' | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.key_set,j.ok].join(' '))})")"
+expect_eq "$PT" "true true" "provider-test（key 在管 + 探针过）缺项"
+curl -sf -X DELETE "http://127.0.0.1:$GW_PORT/admin/cloud/providers" \
+  -H 'Content-Type: application/json' -d '{"name":"relay-e2e"}' | grep -q '"deleted"' || fail_exit "删除 provider 失败"
+CODE_GONE="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
+  -d '{"model":"cloud-model-1","messages":[]}')"
+expect_eq "$CODE_GONE" "404" "删除后云模型应 404 no_route（不静默 fallback）"
+pass "20 管理闭环（别名/discover/provider-test/删除即 404）"
+
 echo "PRODUCT-E2E PASS"
