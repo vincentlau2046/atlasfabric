@@ -92,16 +92,16 @@ describe("SettingsPanel（P2 槽位5 授权设置）", () => {
     expect(screen.getByRole("button", { name: "关闭新策略" })).toBeInTheDocument();
   });
 
-  it("policy=off：迁移宽限徽章 + 仅「开启鉴权」按钮 + enforced=false 未生效徽章", async () => {
+  it("policy=off：免密徽章 + 仅「开启鉴权」按钮 + enforced=false 未生效徽章", async () => {
     vi.stubGlobal("fetch", fetchRouter(statusRoute(STATUS_ACTIVE_OFF)));
     stubStore();
     renderPanel();
-    expect(await screen.findByText("off — 迁移宽限（不等于免鉴权）")).toBeInTheDocument();
+    expect(await screen.findByText("off — 本机免密推理（无 key 门禁）")).toBeInTheDocument();
     expect(screen.getByText("实际鉴权：未生效")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "开启鉴权" })).toBeInTheDocument();
     // legacy settings.js:135-151 —— off 态不渲染「关闭新策略」（无可再关）及其恢复 hint
     expect(screen.queryByRole("button", { name: "关闭新策略" })).toBeNull();
-    expect(screen.queryByText(/关闭仅回到迁移宽限，保留全部已建 key/)).toBeNull();
+    expect(screen.queryByText(/关闭即本机免密推理/)).toBeNull();
   });
 
   it("未初始化：开启文案 + 未生效徽章 + 开启鉴权；确认文案 verbatim → POST {enforce:true} → 明文回显 + 重取", async () => {
@@ -140,7 +140,7 @@ describe("SettingsPanel（P2 槽位5 授权设置）", () => {
     stubStore();
     const user = userEvent.setup();
     renderPanel();
-    await screen.findByText("off — 迁移宽限（不等于免鉴权）");
+    await screen.findByText("off — 本机免密推理（无 key 门禁）");
     await user.click(screen.getByRole("button", { name: "开启鉴权" }));
     expect(await screen.findByText(/密钥库已初始化但没有有效 key/)).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -157,7 +157,7 @@ describe("SettingsPanel（P2 槽位5 授权设置）", () => {
     stubStore();
     const user = userEvent.setup();
     const { rerender } = renderPanel();
-    await screen.findByText("off — 迁移宽限（不等于免鉴权）");
+    await screen.findByText("off — 本机免密推理（无 key 门禁）");
     await user.click(screen.getByRole("button", { name: "开启鉴权" }));
     await user.click(await screen.findByRole("button", { name: "确认" }));
     expect(await screen.findByText(/fabric-once-key/)).toBeInTheDocument();
@@ -319,7 +319,7 @@ describe("SettingsPanel（P2 槽位5 授权设置）", () => {
     expect(screen.getByRole("button", { name: "开启鉴权" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "关闭新策略" })).toBeInTheDocument();
     expect(screen.getByText(/开启后所有客户端请求需携带 API key（未携带将 401）。/)).toBeInTheDocument();
-    expect(screen.getByText(/关闭仅回到迁移宽限，保留全部已建 key/)).toBeInTheDocument();
+    expect(screen.getByText(/关闭即本机免密推理（回环仍限定本机访问），已建 key 全部保留/)).toBeInTheDocument();
   });
 
   it("一次性明文：迟到响应按代次丢弃（确认后 Esc → enable 迟到返回 key 不回显）", async () => {
@@ -334,7 +334,7 @@ describe("SettingsPanel（P2 槽位5 授权设置）", () => {
     stubStore();
     const user = userEvent.setup();
     renderPanel();
-    await screen.findByText("off — 迁移宽限（不等于免鉴权）");
+    await screen.findByText("off — 本机免密推理（无 key 门禁）");
     await user.click(screen.getByRole("button", { name: "开启鉴权" }));
     await user.click(await screen.findByRole("button", { name: "确认" }));
     // 弹窗已关、enable 在途 → Esc 清空（gen 自增）→ 迟到响应携 key 到达

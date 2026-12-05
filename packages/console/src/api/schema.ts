@@ -1475,8 +1475,8 @@ export interface paths {
         /**
          * 鉴权状态 + 密钥清单（无明文）
          * @description 三态分立：`active`=密钥存储可用（SecurityAuth）；`policy`=新策略
-         *     （all/off）；`enforced`=实际拦截。policy off 是迁移宽限，不等于
-         *     无需鉴权。密钥列表只含有效 key（吊销即硬删）。
+         *     （all/off）；`enforced`=实际拦截。policy off = 本机免密推理（无 key 门禁）；
+         *     null ≡ all（fail-closed）。密钥列表只含有效 key（吊销即硬删）。
          */
         get: operations["getSecurityStatus"];
         put?: never;
@@ -2993,14 +2993,16 @@ export interface components {
             /** @description 密钥存储可用（SecurityAuth 就位） */
             active: boolean;
             /**
-             * @description 新请求策略；off 是迁移宽限，不等于无需鉴权；pools 仅池化模型要求 key
+             * @description 新请求策略；off = 本机免密推理（无 key 门禁）；null ≡ all（fail-closed）
              * @enum {string|null}
              */
             policy: "all" | "off" | "pools" | null;
-            /** @description 实际拦截状态 */
+            /** @description 实际拦截状态（null ≡ all，仅显式 off 为 false） */
             enforced: boolean;
-            /** @description 有效 key 数（吊销即硬删，不含已撤销） */
+            /** @description 存储的 key 总数 */
             key_count: number;
+            /** @description 此刻能真实通过数据面闸的 key 数（排除停用/过期/非法过期时间） */
+            effective_keys?: number;
             /** @description 控制台口令是否已设置（API Key 敏感操作保护） */
             password_set: boolean;
             keys: components["schemas"]["SecurityKeyEntry"][];

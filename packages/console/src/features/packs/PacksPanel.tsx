@@ -8,13 +8,11 @@ import {
   fetchPacksPolicy,
   savePacksPolicy,
   installPack,
-  customInstallPack,
   previewUninstall,
   uninstallPack,
   packsErrorInfo,
   type PackStatusRecord,
   type AffectedPool,
-  type PacksCapability,
 } from "../../api/packs";
 import "./packs.css";
 
@@ -24,10 +22,10 @@ import "./packs.css";
  * - 目录：懒加载一次（激活刷新不重拉）；join status 判操作；
  * - 卸载：预览 → 显式确认（候选清单 + 重算声明）→ confirmed:true；
  *   预览失败绝不提交；409 只报错不自动重试；
- * - 安装：POST {pack_id}；在途防双击；401 专用提示；
- * - 策略：激活期间不回填聚焦中的输入（legacy activeElement 同款）；
- * - 自定义安装：capability 服务端只收 llm/vl/embedding（legacy 下拉
- *   7 项与之相悖，按服务端契约收敛——有意 delta）；
+ * - 安装：POST {pack_id}（目录制——自定义安装端点本版本裁掉，表单不露死通道）；
+ *   在途防双击；401 专用提示；
+ * - 策略：激活期间不回填聚焦中的输入（legacy activeElement 同款）；两值域
+ *   [1024, 65536]（服务端 write_policy 判据）；保留内存本版本为预留提示；
  * - 轮询：激活时 3s 重取 status，切出即停（legacy POLL_MS=3000 同值，
  *   头注释「2s」为 legacy 注释漂移，以代码为准）。
  * active prop（岛入口经 store.tab_active 派发）：false = 已切离本子页
@@ -50,7 +48,6 @@ const STAGE_LABELS: Record<string, string> = {
 };
 const TERMINAL_STAGES = new Set(["installed", "failed", "degraded", "removed", "available"]);
 const RESERVE_MIN = 1024, RESERVE_MAX = 65536;
-const CUSTOM_CAPABILITIES: PacksCapability[] = ["llm", "vl", "embedding"];
 
 interface StageDisplay {
   label: string;
@@ -119,9 +116,6 @@ export function PacksPanel({ active = true, activeSeq = 0, onOpenWizard }: {
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [policyMaxB, setPolicyMaxB] = useState("");
   const [policyReserve, setPolicyReserve] = useState("");
-  const [custom, setCustom] = useState<{ name: string; url: string; capability: PacksCapability; sha256: string }>({
-    name: "", url: "", capability: "llm", sha256: "",
-  });
   const maxBRef = useRef<HTMLInputElement>(null);
   const resRef = useRef<HTMLInputElement>(null);
 
@@ -211,33 +205,11 @@ export function PacksPanel({ active = true, activeSeq = 0, onOpenWizard }: {
     });
   }
 
-  async function doCustomInstall() {
-    if (!custom.name.trim() || !custom.url.trim()) {
-      setNote("名称与下载 URL 必填");
-      return;
-    }
-    try {
-      await customInstallPack({
-        name: custom.name.trim(), url: custom.url.trim(),
-        capability: custom.capability,
-        sha256: custom.sha256.trim() || undefined,
-      });
-      setNote("自定义包安装已开始（进度见装机状态）");
-      await refetchStatus();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        setNote("401：请求被拒绝 — 请刷新页面后重试");
-        return;
-      }
-      setNote(`自定义安装请求失败：${packsErrorInfo(err).message}`);
-    }
-  }
-
   async function doSavePolicy() {
     const maxB = parseInt(policyMaxB, 10);
     const reserve = parseInt(policyReserve, 10);
-    if (Number.isNaN(maxB) || maxB < 1) {
-      setNote("最大模型参数量必须为 ≥1 的整数");
+    if (Number.isNaN(maxB) || maxB < RESERVE_MIN || maxB > RESERVE_MAX) {
+      setNote(`最大模型参数量必须在 [${RESERVE_MIN}, ${RESERVE_MAX}] B`);
       return;
     }
     if (Number.isNaN(reserve) || reserve < RESERVE_MIN || reserve > RESERVE_MAX) {
@@ -359,50 +331,20 @@ export function PacksPanel({ active = true, activeSeq = 0, onOpenWizard }: {
         <div className="af-packs__grid">
           <div>
             <label className="af-packs__label" htmlFor="af-packs-maxb">最大模型参数量（B）</label>
-            <input id="af-packs-maxb" ref={maxBRef} type="number" min={1} step={1}
+            <input id="af-packs-maxb" ref={maxBRef} type="number" min={RESERVE_MIN} max={RESERVE_MAX} step={1}
               className="af-packs__input" value={policyMaxB}
               onChange={(e) => setPolicyMaxB(e.target.value)} />
-            <p className="af-packs__hint">≥1 的整数；超限模型不予装机。</p>
+            <p className="af-packs__hint">范围 [1024, 65536]；超限模型不予装机。</p>
           </div>
           <div>
             <label className="af-packs__label" htmlFor="af-packs-reserve">系统保留内存（MiB）</label>
             <input id="af-packs-reserve" ref={resRef} type="number" min={RESERVE_MIN} max={RESERVE_MAX} step={1}
               className="af-packs__input" value={policyReserve}
               onChange={(e) => setPolicyReserve(e.target.value)} />
-            <p className="af-packs__hint">范围 [1024, 65536] MiB；参与预算 B = RAM − 保留。</p>
+            <p className="af-packs__hint">范围 [1024, 65536] MiB；本版本作预留提示（准入实际校验参数量上限与磁盘余量，不按保留内存拦截）。</p>
           </div>
         </div>
         <Button variant="primary" onClick={() => void doSavePolicy()}>保存策略</Button>
-      </Card>
-
-      <Card title="自定义包安装" actions={<span className="af-packs__count">URL 拉取 → 校验链 → 隔离健康检查</span>}>
-        <div className="af-packs__grid">
-          <div>
-            <label className="af-packs__label" htmlFor="af-packs-name">名称</label>
-            <input id="af-packs-name" type="text" className="af-packs__input" placeholder="my-model-4b"
-              value={custom.name} onChange={(e) => setCustom((c) => ({ ...c, name: e.target.value }))} />
-          </div>
-          <div>
-            <label className="af-packs__label" htmlFor="af-packs-cap">能力</label>
-            <select id="af-packs-cap" className="af-packs__input" aria-label="能力"
-              value={custom.capability}
-              onChange={(e) => setCustom((c) => ({ ...c, capability: e.target.value as PacksCapability }))}>
-              {CUSTOM_CAPABILITIES.map((c) => <option key={c} value={c}>{c}</option>)}
-            </select>
-            <p className="af-packs__hint">服务端支持 llm / vl / embedding（需复用已装 llama.cpp 引擎）。</p>
-          </div>
-          <div>
-            <label className="af-packs__label" htmlFor="af-packs-url">下载 URL</label>
-            <input id="af-packs-url" type="text" className="af-packs__input" placeholder="https://…/model.gguf"
-              value={custom.url} onChange={(e) => setCustom((c) => ({ ...c, url: e.target.value }))} />
-          </div>
-          <div>
-            <label className="af-packs__label" htmlFor="af-packs-sha">SHA256（可选）</label>
-            <input id="af-packs-sha" type="text" className="af-packs__input" placeholder="留空跳过强校验"
-              value={custom.sha256} onChange={(e) => setCustom((c) => ({ ...c, sha256: e.target.value }))} />
-          </div>
-        </div>
-        <Button variant="primary" onClick={() => void doCustomInstall()}>开始安装</Button>
       </Card>
 
       {confirmState && (

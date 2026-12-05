@@ -8,8 +8,8 @@ import { PacksPanel } from "./PacksPanel";
  * 阶段标签 9+1+3 全集 + 未知中性回退；不伪造下载字节数/百分比；
  * failed 行自解释（原因+下一步；kind=download 给重试）；目录懒加载一次；
  * 卸载 预览→显式确认→confirmed:true，409 只报错不自动重试；
- * 401 专用提示；激活期间 3s 轮询 status，切出即停；自定义安装
- * capability 服务端只收 llm/vl/embedding（legacy 下拉 7 项收敛为契约）。 */
+ * 401 专用提示；激活期间 3s 轮询 status，切出即停；自定义安装端点本版本
+ * 裁掉——面板不露死通道（终审 I-F），安装只走目录。 */
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status });
@@ -252,31 +252,15 @@ describe("PacksPanel（P2 槽位3 packs 岛）", () => {
     await waitFor(() => expect(released).toBe(true));
   });
 
-  it("自定义安装：capability 仅 3 选项（服务端契约）；必填校验；POST 体；sha256 空省略", async () => {
-    const mock = fetchRouter((path, init) => {
-      if (path === "/admin/packs/status") return jsonResponse(STATUS);
-      if (path === "/admin/packs/catalog") return jsonResponse(CATALOG);
-      if (path === "/admin/packs/policy") return jsonResponse(POLICY);
-      if (path === "/admin/packs/custom" && init?.method === "POST") {
-        expect(JSON.parse(String(init.body))).toEqual({
-          name: "my-model", url: "https://x/m.gguf", capability: "vl",
-        });
-        return jsonResponse({ pack_id: "vl.my-model", status: "downloading" }, 202);
-      }
-      return new Response(null, { status: 404 });
-    });
+  it("自定义安装表单不露（终审 I-F：端点已裁，UI 不得开走不通的通道）", async () => {
+    const mock = stubDefault();
     vi.stubGlobal("fetch", mock);
     renderPanel();
     await screen.findByText("Pack One");
-    const capSelect = screen.getByLabelText("能力");
-    expect(capSelect.querySelectorAll("option")).toHaveLength(3);
-    await userEvent.click(screen.getByRole("button", { name: "开始安装" }));
-    expect(await screen.findByText("名称与下载 URL 必填")).toBeInTheDocument();
-    await userEvent.type(screen.getByLabelText("名称"), "my-model");
-    await userEvent.type(screen.getByLabelText("下载 URL"), "https://x/m.gguf");
-    await userEvent.selectOptions(capSelect, "vl");
-    await userEvent.click(screen.getByRole("button", { name: "开始安装" }));
-    expect(await screen.findByText("自定义包安装已开始（进度见装机状态）")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "开始安装" })).toBeNull();
+    expect(screen.queryByLabelText("下载 URL")).toBeNull();
+    // 目录安装按钮仍在（每行一个「安装」）
+    expect(screen.getAllByRole("button", { name: "安装" }).length).toBeGreaterThan(0);
   });
 
   it("策略：回填、校验边界、保存 POST + 成功提示；失败显示原因", async () => {
@@ -287,13 +271,13 @@ describe("PacksPanel（P2 槽位3 packs 岛）", () => {
     const reserve = screen.getByLabelText("系统保留内存（MiB）") as HTMLInputElement;
     await waitFor(() => expect(maxB).toHaveValue(32));
     expect(reserve).toHaveValue(4096);
-    // 校验：0 拒绝；保留越界拒绝
+    // 校验：两值域同 [1024, 65536]（服务端 write_policy 判据，终审 I-F 对齐）
     await userEvent.clear(maxB);
     await userEvent.type(maxB, "0");
     await userEvent.click(screen.getByRole("button", { name: "保存策略" }));
-    expect(await screen.findByText("最大模型参数量必须为 ≥1 的整数")).toBeInTheDocument();
+    expect(await screen.findByText("最大模型参数量必须在 [1024, 65536] B")).toBeInTheDocument();
     await userEvent.clear(maxB);
-    await userEvent.type(maxB, "16");
+    await userEvent.type(maxB, "4096");
     await userEvent.clear(reserve);
     await userEvent.type(reserve, "512");
     await userEvent.click(screen.getByRole("button", { name: "保存策略" }));

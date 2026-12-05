@@ -258,7 +258,7 @@ export function SettingsPanel({ active = true, activeSeq = 0 }: {
             <p>
               <span className={`af-badge ${status.policy === "all" ? "af-badge--ok" : status.policy === "off" ? "af-badge--warn" : "af-badge--info"}`}>
                 {status.policy === "all" ? "all — 新策略拦截全部请求"
-                  : status.policy === "off" ? "off — 迁移宽限（不等于免鉴权）"
+                  : status.policy === "off" ? "off — 本机免密推理（无 key 门禁）"
                     : "pools — 仅池化模型要求 key"}
               </span>{" "}
               {status.policy === "all"
@@ -285,7 +285,7 @@ export function SettingsPanel({ active = true, activeSeq = 0 }: {
               </p>
             )}
             {status.policy !== "off" && (
-              <p className="af-packs__hint">关闭仅回到迁移宽限，保留全部已建 key；可随时再开启。</p>
+              <p className="af-packs__hint">关闭即本机免密推理（回环仍限定本机访问），已建 key 全部保留；可随时再开启。</p>
             )}
           </>
         )}
@@ -466,7 +466,7 @@ export function SettingsPanel({ active = true, activeSeq = 0 }: {
             <p className="af-packs__hint">
               {confirmEnforce.enforce
                 ? "开启后所有客户端请求需携带 API key，未携带将 401。首次开启会自动生成一个 key（明文仅回显一次）。"
-                : "关闭后新策略进入迁移宽限（不等于免鉴权）；已建 key 全部保留，可随时再开启。"}
+                : "关闭后本机推理免密（无 key 门禁）；已建 key 全部保留，可随时再开启。"}
             </p>
             <div className="af-packs__modal-actions">
               <Button variant="primary" onClick={() => void runEnable(confirmEnforce.enforce, confirmEnforce.gen)}>确认</Button>

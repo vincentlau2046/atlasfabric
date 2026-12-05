@@ -361,6 +361,13 @@ export function WizardPanel({ onClose, onGoCatalog, onInstalled }: WizardPanelPr
                 </Button>
               ))}
             </div>
+            {options && options.engines.length > 0 && !options.engines.some((e) => e.available) ? (
+              <div className="af-wiz__options">
+                <Button variant="primary" onClick={() => { onClose(); onGoCatalog(); }}>
+                  打开能力包
+                </Button>
+              </div>
+            ) : null}
             <p className="af-packs__hint">未安装的引擎可在「能力包」一键安装。</p>
           </>
         );
