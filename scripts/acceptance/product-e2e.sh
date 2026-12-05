@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # 产品候选包 e2e 验收 harness（实施计划 Task 7；Task 8 Ubuntu 复用同一脚本）。
 # 用法：bash scripts/acceptance/product-e2e.sh [tgz路径]
-# 缺省取 .product-cache/atlaswork-atlasfabric-0.1.4.tgz。
+# 缺省取 .product-cache/atlaswork-atlasfabric-0.1.5.tgz。
 # 全程隔离：mktemp 临时 HOME/prefix/root，端口 9185（网关）/9186（桩上游）。
 # 哨兵：IFF_STATE_DIR/MACFABRIC_STATE_DIR 导出但断言不落盘（旧环境变量不参与）。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-TGZ="${1:-$ROOT_DIR/.product-cache/atlaswork-atlasfabric-0.1.4.tgz}"
+TGZ="${1:-$ROOT_DIR/.product-cache/atlaswork-atlasfabric-0.1.5.tgz}"
 GW_PORT=9185
 STUB_PORT=9186
 GW_ROOT=""   # trap 里要用，启动后填
@@ -462,5 +462,17 @@ curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/packs/uninstall" \
   -H 'Content-Type: application/json' -d '{"pack_id":"llm.stub-echo","confirmed":true}' >/dev/null \
   || fail_exit "收尾卸载失败"
 pass "22 能力包（目录/策略/安装桥/引擎数据面/卸载序列/重装）"
+
+# 23. 部署向导（0.1.5 P4）：options 形状（平台自适应断言）+ search 错误契约（不出网）
+OSL="$(uname -s | tr '[:upper:]' '[:lower:]')"
+OPT="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/deploy/options" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.capabilities.length,j.engines.map(e=>e.id).join(','),j.platform.os,j.engines.every(e=>typeof e.available==='boolean'),Object.values(j.deployment_modes).every(m=>m.length===1&&m[0]==='packs-catalog')].join(' '))})")"
+expect_eq "$OPT" "5 llama_cpp,vllm,sglang $OSL true true" "向导 options 缺项"
+SR="$(curl -s -D "$T/wiz_hdr" -o "$T/wiz_body" -w '%{http_code}' "http://127.0.0.1:$GW_PORT/admin/deploy/search")"
+expect_eq "$SR" "400" "search 缺 q 应 400"
+grep -qi "no-store" "$T/wiz_hdr" || fail_exit "search 响应缺 Cache-Control: no-store"
+node -e "const j=JSON.parse(require('fs').readFileSync('$T/wiz_body','utf8'));if(j.code!=='invalid_request')process.exit(1)" || fail_exit "search 错误码缺项"
+SR2="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GW_PORT/admin/deploy/search?q=a..b")"
+expect_eq "$SR2" "400" "search 路径穿越拒 400"
+pass "23 部署向导（options 平台自适应 / search 错误契约 no-store / 不出网）"
 
 echo "PRODUCT-E2E PASS"
