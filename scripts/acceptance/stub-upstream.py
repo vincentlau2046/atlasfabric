@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """e2e 桩上游（实施计划 Task 7）：确定性合成响应，全部内容合成（脱敏红线）。
-- POST /v1/chat/completions：body stream=true → SSE 3 块 + [DONE]；否则 JSON
-  content=atlasfabric-e2e-ok；
-- POST /v1/messages：JSON msg-e2e-1。"""
+- POST /v1/chat/completions：body stream=true → SSE（OpenAI chunk 形，0.1.6）
+  3 块 + usage + [DONE]；否则 JSON content=atlasfabric-e2e-ok；
+- POST /v1/messages：JSON msg-e2e-1（native 直通路径用）。"""
 import argparse
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,8 +43,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
+            # 0.1.6：SSE 分支升为 OpenAI chat.completion.chunk 形（桥流式转换消费
+            # choices.delta；usage 块值不变——步 17 采集断言仍成立）
             for i in range(3):
-                self.wfile.write(f'data: {json.dumps({"chunk": i, "text": "atlasfabric-e2e-ok"})}\n\n'.encode())
+                delta = {"role": "assistant"} if i == 0 else {"content": "atlasfabric-e2e-ok"}
+                self.wfile.write(("data: %s\n\n" % json.dumps({
+                    "id": "chatcmpl-e2e-sse", "model": payload.get("model", "demo-model"),
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+                })).encode())
                 self.wfile.flush()
             # 终审 Important：SSE 与非流式用量取不同值——步 17 才能证明两条采集路径各自落行
             self.wfile.write(b'data: {"usage": {"prompt_tokens": 13, "completion_tokens": 5,'

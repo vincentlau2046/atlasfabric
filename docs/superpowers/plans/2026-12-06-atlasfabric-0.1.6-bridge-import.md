@@ -55,14 +55,14 @@
 - Consumes: Task 1 全部；既有 `proxy.forward` / `obs.SseUsageScanner` / `self._record/_emit/_json`。
 - Produces: upstream 记录与 engine spec 可选 `anthropic_native: true`（bool 校验；缺省 false=转换）；桥接路由行为。
 
-- [ ] **Step 1: RED 校验器**——upstream/engine spec `anthropic_native` 缺省容忍、非 bool 拒绝（`anthropic_native must be a boolean`）。
-- [ ] **Step 2: GREEN**。
-- [ ] **Step 3: RED 桥路由（非流式）**——stub OpenAI 上游（`_StubUpstream` 扩展收 `/v1/chat/completions` 断言 body 形态）+ upstream 记录声明模型；`POST /v1/messages`（text 请求）→ 客户端收 Anthropic 形状（id/type/role/content/stop_reason/usage），上游收 OpenAI 形状（system 消息 + messages + max_tokens）；请求日志 route=upstream、model=原名、usage 落库。
-- [ ] **Step 4: GREEN**——挂点在 engine/upstream 汇合后：`path == ANTHROPIC_MESSAGES and not anthropic_native` → 转 body、`upstream_path="/v1/chat/completions"`、Bearer 头；非 SSE 响应读全（≤1MB cap）→ `openai_to_anthropic` → 200；上游非 200 → `map_upstream_error` 信封；UpstreamUnreachable → 502 信封（`type:error`）。
-- [ ] **Step 5: RED 桥路由（SSE）**——上游 SSE（chat.completion.chunk 流）→ 客户端收 `message_start/content_block_*/message_delta/message_stop` 事件序；usage 扫描喂 OpenAI 原始 chunk（记账不丢）；客户端断连（BrokenPipe）静默收尾。
-- [ ] **Step 6: GREEN**。
-- [ ] **Step 7: RED anthropic_native 直通**——声明 `anthropic_native: true` 的 upstream 收到 verbatim `/v1/messages` 转发（不转换）；engine 分支同款。
-- [ ] **Step 8: GREEN**；全套件绿。
+- [x] **Step 1: RED 校验器**——upstream/engine spec `anthropic_native` 缺省容忍、非 bool 拒绝（`anthropic_native must be a boolean`）。
+- [x] **Step 2: GREEN**。
+- [x] **Step 3: RED 桥路由（非流式）**——stub OpenAI 上游（`_StubUpstream` 扩展收 `/v1/chat/completions` 断言 body 形态）+ upstream 记录声明模型；`POST /v1/messages`（text 请求）→ 客户端收 Anthropic 形状（id/type/role/content/stop_reason/usage），上游收 OpenAI 形状（system 消息 + messages + max_tokens）；请求日志 route=upstream、model=原名、usage 落库。
+- [x] **Step 4: GREEN**——挂点在 engine/upstream 汇合后：`path == ANTHROPIC_MESSAGES and not anthropic_native` → 转 body、`upstream_path="/v1/chat/completions"`、Bearer 头；非 SSE 响应读全（≤1MB cap）→ `openai_to_anthropic` → 200；上游非 200 → `map_upstream_error` 信封；UpstreamUnreachable → 502 信封（`type:error`）。
+- [x] **Step 5: RED 桥路由（SSE）**——上游 SSE（chat.completion.chunk 流）→ 客户端收 `message_start/content_block_*/message_delta/message_stop` 事件序；usage 扫描喂 OpenAI 原始 chunk（记账不丢）；客户端断连（BrokenPipe）静默收尾。
+- [x] **Step 6: GREEN**。
+- [x] **Step 7: RED anthropic_native 直通**——声明 `anthropic_native: true` 的 upstream 收到 verbatim `/v1/messages` 转发（不转换）；engine 分支同款。
+- [x] **Step 8: GREEN**；全套件绿。
 
 ### Task 3: 导入首批（importer.py + admin 端点 + 控制台）
 
@@ -75,12 +75,12 @@
 - Produces: `preview(source: Path) -> dict`（`{source_fingerprint, upstreams: [{name, base_url, models, has_key}], keys: {count, migratable: false, note}, conflicts: [...], unparseable: [...]}`）；`apply(root: Path, source: Path, confirmed: bool, overwrite: bool) -> dict`（`{status: applied|noop|conflict, imported_upstreams, skipped, fingerprint, applied_at}`）。端点：`POST /admin/import/preview {source_path}`；`POST /admin/import/apply {source_path, confirmed, overwrite}`（写路径，受 `_guard_local`）。
 - 合成 fixture：tmp IF 根（cloud_provider.yaml 假 key + security.db digest 行）。
 
-- [ ] **Step 1: RED preview**——providers → upstream 候选（name/base_url/models/has_key，key 值不进预览）；security.db api_keys 元数据计数 + `migratable: false`（digest-only 如实）；坏 YAML/坏 SQLite → unparseable；同名 AF upstream 内容不同 → conflicts；同内容 → 幂等候选；源指纹 = 文件集 sha256。
-- [ ] **Step 2: GREEN**。
-- [ ] **Step 3: RED apply**——confirmed 缺省 false→ 400 `confirmation_required`；conflicts 存在且未 overwrite → 409 `import_conflict`（零写入）；成功 → CAS 写 upstreams（revision 驱动）、`data/import_state.json` 记录指纹 + applied_at；同指纹重复 apply → `noop`（无副本）；keys 域不写入（digest 不可迁移，如实返回 note）。
-- [ ] **Step 4: GREEN**。
-- [ ] **Step 5: RED 端点 + 控制台导入卡**——端点错误契约（400/409/200）；SettingsPanel 卡：路径输入 → 预览表（计数/冲突/不可迁移提示）→ 确认导入 → 结果文案；409 展示冲突清单不自动重试。
-- [ ] **Step 6: GREEN**；双套件绿。
+- [x] **Step 1: RED preview**——providers → upstream 候选（name/base_url/models/has_key，key 值不进预览）；security.db api_keys 元数据计数 + `migratable: false`（digest-only 如实）；坏 YAML/坏 SQLite → unparseable；同名 AF upstream 内容不同 → conflicts；同内容 → 幂等候选；源指纹 = 文件集 sha256。
+- [x] **Step 2: GREEN**。
+- [x] **Step 3: RED apply**——confirmed 缺省 false→ 400 `confirmation_required`；conflicts 存在且未 overwrite → 409 `import_conflict`（零写入）；成功 → CAS 写 upstreams（revision 驱动）、`data/import_state.json` 记录指纹 + applied_at；同指纹重复 apply → `noop`（无副本）；keys 域不写入（digest 不可迁移，如实返回 note）。
+- [x] **Step 4: GREEN**。
+- [x] **Step 5: RED 端点 + 控制台导入卡**——端点错误契约（400/409/200）；SettingsPanel 卡：路径输入 → 预览表（计数/冲突/不可迁移提示）→ 确认导入 → 结果文案；409 展示冲突清单不自动重试。
+- [x] **Step 6: GREEN**；双套件绿。
 
 ### Task 4: e2e 步骤 24/25 + 版本位
 
