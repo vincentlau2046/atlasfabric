@@ -154,8 +154,9 @@ onOpenWizard）、`packages/product/package.json`、`CHANGELOG.md`、
   shell 测试更新；tsc/vitest/lint 绿。
 - [x] **Step 4: 版本位 + CHANGELOG + e2e 步骤 23**。
 - [x] **Step 5: 制品重建 + 全量 e2e 绿 → PR → 合并 → 台账**。
-- [ ] **Step 6: 全分支（P1–P4）新上下文终审 → 发布链**。
-  - 终审已完成（2026-12-06）：裁决 NO → 单轮 TDD 修复通道（fix/015-review，4C+7I RED→GREEN，gateway 270/270 + console 530/530 + 双端 e2e 23/23 @ 制品 f43fd936…）；剩余：PR 合入 → 重打 tag v0.1.5 → Release + publish.yml → registry 三验。
+- [x] **Step 6: 全分支（P1–P4）新上下文终审 → 发布链**。
+  - 终审（2026-12-06）：裁决 NO → 单轮 TDD 修复通道（fix/015-review → PR #53 合入 6ac8eed，4C+7I RED→GREEN，gateway 270/270 + console 530/530 + 双端 e2e 23/23）。
+  - 发布链完成：tag v0.1.5@6ac8eed → GitHub Release（附件原件）→ publish.yml run 47549625277（npm publish --provenance 落库，sigstore logIndex 4273661541；仅 registry 复核窗 8 轮超时判 failure，未重发避免 409）→ registry 三验：npm view 0.1.5 在库、registry 原件 sha256 `f43fd936…` 与验收制品逐字节一致。
 
 ## Review Focus（全轮）
 
