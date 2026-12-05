@@ -48,7 +48,8 @@ class RequestLogTest(unittest.TestCase):
         rows = out["requests"]
         self.assertGreaterEqual(len(rows), 4)
         allowed = {"ts", "route", "model", "upstream", "status", "duration_ms", "request_bytes", "response_bytes", "error",
-                   "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out"}
+                   "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out",
+                   "key_name"}  # v4（P2 D5）：审计列——标识名/ID，绝非 key 明文
         for row in rows:
             self.assertTrue(set(row) <= allowed)
             self.assertNotIn("body", row)

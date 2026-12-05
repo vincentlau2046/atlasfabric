@@ -6,8 +6,10 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import secrets
 import time
 import urllib.request
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -139,7 +141,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                        duration_ms=duration_ms, request_bytes=request_bytes,
                        response_bytes=response_bytes, error=error, ttft_ms=ttft_ms,
                        tokens_in=tokens_in, tokens_in_cached=tokens_in_cached,
-                       tokens_out=tokens_out)
+                       tokens_out=tokens_out,
+                       key_name=getattr(self, "_req_key_name", None))
 
         def _emit(self, category: str, severity: str, model, status_code,
                   message: str, possible_cause: str, detail: str | None = None) -> None:
@@ -176,6 +179,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                              for pid, p in presets.items()]})
             elif path == "/admin/keys":
                 self._json(200, config.read_keys(root))
+            elif path == "/admin/security/status":
+                self._handle_security_status()
             elif path == "/admin/engines":
                 self._json(200, config.read_engines(root))
             elif path == "/api/engines":
@@ -240,6 +245,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._eng_call(lambda: mgr.reconcile(config.read_engines(root)["engines"]))
             elif path == "/admin/ops/reset":
                 self._eng_call(lambda: mgr.reset(config.read_engines(root)["engines"]))
+            elif path == "/admin/security/enable":
+                self._handle_security_enable(self._read_body())
+            elif path == "/admin/security/keys":
+                self._handle_security_create_key(self._read_body())
+            elif path == "/admin/security/keys/revoke":
+                self._handle_security_revoke(self._read_body())
             elif path.startswith("/admin/engines/"):
                 self._handle_engine_action(path)
             elif path == "/admin/cloud/providers":
@@ -318,6 +329,111 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "current_revision": exc.current_revision})
                 return
             self._json(200, {"revision": revision})
+
+        # ---------- P2 安全深化：/admin/security/*（console schema.ts 契约） ----------
+
+        def _security_append_key(self, entry: dict) -> None:
+            # keys.json CAS 读-追加-写（进程锁内三着重试；单写者回环，冲突即退避）
+            for _ in range(3):
+                view = config.read_keys(root)
+                try:
+                    config.write_keys(root, list(view["keys"]) + [entry], view["revision"])
+                    return
+                except config.RevisionConflict:
+                    continue
+            raise RuntimeError("keys CAS contention")
+
+        def _security_write_policy(self, policy: str) -> None:
+            for _ in range(3):
+                view = config.read_security(root)
+                try:
+                    config.write_security(root, {"policy": policy}, view["revision"])
+                    return
+                except config.RevisionConflict:
+                    continue
+            raise RuntimeError("security CAS contention")
+
+        def _handle_security_status(self) -> None:
+            policy = config.read_security(root)["security"].get("policy")
+            keys = config.read_keys(root).get("keys", [])
+            self._json(200, {
+                "active": policy is not None,
+                "policy": policy,
+                "enforced": policy == "all",
+                "key_count": len(keys),
+                "password_set": False,  # D6：口令/会话套件裁掉（回环威胁模型）
+                "keys": [{"id": e.get("id"), "name": e.get("name"),
+                          "created_at": e.get("created_at")} for e in keys],
+            })
+
+        def _handle_security_enable(self, body: bytes) -> None:
+            payload = self._cloud_parse(body)
+            if payload is None:
+                self._json(400, {"error": "invalid_json"})
+                return
+            enforce = payload.get("enforce")
+            if not isinstance(enforce, bool):
+                self._json(400, {"error": "invalid request"})
+                return
+            key_name = payload.get("key_name")
+            if key_name is not None and not _valid_key_name(key_name):
+                self._json(400, {"error": "invalid key name"})
+                return
+            issued = None
+            if enforce:
+                if not config.read_keys(root).get("keys"):
+                    issued = "sk-af-" + secrets.token_urlsafe(32)
+                    self._security_append_key({"id": secrets.token_hex(16), "key": issued,
+                                               "name": key_name or "default",
+                                               "created_at": config.now_iso()})
+                self._security_write_policy("all")
+            else:
+                self._security_write_policy("off")
+            headers = {"Cache-Control": "no-store"} if issued else None
+            self._json(200, {"status": "ok", "policy": "all" if enforce else "off",
+                             "enforced": enforce, "key": issued}, headers=headers)
+
+        def _handle_security_create_key(self, body: bytes) -> None:
+            payload = self._cloud_parse(body)
+            if payload is None:
+                self._json(400, {"error": "invalid_json"})
+                return
+            name = payload.get("name") or "default"
+            if not _valid_key_name(name):
+                self._json(400, {"error": "invalid key name"})
+                return
+            if any(e.get("name") == name for e in config.read_keys(root).get("keys", [])):
+                self._json(400, {"error": "key name already exists"})
+                return
+            key = "sk-af-" + secrets.token_urlsafe(32)
+            self._security_append_key({"id": secrets.token_hex(16), "key": key,
+                                       "name": name, "created_at": config.now_iso()})
+            self._json(200, {"status": "ok", "key": key, "name": name},
+                       headers={"Cache-Control": "no-store"})
+
+        def _handle_security_revoke(self, body: bytes) -> None:
+            payload = self._cloud_parse(body)
+            if payload is None:
+                self._json(400, {"error": "invalid_json"})
+                return
+            kid = payload.get("id")
+            if not isinstance(kid, str) or not kid:
+                self._json(400, {"error": "invalid request"})
+                return
+            for _ in range(3):
+                view = config.read_keys(root)
+                keys = view["keys"]
+                if not any(e.get("id") == kid for e in keys):
+                    self._json(404, {"error": f"key {kid} 不存在"})
+                    return
+                try:
+                    config.write_keys(root, [e for e in keys if e.get("id") != kid],
+                                      view["revision"])
+                    self._json(200, {"status": "ok"})
+                    return
+                except config.RevisionConflict:
+                    continue
+            raise RuntimeError("keys CAS contention")
 
         # ---------- 引擎配置域（③-2 Task 1） ----------
         def _handle_put_engines(self, body: bytes) -> None:
@@ -825,13 +941,31 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             auth = self.headers.get("Authorization") or ""
             if auth.startswith("Bearer "):
                 key = auth[len("Bearer "):].strip()
-            valid = {k.get("key") for k in config.read_keys(root).get("keys", [])}
-            if not key or key not in valid:
-                self._record(path, model, None, 401, _ms(t0), len(body), 0, "invalid_api_key")
-                self._emit("auth", "warning", model, 401, "invalid_api_key 拒绝",
-                           "密钥缺失或不在授权清单（检查 agent 配置的 key）")
-                self._json(401, {"error": "invalid_api_key"})
-                return
+            # P2（D2/D4）：policy off 跳过鉴权（仍记账）；enabled=false 与过期 key 拒绝。
+            # 对外 401 契约不变（invalid_api_key），原因入异常账。
+            sec_policy = (config.read_security(root)["security"] or {}).get("policy")
+            kentries = config.read_keys(root).get("keys", [])
+            kmatch = next((e for e in kentries if key and e.get("key") == key), None)
+            # D5：本请求命中的 key 标识（审计列；name 优先、缺省回落 id——旧条目无 name；
+            # 401 无身份行为 NULL，路由后续行沿用）
+            self._req_key_name = (kmatch.get("name") or kmatch.get("id")) if kmatch else None
+            if sec_policy != "off":
+                reject = None
+                if kmatch is None:
+                    reject = "密钥缺失或不在授权清单（检查 agent 配置的 key）"
+                elif kmatch.get("enabled") is False:
+                    reject = "密钥已停用（enabled=false）"
+                else:
+                    exp = _parse_expires_at(kmatch.get("expires_at"))
+                    if exp is None and kmatch.get("expires_at") is not None:
+                        reject = "密钥过期时间非法（fail-closed）"
+                    elif exp is not None and exp <= datetime.now(timezone.utc):
+                        reject = "密钥已过期（expires_at）"
+                if reject is not None:
+                    self._record(path, model, None, 401, _ms(t0), len(body), 0, "invalid_api_key")
+                    self._emit("auth", "warning", model, 401, "invalid_api_key 拒绝", reject)
+                    self._json(401, {"error": "invalid_api_key"})
+                    return
 
             # 引擎路由优先（③-2）：模型被自有引擎声明时按引擎态处置，不落 upstream
             engines_cfg = config.read_engines(root)["engines"]
@@ -1094,13 +1228,41 @@ def _engine_upstream_model_conflicts(engines, upstreams) -> list[str]:
     return issues
 
 
+def _valid_key_name(name) -> bool:
+    """P2（D1）：key 名称 1-100 字符、无控制字符（IF key_store 词族）。"""
+    return (isinstance(name, str) and 0 < len(name) <= 100
+            and not any(ord(c) < 32 or ord(c) == 127 for c in name))
+
+
+def _parse_expires_at(value) -> datetime | None:
+    """ISO 8601 且须 timezone-aware；不可解析返回 None（数据面按 fail-closed 处置）。"""
+    if not isinstance(value, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else None
+
+
 def _validate_keys(keys) -> list[str]:
     if not isinstance(keys, list):
         return ["keys must be a list"]
     issues: list[str] = []
     for i, entry in enumerate(keys):
-        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry["id"]:
+        if not isinstance(entry, dict):
+            issues.append(f"keys[{i}]: entry must be an object")
+            continue
+        if not isinstance(entry.get("id"), str) or not entry["id"]:
             issues.append(f"keys[{i}]: id must be a non-empty string")
-        if not isinstance(entry, dict) or not isinstance(entry.get("key"), str) or not entry["key"]:
+        if not isinstance(entry.get("key"), str) or not entry["key"]:
             issues.append(f"keys[{i}]: key must be a non-empty string")
+        name = entry.get("name")
+        if name is not None and not _valid_key_name(name):
+            issues.append(f"keys[{i}]: name must be a string of 1-100 chars without control characters")
+        if entry.get("expires_at") is not None and _parse_expires_at(entry.get("expires_at")) is None:
+            issues.append(f"keys[{i}]: expires_at must be a timezone-aware ISO 8601 datetime")
+        enabled = entry.get("enabled")
+        if enabled is not None and not isinstance(enabled, bool):
+            issues.append(f"keys[{i}]: enabled must be a boolean")
     return issues

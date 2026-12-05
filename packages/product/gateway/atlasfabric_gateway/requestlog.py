@@ -26,12 +26,14 @@ CREATE TABLE IF NOT EXISTS requests (
 )
 """
 
-# 有序迁移表：(目标 user_version, 待加列)。ALTER 非幂等 → 执行前按 table_info 判列存在。
-_MIGRATION_COLUMNS: list[tuple[int, str]] = [
-    (2, "ttft_ms"),
-    (2, "tokens_in"),
-    (2, "tokens_in_cached"),
-    (2, "tokens_out"),
+# 有序迁移表：(目标 user_version, 待加列, 列类型)。ALTER 非幂等 → 执行前按 table_info 判列存在。
+_MIGRATION_COLUMNS: list[tuple[int, str, str]] = [
+    (2, "ttft_ms", "INTEGER"),
+    (2, "tokens_in", "INTEGER"),
+    (2, "tokens_in_cached", "INTEGER"),
+    (2, "tokens_out", "INTEGER"),
+    # v4（P2 D5）：审计列——命中（或尝试）的 key 名；401 无身份行为 NULL
+    (4, "key_name", "TEXT"),
 ]
 
 # v3：窗口查询时间索引（终审 Important——/metrics 抓取在写锁内，全表 SCAN 实测
@@ -42,7 +44,7 @@ _MIGRATION_INDEXES: list[tuple[int, str]] = [
 
 
 class RequestLog:
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 4
 
     def __init__(self, db_path: Path):
         db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -58,9 +60,9 @@ class RequestLog:
         if version >= self.SCHEMA_VERSION:
             return
         existing = {r[1] for r in self._conn.execute("PRAGMA table_info(requests)").fetchall()}
-        for target, column in _MIGRATION_COLUMNS:
+        for target, column, decltype in _MIGRATION_COLUMNS:
             if column not in existing:
-                self._conn.execute(f"ALTER TABLE requests ADD COLUMN {column} INTEGER")
+                self._conn.execute(f"ALTER TABLE requests ADD COLUMN {column} {decltype}")
         for target, stmt in _MIGRATION_INDEXES:
             self._conn.execute(stmt)
         self._conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
@@ -81,17 +83,18 @@ class RequestLog:
                status: int, duration_ms: int, request_bytes: int,
                response_bytes: int, error: str | None = None, *,
                ttft_ms: int | None = None, tokens_in: int = 0,
-               tokens_in_cached: int = 0, tokens_out: int = 0) -> None:
+               tokens_in_cached: int = 0, tokens_out: int = 0,
+               key_name: str | None = None) -> None:
         with self._write_lock:
             self._conn.execute(
                 "INSERT INTO requests (ts, route, model, upstream, status, duration_ms, request_bytes, response_bytes, error,"
-                " ttft_ms, tokens_in, tokens_in_cached, tokens_out) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (now_iso(), route, model, upstream, int(status), int(duration_ms),
                  int(request_bytes), int(response_bytes), error,
                  None if ttft_ms is None else self._clamp_token(ttft_ms),
                  self._clamp_token(tokens_in), self._clamp_token(tokens_in_cached),
-                 self._clamp_token(tokens_out)),
+                 self._clamp_token(tokens_out), key_name),
             )
             self._conn.commit()
 
@@ -104,12 +107,12 @@ class RequestLog:
         with self._write_lock:
             cur = self._conn.execute(
                 "SELECT ts, route, model, upstream, status, duration_ms, request_bytes, response_bytes, error,"
-                " ttft_ms, tokens_in, tokens_in_cached, tokens_out "
+                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name "
                 "FROM requests ORDER BY id DESC LIMIT ?",
                 (int(limit),),
             )
             cols = ["ts", "route", "model", "upstream", "status", "duration_ms", "request_bytes", "response_bytes", "error",
-                    "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out"]
+                    "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out", "key_name"]
             return [dict(zip(cols, row)) for row in cur.fetchall()]
 
     def window_rows(self, from_ts: str | None) -> list[dict]:

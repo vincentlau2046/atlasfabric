@@ -67,7 +67,25 @@ _待块开工时成文：网关 cloud 配置域 + 端点 + console CloudPanel �
 - [ ] **Step 7: e2e 步 18-20**（预设非空 → preset+manual 双路径加 provider（fake key、stub 为 base）→ 云路由推理打 stub → provider-models enable → 删除退役）→ 双端跑绿。
 - [ ] **Step 8: PR → 合并 → 台账**。
 
-## Task P2: 安全深化块（同上待成文）
+## Task P2: 安全深化块（0.1.5）
+
+调研简报锚点：console `api/security.ts` + `schema.ts:2986-3051`（IF api-spec 契约钉死）+ `SecurityPanel.tsx`（已迁未接线）；IF 语义源 v7.12.47 `security/key_store.py`、`security/admin.py`、`handler.py:2412-2600`。
+
+**裁断（本块 D1-D6）**
+- **D1 存储形态**：keys 留在 CAS `keys.json`（AF config-plane 语义：0600 文件明文、管理页整表编辑，与 IF digest-only vault 语义的偏差记账）；条目扩展 `{id, key, name?, created_at?, expires_at?, enabled?}`（旧条目缺字段容忍）。policy 独立新 CAS 域 `security.json` `{revision, security:{policy}}`，避免与 keys 整表 PUT 双写冲突。
+- **D2 policy 两态**：`all`（默认，鉴权生效；空 keys 仍全 401 fail-closed 不变）/`off`（数据面跳过鉴权，仍记账）。IF 的 `pools` 三态与迁移宽限裁掉（无 legacy 层）。
+- **D3 `/admin/security/*` 四端点**（形状 = schema.ts）：GET `status` → `{active, policy, enforced, key_count, password_set:false, keys:[{id,name,created_at}]}`（元数据 only，无明文无 digest）；POST `enable` `{enforce, key_name?}` → policy 写 + 空表自动发首把（`sk-af-`+token_urlsafe(32)，明文一次性 + `Cache-Control: no-store`）；POST `keys` `{name?}` → 生成，同名 400；POST `keys/revoke` `{id}` → 硬删，404 `key {id} 不存在`。错误词族：400 `invalid request`/`invalid key name`/`invalid model scope` 不适用（无 scope）、409 不用（本族无 CAS 冲突语义，写走进程锁）。
+- **D4 数据面升级**：`enabled=false` / `expires_at` 已过期 → 401 `invalid_api_key`（对外契约不变，原因入异常账）；`expires_at` 仅要求数据面拒绝（PUT 配置语义允许预置过期时间，IF「必须在未来」的偏差记账）。
+- **D5 审计列**：requestlog 增 `key_name`（JSONL + SQLite，PRAGMA 检查幂等 ALTER），401 行携带命中的 key 名；本项为 P2 指定切割线（schema 搅动风险超预期时记账后移）。
+- **D6 console 只接线**：Shell.tsx security → SecurityPanel（挂载适配同 CloudPage）；schema.ts 类型不动（gateway 只回 all|off|null，pools 分支自然死）；面板若含口令 UI 则隐藏（口令/会话/CSRF 全套裁掉——回环威胁模型裁定）。
+
+- [ ] **Step 1: config.py keys 域字段 TDD**——扩展字段往返、旧条目容忍、`_validate_keys` 收紧（name ≤100 无控制字符、expires ISO timezone-aware、enabled 布尔）；security.json CAS 域三件套（读默认 policy:null、409、损坏 fail-closed、load_root 纳入）。
+- [ ] **Step 2: /admin/security/* TDD**（test_security_http.py）——status/enable/keys/revoke 逐字段对照 schema.ts；enable 空表首把一次性明文 + no-store 头；revoke 后 status 元数据消失；policy 写入 security.json 经 CAS。
+- [ ] **Step 3: 数据面 TDD**——policy off 放行（仍记账）、enabled=false 401、过期 401、生成 key 可直接推理；异常账带原因。
+- [ ] **Step 4: requestlog key_name 列 TDD**——401 行与正常行均带 key 名；旧库幂等迁移。
+- [ ] **Step 5: console 接线**（Shell.tsx）+ console 套件绿；全套件绿（gateway）。
+- [ ] **Step 6: e2e 步 21**（status 初态 → enable 首把一次性 → create/revoke → off 放行 → 复 enable）→ Mac 跑绿。
+- [ ] **Step 7: PR → 合并 → 台账**。
 
 
 ## Task P3: 能力包块（同上待成文）

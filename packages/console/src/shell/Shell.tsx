@@ -10,6 +10,7 @@ import { RoutingPage } from "../features/routing/RoutingPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
 import { CloudPanel } from "../features/cloud/CloudPanel";
 import { AnomalyPanel } from "../features/anomaly/AnomalyPanel";
+import { SecurityPanel } from "../features/security/SecurityPanel";
 import "./shell.css";
 
 /** 六区 IA（③-1 裁决）：标签对齐 .47 dashboard 能力对照基准
@@ -39,7 +40,7 @@ const PAGES: Record<string, () => JSX.Element> = {
   routing: () => <RoutingPage />,
   settings: () => <SettingsPage />,
   cloud: () => <CloudPage />,
-  security: () => <UnderConstruction title="安全" stage="阶段③-3 鉴权加固能力块" />,
+  security: () => <SecurityPanel />,
   anomaly: () => <AnomalyPanel />,
   packs: () => <UnderConstruction title="能力包" stage="阶段③-4 非对话引擎能力块" />,
   wizard: () => <UnderConstruction title="向导" stage="阶段③ 完整能力迁移后期" />,

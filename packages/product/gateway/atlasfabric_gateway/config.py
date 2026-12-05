@@ -50,7 +50,7 @@ def load_root(root: Path) -> None:
     (root / "logs").mkdir(exist_ok=True)
     secrets = root / "secrets"
     secrets.mkdir(mode=0o700, exist_ok=True)
-    for name in ("upstreams.json", "keys.json", "engines.json", "cloud.json"):
+    for name in ("upstreams.json", "keys.json", "engines.json", "cloud.json", "security.json"):
         path = root / "config" / name
         if path.exists():
             _read_json(path)
@@ -128,6 +128,25 @@ def read_keys(root: Path) -> dict[str, Any]:
 
 def write_keys(root: Path, keys: list[dict[str, Any]], expected_revision: int) -> int:
     return _cas_write(keys_path(root), "keys", "keys", keys, expected_revision, mode=0o600)
+
+
+# ---------- security 域（P2 安全深化：policy 两态 all|off；null ≡ all 数据面 fail-closed） ----------
+
+def security_path(root: Path) -> Path:
+    return root / "config" / "security.json"
+
+
+def read_security(root: Path) -> dict[str, Any]:
+    path = security_path(root)
+    if not path.exists():
+        return {"revision": 0, "security": {"policy": None}}
+    data = _read_json(path)
+    body = data.get("security", {})
+    return {"revision": int(data.get("revision", 0)), "security": body}
+
+
+def write_security(root: Path, security: dict[str, Any], expected_revision: int) -> int:
+    return _cas_write(security_path(root), "security", "security", security, expected_revision)
 
 
 def engines_path(root: Path) -> Path:

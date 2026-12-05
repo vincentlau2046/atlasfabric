@@ -365,4 +365,51 @@ CODE_GONE="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$G
 expect_eq "$CODE_GONE" "404" "删除后云模型应 404 no_route（不静默 fallback）"
 pass "20 管理闭环（别名/discover/provider-test/删除即 404）"
 
+# 21. 安全深化（0.1.5 P2）：初态 → off 放行 → enable 首把一次性 → create/revoke → 过期拒 → 审计列
+SEC0="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/security/status" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.active,String(j.policy),j.enforced,j.key_count].join(' '))})")"
+expect_eq "$SEC0" "false null false 1" "security 初态缺项"
+EN_OFF="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/security/enable" \
+  -H 'Content-Type: application/json' -d '{"enforce":false}' \
+  | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).policy)})")"
+expect_eq "$EN_OFF" "off" "enable off 失败"
+CODE_OFF="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"demo-model","messages":[]}')"
+expect_eq "$CODE_OFF" "200" "policy off 应放行无凭证请求"
+EN2="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/security/enable" \
+  -H 'Content-Type: application/json' -d '{"enforce":true}' \
+  | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.policy,String(j.key)].join(' '))})")"
+expect_eq "$EN2" "all null" "复 enable（有 key）不应发新把"
+CREATED="$(curl -sf -D "$T/sec_hdr" -X POST "http://127.0.0.1:$GW_PORT/admin/security/keys" \
+  -H 'Content-Type: application/json' -d '{"name":"e2e-ops"}')"
+GEN_KEY="$(echo "$CREATED" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).key)})")"
+echo "$GEN_KEY" | grep -q "^sk-af-" || fail_exit "生成 key 前缀异常"
+grep -qi "no-store" "$T/sec_hdr" || fail_exit "create 响应缺 Cache-Control: no-store"
+STATUS_NOLEAK="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/security/status" | grep -c "sk-af-" || true)"
+expect_eq "$STATUS_NOLEAK" "0" "status 明文泄漏"
+CODE_GEN="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H "Authorization: Bearer $GEN_KEY" -H 'Content-Type: application/json' \
+  -d '{"model":"demo-model","messages":[]}')"
+expect_eq "$CODE_GEN" "200" "生成 key 应可推理"
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/security/keys/revoke" \
+  -H 'Content-Type: application/json' -d '{"id":"e2e"}' | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).status)})" | grep -qx ok || fail_exit "revoke 失败"
+RR="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/admin/security/keys/revoke" \
+  -H 'Content-Type: application/json' -d '{"id":"e2e"}')"
+expect_eq "$RR" "404" "重复 revoke 应 404"
+# 过期 key fail-closed：PUT 带 expires 过去时间 → 401
+KEYREV="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/keys" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).revision)})")"
+PAST="$(node -e "console.log(new Date(Date.now()-86400000).toISOString())")"
+curl -s -o /dev/null -X PUT "http://127.0.0.1:$GW_PORT/admin/keys" -H 'Content-Type: application/json' \
+  -d "{\"expected_revision\":$KEYREV,\"keys\":[{\"id\":\"t2\",\"key\":\"sk-exp-test\",\"expires_at\":\"$PAST\"}]}"
+CODE_EXP="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H "Authorization: Bearer sk-exp-test" -H 'Content-Type: application/json' \
+  -d '{"model":"demo-model","messages":[]}')"
+expect_eq "$CODE_EXP" "401" "过期 key 应 401"
+# 审计列：最近一行的 key_name 应为生成 key 的名（e2e-ops 之前的生成行）或 401 行 null
+KN="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=10" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const rows=JSON.parse(s).requests;const ok=rows.find(r=>r.status===200&&r.route.includes('chat'));console.log(ok?key_name_of(ok):'none');function key_name_of(r){return r.key_name}})")"
+expect_eq "$KN" "e2e-ops" "审计列 key_name 缺项"
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/security/enable" \
+  -H 'Content-Type: application/json' -d '{"enforce":false}' >/dev/null  # 还原 off，避免影响后续步骤
+pass "21 安全深化（初态/off 放行/首把一次性/revoke/过期拒/审计列）"
+
 echo "PRODUCT-E2E PASS"
