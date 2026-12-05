@@ -1,0 +1,25 @@
+{
+  "packs": [
+    {
+      "pack_id": "llm.stub-echo",
+      "display_name": "Stub Echo（演示）",
+      "summary": "内置演示引擎：验证能力包生命周期与路由闭环（免下载）",
+      "tags": ["demo"],
+      "capability": "llm",
+      "builtin": true,
+      "risk_level": "low",
+      "manifest": {
+        "pack_id": "llm.stub-echo",
+        "pack_version": "1.0.0",
+        "capability": "llm",
+        "model": {"id": "stub-pack-model", "parameter_count_b": 1},
+        "runtime": {
+          "engine": "generic",
+          "launch_argv": ["{python}", "-m", "atlasfabric_gateway._stub_engine", "--port", "{port}"]
+        },
+        "resources": {"gpu_role": "none", "disk_mb": 10},
+        "lifecycle": {"mode": "on_demand"}
+      }
+    }
+  ]
+}
