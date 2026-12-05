@@ -1,6 +1,4 @@
 import type { JSX } from "react";
-import { Badge } from "@atlaswork/ui-kit";
-import { UnderConstruction } from "./UnderConstruction";
 import { useHashRoute, DEFAULT_ROUTE } from "./HashRouter";
 import { StatusPage } from "../features/status/StatusPage";
 import { ModelsPage } from "../features/models/ModelsPage";
@@ -12,6 +10,7 @@ import { CloudPanel } from "../features/cloud/CloudPanel";
 import { AnomalyPanel } from "../features/anomaly/AnomalyPanel";
 import { SecurityPanel } from "../features/security/SecurityPanel";
 import { PacksPanel } from "../features/packs/PacksPanel";
+import { WizardPanel } from "../features/wizard/WizardPanel";
 import "./shell.css";
 
 /** 六区 IA（③-1 裁决）：标签对齐 .47 dashboard 能力对照基准
@@ -44,7 +43,7 @@ const PAGES: Record<string, () => JSX.Element> = {
   security: () => <SecurityPanel />,
   anomaly: () => <AnomalyPanel />,
   packs: () => <PacksPage />,
-  wizard: () => <UnderConstruction title="向导" stage="阶段③ 完整能力迁移后期" />,
+  wizard: () => <WizardPage />,
 };
 
 /** AF 壳挂载适配：壳按路由按需渲染（挂载即活动）；activeSeq 恒 0（重挂载即重取）。 */
@@ -52,9 +51,17 @@ function CloudPage() {
   return <CloudPanel active activeSeq={0} />;
 }
 
-/** 能力包同款适配；onOpenWizard 待 P4 向导路由成页后接入。 */
+/** 能力包同款适配；onOpenWizard → 向导路由（深链闭环 packs→wizard→packs，W4）。 */
 function PacksPage() {
-  return <PacksPanel active activeSeq={0} />;
+  const [, navigate] = useHashRoute();
+  return <PacksPanel active activeSeq={0} onOpenWizard={() => navigate("wizard")} />;
+}
+
+/** 向导路由页：Card 自带「关闭」钮 + Esc → 回能力包（相关面延续，W4）。 */
+function WizardPage() {
+  const [, navigate] = useHashRoute();
+  return <WizardPanel onClose={() => navigate("packs")}
+    onGoCatalog={() => navigate("packs")} />;
 }
 
 export function Shell() {
@@ -87,7 +94,7 @@ export function Shell() {
               className={`af-shell__navbtn${active === z.route ? " is-active" : ""}`}
               onClick={() => navigate(z.route)}
             >
-              {z.label} <Badge tone="neutral">建设中</Badge>
+              {z.label}
             </button>
           ))}
         </nav>

@@ -47,13 +47,23 @@ describe("Shell", () => {
     expect(window.location.hash).toBe("#/routing");
   });
 
-  it("次级区带建设中徽标且不消失（云端/安全/异常/能力包/向导）", () => {
+  it("次级区五路由皆真实页（建设中徽章全撤，W4）", () => {
     stubGateway();
     renderWithProviders(<Shell />);
     for (const name of ["云端", "安全", "异常", "能力包", "向导"]) {
       const btn = screen.getByRole("button", { name: new RegExp(name) });
-      expect(btn).toHaveTextContent("建设中");
+      expect(btn).not.toHaveTextContent("建设中");
     }
+  });
+
+  it("向导路由挂载 WizardPanel；options 不可达时明示加载失败（fail-closed）", async () => {
+    stubGateway();
+    const user = userEvent.setup();
+    renderWithProviders(<Shell />);
+    await user.click(screen.getByRole("button", { name: /向导/ }));
+    expect(await screen.findByText("部署向导")).toBeInTheDocument();
+    expect(await screen.findByText(/向导选项加载失败/)).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/wizard");
   });
 
   it("dist 版本 footer 契约保留（版本可见）", () => {
