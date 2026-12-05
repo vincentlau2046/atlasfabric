@@ -14,6 +14,19 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        # 云端块 e2e：discover/provider-test 探针打 /models 列表端点
+        if self.path.endswith("/models"):
+            b = json.dumps({"data": [{"id": "discovered-e2e-model"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+            return
+        # 其余 GET（就绪探针 GET /）回 200 心跳——HTTP/1.1 下必须应答，否则探针挂死
+        self._json(200, {"ok": True, "stub": "upstream"})
+
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(n)

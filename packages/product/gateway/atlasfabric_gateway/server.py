@@ -882,6 +882,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 base_url = f"http://127.0.0.1:{es['port']}"
                 eng_key = es.get("api_key") or ""
                 upstream_body = body
+                upstream_path = path
             else:
                 view = config.read_upstreams(root)
                 found = next(((uid, spec) for uid, spec in view["upstreams"].items()
@@ -912,11 +913,14 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     eng_key = self._cloud_key(crec)
                     payload["model"] = target_model  # 别名/短名 → 转发全名（记账用原名）
                     upstream_body = json.dumps(payload).encode()
+                    # 云 base 是 API 根（含 /v1，IF 约定）——转发拼端点后缀，不得再加全路径
+                    upstream_path = "/chat/completions" if path == CHAT_COMPLETIONS else "/messages"
                 else:
                     target_id, upstream = found
                     base_url = upstream["base_url"]
                     eng_key = upstream["api_key"]
                     upstream_body = body
+                    upstream_path = path
 
             if path == ANTHROPIC_MESSAGES:
                 headers = {"Content-Type": "application/json",
@@ -929,7 +933,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     headers["Authorization"] = f"Bearer {eng_key}"
 
             try:
-                resp = proxy.forward(base_url, path, upstream_body, headers)
+                resp = proxy.forward(base_url, upstream_path, upstream_body, headers)
             except proxy.UpstreamUnreachable as exc:
                 self._record(path, model, target_id, 502, _ms(t0), len(upstream_body), 0,
                              "upstream_unreachable")

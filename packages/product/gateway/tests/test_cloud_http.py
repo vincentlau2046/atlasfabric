@@ -25,8 +25,11 @@ def call(url: str, method: str = "GET", body: dict | None = None):
 
 
 class _StubUpstream(BaseHTTPRequestHandler):
-    """最小云上游桩：/v1/models 列表 + /v1/chat/completions 回显 Bearer key。"""
+    """最小云上游桩：/v1/models 列表 + /v1/chat/completions 回显 Bearer key。
+    seen_path 记录最近一次 POST 路径——云转发必须恰好 /v1/chat/completions
+    （base 已含 /v1，双前缀 /v1/v1/... 是 bug）。"""
     protocol_version = "HTTP/1.1"
+    seen_path: list[str] = []
 
     def log_message(self, *a):
         pass
@@ -41,16 +44,13 @@ class _StubUpstream(BaseHTTPRequestHandler):
             self._json(404, {"error": "not_found"})
 
     def do_POST(self):
+        self.seen_path.append(self.path)
         if self.path.endswith("/chat/completions"):
             n = int(self.headers.get("Content-Length") or 0)
             self.rfile.read(n)
             auth = self._hdrs().get("authorization", "")
-            model = "stub"
-            try:
-                model = json.loads(self.rfile and "{}" or "{}").get("model", "stub")
-            except Exception:
-                pass
             self._json(200, {"id": "chatcmpl-stub", "echo_auth": auth,
+                             "seen_path": self.path,
                              "choices": [{"message": {"role": "assistant", "content": "cloud-stub-ok"}}],
                              "usage": {"prompt_tokens": 3, "completion_tokens": 1}})
         else:
@@ -302,6 +302,7 @@ class CloudHttpTest(unittest.TestCase):
             out = json.loads(r.read())
         self.assertEqual(out["choices"][0]["message"]["content"], "cloud-stub-ok")
         self.assertIn("cloud-key-9", out["echo_auth"])
+        self.assertEqual(out["seen_path"], "/v1/chat/completions")  # base 含 /v1，转发不得双前缀
         code, rows = call(f"{self.gw.base_url}/api/requests?limit=5")
         self.assertEqual(rows["requests"][0]["upstream"], "cloud:relay1")
         # upstream 优先于 cloud：同名模型双声明 → upstream 赢
