@@ -110,7 +110,51 @@ _待块开工时成文：网关 cloud 配置域 + 端点 + console CloudPanel �
 - [ ] **Step 5: e2e 步 22**（catalog → install 202 → 轮询 installed → 引擎出现 → start → 数据面 200 → stop 503 → preview/409/removed → 重装路径）→ Mac 跑绿。
 - [ ] **Step 6: PR → 合并 → 台账**。
 
-## Task P4: 向导块 + 0.1.5 版本位 + CHANGELOG（同上待成文）
+## Task P4: 向导块 + 0.1.5 版本位 + CHANGELOG
+
+**裁决（W1–W6，简报 + 消费方 WizardPanel/PacksPanel 源码对账后定）：**
+
+- **W1 端点只两个**：`GET /admin/deploy/options` + `GET /admin/deploy/search`。
+  `/admin/deploy/download(+status)`、`/admin/models/set-autostart`、`/deploy`、
+  `/pull`、`/local-models` 全裁——HTTP 层不注册（404 即契约）。
+- **W2 options AF 适配**：capabilities 恒定全集 5；engines 恒列三框架 id
+  （llama_cpp/vllm/sglang，schema 枚举内），`available` = engines.json 存在
+  `type` 相等的声明（AF 引擎=用户声明 argv，不做 PATH/二进制探测收窄）；
+  platform 有界 `nvidia-smi -L`（3s，GPU 行；失败按 false）；deployment_modes
+  三引擎均仅 `["packs-catalog"]`——GGUF 下载链路与 local-dir 本版本全裁，
+  UI 不得开启走不通的通道（面板 step③ `wired` 判定天然只放行 packs-catalog，
+  点击即 deep-link 能力包页，P3 已建）。
+- **W3 search verbatim 移植** IF `proxy/deploy_wizard.py`：PUT dolphin、
+  transport 注入、5s 超时、单行垃圾跳过归一化、invalid_request→400 /
+  search_failed→502、`Cache-Control: no-store`。UI 本版本不可达（step④ 依赖
+  已裁的 local-gguf），契约面先行，下载器落地即接（记账：代价=本版 search
+  无 UI 入口）。
+- **W4 控制台接线**：wizard 路由 → `WizardPage`（`WizardPanel`
+  onClose/onGoCatalog → navigate("packs")；Card 自带「关闭」钮即出口）；
+  packs 页 `onOpenWizard` → navigate("wizard")（头部「部署向导」入口成活，
+  深链闭环 packs→wizard→packs）；次级区「建设中」徽章全撤（五路由皆真实页，
+  徽章即谎报）。
+- **W5 版本位**：packages/product/package.json 0.1.4→**0.1.5** + e2e 缺省
+  tgz 路径同步 + CHANGELOG 四块条目（云端/安全/能力包/向导）。
+- **W6 e2e 步骤 23**：options 形状（capabilities 5 / engines 3 /
+  platform.os=darwin / nvidia false / modes 仅 packs-catalog）+ search 缺
+  q → 400 invalid_request + no-store 头；search 200/502 路径单测覆盖
+  （transport 注入），e2e 不出网。
+
+**Files:** Create `atlasfabric_gateway/deploy_wizard.py`、
+`tests/test_deploy_wizard.py`、`tests/test_deploy_wizard_http.py`；
+Modify `server.py`（两 GET 路由）、`Shell.tsx`、`PacksPanel` 调用处（Shell 传
+onOpenWizard）、`packages/product/package.json`、`CHANGELOG.md`、
+`scripts/acceptance/product-e2e.sh`。
+
+- [ ] **Step 1: 域 TDD**——options 形状/available 派生/nvidia 注入；search
+  归一化/参数门/transport 失败/行垃圾跳过。
+- [ ] **Step 2: HTTP TDD**——两路由 + no-store + 错误契约；全仓 suite 绿。
+- [ ] **Step 3: console 接线**——WizardPage + onOpenWizard + 徽章撤除 +
+  shell 测试更新；tsc/vitest/lint 绿。
+- [ ] **Step 4: 版本位 + CHANGELOG + e2e 步骤 23**。
+- [ ] **Step 5: 制品重建 + 全量 e2e 绿 → PR → 合并 → 台账**。
+- [ ] **Step 6: 全分支（P1–P4）新上下文终审 → 发布链**。
 
 ## Review Focus（全轮）
 
