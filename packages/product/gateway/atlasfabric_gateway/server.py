@@ -11,6 +11,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, config, proxy
 from . import engines as engine_mod
+from . import observability as obs
+from .observability import AnomalyCollector
 from .requestlog import RequestLog
 
 CHAT_COMPLETIONS = "/v1/chat/completions"
@@ -40,6 +42,34 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     started_at = config.now_iso()
     # 引擎管理器（③-2）：网关进程内单实例；跨进程由 gateway.lock 单写者保证。
     mgr = engine_mod.EngineManager(root)
+    anomalies = AnomalyCollector()  # ③-3：纯内存环形缓冲；引擎健康断连事件经 sink 注入
+    mgr.anomaly_sink = anomalies.record
+
+    # 观测面脱敏（终审 Important）：model 值若与任何已知凭据相同（客户端误配置把
+    # 密钥填进模型字段），日志/异常/指标一律以 [redacted] 呈现；路由仍用原值。
+    # 凭据集带 1s TTL 缓存：避免每请求三次配置读，密钥轮换 1s 内生效。
+    _secrets_cache: list = [0.0, set()]  # [epoch, set]
+
+    def _known_secrets() -> set:
+        now = time.time()
+        if now - _secrets_cache[0] > 1.0:
+            s: set = set()
+            try:
+                s |= {k.get("key") for k in config.read_keys(root).get("keys", []) if k.get("key")}
+                s |= {u.get("api_key") for u in config.read_upstreams(root).get("upstreams", {}).values()
+                      if u.get("api_key")}
+                s |= {e.get("api_key") for e in config.read_engines(root).get("engines", {}).values()
+                      if e.get("api_key")}
+            except Exception:
+                pass  # 配置读取失败不扰观测（脱敏按当前已知集）
+            _secrets_cache[0] = now
+            _secrets_cache[1] = s
+        return _secrets_cache[1]
+
+    def _scrub_model(model):
+        if isinstance(model, str) and model and model in _known_secrets():
+            return "[redacted]"
+        return model
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -84,10 +114,22 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
         def _record(self, route: str, model, upstream, status: int,
                     duration_ms: int, request_bytes: int, response_bytes: int,
-                    error: str | None = None) -> None:
-            log.record(route=route, model=model, upstream=upstream, status=status,
+                    error: str | None = None, *, ttft_ms: int | None = None,
+                    tokens_in: int = 0, tokens_in_cached: int = 0,
+                    tokens_out: int = 0) -> None:
+            log.record(route=route, model=_scrub_model(model), upstream=upstream, status=status,
                        duration_ms=duration_ms, request_bytes=request_bytes,
-                       response_bytes=response_bytes, error=error)
+                       response_bytes=response_bytes, error=error, ttft_ms=ttft_ms,
+                       tokens_in=tokens_in, tokens_in_cached=tokens_in_cached,
+                       tokens_out=tokens_out)
+
+        def _emit(self, category: str, severity: str, model, status_code,
+                  message: str, possible_cause: str, detail: str | None = None) -> None:
+            # ③-3 异常发射点：只带元数据（model/status/code），不带请求体与密钥；
+            # model 值若与任何已知凭据相同（误配置）一并遮蔽（终审 Important）
+            anomalies.record(category=category, severity=severity, model=_scrub_model(model),
+                             message=message, status_code=status_code,
+                             possible_cause=possible_cause, detail=detail)
 
         # ---------- 路由 ----------
         def do_GET(self):
@@ -118,6 +160,37 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(200, mgr.gpu_view(config.read_engines(root)["engines"]))
             elif path == "/api/requests":
                 self._handle_requests_list()
+            elif path == "/api/anomalies":
+                q = parse_qs(urlsplit(self.path).query)
+                since = float((q.get("since") or ["0"])[0])
+                limit = int((q.get("limit") or ["100"])[0])
+                category = (q.get("category") or [None])[0]
+                severity = (q.get("severity") or [None])[0]
+                events = anomalies.query(since=since, limit=max(0, min(limit, 500)),
+                                         category=category, severity=severity)
+                self._json(200, {"events": [e.as_dict() for e in events],
+                                 "count": len(events)})
+            elif path == "/api/metrics":
+                q = parse_qs(urlsplit(self.path).query)
+                window, from_ts = obs.resolve_window((q.get("window") or [None])[0])
+                to_ts = config.now_iso()
+                stats = obs.aggregate_metrics(log.window_rows(from_ts), window, from_ts, to_ts)
+                self._json(200, stats)
+            elif path == "/metrics":
+                # 抓取快路径（终审 Important）：SQL 直聚不物化全史行、不算不导出的分位数，
+                # 避免在写锁内长读阻塞记账；anomalies_total 用生命周期累计（counter 语义）
+                stats = log.window_stats(None)
+                engines_cfg = config.read_engines(root)["engines"]
+                owned = sum(1 for e in mgr.view(engines_cfg)["engines"].values()
+                            if e.get("ownership") == "owned")
+                text = obs.render_prometheus(stats, anomalies.count(), anomalies.totals_by(),
+                                             owned, __version__)
+                body = text.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
@@ -234,6 +307,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(200, fn())
             except engine_mod.EngineOpError as exc:
                 self._json(exc.http, {"error": exc.code, "detail": exc.detail, **exc.extra})
+                if exc.http == 409:
+                    # 管理面真实 409（生命周期互斥拒绝）也入异常账（终审 Important）
+                    self._emit("config", "info", None, 409,
+                               f"{exc.code}（生命周期操作并发冲突，稍后重试）",
+                               "管理面并发持有生命周期互斥", exc.detail)
 
         def _handle_engine_action(self, path: str) -> None:
             parts = path.split("/")  # /admin/engines/<id>/<action>
@@ -279,8 +357,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 payload = json.loads(body)
                 model = payload.get("model") if isinstance(payload, dict) else None
             except json.JSONDecodeError:
-                self._json(400, {"error": "invalid_json"})
+                # 记账先于响应：HTTP/1.1 + Content-Length 下客户端收到体即继续，
+                # 先 _json 后记账会让紧跟的 /api/requests、/api/anomalies 查询读到旧账
                 self._record(path, None, None, 400, _ms(t0), len(body), 0, "invalid_json")
+                self._emit("config", "info", None, 400, "invalid_json",
+                           "请求体不是合法 JSON（客户端序列化问题）")
+                self._json(400, {"error": "invalid_json"})
                 return
 
             key = ""
@@ -289,8 +371,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 key = auth[len("Bearer "):].strip()
             valid = {k.get("key") for k in config.read_keys(root).get("keys", [])}
             if not key or key not in valid:
-                self._json(401, {"error": "invalid_api_key"})
                 self._record(path, model, None, 401, _ms(t0), len(body), 0, "invalid_api_key")
+                self._emit("auth", "warning", model, 401, "invalid_api_key 拒绝",
+                           "密钥缺失或不在授权清单（检查 agent 配置的 key）")
+                self._json(401, {"error": "invalid_api_key"})
                 return
 
             # 引擎路由优先（③-2）：模型被自有引擎声明时按引擎态处置，不落 upstream
@@ -300,32 +384,43 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if eng_id is not None:
                 es = engines_cfg[eng_id]
                 if mgr.switch_target is not None and mgr.switch_target != eng_id:
-                    self._json(503, {"error": "switching", "model": model},
-                               headers={"Retry-After": "30"})
                     self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
                                  "engine_switching")
+                    self._emit("routing", "warning", model, 503, "switching（引擎切换进行中）",
+                               "模型切换未完成（Retry-After 后重试）", f"engine={eng_id}")
+                    self._json(503, {"error": "switching", "model": model},
+                               headers={"Retry-After": "30"})
                     return
                 try:
                     kind, _ = mgr.classify(eng_id, es)
                 except engine_mod.EngineOpError as exc:
+                    if exc.http == 409:
+                        self._emit("config", "info", model, 409, exc.code,
+                                   "生命周期操作并发冲突（操作方为管理面）", f"engine={eng_id}")
                     self._json(exc.http, {"error": exc.code, "detail": exc.detail})
                     return
                 if mgr.store.get_sleeping() == eng_id:
-                    self._json(503, {"error": "engine_sleeping", "engine": eng_id})
                     self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
                                  "engine_sleeping")
+                    self._emit("routing", "info", model, 503, "engine_sleeping",
+                               "引擎处于睡眠态（经控制台 wake 或直接请求唤醒）", f"engine={eng_id}")
+                    self._json(503, {"error": "engine_sleeping", "engine": eng_id})
                     return
                 if kind == "foreign":
-                    self._json(503, {"error": "engine_foreign", "engine": eng_id,
-                                     "detail": "端口由非 AF 账本进程持有（只读观测）"})
                     self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
                                  "engine_foreign")
+                    self._emit("routing", "info", model, 503, "engine_foreign",
+                               "引擎端口被外部进程持有（AF 不越权处置）", f"engine={eng_id}")
+                    self._json(503, {"error": "engine_foreign", "engine": eng_id,
+                                     "detail": "端口由非 AF 账本进程持有（只读观测）"})
                     return
                 if kind != "owned":
-                    self._json(503, {"error": "engine_unavailable", "engine": eng_id,
-                                     "detail": "引擎未运行（控制台可启动）"})
                     self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
                                  "engine_unavailable")
+                    self._emit("routing", "warning", model, 503, "engine_unavailable",
+                               "引擎未启动（控制台启动或检查引擎配置）", f"engine={eng_id}")
+                    self._json(503, {"error": "engine_unavailable", "engine": eng_id,
+                                     "detail": "引擎未运行（控制台可启动）"})
                     return
                 target_id = eng_id
                 base_url = f"http://127.0.0.1:{es['port']}"
@@ -335,8 +430,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 found = next(((uid, spec) for uid, spec in view["upstreams"].items()
                               if model in spec.get("models", [])), None)
                 if found is None:
-                    self._json(404, {"error": "no_route", "model": model})
                     self._record(path, model, None, 404, _ms(t0), len(body), 0, "no_route")
+                    self._emit("routing", "warning", model, 404, "no_route",
+                               "模型未声明于任何引擎或上游（检查路由配置）")
+                    self._json(404, {"error": "no_route", "model": model})
                     return
                 target_id, upstream = found
                 base_url = upstream["base_url"]
@@ -355,28 +452,60 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             try:
                 resp = proxy.forward(base_url, path, body, headers)
             except proxy.UpstreamUnreachable as exc:
-                self._json(502, {"error": "upstream_unreachable", "detail": str(exc)})
                 self._record(path, model, target_id, 502, _ms(t0), len(body), 0,
                              "upstream_unreachable")
+                self._emit("model", "error", model, 502, "upstream_unreachable",
+                           "上游引擎/服务不可达（检查进程与端口）", f"target={target_id}")
+                self._json(502, {"error": "upstream_unreachable", "detail": str(exc)})
                 return
 
             # 统一 close-delimited 透传：Content-Type 原样、逐块写回、字节序保真
+            is_sse = "event-stream" in (resp.content_type or "").lower()
+            scanner = obs.SseUsageScanner(t0)  # TTFT 起点 = 请求受理时刻
+            acc = bytearray()  # 非 SSE 响应体累积（上限内）供 usage 解析；超限即停采不扰透传
+            _USAGE_CAP = 1 << 20
             self.close_connection = True
             self.send_response(resp.status)
             self.send_header("Content-Type", resp.content_type or "application/json")
             self.end_headers()
             sent = 0
+            first = True
+            client_broken = False
+            upstream_broken = False
             try:
                 for chunk in resp.iter_chunks():
-                    self.wfile.write(chunk)
-                    self.wfile.flush()
+                    if first:
+                        scanner.mark_first_byte()
+                        first = False
+                    if is_sse:
+                        scanner.feed(chunk)
+                    elif len(acc) < _USAGE_CAP:
+                        acc += chunk
+                    try:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                    except OSError:
+                        # 客户端断写不得记成功（终审 Important）：上游 status/usage 保留，
+                        # error 明确；上游连接由 iter_chunks 的 finally 收口
+                        client_broken = True
+                        break
                     sent += len(chunk)
             except OSError:
-                pass  # 客户端先断：上游连接由 iter_chunks 的 finally 收口
-            self._record(path, model, target_id, resp.status, _ms(t0), len(body), sent)
+                upstream_broken = True  # 上游中断：已透传部分有效，中断计入错误
+            if is_sse:
+                tokens_in, tokens_cached, tokens_out = scanner.result
+            else:
+                tokens_in, tokens_cached, tokens_out = obs.parse_usage(bytes(acc), resp.content_type or "")
+            ttft = scanner.ttft_ms
+            error = ("client_write_failed" if client_broken
+                     else ("upstream_disconnected" if upstream_broken else None))
+            self._record(path, model, target_id, resp.status, _ms(t0), len(body), sent,
+                         error, ttft_ms=ttft, tokens_in=tokens_in,
+                         tokens_in_cached=tokens_cached, tokens_out=tokens_out)
 
     srv = GatewayServer((host, port), Handler)
     srv.mgr = mgr  # 测试/视图经 server.mgr 访问互斥态（switch_target 等）
+    srv.anomalies = anomalies  # ③-3：异常缓冲（测试与诊断入口）
     return srv
 
 

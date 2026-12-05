@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -89,7 +90,8 @@ for (const rt of RUNTIMES) {
   fs.writeFileSync(initPy, initSrc.replace(/^__version__ = .*$/m, `__version__ = ${JSON.stringify(pkgVersion)}`));
   fs.writeFileSync(
     path.join(dest, "VERSION"),
-    `${JSON.stringify({ python: PY_VER, tag: PY_TAG, sha256: rt.sha256, built_at: new Date().toISOString() }, null, 2)}\n`,
+    // 确定性构建（M-A2）：不含时间戳字段——built_at 无消费方且破坏同内容同 sha。
+    `${JSON.stringify({ python: PY_VER, tag: PY_TAG, sha256: rt.sha256 }, null, 2)}\n`,
   );
   console.error(`[2/5] runtime ${rt.name} 就位（tar.gz + sha256 ok）`);
 }
@@ -107,8 +109,140 @@ console.error("[3/5] __pycache__ 已清");
 const packJson = sh("npm", ["pack", "--json", "--pack-destination", CACHE, "-w", PRODUCT_WS], { capture: true });
 const packed = JSON.parse(packJson)[0];
 if (!packed?.filename) fail(`无法从 npm pack 输出解析文件名：${packJson.slice(0, 200)}`);
-const tgzPath = path.join(CACHE, packed.filename);
+let tgzPath = path.join(CACHE, packed.filename);
 if (!fs.existsSync(tgzPath)) fail(`pack 后缺 ${tgzPath}`);
+
+// ---------- ④½ 确定性重打（M-A2，0.1.4）----------
+// npm pack 的 tar 内嵌 mtime/uid/gid/顺序 → 同内容不同 sha（0.1.3 工程注记①）。
+// 解包后用自实现 ustar 重打：条目按路径排序、mtime/uid/gid 固定 0、目录 755、
+// 文件保留源 mode、gzip mtime=0 → 同内容同 sha256，本地复建可与 release 原件比对。
+function deterministicRepack(tgzIn) {
+  const extractDir = path.join(CACHE, "repro-extract");
+  fs.rmSync(extractDir, { recursive: true, force: true });
+  fs.mkdirSync(extractDir, { recursive: true });
+  sh("tar", ["-xzf", tgzIn, "-C", extractDir]);
+  const rootDir = path.join(extractDir, "package");
+  if (!fs.existsSync(rootDir)) fail("重打失败：包内无 package/ 顶层目录");
+
+  const entries = []; // {rel, abs, isDir, mode}
+  (function walk(dir) {
+    for (const name of fs.readdirSync(dir).sort()) {
+      if (name === "__pycache__") continue;
+      const abs = path.join(dir, name);
+      const rel = path.relative(extractDir, abs).split(path.sep).join("/");
+      const st = fs.lstatSync(abs);
+      if (st.isDirectory()) {
+        entries.push({ rel, abs, isDir: true, mode: 0o755 });
+        walk(abs);
+      } else if (st.isFile()) {
+        entries.push({ rel, abs, isDir: false, mode: st.mode & 0o7777 });
+      } else {
+        fail(`重打失败：非常规条目 ${rel}（symlink/device 不支持）`);
+      }
+    }
+  })(rootDir);
+  entries.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+
+  function ustarHeader(rel, isDir, mode, size) {
+    const buf = Buffer.alloc(512);
+    // ustar name/prefix 拆分：name ≤100、prefix ≤155（总 ≤256）
+    let name = rel;
+    let prefix = "";
+    if (rel.length > 100) {
+      const cut = rel.lastIndexOf("/", rel.length - 100);
+      if (cut <= 0 || rel.length - cut - 1 > 100 || cut > 155) fail(`路径过长无法 ustar 编码：${rel}`);
+      prefix = rel.slice(0, cut);
+      name = rel.slice(cut + 1);
+    }
+    buf.write(name, 0, 100, "utf8");
+    buf.write(mode.toString(8).padStart(6, "0") + " ", 100, 8, "utf8"); // mode（八进制——十进制写入会被读方按 8 进制误读）
+    buf.write("0000000 ", 108, 8, "utf8"); // uid = 0
+    buf.write("0000000 ", 116, 8, "utf8"); // gid = 0
+    buf.write(size.toString(8).padStart(11, "0") + " ", 124, 12, "utf8"); // size
+    buf.write("00000000000 ", 136, 12, "utf8"); // mtime = 0
+    buf.write("        ", 148, 8, "utf8"); // checksum 占位空格
+    buf.write(isDir ? "5" : "0", 156, 1, "utf8"); // typeflag
+    buf.write("ustar", 257, 6, "utf8");
+    buf.write("00", 263, 2, "utf8");
+    buf.write(prefix, 345, 155, "utf8");
+    let sum = 0;
+    for (const b of buf) sum += b;
+    buf.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "utf8");
+    return buf;
+  }
+
+  const chunks = [];
+  for (const e of entries) {
+    chunks.push(ustarHeader(e.rel, e.isDir, e.mode, e.isDir ? 0 : fs.statSync(e.abs).size));
+    if (!e.isDir) {
+      const content = fs.readFileSync(e.abs);
+      chunks.push(content);
+      const pad = (512 - (content.length % 512)) % 512;
+      if (pad) chunks.push(Buffer.alloc(pad));
+    }
+  }
+  chunks.push(Buffer.alloc(1024)); // 结束双零块
+
+  const gz = zlibGzipSync(Buffer.concat(chunks));
+  fs.writeFileSync(tgzIn, gz);
+}
+function zlibGzipSync(input) {
+  return gzipSync(input, { mtime: 0 });
+}
+
+// ---------- ④¾ 跨读取器回读门禁（0.1.4 终审 Critical）----------
+// npm 本地安装会规整权限——安装通过 ≠ 原件正确。用独立最小 ustar 读取器
+// （只读，与写路径零共享代码）回读：头字段严格八进制、逐头 checksum、
+// 目录遍历位、CLI 执行位、条目全集与 tar -tzf 对账。任一不符即构建失败。
+function verifyTarballReadback(tgzPath) {
+  const raw = gunzipSync(fs.readFileSync(tgzPath));
+  const names = [];
+  let sawCli = false;
+  for (let off = 0; off + 512 <= raw.length; ) {
+    const block = raw.subarray(off, off + 512);
+    if (block.every((b) => b === 0)) break; // 结束零块
+    const name = block.subarray(0, 100).toString("utf8").replace(/\0.*$/, "");
+    const prefix = block.subarray(345, 500).toString("utf8").replace(/\0.*$/, "");
+    const oct = (start, len, field) => {
+      const s = block.subarray(start, start + len).toString("utf8").replace(/[\0 ]+$/, "");
+      if (!/^[0-7]+$/.test(s)) fail(`回读门禁：${name || "?"} 头 ${field} 非八进制：${JSON.stringify(s)}`);
+      return parseInt(s, 8);
+    };
+    const mode = oct(100, 8, "mode");
+    oct(108, 8, "uid");
+    oct(116, 8, "gid");
+    const size = oct(124, 12, "size");
+    const typeflag = block.subarray(156, 157).toString("utf8");
+    if (typeflag !== "5" && typeflag !== "0") fail(`回读门禁：${name} 非常规 typeflag ${JSON.stringify(typeflag)}`);
+    // checksum 复核：签署时 148-156 为空格，其余字节 + 空格求和
+    const chk = oct(148, 8, "checksum");
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 0x20 : block[i];
+    if (sum !== chk) fail(`回读门禁：${name} checksum 不符（算得 ${sum.toString(8)}，头记 ${chk.toString(8)}）`);
+    const full = prefix ? `${prefix}/${name}` : name;
+    names.push(full.replace(/\/$/, ""));
+    if (typeflag === "5") {
+      if (!(mode & 0o100)) fail(`回读门禁：目录 ${full} 缺遍历位（mode=${mode.toString(8)}）`);
+    } else {
+      if (full === "package/bin/atlasfabric.cjs") {
+        if (!(mode & 0o111)) fail(`回读门禁：CLI ${full} 缺执行位（mode=${mode.toString(8)}）`);
+        sawCli = true;
+      }
+      off += 512 + Math.ceil(size / 512) * 512;
+      continue;
+    }
+    off += 512;
+  }
+  const listed = sh("tar", ["-tzf", tgzPath], { capture: true })
+    .split("\n").filter(Boolean).map((n) => n.replace(/\/$/, "")).sort();
+  const mine = names.slice().sort();
+  if (mine.join("\n") !== listed.join("\n")) fail("回读门禁：自实现读取器与 tar -tzf 条目全集不一致");
+  if (!sawCli) fail("回读门禁：未读到 CLI 条目 package/bin/atlasfabric.cjs");
+}
+
+deterministicRepack(tgzPath);
+verifyTarballReadback(tgzPath);
+console.error("[4½/5] 确定性重打完成（排序 + mtime/uid/gid=0 + gzip mtime=0）+ 回读门禁通过");
 
 // ---------- ⑤ 白名单审计 ----------
 const entries = sh("tar", ["-tzf", tgzPath], { capture: true }).split("\n").filter(Boolean);

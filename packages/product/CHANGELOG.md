@@ -2,6 +2,20 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.4] — 2026-12-05（正式发布）
+
+### 新增（③-3 观测块）
+- 异常事件：AnomalyCollector 环形缓冲（最近 500 条、纯内存）+ `GET /api/anomalies`（since/limit/category/severity 过滤）；错误信封全发射点映射（401→auth、404 no_route→routing、502→model、503 switching/foreign/sleeping/unavailable→routing、409 并发冲突→config、引擎连续 5 次健康失败→model/error）；事件只含元数据，无请求体无密钥。
+- 指标聚合：`GET /api/metrics?window=1h|24h|7d|all`（AF 自有请求日志窗口聚合：totals/by_model 分位数/by_status；非法窗口回退 24h；空窗口零值结构）。
+- Prometheus 文本：`GET /metrics`（requests/duration/tokens/anomalies/engines_owned/build_info 指标族，0.0.4 格式，标签转义）。
+- token/TTFT 采集：OpenAI/Anthropic 双协议非流式 usage 解析 + SSE 旁路扫描（跨 chunk 拼接、透传字节零改动）；请求日志新增 ttft_ms/tokens_in/tokens_in_cached/tokens_out 列（schema v2 迁移，旧行保留 NULL 不伪造）。
+- 控制台：用量页实装（窗口切换 + KPI + 按模型分位表 + 状态分布；空窗口「暂无数据」不画 0）；状态页异常事件表与近 1 小时指标块实装（占位退场）。
+
+### 改进（架构增量改造）
+- 构建确定性：候选包打包改为确定性 ustar 重打（条目排序、mtime/uid/gid 固定、gzip 无时间戳）——同内容构建 sha256 一致，本地复建可与 release 原件逐字节比对（0.1.3 工程注记① 闭环）；VERSION 元数据移除无消费方的 built_at。
+- 观测面独立模块 observability.py（采集/异常/聚合/导出），server.py 不再承载观测逻辑。
+- 请求日志 schema 版本化（PRAGMA user_version 有序迁移），为 ④ 导入与后续演进预留。
+
 ## [0.1.3] — 2026-12-05（正式发布）
 
 ### 新增（③-2 引擎生命周期块）

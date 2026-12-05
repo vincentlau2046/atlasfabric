@@ -23,7 +23,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = {}
         if self.path == "/v1/messages":
             self._json(200, {"id": "msg-e2e-1",
-                             "content": [{"type": "text", "text": "atlasfabric-e2e-ok"}]})
+                             "content": [{"type": "text", "text": "atlasfabric-e2e-ok"}],
+                             "usage": {"input_tokens": 5, "output_tokens": 2}})
             return
         if payload.get("stream"):
             self.send_response(200)
@@ -32,12 +33,17 @@ class Handler(BaseHTTPRequestHandler):
             for i in range(3):
                 self.wfile.write(f'data: {json.dumps({"chunk": i, "text": "atlasfabric-e2e-ok"})}\n\n'.encode())
                 self.wfile.flush()
+            # 终审 Important：SSE 与非流式用量取不同值——步 17 才能证明两条采集路径各自落行
+            self.wfile.write(b'data: {"usage": {"prompt_tokens": 13, "completion_tokens": 5,'
+                             b' "prompt_tokens_details": {"cached_tokens": 1}}}\n\n')
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
             self.close_connection = True
         else:
             self._json(200, {"id": "chatcmpl-e2e-1",
-                             "choices": [{"message": {"role": "assistant", "content": "atlasfabric-e2e-ok"}}]})
+                             "choices": [{"message": {"role": "assistant", "content": "atlasfabric-e2e-ok"}}],
+                             "usage": {"prompt_tokens": 11, "completion_tokens": 7,
+                                       "prompt_tokens_details": {"cached_tokens": 3}}})
 
     def _json(self, code, obj):
         b = json.dumps(obj).encode()

@@ -47,7 +47,8 @@ class RequestLogTest(unittest.TestCase):
             out = json.loads(r.read())
         rows = out["requests"]
         self.assertGreaterEqual(len(rows), 4)
-        allowed = {"ts", "route", "model", "upstream", "status", "duration_ms", "request_bytes", "response_bytes", "error"}
+        allowed = {"ts", "route", "model", "upstream", "status", "duration_ms", "request_bytes", "response_bytes", "error",
+                   "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out"}
         for row in rows:
             self.assertTrue(set(row) <= allowed)
             self.assertNotIn("body", row)

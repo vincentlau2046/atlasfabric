@@ -191,6 +191,8 @@ class EngineManager:
         self.lock = _LifecycleMutex()  # 生命周期互斥（R4/F4）；跨进程由 gateway.lock 保证
         self.switch_target: str | None = None  # None=空闲；"<id>"|"idle"（R4）
         self._health_fail: dict[str, int] = {}
+        self.anomaly_sink = None  # ③-3：健康断连事件回调（make_server 注入）
+        self._error_notified: set[str] = set()
 
     # ---- 分类 ----
     def classify(self, engine_id: str, spec: dict) -> tuple[str, int | None]:
@@ -527,11 +529,27 @@ class EngineManager:
             else:
                 self._health_fail.pop(eid, None)  # 非自有态不携带历史
             fails = self._health_fail.get(eid, 0)
+            error_now = fails >= 5
+            if error_now and eid not in self._error_notified:
+                self._error_notified.add(eid)
+                if self.anomaly_sink is not None:
+                    try:
+                        self.anomaly_sink(
+                            category="model", severity="error",
+                            model=(spec.get("models") or [None])[0],
+                            message="engine health failing",
+                            status_code=None,
+                            possible_cause="引擎进程失联或反复启动失败（连续 5 次健康检查失败）",
+                            detail=f"engine={eid} streak={fails}")
+                    except Exception:
+                        pass  # 观测失败不扰管理面
+            elif not error_now:
+                self._error_notified.discard(eid)
             engines[eid] = {
                 "type": spec["type"], "models": spec["models"], "port": spec["port"],
                 "gpu_role": spec["gpu_role"], "ownership": kind,
                 "pid": pid, "health": health,
-                "error": fails >= 5,  # R7：连续 5 次失败仅标 error（watchdog 不进 0.1.3）
+                "error": error_now,  # R7：连续 5 次失败仅标 error（watchdog 不进 0.1.3）
                 "sleep_supported": bool((spec.get("sleep") or {}).get("enabled")),
                 "sleeping": self.store.get_sleeping() == eid,
             }

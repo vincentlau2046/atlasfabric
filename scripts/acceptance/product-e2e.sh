@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # 产品候选包 e2e 验收 harness（实施计划 Task 7；Task 8 Ubuntu 复用同一脚本）。
 # 用法：bash scripts/acceptance/product-e2e.sh [tgz路径]
-# 缺省取 .product-cache/atlaswork-atlasfabric-0.1.1-rc.1.tgz。
+# 缺省取 .product-cache/atlaswork-atlasfabric-0.1.4.tgz。
 # 全程隔离：mktemp 临时 HOME/prefix/root，端口 9185（网关）/9186（桩上游）。
 # 哨兵：IFF_STATE_DIR/MACFABRIC_STATE_DIR 导出但断言不落盘（旧环境变量不参与）。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-TGZ="${1:-$ROOT_DIR/.product-cache/atlaswork-atlasfabric-0.1.1-rc.1.tgz}"
+TGZ="${1:-$ROOT_DIR/.product-cache/atlaswork-atlasfabric-0.1.4.tgz}"
 GW_PORT=9185
 STUB_PORT=9186
 GW_ROOT=""   # trap 里要用，启动后填
@@ -250,5 +250,43 @@ expect_eq "$GPU_FINAL" "idle" "reset 后 GPU 模式"
 kill "$EXT_PID" 2>/dev/null || true
 rm -f "$T/guard_body" "$T/guard_hdr" "$T/foreign_body"
 pass "14 foreign 零信号 + ops reconcile/reset"
+
+# ── ③-3 观测块（Task 7 扩展：步 15-17） ──
+
+# 15. 异常事件：先补发一次错 key 401（缓冲纯内存，步 9 重启后已清空——语义如实），
+#     再断言 auth 401 warning 与未知模型 404（步 7e 为重启前，仅验证 routing 类仍在）
+curl -s -o /dev/null -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H 'Authorization: Bearer sk-wrong-key' -H 'Content-Type: application/json' \
+  -d '{"model":"demo-model","messages":[]}'
+ANOM="$(curl -sf "http://127.0.0.1:$GW_PORT/api/anomalies?limit=100")"
+ANOM_JSON="$(echo "$ANOM" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+  const j=JSON.parse(s); const cats=new Set(j.events.map(e=>e.category));
+  const auth=j.events.find(e=>e.category==='auth');
+  console.log([cats.has('auth'), cats.has('routing'), auth?auth.status_code:null, auth?auth.severity:null].join(' '))})")"
+expect_eq "$ANOM_JSON" "true true 401 warning" "异常事件（auth 401 warning + routing）缺项"
+pass "15 异常事件 /api/anomalies（发射点 401/404）"
+
+# 16. 指标聚合 + Prometheus 文本
+MET="$(curl -sf "http://127.0.0.1:$GW_PORT/api/metrics?window=1h")"
+MET_JSON="$(echo "$MET" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+  const t=JSON.parse(s).totals; console.log([t.requests>=6, t.errors>=1].join(' '))})")"
+expect_eq "$MET_JSON" "true true" "指标聚合 requests>=6 errors>=1 缺项"
+PROM_HDR="$(curl -sf -D - -o /dev/null "http://127.0.0.1:$GW_PORT/metrics" | grep -i '^content-type:')"
+echo "$PROM_HDR" | grep -qi "text/plain" || fail_exit "/metrics 内容类型异常: $PROM_HDR"
+PROM="$(curl -sf "http://127.0.0.1:$GW_PORT/metrics")"
+echo "$PROM" | grep -q "^atlasfabric_requests_total " || fail_exit "/metrics 缺 requests_total"
+echo "$PROM" | grep -q "^atlasfabric_anomalies_total{" || fail_exit "/metrics 缺 anomalies_total"
+pass "16 /api/metrics 聚合 + /metrics Prometheus"
+
+# 17. token/TTFT 落库：流式行 in=13/out=5/cached=1（SSE usage 旁路）、非流式行 in=11/cached=3/out=7。
+#     两个 find 谓词互斥（tokens_in 13≠11）——命中即证明两条不同请求记录各自落行
+REQLOG2="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=50")"
+TOK_JSON="$(echo "$REQLOG2" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+  const rows=JSON.parse(s).requests;
+  const stream=rows.find(r=>r.tokens_in===13 && r.tokens_out===5 && r.tokens_in_cached===1 && r.ttft_ms!=null);
+  const nonstream=rows.find(r=>r.tokens_in===11 && r.tokens_in_cached===3 && r.tokens_out===7);
+  console.log([!!stream, !!nonstream].join(' '))})")"
+expect_eq "$TOK_JSON" "true true" "token 落库缺项（流式 13/5/1+ttft / 非流式 11/3/7，谓词互斥保证两行）"
+pass "17 token/TTFT 采集落库（SSE 旁路 + 非流式解析，双路径区分）"
 
 echo "PRODUCT-E2E PASS"
