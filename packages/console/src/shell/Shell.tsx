@@ -11,6 +11,7 @@ import { SettingsPage } from "../features/settings/SettingsPage";
 import { CloudPanel } from "../features/cloud/CloudPanel";
 import { AnomalyPanel } from "../features/anomaly/AnomalyPanel";
 import { SecurityPanel } from "../features/security/SecurityPanel";
+import { PacksPanel } from "../features/packs/PacksPanel";
 import "./shell.css";
 
 /** 六区 IA（③-1 裁决）：标签对齐 .47 dashboard 能力对照基准
@@ -42,13 +43,18 @@ const PAGES: Record<string, () => JSX.Element> = {
   cloud: () => <CloudPage />,
   security: () => <SecurityPanel />,
   anomaly: () => <AnomalyPanel />,
-  packs: () => <UnderConstruction title="能力包" stage="阶段③-4 非对话引擎能力块" />,
+  packs: () => <PacksPage />,
   wizard: () => <UnderConstruction title="向导" stage="阶段③ 完整能力迁移后期" />,
 };
 
 /** AF 壳挂载适配：壳按路由按需渲染（挂载即活动）；activeSeq 恒 0（重挂载即重取）。 */
 function CloudPage() {
   return <CloudPanel active activeSeq={0} />;
+}
+
+/** 能力包同款适配；onOpenWizard 待 P4 向导路由成页后接入。 */
+function PacksPage() {
+  return <PacksPanel active activeSeq={0} />;
 }
 
 export function Shell() {
