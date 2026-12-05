@@ -13,7 +13,9 @@ from . import __version__, config, locking, server
 
 
 def _is_loopback_host(host: str) -> bool:
-    return host in ("127.0.0.1", "localhost", "::1") or host.startswith("127.")
+    # 终审 C4：ipaddress 语义（startswith("127.") 前缀陷阱已除——
+    # "127.0.0.1.evil.com" 之类域名不是回环）
+    return server._is_loopback_name(host)
 
 
 def main(argv=None) -> int:

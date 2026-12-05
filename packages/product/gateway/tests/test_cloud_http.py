@@ -30,6 +30,7 @@ class _StubUpstream(BaseHTTPRequestHandler):
     （base 已含 /v1，双前缀 /v1/v1/... 是 bug）。"""
     protocol_version = "HTTP/1.1"
     seen_path: list[str] = []
+    completion_posts = 0  # 探针次数观测（终审 C1：受影响目的地逐一探测）
 
     def log_message(self, *a):
         pass
@@ -46,6 +47,7 @@ class _StubUpstream(BaseHTTPRequestHandler):
     def do_POST(self):
         self.seen_path.append(self.path)
         if self.path.endswith("/chat/completions"):
+            type(self).completion_posts += 1
             n = int(self.headers.get("Content-Length") or 0)
             self.rfile.read(n)
             auth = self._hdrs().get("authorization", "")
@@ -53,6 +55,11 @@ class _StubUpstream(BaseHTTPRequestHandler):
                              "seen_path": self.path,
                              "choices": [{"message": {"role": "assistant", "content": "cloud-stub-ok"}}],
                              "usage": {"prompt_tokens": 3, "completion_tokens": 1}})
+        elif self.path.endswith("/messages"):
+            type(self).completion_posts += 1
+            n = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(n)
+            self._json(200, {"id": "msg-stub", "content": [{"type": "text", "text": "ok"}]})
         else:
             self._json(404, {"error": "not_found"})
 
@@ -154,8 +161,10 @@ class CloudHttpTest(unittest.TestCase):
         self.assertEqual(out["status"], "ok")
         code, raw = call(f"{self.gw.base_url}/admin/cloud/providers")
         p = next(x for x in raw["providers"] if x["name"] == "relay1")
-        self.assertEqual(p["model_specs"]["spec-x"]["manual"], True)
-        self.assertEqual(p["model_specs"]["spec-x"]["supports_tools"], True)
+        # 终审 I-E5：线形状 = 数组（console CloudModelSpec[]，id 为主键）
+        spec = next(s for s in p["model_specs"] if s["id"] == "spec-x")
+        self.assertEqual(spec["manual"], True)
+        self.assertEqual(spec["supports_tools"], True)
         code, out = call(f"{self.gw.base_url}/admin/cloud/provider-models", "POST",
                          {"provider": "relay1", "action": "remove", "model": "spec-x"})
         self.assertEqual(out["status"], "ok")
@@ -281,7 +290,9 @@ class CloudHttpTest(unittest.TestCase):
              {"name": "relay1", "api_key": "k2", "openai_base": self.stub_base + "/v1"})
         code, out = call(f"{self.gw.base_url}/admin/cloud/discover", "POST", {})
         self.assertEqual(code, 200)
-        names = [m.get("model_id") or m.get("id") for m in out["cloud_models"]]
+        # 终审 I-E9：cloud_models=计数，models=行数组
+        self.assertIsInstance(out["cloud_models"], int)
+        names = [m.get("id") for m in out["models"]]
         self.assertIn("stub-model-a", names)
         _, raw = call(f"{self.gw.base_url}/admin/cloud/providers")
         p = next(x for x in raw["providers"] if x["name"] == "relay1")
@@ -365,3 +376,257 @@ class CloudHttpTest(unittest.TestCase):
         code, rows = call(f"{self.gw.base_url}/api/requests?limit=3")
         body = json.dumps(rows)
         self.assertNotIn("sk-cloud-secret-77", body)
+
+
+class _ListOnlyUpstream(BaseHTTPRequestHandler):
+    """只提供列模型的上游桩：补全端点恒 404（onboarding listing-only 语义）。"""
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        b = json.dumps({"data": [{"id": "lo-model"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        self.rfile.read(n)
+        b = json.dumps({"error": "not_found"}).encode()
+        self.send_response(404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+
+def start_list_only():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _ListOnlyUpstream)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    import contextlib
+
+    @contextlib.contextmanager
+    def ctx():
+        try:
+            yield f"http://127.0.0.1:{srv.server_address[1]}"
+        finally:
+            srv.shutdown()
+    return ctx()
+
+
+class CloudReviewFixTest(unittest.TestCase):
+    """终审修复（C1/C3/I-B/I-E）：凭据门禁 + env 槽碰撞 + 指纹原子 + 线形状对齐。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        self.stub, self.stub_base = start_stub()
+        _StubUpstream.completion_posts = 0
+        call(f"{self.gw.base_url}/admin/keys", "PUT",
+             {"expected_revision": 0, "keys": [{"id": "t", "key": "gw-test-key"}]})
+        code, out = call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+                         {"name": "relay", "api_key": "sk-relay",
+                          "openai_base": self.stub_base + "/v1"})
+        self.assertEqual(code, 200)
+        self.fp = self._fp("relay")
+
+    def tearDown(self):
+        self.stub.shutdown()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _fp(self, name: str) -> str:
+        _, raw = call(f"{self.gw.base_url}/admin/cloud/providers")
+        return next(x for x in raw["providers"] if x["name"] == name)["config_fingerprint"]
+
+    def _pv(self, name: str) -> dict:
+        _, raw = call(f"{self.gw.base_url}/admin/cloud/providers")
+        return next(x for x in raw["providers"] if x["name"] == name)
+
+    # ---------- C1：凭据门禁 ----------
+
+    def test_update_base_change_with_keep_rejected(self):
+        # 换域 + keep + 有钥 → 400 destination_key_unconfirmed；零写入零探针
+        code, body = call(f"{self.gw.base_url}/admin/cloud/provider-update", "POST",
+                          {"name": "relay", "expected_config_fingerprint": self.fp,
+                           "openai_base": self.stub_base + "/v2"})
+        self.assertEqual(code, 400)
+        self.assertEqual(body["error"], "destination_key_unconfirmed")
+        pv = self._pv("relay")
+        self.assertEqual(pv["openai_base"], self.stub_base + "/v1")
+        self.assertEqual(pv["config_fingerprint"], self.fp)
+        self.assertEqual(_StubUpstream.completion_posts, 0)
+
+    def test_replace_key_probes_every_configured_base(self):
+        # 换 key（不换域）→ 每个已配置 base 各一次 1-token 探针（拟应用值）
+        call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+             {"name": "duo", "api_key": "k2",
+              "openai_base": self.stub_base + "/v1",
+              "anthropic_base": self.stub_base + "/v1"})
+        _StubUpstream.completion_posts = 0
+        code, body = call(f"{self.gw.base_url}/admin/cloud/provider-update", "POST",
+                          {"name": "duo", "expected_config_fingerprint": self._fp("duo"),
+                           "key_action": "replace", "api_key": "sk-new"})
+        self.assertEqual(code, 200, body)
+        self.assertEqual(_StubUpstream.completion_posts, 2)
+
+    def test_key_action_none_clears_managed_secret(self):
+        import os
+        from atlasfabric_gateway import cloud as cloud_mod
+        # 无环境回退：拟应用 key 为空 → 探针走空钥（桩放行）→ 置空成功 → unset
+        code, body = call(f"{self.gw.base_url}/admin/cloud/provider-update", "POST",
+                          {"name": "relay", "expected_config_fingerprint": self.fp,
+                           "key_action": "none"})
+        self.assertEqual(code, 200, body)
+        self.assertIsNone(cloud_mod.secrets_get(self.gw.root, "ATLASFABRIC_RELAY_KEY"))
+        self.assertEqual(self._pv("relay")["key_source"], "unset")
+        # 环境回退存在：置空后 key_source=external（env 仍在）
+        os.environ["ATLASFABRIC_RELAY2_KEY"] = "sk-env"
+        try:
+            call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+                 {"name": "relay2", "api_key": "k9", "openai_base": self.stub_base + "/v1"})
+            fp2 = self._fp("relay2")
+            code, body = call(f"{self.gw.base_url}/admin/cloud/provider-update", "POST",
+                              {"name": "relay2", "expected_config_fingerprint": fp2,
+                               "key_action": "none"})
+            self.assertEqual(code, 200, body)
+            self.assertEqual(self._pv("relay2")["key_source"], "external")
+        finally:
+            os.environ.pop("ATLASFABRIC_RELAY2_KEY", None)
+
+    # ---------- I-B：指纹 CAS 原子化（mutate 内重查） ----------
+
+    def test_update_fingerprint_rechecked_in_mutate(self):
+        from unittest import mock
+        from atlasfabric_gateway import cloud as cloud_mod
+        real_fp = cloud_mod.provider_fingerprint
+        calls = {"n": 0}
+
+        def racing(rec):
+            calls["n"] += 1
+            return real_fp(rec) if calls["n"] == 1 else "raced-away"
+
+        with mock.patch.object(cloud_mod, "provider_fingerprint", racing):
+            code, body = call(f"{self.gw.base_url}/admin/cloud/provider-update", "POST",
+                              {"name": "relay", "expected_config_fingerprint": self.fp,
+                               "display_name": "X"})
+        self.assertEqual(code, 409)
+        self.assertEqual(body["error"], "config_conflict")
+
+    # ---------- C3：env 槽碰撞 + provider 名白名单 ----------
+
+    def test_env_slot_collision_rejected(self):
+        code, body = call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+                          {"name": "a-b", "api_key": "k1", "openai_base": self.stub_base + "/v1"})
+        self.assertEqual(code, 200)
+        code, body = call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+                          {"name": "a_b", "api_key": "k2", "openai_base": self.stub_base + "/v1"})
+        self.assertEqual(code, 400)
+        self.assertEqual(body["error"], "secret_slot_conflict")
+        from atlasfabric_gateway import cloud as cloud_mod
+        self.assertEqual(cloud_mod.secrets_get(self.gw.root, "ATLASFABRIC_A_B_KEY"), "k1")
+
+    def test_provider_name_charset_enforced(self):
+        for bad in ("a b", "a.b", "中文名"):
+            code, body = call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+                              {"name": bad, "api_key": "k", "openai_base": self.stub_base + "/v1"})
+            self.assertEqual(code, 400, bad)
+            self.assertEqual(body["error"], "invalid_name", bad)
+
+    # ---------- I-E7：enabled 入 update 白名单 ----------
+
+    def test_update_enabled_toggle(self):
+        code, body = call(f"{self.gw.base_url}/admin/cloud/provider-update", "POST",
+                          {"name": "relay", "expected_config_fingerprint": self.fp,
+                           "enabled": False})
+        self.assertEqual(code, 200, body)
+        self.assertIs(self._pv("relay")["enabled"], False)
+        code, body = call(f"{self.gw.base_url}/admin/cloud/provider-update", "POST",
+                          {"name": "relay", "expected_config_fingerprint": self._fp("relay"),
+                           "enabled": "yes"})
+        self.assertEqual(code, 400)
+
+    # ---------- I-E9：discover/reload 计数形状 ----------
+
+    def test_discover_response_counts(self):
+        code, body = call(f"{self.gw.base_url}/admin/cloud/discover", "POST", {})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["status"], "ok")
+        self.assertIsInstance(body["cloud_models"], int)
+        self.assertGreaterEqual(body["cloud_models"], 2)
+        rows = body.get("models") or []
+        self.assertTrue(all("id" in m and "provider" in m for m in rows))
+
+    def test_reload_response_counts(self):
+        code, body = call(f"{self.gw.base_url}/admin/cloud/reload", "POST", {})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["status"], "reloaded")
+        self.assertIsInstance(body["providers"], int)
+        self.assertIsInstance(body["cloud_models"], int)
+
+    # ---------- I-E5：model_specs 线形状 = 数组 ----------
+
+    def test_model_specs_wire_is_array(self):
+        code, _ = call(f"{self.gw.base_url}/admin/cloud/provider-models", "POST",
+                       {"provider": "relay", "action": "add", "model": "extra-model"})
+        self.assertEqual(code, 200)
+        specs = self._pv("relay")["model_specs"]
+        self.assertIsInstance(specs, list)
+        s = next(s for s in specs if s["id"] == "extra-model")
+        self.assertIs(s["manual"], True)
+
+    # ---------- I-E6：onboarding 连通性测试（无 probe_model → 列模型即可） ----------
+
+    def test_cloud_test_listing_only_without_probe_model(self):
+        with start_list_only() as lo_base:
+            code, body = call(f"{self.gw.base_url}/admin/cloud/test", "POST",
+                              {"url": lo_base + "/v1", "api_key": "k", "protocol": "openai"})
+        self.assertEqual(code, 200)
+        self.assertTrue(body["pass"], body)
+        self.assertEqual(body["status"], "ok")
+
+    # ---------- I-E8：别名让位 + 退役名显式重设 ----------
+
+    def test_alias_reset_displaces_previous(self):
+        call(f"{self.gw.base_url}/admin/cloud/provider-models", "POST",
+             {"provider": "relay", "action": "enable", "model": "stub-model-a"})
+        fp = self._fp("relay")
+        code, body = call(f"{self.gw.base_url}/admin/cloud/provider-alias", "POST",
+                          {"provider": "relay", "model_id": "stub-model-a",
+                           "alias": "nick-a", "expected_config_fingerprint": fp})
+        self.assertEqual(code, 200, body)
+        fp = self._fp("relay")
+        code, body = call(f"{self.gw.base_url}/admin/cloud/provider-alias", "POST",
+                          {"provider": "relay", "model_id": "stub-model-a",
+                           "alias": "nick-b", "expected_config_fingerprint": fp})
+        self.assertEqual(code, 200, body)
+        self.assertEqual(self._pv("relay")["aliases"], {"nick-b": "stub-model-a"})
+
+    def test_alias_retired_name_explicit_reset(self):
+        from atlasfabric_gateway import cloud as cloud_mod
+        call(f"{self.gw.base_url}/admin/cloud/provider-models", "POST",
+             {"provider": "relay", "action": "enable", "model": "stub-model-a"})
+        fp = self._fp("relay")
+        call(f"{self.gw.base_url}/admin/cloud/provider-alias", "POST",
+             {"provider": "relay", "model_id": "stub-model-a",
+              "alias": "nick-a", "expected_config_fingerprint": fp})
+        code, _ = call(f"{self.gw.base_url}/admin/cloud/providers", "DELETE",
+                       {"name": "relay"})
+        self.assertEqual(code, 200)
+        code, body = call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+                          {"name": "relay", "api_key": "sk-relay",
+                           "openai_base": self.stub_base + "/v1"})
+        self.assertEqual(code, 200)
+        call(f"{self.gw.base_url}/admin/cloud/provider-models", "POST",
+             {"provider": "relay", "action": "enable", "model": "stub-model-a"})
+        fp = self._fp("relay")
+        code, body = call(f"{self.gw.base_url}/admin/cloud/provider-alias", "POST",
+                          {"provider": "relay", "model_id": "stub-model-a",
+                           "alias": "nick-a", "expected_config_fingerprint": fp})
+        self.assertEqual(code, 200, body)
+        retired = cloud_mod.read_cloud(self.gw.root)["retired_aliases"]
+        self.assertNotIn("nick-a", retired.get("relay", {}))

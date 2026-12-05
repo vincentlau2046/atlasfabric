@@ -221,7 +221,7 @@ class ClientWriteFailureTest(unittest.TestCase):
         body = json.dumps({"model": "demo-model", "messages": []}).encode()
         sock = socket.create_connection(("127.0.0.1", self.gw.port), timeout=10)
         sock.sendall(
-            b"POST " + CHAT.encode() + b" HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\n"
+            b"POST " + CHAT.encode() + b" HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
             b"Authorization: Bearer " + KEY.encode() + b"\r\nContent-Length: "
             + str(len(body)).encode() + b"\r\n\r\n" + body)
         buf = b""
