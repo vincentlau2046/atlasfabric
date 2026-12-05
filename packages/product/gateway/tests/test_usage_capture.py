@@ -1,6 +1,8 @@
 # usage/TTFT 采集层（③-3 Task 2）：双协议解析 + SSE 旁路扫描；失败记 0 不扰数据面。
 import http.client
 import json
+import socket
+import struct
 import time
 import unittest
 import urllib.request
@@ -195,6 +197,52 @@ class UsageCaptureHttpTest(unittest.TestCase):
         self.assertEqual(status, 200)
         row = self._latest_row()
         self.assertEqual((row["tokens_in"], row["tokens_in_cached"], row["tokens_out"]), (0, 0, 0))
+
+
+class ClientWriteFailureTest(unittest.TestCase):
+    """终审 Important：客户端断写不得记成功——上游 status/usage 保留、error 明确。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        self.stub = StubUpstream()
+        big = b'data: {"pad":"' + b"x" * (4 * 1024 * 1024) + b'"}\n\n'
+        self.stub.start({CHAT: ("sse", [big] * 8)})  # 32MB：写缓冲必然填满，RST 后必 EPIPE
+        config.write_keys(self.gw.root, [{"id": "k1", "key": KEY}], 0)
+        config.write_upstreams(self.gw.root, {
+            "u1": {"base_url": self.stub.base_url, "api_key": "sk-upstream", "models": ["demo-model"]},
+        }, 0)
+
+    def tearDown(self):
+        self.gw.stop()
+        self.stub.stop()
+        self.gw.cleanup()
+
+    def test_client_disconnect_records_error_not_success(self):
+        body = json.dumps({"model": "demo-model", "messages": []}).encode()
+        sock = socket.create_connection(("127.0.0.1", self.gw.port), timeout=10)
+        sock.sendall(
+            b"POST " + CHAT.encode() + b" HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\n"
+            b"Authorization: Bearer " + KEY.encode() + b"\r\nContent-Length: "
+            + str(len(body)).encode() + b"\r\n\r\n" + body)
+        buf = b""
+        while b"\r\n\r\n" not in buf:  # 等响应头：服务端已开始写
+            buf += sock.recv(65536)
+        buf += sock.recv(65536)  # 再收一段体
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        sock.close()  # RST：服务端后续 write 必得 EPIPE/ECONNRESET
+        row = None
+        for _ in range(60):
+            try:
+                with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=5", timeout=5) as r:
+                    rows = json.loads(r.read())["requests"]
+                row = next((x for x in rows if x["route"] == CHAT and x["status"] == 200), None)
+                if row and row["error"]:
+                    break
+            except Exception:
+                pass
+            time.sleep(0.1)
+        self.assertIsNotNone(row, "断写请求未入请求日志")
+        self.assertEqual(row["error"], "client_write_failed")
 
 
 if __name__ == "__main__":

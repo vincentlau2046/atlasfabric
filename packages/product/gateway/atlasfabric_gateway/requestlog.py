@@ -34,9 +34,15 @@ _MIGRATION_COLUMNS: list[tuple[int, str]] = [
     (2, "tokens_out"),
 ]
 
+# v3：窗口查询时间索引（终审 Important——/metrics 抓取在写锁内，全表 SCAN 实测
+# 10 万行持锁 78ms 阻塞记账）。CREATE INDEX IF NOT EXISTS 幂等。
+_MIGRATION_INDEXES: list[tuple[int, str]] = [
+    (3, "CREATE INDEX IF NOT EXISTS idx_requests_ts ON requests(ts)"),
+]
+
 
 class RequestLog:
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 3
 
     def __init__(self, db_path: Path):
         db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -55,7 +61,21 @@ class RequestLog:
         for target, column in _MIGRATION_COLUMNS:
             if column not in existing:
                 self._conn.execute(f"ALTER TABLE requests ADD COLUMN {column} INTEGER")
+        for target, stmt in _MIGRATION_INDEXES:
+            self._conn.execute(stmt)
         self._conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
+
+    @staticmethod
+    def _clamp_token(value) -> int:
+        """token/TTFT 存储钳制：SQLite INTEGER 上限内、非负；越界取界、负值取 0，
+        极端值不得丢整条请求行（终审 Important）。"""
+        try:
+            v = int(value)
+        except (TypeError, ValueError):
+            return 0
+        if v < 0:
+            return 0
+        return min(v, 1 << 62)
 
     def record(self, route: str, model: str | None, upstream: str | None,
                status: int, duration_ms: int, request_bytes: int,
@@ -69,8 +89,9 @@ class RequestLog:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (now_iso(), route, model, upstream, int(status), int(duration_ms),
                  int(request_bytes), int(response_bytes), error,
-                 None if ttft_ms is None else int(ttft_ms), int(tokens_in),
-                 int(tokens_in_cached), int(tokens_out)),
+                 None if ttft_ms is None else self._clamp_token(ttft_ms),
+                 self._clamp_token(tokens_in), self._clamp_token(tokens_in_cached),
+                 self._clamp_token(tokens_out)),
             )
             self._conn.commit()
 
@@ -104,3 +125,42 @@ class RequestLog:
                     "FROM requests WHERE ts >= ? ORDER BY id ASC", (from_ts,))
             cols = ["ts", "model", "status", "duration_ms", "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out", "error"]
             return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+    def window_stats(self, from_ts: str | None) -> dict:
+        """/metrics 抓取快路径（终审 Important）：SQL 直聚，不物化全史行、
+        不算不导出的分位数——形状与 aggregate_metrics 输出对齐（by_model 无分位字段）。"""
+        with self._write_lock:
+            where = "" if from_ts is None else "WHERE ts >= ?"
+            params = () if from_ts is None else (from_ts,)
+            err = "CASE WHEN status >= 400 OR error IS NOT NULL THEN 1 ELSE 0 END"
+            cur = self._conn.execute(
+                "SELECT COUNT(*),"
+                f" COALESCE(SUM({err}), 0),"
+                " COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_in_cached), 0),"
+                " COALESCE(SUM(tokens_out), 0),"
+                " COALESCE(SUM(CASE WHEN status BETWEEN 200 AND 299 THEN 1 ELSE 0 END), 0),"
+                " COALESCE(SUM(CASE WHEN status BETWEEN 400 AND 499 THEN 1 ELSE 0 END), 0),"
+                " COALESCE(SUM(CASE WHEN status BETWEEN 500 AND 599 THEN 1 ELSE 0 END), 0),"
+                " COALESCE(SUM(CASE WHEN status NOT BETWEEN 200 AND 599 THEN 1 ELSE 0 END), 0)"
+                f" FROM requests {where}", params)
+            (total, errors, tin, tic, tout, s2, s4, s5, sother) = cur.fetchone()
+            cur = self._conn.execute(
+                "SELECT model, COUNT(*),"
+                f" COALESCE(SUM({err}), 0),"
+                " COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_in_cached), 0),"
+                " COALESCE(SUM(tokens_out), 0), COALESCE(SUM(duration_ms), 0)"
+                f" FROM requests {where} GROUP BY model ORDER BY COUNT(*) DESC, model ASC", params)
+            by_model = [{"model": m if m is not None else "(unknown)", "requests": n, "errors": e,
+                         "tokens_in": ti, "tokens_in_cached": tic, "tokens_out": to,
+                         "duration_sum_ms": d}
+                        for (m, n, e, ti, tic, to, d) in cur.fetchall()]
+            by_status = {"2xx": s2, "4xx": s4, "5xx": s5}
+            if sother:
+                by_status["other"] = sother  # 与 aggregate_metrics 同形：仅在出现时含 other 键
+            return {
+                "totals": {"requests": total, "errors": errors,
+                           "error_rate": round(errors / total, 6) if total else 0.0,
+                           "tokens_in": tin, "tokens_in_cached": tic, "tokens_out": tout},
+                "by_model": by_model,
+                "by_status": by_status,
+            }

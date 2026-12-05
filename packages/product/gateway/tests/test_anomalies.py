@@ -148,6 +148,39 @@ class AnomalyHttpTest(unittest.TestCase):
         out = self._events("?severity=warning")
         self.assertEqual(out["count"], 2)
 
+    def test_concurrent_lifecycle_409_emits_config_event(self):
+        # 终审 Important：管理面真实 409（生命周期互斥拒绝）也须发异常事件
+        config.write_engines(self.gw.root, {"e1": engine_spec(fresh_port(), models=["demo-model"])}, 0)
+        lock = self.gw.server.mgr.lock
+        self.assertTrue(lock.acquire(blocking=False))
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", self.gw.port, timeout=5)
+            conn.request("POST", "/admin/engines/e1/stop", body=b"",
+                         headers={"Content-Type": "application/json"})
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 409)
+            conn.close()
+            out = self._events()
+            ev = next(e for e in out["events"] if e["status_code"] == 409)
+            self.assertEqual(ev["category"], "config")
+            self.assertIn("concurrent_switch", ev["message"])
+        finally:
+            lock.release()
+
+    def test_model_value_matching_credential_is_redacted(self):
+        # 终审 Important：误配置把访问密钥当模型名——观测面（日志/异常/指标）不得回显密钥
+        self._post(model=KEY)  # 404 no_route，model = 访问密钥本身
+        out = self._events()
+        self.assertNotIn(KEY, json.dumps(out))
+        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=10", timeout=5) as r:
+            reqs = json.loads(r.read())
+        row = next(x for x in reqs["requests"] if x["status"] == 404)
+        self.assertEqual(row["model"], "[redacted]")
+        with urllib.request.urlopen(f"{self.gw.base_url}/metrics", timeout=5) as r:
+            prom = r.read().decode()
+        self.assertNotIn(KEY, prom)
+
 
 if __name__ == "__main__":
     unittest.main()
