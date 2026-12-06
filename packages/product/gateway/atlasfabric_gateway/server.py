@@ -1355,9 +1355,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
 
             key = ""
-            auth = self.headers.get("Authorization") or ""
-            if auth.startswith("Bearer "):
-                key = auth[len("Bearer "):].strip()
+            # 0.1.7 头优先级契约：Authorization 在场（任何形态）→ 仅 Bearer 形有效，
+            # 失败不回落 x-api-key（「兜底」只指 Authorization 缺席）；缺席时取首个
+            # x-api-key 值为唯一候选（同一钥匙库，Anthropic SDK / ANTHROPIC_API_KEY）。
+            # 重复头取首值（Message.get 语义），不遍历候选。
+            auth = self.headers.get("Authorization")
+            if auth is not None:
+                if auth.startswith("Bearer "):
+                    key = auth[len("Bearer "):].strip()
+            else:
+                key = (self.headers.get("x-api-key") or "").strip()
             # P2（D2/D4）：policy off 跳过鉴权（仍记账）；enabled=false 与过期 key 拒绝。
             # 对外 401 契约不变（invalid_api_key），原因入异常账。
             sec_policy = (config.read_security(root)["security"] or {}).get("policy")

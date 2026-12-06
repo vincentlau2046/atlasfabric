@@ -223,5 +223,122 @@ class SecurityHttpTest(unittest.TestCase):
         self.assertIsNone(rows[0]["key_name"])
 
 
+# ---------- 0.1.7 鉴权兼容：x-api-key 入站 ----------
+
+XKEY = "gw-x-key"
+
+
+class XApiKeyAuthTest(unittest.TestCase):
+    """头优先级契约（0.1.7 交接裁定）：
+
+    - Authorization 缺席 → 首个 x-api-key 值为唯一候选（同一钥匙库）；
+    - Authorization 在场（任何形态）→ 仅 Bearer 形有效，失败不回落 x-api-key；
+    - 双头并存 → 只选 Bearer，审计记 Bearer 身份；
+    - 重复头取首值，不遍历候选；off 放行但审计照记所选头。
+    """
+
+    def setUp(self):
+        self.f = GatewayFixture()
+        self.base = self.f.base_url
+        call(f"{self.base}/admin/keys", "PUT",
+             {"expected_revision": 0,
+              "keys": [{"id": "t", "key": "gw-sec-key"},
+                       {"id": "x", "key": XKEY}]})
+
+    def tearDown(self):
+        self.f.stop()
+        self.f.cleanup()
+
+    def _post(self, path, headers):
+        req = urllib.request.Request(
+            f"{self.base}{path}",
+            data=json.dumps({"model": "no-such-model", "messages": []}).encode(),
+            method="POST", headers={"Content-Type": "application/json", **headers})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def _latest_key_name(self):
+        rows = call(f"{self.base}/api/requests?limit=1")[1]["requests"]
+        return rows[0]["key_name"]
+
+    def test_x_api_key_alone_passes_both_inference_paths(self):
+        # 旧版此处 401（x-api-key 被无视）；0.1.7 起同一钥匙库放行 → 路由 404
+        self.assertEqual(self._post("/v1/chat/completions",
+                                    {"x-api-key": XKEY}), 404)
+        self.assertEqual(self._latest_key_name(), "x")
+        self.assertEqual(self._post("/v1/messages", {"x-api-key": XKEY}), 404)
+        self.assertEqual(self._latest_key_name(), "x")
+
+    def test_x_api_key_invalid_401_without_identity(self):
+        self.assertEqual(self._post("/v1/chat/completions",
+                                    {"x-api-key": "wrong"}), 401)
+        self.assertIsNone(self._latest_key_name())
+        self.assertEqual(self._post("/v1/messages",
+                                    {"x-api-key": ""}), 401)  # 空值 ≡ 缺失
+
+    def test_bearer_wins_when_both_present(self):
+        headers = {"Authorization": "Bearer gw-sec-key", "x-api-key": XKEY}
+        self.assertEqual(self._post("/v1/chat/completions", headers), 404)
+        self.assertEqual(self._post("/v1/messages", headers), 404)
+        self.assertEqual(self._latest_key_name(), "t")  # 审计记 Bearer 身份
+
+    def test_authorization_present_never_falls_back(self):
+        for auth in ("Bearer wrong", "Basic abc", "", "Bearer", "bearer gw-sec-key"):
+            headers = {"Authorization": auth, "x-api-key": XKEY}
+            self.assertEqual(self._post("/v1/chat/completions", headers), 401,
+                             f"Authorization={auth!r} 不应回落 x-api-key")
+            self.assertEqual(self._post("/v1/messages", headers), 401,
+                             f"Authorization={auth!r} 不应回落 x-api-key")
+
+    def test_disabled_and_expired_key_rejected_via_x_api_key(self):
+        call(f"{self.base}/admin/keys", "PUT",
+             {"expected_revision": 1,
+              "keys": [{"id": "t", "key": "gw-sec-key"},
+                       {"id": "off", "key": XKEY, "enabled": False}]})
+        self.assertEqual(self._post("/v1/chat/completions",
+                                    {"x-api-key": XKEY}), 401)
+        past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        call(f"{self.base}/admin/keys", "PUT",
+             {"expected_revision": 2,
+              "keys": [{"id": "t", "key": "gw-sec-key"},
+                       {"id": "old", "key": XKEY, "expires_at": past}]})
+        self.assertEqual(self._post("/v1/messages", {"x-api-key": XKEY}), 401)
+
+    def test_duplicate_x_api_key_first_value_no_iteration(self):
+        # 重复头取首值；首值无效即 401，不得遍历候选找可用 key
+        import http.client
+        from urllib.parse import urlsplit
+        host, port = urlsplit(self.base).netloc.split(":")
+        conn = http.client.HTTPConnection(host, int(port), timeout=10)
+        body = json.dumps({"model": "no-such-model", "messages": []}).encode()
+        conn.putrequest("POST", "/v1/chat/completions")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("x-api-key", "wrong-first")
+        conn.putheader("x-api-key", XKEY)
+        conn.putheader("Content-Length", str(len(body)))
+        conn.endheaders(body)
+        resp = conn.getresponse()
+        code = resp.status
+        resp.read()
+        conn.close()
+        self.assertEqual(code, 401)
+
+    def test_off_mode_passthrough_audits_selected_header(self):
+        call(f"{self.base}/admin/security/enable", "POST", {"enforce": False})
+        self.assertEqual(self._post("/v1/chat/completions",
+                                    {"x-api-key": XKEY}), 404)
+        self.assertEqual(self._latest_key_name(), "x")   # off 仍记所选头身份
+        self.assertEqual(self._post("/v1/messages",
+                                    {"x-api-key": "nope"}), 404)
+        self.assertIsNone(self._latest_key_name())       # 无命中为 null
+        self.assertEqual(self._post("/v1/messages",
+                                    {"Authorization": "Bearer gw-sec-key",
+                                     "x-api-key": XKEY}), 404)
+        self.assertEqual(self._latest_key_name(), "t")   # 双头仍选 Bearer
+
+
 if __name__ == "__main__":
     unittest.main()
