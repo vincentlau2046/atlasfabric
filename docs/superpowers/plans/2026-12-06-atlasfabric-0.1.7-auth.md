@@ -24,10 +24,10 @@ Mac 0.1.6 实测：相同有效 AF key、相同 OpenAI 兼容后端，`POST /v1/
 | 单独有效 Bearer | 保留现有效果；不改现有 Bearer 解析兼容边界 |
 | `Authorization` 缺席，单独有效 `x-api-key` | 同一钥匙库通过；两条已支持的推理 POST 一致 |
 | 有效 Bearer 和 `x-api-key` 同时出现（即使不同） | 只选 Bearer；审计记 Bearer 的身份 |
-| 提供了 `Authorization`，但格式空/非法，或 Bearer 无效、停用、过期 | `401 invalid_api_key`；不能把另一头当成第二次校验机会。"兜底"只指未发 `Authorization`，不是鉴权失败后再试 |
+| 提供了 `Authorization`，但格式空/非法，或 Bearer 无效、停用、过期 | `401 invalid_api_key`；不能把另一头当成第二次校验机会。“兜底”只指未发 `Authorization`，不是鉴权失败后再试 |
 | 两者均缺失，或只发空、错误、停用、过期的 `x-api-key` | 原有 401 和异常记账，不向上游转发；重复/多值头边界在评审中确定并用例钉住，勿遍历候选找可用 key |
 
-`off` 不因此打开鉴权：照常放行，只用所选头匹配审计身份；无命中为 `null`。校验和审计统一走现有逻辑；不把凭据文本写进响应、异常或日志。出站仍只用**后端自己的 key**：OpenAI/转换桥是 Bearer；原生 Anthropic 或对应 cloud base 是上游 `x-api-key`（现有协议版本头保持不变）。用两个不同的合成 key 断言客户端 key 从不外发。不要用关闭鉴权或修改生产 key 来"修复"兼容性。
+`off` 不因此打开鉴权：照常放行，只用所选头匹配审计身份；无命中为 `null`。校验和审计统一走现有逻辑；不把凭据文本写进响应、异常或日志。出站仍只用**后端自己的 key**：OpenAI/转换桥是 Bearer；原生 Anthropic 或对应 cloud base 是上游 `x-api-key`（现有协议版本头保持不变）。用两个不同的合成 key 断言客户端 key 从不外发。不要用关闭鉴权或修改生产 key 来“修复”兼容性。
 
 ## 实施与验收顺序（0.1.7，仅 patch）
 
