@@ -3,6 +3,7 @@
 # usage 记账吃上游原始数据（OpenAI 形），客户端拿 Anthropic 形。
 import json
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -604,9 +605,17 @@ class XApiKeyBridgeTest(unittest.TestCase):
         self.assertEqual(code, 200)
 
     def _latest_row(self):
-        with urllib.request.urlopen(
-                f"{self.gw.base_url}/api/requests?limit=1", timeout=5) as r:
-            return json.loads(r.read())["requests"][0]
+        # 评审 Important：成功路径响应可先于审计落库可见——轮询等行，禁裸读 [0]
+        deadline = time.monotonic() + 5
+        while True:
+            with urllib.request.urlopen(
+                    f"{self.gw.base_url}/api/requests?limit=1", timeout=5) as r:
+                rows = json.loads(r.read())["requests"]
+            if rows:
+                return rows[0]
+            if time.monotonic() > deadline:
+                self.fail("审计行 5s 内未可见")
+            time.sleep(0.05)
 
     def test_x_api_key_messages_full_anthropic_envelope(self):
         self.stub.behavior = {CHAT: ("json", (200, _OPENAI_OK))}

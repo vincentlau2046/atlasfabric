@@ -278,12 +278,15 @@ class XApiKeyAuthTest(unittest.TestCase):
         self.assertIsNone(self._latest_key_name())
         self.assertEqual(self._post("/v1/messages",
                                     {"x-api-key": ""}), 401)  # 空值 ≡ 缺失
+        self.assertEqual(self._post("/v1/messages",
+                                    {"x-api-key": "   "}), 401)  # 纯空白 ≡ 缺失
 
     def test_bearer_wins_when_both_present(self):
         headers = {"Authorization": "Bearer gw-sec-key", "x-api-key": XKEY}
         self.assertEqual(self._post("/v1/chat/completions", headers), 404)
         self.assertEqual(self._post("/v1/messages", headers), 404)
-        self.assertEqual(self._latest_key_name(), "t")  # 审计记 Bearer 身份
+        rows = call(f"{self.base}/api/requests?limit=2")[1]["requests"]
+        self.assertEqual([r["key_name"] for r in rows], ["t", "t"])  # 两行均记 Bearer 身份
 
     def test_authorization_present_never_falls_back(self):
         for auth in ("Bearer wrong", "Basic abc", "", "Bearer", "bearer gw-sec-key"):
@@ -294,17 +297,19 @@ class XApiKeyAuthTest(unittest.TestCase):
                              f"Authorization={auth!r} 不应回落 x-api-key")
 
     def test_disabled_and_expired_key_rejected_via_x_api_key(self):
-        call(f"{self.base}/admin/keys", "PUT",
+        code, _, _ = call(f"{self.base}/admin/keys", "PUT",
              {"expected_revision": 1,
               "keys": [{"id": "t", "key": "gw-sec-key"},
                        {"id": "off", "key": XKEY, "enabled": False}]})
+        self.assertEqual(code, 200)  # 停用写入须成功，401 才归因 enabled=false
         self.assertEqual(self._post("/v1/chat/completions",
                                     {"x-api-key": XKEY}), 401)
         past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-        call(f"{self.base}/admin/keys", "PUT",
+        code, _, _ = call(f"{self.base}/admin/keys", "PUT",
              {"expected_revision": 2,
               "keys": [{"id": "t", "key": "gw-sec-key"},
                        {"id": "old", "key": XKEY, "expires_at": past}]})
+        self.assertEqual(code, 200)  # 过期写入须成功，401 才归因 expires_at
         self.assertEqual(self._post("/v1/messages", {"x-api-key": XKEY}), 401)
 
     def test_duplicate_x_api_key_first_value_no_iteration(self):
@@ -324,7 +329,20 @@ class XApiKeyAuthTest(unittest.TestCase):
         code = resp.status
         resp.read()
         conn.close()
-        self.assertEqual(code, 401)
+        self.assertEqual(code, 401)  # 首值无效即 401，不遍历候选
+        # 反序（首值有效、末值无效）：仍取首值 → 通过鉴权到路由 404，不取末值
+        conn = http.client.HTTPConnection(host, int(port), timeout=10)
+        conn.putrequest("POST", "/v1/chat/completions")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("x-api-key", XKEY)
+        conn.putheader("x-api-key", "wrong-second")
+        conn.putheader("Content-Length", str(len(body)))
+        conn.endheaders(body)
+        resp = conn.getresponse()
+        code = resp.status
+        resp.read()
+        conn.close()
+        self.assertEqual(code, 404)
 
     def test_off_mode_passthrough_audits_selected_header(self):
         call(f"{self.base}/admin/security/enable", "POST", {"enforce": False})
@@ -338,6 +356,10 @@ class XApiKeyAuthTest(unittest.TestCase):
                                     {"Authorization": "Bearer gw-sec-key",
                                      "x-api-key": XKEY}), 404)
         self.assertEqual(self._latest_key_name(), "t")   # 双头仍选 Bearer
+        self.assertEqual(self._post("/v1/messages",
+                                    {"Authorization": "Bearer nope",
+                                     "x-api-key": XKEY}), 404)  # off 不因无效 Bearer 拒绝
+        self.assertIsNone(self._latest_key_name())               # 所选头（Bearer）无命中 → null
 
 
 if __name__ == "__main__":
