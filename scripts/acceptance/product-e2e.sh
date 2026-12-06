@@ -504,7 +504,14 @@ B24N="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/v1/messages" \
   -d '{"model":"native-model","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}')"
 B24NV="$(printf '%s' "$B24N" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.id,Array.isArray(j.content)].join(' '))})")"
 expect_eq "$B24NV" "msg-e2e-1 true" "24c native 直通应 verbatim 上游响应"
-pass "24 协议桥（非流式转换/流式事件序/native 直通）"
+# 24d x-api-key 入站（0.1.7）：同一 key 仅经 x-api-key 单头 → 完整 Anthropic 信封
+#     （旧版此处 401 invalid_api_key；24a Bearer 断言保留即为回归对照）
+B24X="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/v1/messages" \
+  -H "x-api-key: sk-e2e-local-0000000000000000" -H 'Content-Type: application/json' \
+  -d '{"model":"demo-model","max_tokens":32,"system":"bridge-e2e","messages":[{"role":"user","content":"hi"}]}')"
+B24XV="$(printf '%s' "$B24X" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.type,j.role,j.content[0].text,j.stop_reason,j.usage.input_tokens,j.usage.output_tokens,j.usage.cache_read_input_tokens].join(' '))})")"
+expect_eq "$B24XV" "message assistant atlasfabric-e2e-ok end_turn 8 7 3" "24d x-api-key 入站形状/usage 缺项"
+pass "24 协议桥（非流式转换/流式事件序/native 直通/x-api-key 入站）"
 
 # 25. 显式导入首批（0.1.6）：合成 IF 配置根 → 预览 → 确认门 → 导入 → noop
 IFROOT="$T/ifroot"

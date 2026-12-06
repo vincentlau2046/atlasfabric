@@ -2,6 +2,16 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.7] — 2026-12-06（待发布）
+
+### 修复（鉴权兼容补丁）
+
+- 数据面鉴权（`/v1/messages`、`/v1/chat/completions`）支持 `x-api-key` 入站头（Anthropic SDK / Claude Code 的 `ANTHROPIC_API_KEY`）：与 Bearer 同一钥匙库、同一校验与审计逻辑。根因（Mac 0.1.6 实测）：前门鉴权仅支持 `Authorization: Bearer`，`x-api-key` 单头一律 401 `invalid_api_key`。
+- 头优先级契约：`Authorization` 在场（任何形态）→ 仅 Bearer 形有效，失败不回落 `x-api-key`；`Authorization` 缺席 → 取首个 `x-api-key` 值为唯一候选；双头并存只选 Bearer 并审计其身份；重复头取首值、不遍历候选；空 `x-api-key` ≡ 缺失。
+- `policy=off` 放行语义不变：仍免密推理，审计记所选头命中（无命中为 null），不因该头开启鉴权。
+- 出站鉴权不变：bridge/OpenAI 转发 Bearer、native Anthropic 转发上游 `x-api-key`，均为上游自身 key；客户入站 key 绝不外发（双合成 key 隔离断言）。
+- 产品 e2e 步骤 24 新增 24d（x-api-key 单头 → 完整 Anthropic 信封；24a–c Bearer 三态保留）；网关套件 381→390（新增 9 项：桥端到端 2 + 头优先级契约 7）。
+
 ## [0.1.6] — 2026-12-06（正式发布）
 
 ### 新增（③-5：协议转换桥 + 显式导入首批）
