@@ -17,6 +17,14 @@ Atlas 家族前端产品线：InferFabric 控制台（app）+ 可复用 UI 包�
 - **双机**：Mac（darwin-arm）+ vince-pc（Linux）交替开发，与 InferFabric 同一套
   开工/收工交接清单（fetch 对齐 main、WIP 先推、一切经 PR）；
   workdir：Mac `/Users/Apple/Projects/atlasfabric`，vince-pc `/home/vince/projects/atlasfabric`；
+- **双机协同三查**（2026-12-07 事故裁决：0.1.8④ 与 0.1.10 并行开发，两线同改
+  `scripts/acceptance/product-e2e.sh` 第 26 步相撞，Mac 线整体撤下）——
+  ①开工查在途：列 open PR/分支并扫其触碰的文件清单，与自己的改动面求交；相交则
+  先对齐合序再动手（版本号大者让位或避让）；
+  ②收工对齐：长任务收工推 PR 前 `git fetch` + `git merge-tree` 试合 origin/main，
+  冲突当场解决或 rebase，不带陈旧基点合入；
+  ③同文件让号：两条版本线改同一文件（尤其 e2e 步骤号、目录、schema 这类顺序敏感
+  区），先合者占号，后开工者顺延或拆文件，绝不按自己分支的旧编号写死；
 - **方案评审**：fresh-context cross-review 惯例移植（dual-machine-collaboration.md §4）——
   方案由 Mac 端独立 session `fabric-reviewer` 评审，重大 PR 用 fresh-context subagent 交叉；
 - **fixture 脱敏**：公开仓 fixture 不夹带真实模型名/价格/provider 组合/密钥；
