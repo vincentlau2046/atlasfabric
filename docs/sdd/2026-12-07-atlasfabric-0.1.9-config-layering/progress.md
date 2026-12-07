@@ -77,3 +77,12 @@ Security-triage #3: complete (tests: bash -c 'cd packages/product/gateway && pyt
 - Ruling（#1 不改，重申 triage #3 #2 裁决）：连接时本地目的地策略不引入——目标机回环上游是引擎特性正身（管理员显式启用即 opt-in）；DNS 解析可在转发前变化使任何导入时判定失真，故分类仅定默认态+标注（安全方向：可证回环才禁用），死端点可见性由 Task 5 健康徽标承担；域名类端点在导入时解析会引入网络依赖且 DNS rebinding 下无静态答案。
 - 验证注：test_stored_v1_form 首版又犯「前提双触发」（seed api_key 与源不同，冲突来自密钥差异）——对齐密钥后以 assertRaises 处 RED 复验（ImportConflict not raised）。
 Security-triage #4: complete (tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q --ignore=tests/test_health.py' → 519 passed, 2 subtests passed in 181.41s (0:03:01)；test_health.py 为 Task 5 RED 在制，缺 health.py 收集错误属预期)
+
+## 2026-12-08 Task 5（C 后端能力与健康：capabilities/upstreams_health/周期探测与退避）
+- /api/status 增 capabilities={engine_domain（引擎域有实例在册，无实例即无面板可渲染——按声明渲染不平台硬编码）, gpu（read_nvidia_smi source 唯一事实源，随机器如实 bool）} 与 upstreams_health=[{id, state, last_checked}]。
+- Ruling（engine_domain 判据）：plan §C「按引擎域实现存在与是否有引擎实例判定」落地为 bool(engines.json 实例)——网关构建恒含引擎域实现，「实现存在」因子恒真，判据收敛到实例在册；错则空引擎机器渲染引擎面板（即用户投诉的空壳），窄判据无反向伤害。
+- Ruling（探测方式 = TCP 探活，云/本地同规则）：徽标回答「本机可达性」（串机死端点问题面），不带鉴权不做协议假设——/v1/models 会把坏 key 的 401 抖成 down 误导；plan §C 明示二选一。错则端点活但语义坏显示 ok——可见性由请求观测面承担。
+- 周期探测：独立守护线程 1s 拍，只探「到期」的启用+绑定上游；间隔 config/health.json interval_s（缺省 60s，5–3600 越界/未知字段 fail-closed 拒读，load_root 入校验清单）；失败指数退避 2^n×interval 封顶 16×，成功归零；探测绝不阻塞转发路径与启动（make_server 组装、GatewayServer.server_close 停线程）。
+- 状态语义：ok/down=探测；unbound/disabled=配置派生（不探测）；未探测的启用上游如实呈现 down（fail-closed），启动即发的首个探测拍数秒内纠正；配置损坏 probe_once 吞掉不炸线程（损坏态由装载/HTTP 面如实报错）。
+- 验证注：HTTP 三态测试首版误触 model_conflict fail-closed（假引擎与 upstream 同模型名）——模型名错开即过，校验语义正确性的旁证。
+Task 5: complete (commits 95cf362..9d0f8ed, tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 533 passed, 2 subtests passed in 184.76s (0:03:04))
