@@ -1058,3 +1058,68 @@ class ObservabilityHardeningTest(unittest.TestCase):
         fp1 = out["source_fingerprint"]
         fp2 = importer.preview_observability(self.root, src)["source_fingerprint"]
         self.assertEqual(fp1, fp2)
+
+
+class ObservabilitySnapshotIntegrityTest(unittest.TestCase):
+    """安全评审 R3：WAL 帧入快照与指纹 / 成员上限 / 暂存失败清理。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_wal_frames_included_in_snapshot(self):
+        # 未 checkpoint 的已提交行只存在于 -wal —— 快照必须包含（此前漏写 staged wal）
+        src = _make_obs_root(self.base / "w1")
+        con = sqlite3.connect(src / "request_log.db")
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                    " tokens_out, tokens_in_cached, timestamp, ts)"
+                    " VALUES ('rw','if-model-a',200,1,1,0,9.9,'2026-12-06T00:00:00Z')")
+        con.commit()
+        try:
+            out = importer.preview_observability(self.root, src)
+            self.assertEqual(out["request_log"]["rows"], 4)
+        finally:
+            con.close()
+
+    def test_security_wal_in_fingerprint_and_count(self):
+        src = _make_obs_root(self.base, security_keys=1)
+        con = sqlite3.connect(src / "security.db")
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("INSERT INTO api_keys VALUES"
+                    " ('kx','dx','key-x',NULL,'2026-01-01T00:00:00Z',NULL,NULL)")
+        con.commit()
+        try:
+            out1 = importer.preview_observability(self.root, src)
+            self.assertEqual(out1["security"]["count"], 2)
+            self.assertTrue((src / "security.db-wal").stat().st_size > 0)
+            (src / "security.db-wal").write_bytes(b"")   # 仅 -wal 内容变化
+            out2 = importer.preview_observability(self.root, src)
+            self.assertEqual(out2["security"]["count"], 1)
+            self.assertNotEqual(out1["source_fingerprint"],
+                                out2["source_fingerprint"])
+        finally:
+            con.close()
+
+    def test_stage_member_cap(self):
+        src = _make_obs_root(self.base / "cap")
+        (src / "token-stats.json").write_bytes(b"x" * 4096)
+        with unittest.mock.patch.object(importer, "_OBS_MEMBER_MAX", 1024):
+            with self.assertRaises(importer.ImportSourceError):
+                importer.preview_observability(self.root, src)
+
+    def test_stage_cleanup_on_failure(self):
+        import glob
+        src = _make_obs_root(self.base / "cl")
+        pattern = str(Path(tempfile.gettempdir()) / "af-import-obs-*")
+        before = set(glob.glob(pattern))
+        with unittest.mock.patch.object(importer.hashlib, "sha256",
+                                        side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                importer.preview_observability(self.root, src)
+        self.assertEqual(set(glob.glob(pattern)), before)  # 无新增残留

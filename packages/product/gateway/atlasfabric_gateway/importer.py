@@ -34,6 +34,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import tempfile
 import urllib.parse
 from pathlib import Path
@@ -487,8 +488,13 @@ def _state_write(state_path, payload):
     """状态账本原子替换（终审 I9：不做截断式写入）。"""
     state_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = state_path.with_name(state_path.name + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.chmod(tmp, 0o600)  # 台账含密钥元数据/包状态，最小权限（安全评审）
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(payload, ensure_ascii=False, indent=1))
+    except BaseException:
+        tmp.unlink(missing_ok=True)  # 失败不留半写临时件
+        raise
     os.replace(tmp, state_path)
 
 
@@ -593,46 +599,72 @@ _OBS_MODELS_CAP = 200
 _OBS_MODEL_NAME_MAX = 256
 
 
+_OBS_MEMBER_MAX = 8 << 30  # 单成员快照上限（现网 40 万行级 ≈ 百 MB，上限留量）
+
+
 def _read_bound(path: Path) -> bytes:
-    """单次 O_NOFOLLOW 打开读全部字节（check-then-read TOCTOU 收口）。"""
+    """单次 O_NOFOLLOW 打开读全部字节（TOCTOU 收口）；仅常规文件；读中持续
+    计数超限即拒（文件增长不可绕过）。"""
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ImportSourceError(f"源成员非常规文件: {path.name}")
         chunks = []
+        total = 0
         while True:
             chunk = os.read(fd, 1 << 20)
             if not chunk:
                 return b"".join(chunks)
+            total += len(chunk)
+            if total > _OBS_MEMBER_MAX:
+                raise ImportSourceError(
+                    f"源成员超过快照上限（{_OBS_MEMBER_MAX} 字节）")
             chunks.append(chunk)
     finally:
         os.close(fd)
 
 
-def _stage_sqlite(db_path: Path):
-    """源库 + -wal 字节快照 → 0700 私有临时目录，流式复制并累计内容摘要。
-
-    返回 (tmpdir, staged_db_path, digest_hex)。源成员为符号链接 → OSError
-    （O_NOFOLLOW ELOOP）→ 上层转 ImportSourceError。"""
-    tmpdir = Path(tempfile.mkdtemp(prefix="af-import-obs-"))
-    os.chmod(tmpdir, 0o700)
+def _copy_member(src: Path, dst: Path) -> str:
+    """单成员有界流式复制（常规文件校验 + 计数上限）→ 内容 sha256。"""
     hasher = hashlib.sha256()
-    staged = tmpdir / "snapshot.db"
-    with open(db_path, "rb", opener=lambda p, f: os.open(p, f | getattr(os, "O_NOFOLLOW", 0))) as src, \
-            open(staged, "wb") as dst:
+    total = 0
+    with open(src, "rb",
+              opener=lambda p, f: os.open(p, f | getattr(os, "O_NOFOLLOW", 0))) as fin, \
+            open(dst, "wb") as fout:
+        if not stat.S_ISREG(os.fstat(fin.fileno()).st_mode):
+            raise ImportSourceError(f"源成员非常规文件: {src.name}")
         while True:
-            chunk = src.read(1 << 20)
+            chunk = fin.read(1 << 20)
             if not chunk:
                 break
+            total += len(chunk)
+            if total > _OBS_MEMBER_MAX:
+                raise ImportSourceError(
+                    f"源成员超过快照上限（{_OBS_MEMBER_MAX} 字节）")
             hasher.update(chunk)
-            dst.write(chunk)
-    wal = db_path.with_name(db_path.name + "-wal")
-    if wal.is_file() and not wal.is_symlink():
-        with open(wal, "rb", opener=lambda p, f: os.open(p, f | getattr(os, "O_NOFOLLOW", 0))) as src:
-            while True:
-                chunk = src.read(1 << 20)
-                if not chunk:
-                    break
-                hasher.update(b"wal:" + chunk)
-    return tmpdir, staged, hasher.hexdigest()
+            fout.write(chunk)
+    return hasher.hexdigest()
+
+
+def _stage_sqlite(db_path: Path):
+    """源库 + -wal 字节快照 → 0700 私有临时目录。
+
+    staged WAL 落在 SQLite 期望的文件名旁（未 checkpoint 的已提交帧随快照
+    恢复，R3 评审②）；各成员独立命名摘要；任何失败（含复制中途）清理临时
+    目录后上抛（R3 评审④）。返回 (tmpdir, staged_db_path, {成员名: 摘要})。"""
+    tmpdir = Path(tempfile.mkdtemp(prefix="af-import-obs-"))
+    try:
+        os.chmod(tmpdir, 0o700)
+        digests = {}
+        staged = tmpdir / "snapshot.db"
+        digests[db_path.name] = _copy_member(db_path, staged)
+        wal = db_path.with_name(db_path.name + "-wal")
+        if wal.is_file() and not wal.is_symlink():
+            digests[wal.name] = _copy_member(wal, tmpdir / "snapshot.db-wal")
+        return tmpdir, staged, digests
+    except BaseException:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise
 
 
 def _content_fingerprint(parts: dict) -> str:
@@ -659,7 +691,8 @@ def _load_observability(source) -> dict:
     if db_path.is_file():
         tmpdir = None
         try:
-            tmpdir, staged, digests["request_log.db"] = _stage_sqlite(db_path)
+            tmpdir, staged, mem_digests = _stage_sqlite(db_path)
+            digests.update(mem_digests)
             con = sqlite3.connect(str(staged))
             try:
                 if hasattr(con, "setlimit"):
@@ -748,6 +781,8 @@ def _load_observability(source) -> dict:
         except OSError as exc:
             raise ImportSourceError(f"security.db 不可读: {exc}") from exc
         digests["security.db"] = hashlib.sha256(main_blob).hexdigest()
+        if wal_blob is not None:
+            digests["security.db-wal"] = hashlib.sha256(wal_blob).hexdigest()
     security = _scan_keys(main_blob, wal_blob)
     security["present"] = main_blob is not None
 
