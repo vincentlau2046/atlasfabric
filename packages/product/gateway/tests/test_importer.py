@@ -1352,3 +1352,118 @@ class UpstreamWriteNamespaceTest(unittest.TestCase):
         # 鉴权域槽位不被上游写路径触碰
         self.assertEqual(config.read_secret(self.root, "keys/auth-key"),
                          "sk-auth-value")
+
+
+# 0.1.9 B 导入分类 fixture：cloud 双端点 / cloud openai-only / 本地引擎（回环）三形态
+IF_YAML_CLASSIFIED = """\
+providers:
+  relay-a:
+    openai_base: https://relay-a.example/v1
+    anthropic_base: https://relay-a.example/anthropic/v1
+    api_key: sk-if-synthetic-0001
+    enabled_models:
+      - model-a
+  relay-oo:
+    openai_base: https://relay-oo.example/v1
+    api_key: sk-if-synthetic-0002
+    enabled_models:
+      - model-oo
+  local-engine:
+    openai_base: http://127.0.0.1:10100/v1
+    anthropic_base: http://127.0.0.1:10100/v1
+    api_key: sk-if-synthetic-0003
+    enabled_models:
+      - engine-model-x
+"""
+
+
+class ImportClassificationTest(unittest.TestCase):
+    """0.1.9 B 导入分类：IF 本地引擎 upstream（回环端点 provider）默认禁用 +
+    来源标注；anthropic 接入声明随导入落值；preview 逐条展示分类/ingress/直通桥接。
+
+    分类判据（实测 IF ~/.inferfabric/cloud_provider.yaml 形态）：openai_base
+    host 为回环（127.* / localhost / ::1）的 provider = IF 本机引擎适配端
+    （如 opencodex → 127.0.0.1:10100）；非回环 = 云 relay。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        self.src = _make_if_root(self.base / "ifsrc",
+                                 yaml_text=IF_YAML_CLASSIFIED)
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _row(self, preview, name):
+        return next(u for u in preview["upstreams"] if u["name"] == name)
+
+    def test_preview_classifies_cloud_vs_engine_with_mode(self):
+        p = importer.preview(self.root, self.src)
+        a = self._row(p, "relay-a")
+        self.assertEqual(a["category"], "cloud")
+        self.assertIs(a["enabled"], True)
+        self.assertIs(a["ingress_anthropic"], True)
+        self.assertEqual(a["anthropic_mode"], "passthrough")  # 双端点 → 直通
+        self.assertEqual(a["anthropic_base_url"],
+                         "https://relay-a.example/anthropic/v1")
+        oo = self._row(p, "relay-oo")
+        self.assertEqual(oo["category"], "cloud")
+        self.assertEqual(oo["anthropic_mode"], "bridge")  # OpenAI-only → 桥接
+        self.assertIsNone(oo["anthropic_base_url"])
+        eng = self._row(p, "local-engine")
+        self.assertEqual(eng["category"], "engine")
+        self.assertIs(eng["enabled"], False)  # 引擎条目默认禁用
+        self.assertIs(eng["ingress_anthropic"], True)
+        self.assertEqual(eng["anthropic_mode"], "passthrough")
+        # 密钥值绝不进预览
+        self.assertNotIn("sk-if-synthetic-0003", json.dumps(p))
+
+    def test_apply_engine_entry_disabled_with_source_note(self):
+        importer.apply(self.root, self.src, confirmed=True, source_host="mac-a")
+        prof = config.read_profiles(self.root)["profiles"]
+        eng = prof[config.derive_profile_id("local-engine")]
+        self.assertIs(eng["enabled"], False)
+        self.assertEqual(eng["source"], "if-import")
+        self.assertIn("本地引擎", eng["note"])
+        self.assertIn("mac-a", eng["note"])  # note 标注来源机器
+        self.assertIs(eng["ingress"]["anthropic"], True)  # 接入声明落值
+        bnd = config.read_bindings(self.root)["bindings"]
+        eb = bnd[config.derive_profile_id("local-engine")]
+        self.assertEqual(eb["openai_base_url"], "http://127.0.0.1:10100")
+        self.assertEqual(eb["anthropic_base_url"], "http://127.0.0.1:10100")
+        # 云条目照常启用
+        self.assertIs(prof[config.derive_profile_id("relay-oo")]["enabled"], True)
+        self.assertEqual(prof[config.derive_profile_id("relay-oo")]["note"], "")
+
+    def test_apply_dual_endpoint_gets_stripped_anthropic_origin(self):
+        importer.apply(self.root, self.src, confirmed=True)
+        bnd = config.read_bindings(self.root)["bindings"]
+        ab = bnd[config.derive_profile_id("relay-a")]
+        self.assertEqual(ab["anthropic_base_url"],
+                         "https://relay-a.example/anthropic")  # /v1 剥离（AF 约定）
+        ob = bnd[config.derive_profile_id("relay-oo")]
+        self.assertNotIn("anthropic_base_url", ob)  # openai-only 不派生端点
+
+    def test_apply_without_source_host_note_unlabeled_but_disabled(self):
+        importer.apply(self.root, self.src, confirmed=True)
+        eng = config.read_profiles(self.root)["profiles"][
+            config.derive_profile_id("local-engine")]
+        self.assertIs(eng["enabled"], False)
+        self.assertIn("本地引擎", eng["note"])
+        self.assertIn("未标注", eng["note"])
+
+    def test_apply_reimport_after_admin_toggle_stays_enabled(self):
+        # 幂等重导不翻管理员改过的开关：同内容（_record_equal）→ skipped，
+        # admin 手动 enable 的引擎条目保持启用
+        importer.apply(self.root, self.src, confirmed=True)
+        pid = config.derive_profile_id("local-engine")
+        profs = config.read_profiles(self.root)["profiles"]
+        profs[pid]["enabled"] = True
+        config.write_profiles(self.root, profs,
+                              config.read_profiles(self.root)["revision"])
+        out = importer.apply(self.root, self.src, confirmed=True)
+        self.assertIn("local-engine", out["skipped"])
+        self.assertIs(config.read_profiles(self.root)["profiles"][pid]["enabled"],
+                      True)

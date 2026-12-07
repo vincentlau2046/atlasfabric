@@ -9,7 +9,8 @@ from pathlib import Path
 
 from atlasfabric_gateway import config
 from tests._harness import GatewayFixture, engine_spec, fresh_port, seed_upstreams
-from tests.test_importer import _make_if_root, _make_obs_root, _make_packs_root
+from tests.test_importer import (_make_if_root, _make_obs_root,
+                                _make_packs_root, IF_YAML_CLASSIFIED)
 
 ADMIN_PREVIEW = "/admin/import/preview"
 ADMIN_APPLY = "/admin/import/apply"
@@ -89,6 +90,23 @@ class ImportEndpointTest(unittest.TestCase):
         state = json.loads(
             (Path(self.gw.root) / "data" / "import_state.json").read_text())
         self.assertEqual(state["status"], "applied")
+
+    def test_apply_source_host_validation_and_note(self):
+        # B 导入分类：source_host 落 engine 条目 note（来源机标注）；非法类型 400
+        src = _make_if_root(self.base / "ifsrc2",
+                            yaml_text=IF_YAML_CLASSIFIED)
+        code, _ = self._post(ADMIN_APPLY,
+                             {"source_path": str(src), "confirmed": True,
+                              "source_host": 123})
+        self.assertEqual(code, 400)
+        code, _ = self._post(ADMIN_APPLY,
+                             {"source_path": str(src), "confirmed": True,
+                              "source_host": "mac-a"})
+        self.assertEqual(code, 200)
+        _c, pv = call(f"{self.gw.base_url}/admin/profiles", "GET")
+        eng = pv["profiles"]["local-engine"]
+        self.assertIs(eng["enabled"], False)
+        self.assertIn("mac-a", eng["note"])
 
     def test_apply_same_fingerprint_noop(self):
         self._post(ADMIN_APPLY, {"source_path": str(self.src), "confirmed": True})

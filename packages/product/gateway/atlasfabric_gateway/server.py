@@ -702,8 +702,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             confirmed = payload.get("confirmed", False)
             overwrite = payload.get("overwrite", False)
             expected_fp = payload.get("expected_fingerprint")
+            # B 导入分类：source_host 操作者声明来源机器（快照无主机名），
+            # 仅作引擎条目 note 标注——限定安全字符，防控制字符注入台账。
+            source_host = payload.get("source_host")
             if not isinstance(confirmed, bool) or not isinstance(overwrite, bool) \
-                    or not (expected_fp is None or isinstance(expected_fp, str)):
+                    or not (expected_fp is None or isinstance(expected_fp, str)) \
+                    or not (source_host is None
+                            or (isinstance(source_host, str) and source_host
+                                and len(source_host) <= 100
+                                and all(ord(c) >= 32 for c in source_host))):
                 self._json(400, {"error": "invalid request"})
                 return
             try:
@@ -719,7 +726,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 else:
                     out = importer_mod.apply(root, source, confirmed=confirmed,
                                              overwrite=overwrite,
-                                             expected_fingerprint=expected_fp)
+                                             expected_fingerprint=expected_fp,
+                                             source_host=source_host)
             except importer_mod.ImportConfirmationRequired:
                 self._json(400, {"error": "confirmation_required"})
                 return
