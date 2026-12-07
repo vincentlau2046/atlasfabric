@@ -29,3 +29,10 @@ Task 1: complete (commits ef816f4..9076592, tests: bash -c 'cd packages/product/
 - Task 2 Ruling: 派生标志 anthropic_native 保留于 read_effective_upstreams 输出（Task 1 测试钉住「= anthropic_base_url 存在」），路由判定改按 anthropic_base_url 端点存在性，不再读该标志——错则仅冗余字段，无行为影响。
 - Task 2 Ruling: 云测试复用 bridge 测试的 BodyStub/_SSE_STREAM（import 而非复制）；_StubUpstream.seen_path 为类属性跨用例累积，断言只取本用例请求后的 [-1]——错则用例间顺序耦合，已按即刻断言规避。
 Task 2: complete (commits b2a514a..2d4b46b, tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 483 passed, 2 subtests passed in 173.59s (0:02:53))
+- Task 3 Ruling: keys 条目形 = {id, ref, key_digest(sha256[:16]), name/created_at/expires_at/enabled 原样}；输入契约不变（PUT 仍收明文 key，服务端外移），落盘/GET/状态面零明文——错则管理面泄漏（0.1.7 GET 曾含明文域，此为 A2 意图内契约变更）。
+- Task 3 Ruling: keys 迁移写序 = secrets → .bak 字节复制（不覆盖已有 .bak）→ 原子改写原路径；与 upstreams 迁移差异：新形态占原路径，故 .bak 用复制而非改名——错则中断窗口丢 keys（幂等重跑收敛，测试钉）。
+- Task 3 Ruling: 大小写歧义拒收覆盖 keys PUT（评审 #8 收口；security 发卡 id 为 token_hex 天然免检）；全量替换清理孤儿 secrets/keys 槽位——错则 darwin 不区分大小写 FS 共槽 / 明文残留累积。
+- Task 3 Ruling: 快照收编（评审 #10 顺延闭环）：secrets/ 逐文件动态入代（静态表不可枚举动态槽位）+ restore 混代对账（目标多出的 secrets 文件移除）+ config/keys.json.bak 入 MANAGED_STORES——错则回滚代凭据混代或丢回滚材料。
+- Task 3 Ruling: 旧形内联 key 字段读路径保留回落（config.key_value：ref 优先、缺 ref 回落 key）——迁移前读/迁移中断窗口不炸；测试直写 config.write_keys 的旧形种子照常工作。
+- Task 3 验证：product e2e 33 PASS（含 28b 打包态回滚演练——restore 现按 secrets 世代对账）；tarball sha256 6458dfa9。
+Task 3: complete (commits 690c038..08e1d97, tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 494 passed, 2 subtests passed in 175.67s (0:02:55))
