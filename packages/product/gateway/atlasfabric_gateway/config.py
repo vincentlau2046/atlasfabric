@@ -51,11 +51,14 @@ def _ensure_layout(root: Path) -> None:
     """目录骨架：config/data/logs 常规位；secrets 0700（凭据域，仅属主可入）。
 
     Task 8（A3）：从 load_root 提出——init 是纯文件脚手架，只建骨架不触发
-    0.1.7 迁移（迁移归网关启动，持锁执行）。"""
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "config").mkdir(exist_ok=True)
-    (root / "data").mkdir(exist_ok=True)
-    (root / "logs").mkdir(exist_ok=True)
+    0.1.7 迁移（迁移归网关启动，持锁执行）。
+    自动评审（MacF1 修复批次）#1：全骨架 0700 不随 umask 松动——请求日志/
+    配置属隐私面，默认仅属主可入；存量目录不回溯收紧（exist_ok 不 chmod，
+    与 0.1.8 语义一致）。"""
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    (root / "config").mkdir(mode=0o700, exist_ok=True)
+    (root / "data").mkdir(mode=0o700, exist_ok=True)
+    (root / "logs").mkdir(mode=0o700, exist_ok=True)
     (root / "secrets").mkdir(mode=0o700, exist_ok=True)
 
 

@@ -123,6 +123,24 @@ class InitCliTest(unittest.TestCase):
         self.assertNotIn("key", entry)
         self.assertIs(entry["enabled"], False)
 
+    def test_ensure_layout_owner_only_under_lax_umask(self):
+        # 自动评审（MacF1 修复批次）#1：首启骨架目录权限不随 umask 松动——
+        # 请求日志/配置属隐私面，默认仅属主可入（secrets 既有 0700 同规）。
+        # 存量目录不回溯收紧（mkdir exist_ok 不 chmod，与 0.1.8 语义一致）。
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "lax-root"
+            old = os.umask(0o002)
+            try:
+                config._ensure_layout(d)
+            finally:
+                os.umask(old)
+            self.assertEqual(d.stat().st_mode & 0o777, 0o700)
+            for sub in ("config", "data", "logs", "secrets"):
+                self.assertEqual((d / sub).stat().st_mode & 0o777, 0o700)
+        return
+
     def test_init_refuses_existing_config(self):
         self.root.mkdir(parents=True)
         (self.root / "config").mkdir()
