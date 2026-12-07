@@ -36,30 +36,41 @@ class AdminApiTest(unittest.TestCase):
         self.assertEqual(status["upstreams"], 0)
 
     def test_put_revision_conflict_409(self):
-        ok_body = {"expected_revision": 0, "upstreams": {"u1": {"base_url": "http://127.0.0.1:9", "api_key": "k", "models": ["demo-model"]}}}
-        code, out = call(f"{self.gw.base_url}/admin/upstreams", "PUT", ok_body)
+        ok_body = {"expected_revision": 0, "profiles": {"u1": {
+            "kind": "cloud", "models": ["demo-model"], "credential_ref": None,
+            "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+            "source": "user", "note": ""}}}
+        code, out = call(f"{self.gw.base_url}/admin/profiles", "PUT", ok_body)
         self.assertEqual((code, out["revision"]), (200, 1))
-        code, out = call(f"{self.gw.base_url}/admin/upstreams", "PUT", ok_body)
+        code, out = call(f"{self.gw.base_url}/admin/profiles", "PUT", ok_body)
         self.assertEqual(code, 409)
         self.assertEqual(out["error"], "revision_conflict")
         self.assertEqual(out["current_revision"], 1)
 
     def test_put_invalid_url_400(self):
-        code, out = call(f"{self.gw.base_url}/admin/upstreams", "PUT", {
+        code, out = call(f"{self.gw.base_url}/admin/bindings", "PUT", {
             "expected_revision": 0,
-            "upstreams": {"u1": {"base_url": "ftp://not-http", "api_key": "k", "models": ["demo-model"]}},
+            "bindings": {"u1": {"openai_base_url": "ftp://not-http",
+                                "host_scope": "this-host"}},
         })
         self.assertEqual(code, 400)
         self.assertEqual(out["error"], "invalid_config")
         self.assertTrue(out["issues"])
 
     def test_admin_full_set_replace(self):
-        base = {"base_url": "http://127.0.0.1:9", "api_key": "k", "models": ["demo-model"]}
-        call(f"{self.gw.base_url}/admin/upstreams", "PUT", {"expected_revision": 0, "upstreams": {"a": base, "b": base}})
-        code, out = call(f"{self.gw.base_url}/admin/upstreams", "PUT", {"expected_revision": 1, "upstreams": {"b": base}})
+        prof = {"kind": "cloud", "models": ["demo-model"], "credential_ref": None,
+                "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+                "source": "user", "note": ""}
+        bnd = {"openai_base_url": "http://127.0.0.1:9", "host_scope": "this-host"}
+        call(f"{self.gw.base_url}/admin/profiles", "PUT",
+             {"expected_revision": 0, "profiles": {"a": prof, "b": prof}})
+        call(f"{self.gw.base_url}/admin/bindings", "PUT",
+             {"expected_revision": 0, "bindings": {"a": bnd, "b": bnd}})
+        code, out = call(f"{self.gw.base_url}/admin/profiles", "PUT",
+                         {"expected_revision": 1, "profiles": {"b": prof}})
         self.assertEqual((code, out["revision"]), (200, 2))
-        _, view = call(f"{self.gw.base_url}/admin/upstreams")
-        self.assertEqual(set(view["upstreams"]), {"b"})
+        _, view = call(f"{self.gw.base_url}/admin/profiles")
+        self.assertEqual(set(view["profiles"]), {"b"})
 
 
 if __name__ == "__main__":

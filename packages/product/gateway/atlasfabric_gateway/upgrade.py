@@ -18,8 +18,13 @@ from atlasfabric_gateway.requestlog import RequestLog
 # 受管存储清单：存在才备份，缺席记录进 manifest（restore 据此对账，终审 C1）。
 # 台账域一并入册：回退到旧代即移除后写的导入台账（保留即混代）。
 # keys.json 属敏感文件，仅本地整代副本，不脱敏；备份目录 0700。
+# 0.1.9 A1：profiles/bindings 入册；upstreams.json.bak（0.1.7 回滚材料）一并保留
+# （.bak-N 历史副本不在册，主副本 .bak 已覆盖回滚路径）。
 MANAGED_STORES = (
     "config/upstreams.json",
+    "config/upstreams.json.bak",
+    "config/profiles.json",
+    "config/bindings.json",
     "config/keys.json",
     "config/engines.json",
     "config/cloud.json",

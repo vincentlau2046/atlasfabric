@@ -51,3 +51,70 @@ class GatewayFixture:
 
     def cleanup(self):
         self._tmp.cleanup()
+
+
+def seed_upstreams(root, entries: dict) -> None:
+    """测试播种垫片：0.1.7 旧形 upstream entries → profiles+bindings+secrets。
+
+    entries: {id: {base_url, api_key, models[, anthropic_native]}}；合并进既有
+    profiles/bindings（可多次调用），revision 取当前值（CAS 串行）。
+    """
+    cur = config.read_profiles(root)
+    curb = config.read_bindings(root)
+    profs = dict(cur["profiles"])
+    bnds = dict(curb["bindings"])
+    for pid, e in entries.items():
+        ref = None
+        if e.get("api_key"):
+            ref = f"upstreams/{pid}"
+            config.write_secret(root, ref, e["api_key"])
+        profs[pid] = {"kind": "cloud", "models": list(e["models"]), "credential_ref": ref,
+                      "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+                      "source": "user", "note": ""}
+        bnd = {"openai_base_url": e["base_url"], "host_scope": "this-host"}
+        if e.get("anthropic_native"):
+            bnd["anthropic_base_url"] = e["base_url"]
+        bnds[pid] = bnd
+    config.write_profiles(root, profs, cur["revision"])
+    config.write_bindings(root, bnds, curb["revision"])
+
+
+def http_call(base_url: str, method: str, path: str, body=None):
+    """极简 HTTP 调用（垫片用）：返回 (status, out)。"""
+    import json as _json
+    import urllib.error
+    import urllib.request
+
+    data = _json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(f"{base_url}{path}", data=data, method=method)
+    if data:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, _json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, _json.loads(e.read())
+
+
+def put_upstreams_http(base_url: str, entries: dict):
+    """HTTP 播种垫片：0.1.7 旧形单 PUT → /admin/profiles + /admin/bindings 双 PUT。
+
+    全量替换语义（旧 PUT 即全量）；返回 (profiles_code, bindings_code)。
+    """
+    profs, bnds = {}, {}
+    for pid, e in entries.items():
+        profs[pid] = {"kind": "cloud", "models": list(e["models"]),
+                      "credential_ref": None,
+                      "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+                      "source": "user", "note": ""}
+        bnd = {"openai_base_url": e["base_url"], "host_scope": "this-host"}
+        if e.get("anthropic_native"):
+            bnd["anthropic_base_url"] = e["base_url"]
+        bnds[pid] = bnd
+    _c, pview = http_call(base_url, "GET", "/admin/profiles")
+    _c, bview = http_call(base_url, "GET", "/admin/bindings")
+    c1, _o1 = http_call(base_url, "PUT", "/admin/profiles",
+                        {"expected_revision": pview["revision"], "profiles": profs})
+    c2, _o2 = http_call(base_url, "PUT", "/admin/bindings",
+                        {"expected_revision": bview["revision"], "bindings": bnds})
+    return c1, c2

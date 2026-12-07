@@ -6,7 +6,7 @@ import unittest
 import urllib.error
 import urllib.request
 
-from tests._harness import GatewayFixture
+from tests._harness import GatewayFixture, put_upstreams_http
 
 
 def call(url: str, method: str = "GET", body: dict | None = None):
@@ -38,10 +38,9 @@ class PacksHttpTest(unittest.TestCase):
         self.base = self.f.base_url
         call(f"{self.base}/admin/keys", "PUT",
              {"expected_revision": 0, "keys": [{"id": "t", "key": "gw-pack-key"}]})
-        call(f"{self.base}/admin/upstreams", "PUT",
-             {"expected_revision": 0,
-              "upstreams": {"u1": {"base_url": "http://127.0.0.1:9", "api_key": "k",
-                                   "models": ["demo-model"]}}})
+        put_upstreams_http(self.base, {"u1": {"base_url": "http://127.0.0.1:9",
+                                              "api_key": "k",
+                                              "models": ["demo-model"]}})
 
     def tearDown(self):
         # 卫生：best-effort 卸载（停 stub 引擎 + 清 engines.json），防跨轮进程泄漏
@@ -128,10 +127,9 @@ class PacksHttpTest(unittest.TestCase):
 
     def test_install_model_conflict_fail_closed(self):
         # 模型已被 upstream 声明 → 桥的复用校验拒绝 → failed 行（自解释）
-        call(f"{self.base}/admin/upstreams", "PUT",
-             {"expected_revision": 1,
-              "upstreams": {"u1": {"base_url": "http://127.0.0.1:9", "api_key": "k",
-                                   "models": ["stub-pack-model"]}}})
+        put_upstreams_http(self.base, {"u1": {"base_url": "http://127.0.0.1:9",
+                                              "api_key": "k",
+                                              "models": ["stub-pack-model"]}})
         call(f"{self.base}/admin/packs/install", "POST", {"pack_id": "llm.stub-echo"})
         rec = wait_installed(self.base, "llm.stub-echo")
         self.assertEqual(rec["stage"], "failed")
@@ -227,10 +225,9 @@ class PacksHttpTest(unittest.TestCase):
 
     def test_failed_row_allows_reinstall(self):
         # failed 终态不占用：恢复冲突源后可重装（I-A：failed 行不得永久 409）
-        call(f"{self.base}/admin/upstreams", "PUT",
-             {"expected_revision": 1,
-              "upstreams": {"u1": {"base_url": "http://127.0.0.1:9", "api_key": "k",
-                                   "models": ["stub-pack-model"]}}})
+        put_upstreams_http(self.base, {"u1": {"base_url": "http://127.0.0.1:9",
+                                              "api_key": "k",
+                                              "models": ["stub-pack-model"]}})
         call(f"{self.base}/admin/packs/install", "POST", {"pack_id": "llm.stub-echo"})
         rec = wait_installed(self.base, "llm.stub-echo")
         self.assertEqual(rec["stage"], "failed")
@@ -238,10 +235,9 @@ class PacksHttpTest(unittest.TestCase):
         code, body = call(f"{self.base}/admin/packs/uninstall", "POST",
                           {"pack_id": "llm.stub-echo", "confirmed": True})
         self.assertEqual(code, 404)
-        call(f"{self.base}/admin/upstreams", "PUT",
-             {"expected_revision": 2,
-              "upstreams": {"u1": {"base_url": "http://127.0.0.1:9", "api_key": "k",
-                                   "models": ["demo-model"]}}})
+        put_upstreams_http(self.base, {"u1": {"base_url": "http://127.0.0.1:9",
+                                              "api_key": "k",
+                                              "models": ["demo-model"]}})
         code, _ = call(f"{self.base}/admin/packs/install", "POST",
                        {"pack_id": "llm.stub-echo"})
         self.assertEqual(code, 202)

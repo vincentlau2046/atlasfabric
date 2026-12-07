@@ -428,6 +428,31 @@ def _record_equal(existing, base, api_key, models):
             and list(existing.get("models") or []) == models)
 
 
+def _af_merged_view(root):
+    """当前 profiles ⨝ bindings ⨝ secrets → 旧形对照视图（A1 分层适配层）。
+
+    entry = {base_url, api_key, models, anthropic_native, _prof, _bnd}；
+    _prof/_bnd 为原始 profile/binding（写回时原样保留，导入不改既有接入声明）。
+    含 disabled/unbound 条目——导入冲突按名字全量判定，unbound 也占名。"""
+    profs = config.read_profiles(root)["profiles"]
+    bnds = config.read_bindings(root)["bindings"]
+    out = {}
+    for pid, prof in profs.items():
+        bnd = bnds.get(pid)
+        if not isinstance(bnd, dict):
+            bnd = {}
+        ref = prof.get("credential_ref")
+        out[pid] = {
+            "base_url": bnd.get("openai_base_url") or "",
+            "api_key": (config.read_secret(root, ref) or "") if isinstance(ref, str) else "",
+            "models": list(prof.get("models") or []),
+            "anthropic_native": bool(bnd.get("anthropic_base_url")),
+            "_prof": prof,
+            "_bnd": bnd,
+        }
+    return out
+
+
 def _analyze_views(af, engines, records):
     """候选 × 指定视图 → (预览行（无密钥值）, conflicts)。
 
@@ -457,20 +482,61 @@ def _analyze_views(af, engines, records):
 
 
 def _candidate_for(rec, existing):
-    """写入候选：源三字段 + 保留 AF 侧专有字段（overwrite 不丢 anthropic_native 等）。"""
+    """写入候选（旧形）：源三字段 + 既有 anthropic_native 直通声明。
+
+    A1 分层后 schema fail-closed 拒收未知字段，源外自由字段不再保留。"""
     base = _af_base_url(rec["openai_base"])
     cand = {"base_url": base, "api_key": rec["api_key"], "models": list(rec["models"])}
-    if isinstance(existing, dict):
-        for k, v in existing.items():
-            if k not in cand:
-                cand[k] = v
+    if isinstance(existing, dict) and existing.get("anthropic_native"):
+        cand["anthropic_native"] = True
     return cand
+
+
+def _write_af_upstreams(root, cur, profs_expected, bnds_expected):
+    """旧形候选 map → profiles+bindings+secrets 双 CAS 写（先 profiles 后 bindings）。
+
+    既有条目（带 _prof/_bnd）原样回写（不改 source/ingress/kind，双端点 URL 保真）；
+    新条目按导入默认：kind=cloud / enabled=true / source=if-import /
+    ingress={openai:true, anthropic:true}（保持 0.1.7 普通 upstream 行为）。
+    任一 revision 冲突 → RevisionConflict（调用方重试整循环）。"""
+    profs, bnds = {}, {}
+    for pid, e in cur.items():
+        api_key = e.get("api_key") or ""
+        if "_prof" in e:
+            prof = dict(e["_prof"])
+            bnd = dict(e["_bnd"])
+        else:
+            prof = {"kind": "cloud", "credential_ref": None,
+                    "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+                    "source": "if-import", "note": ""}
+            bnd = {"host_scope": "this-host"}
+        prof["models"] = list(e.get("models") or [])
+        bnd["openai_base_url"] = e.get("base_url") or ""
+        if not bnd["openai_base_url"]:
+            raise ImportSourceError(f"binding openai_base_url 为空：{pid}")
+        if "_prof" in e:
+            if e.get("anthropic_native") and not bnd.get("anthropic_base_url"):
+                bnd["anthropic_base_url"] = bnd["openai_base_url"]
+        elif e.get("anthropic_native"):
+            bnd["anthropic_base_url"] = bnd["openai_base_url"]
+        ref = prof.get("credential_ref")
+        if api_key:
+            if not isinstance(ref, str) or not config.secret_ref_valid(ref):
+                ref = f"upstreams/{pid}"
+            config.write_secret(root, ref, api_key)
+            prof["credential_ref"] = ref
+        else:
+            prof["credential_ref"] = None
+        profs[pid] = prof
+        bnds[pid] = bnd
+    config.write_profiles(root, profs, profs_expected)
+    config.write_bindings(root, bnds, bnds_expected)
 
 
 def preview(root, source):
     """只读预览：候选 upstream（无密钥值）+ keys 元数据 + 冲突 + 不可解析/无效/停用清单。"""
     records, skipped, invalid, keys, unparseable, fp = _load(source)
-    af = config.read_upstreams(root)["upstreams"]
+    af = _af_merged_view(root)
     engines = config.read_engines(root)["engines"]
     rows, conflicts = _analyze_views(af, engines, records)
     return {"source_fingerprint": fp, "upstreams": rows, "keys": keys,
@@ -508,10 +574,11 @@ def _state_write(state_path, payload):
 
 def _content_current(root, records):
     """目标内容复核：所有候选（含 AF 专有字段等价）都已在位 → True（noop 依据）。"""
-    cur = config.read_upstreams(root)["upstreams"]
+    cur = _af_merged_view(root)
     for rec in records:
+        pid = config.derive_profile_id(rec["name"])
         base = _af_base_url(rec["openai_base"])
-        if not _record_equal(cur.get(rec["name"]), base, rec["api_key"], rec["models"]):
+        if not _record_equal(cur.get(pid), base, rec["api_key"], rec["models"]):
             return False
     return True
 
@@ -551,9 +618,11 @@ def apply(root, source, confirmed=False, overwrite=False, expected_fingerprint=N
     for _ in range(3):
         imported, skipped = [], []  # 累加器逐次重置（终审 I6）
         # 冲突判定绑定被提交的 revision：当次读到的视图内分析（两域同查）
-        view = config.read_upstreams(root)
+        profs_rev = config.read_profiles(root)["revision"]
+        bnds_rev = config.read_bindings(root)["revision"]
+        cur_view = _af_merged_view(root)
         engines = config.read_engines(root)["engines"]
-        _, conflicts = _analyze_views(view["upstreams"], engines, records)
+        _, conflicts = _analyze_views(cur_view, engines, records)
         engine_conflicts = [c for c in conflicts if c["kind"] == "engine"]
         if engine_conflicts:
             raise ImportConflict("引擎模型冲突（fail-closed，不可 overwrite）",
@@ -561,18 +630,19 @@ def apply(root, source, confirmed=False, overwrite=False, expected_fingerprint=N
         upstream_conflicts = [c for c in conflicts if c["kind"] == "upstream"]
         if upstream_conflicts and not overwrite:
             raise ImportConflict("存在同名冲突且未指定 overwrite", upstream_conflicts)
-        cur = dict(view["upstreams"])
+        cur = dict(cur_view)
         for rec in records:
             name = rec["name"]
-            existing = cur.get(name)
+            pid = config.derive_profile_id(name)
+            existing = cur.get(pid)
             base = _af_base_url(rec["openai_base"])
             if _record_equal(existing, base, rec["api_key"], rec["models"]):
                 skipped.append(name)  # 同内容幂等，不重写
                 continue
             imported.append(name)
-            cur[name] = _candidate_for(rec, existing)
+            cur[pid] = _candidate_for(rec, existing)
         try:
-            config.write_upstreams(root, cur, view["revision"])
+            _write_af_upstreams(root, cur, profs_rev, bnds_rev)
             break
         except config.RevisionConflict:
             continue  # 重试：对下个 revision 重分析

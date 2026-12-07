@@ -27,6 +27,16 @@ json_field() { # json_field <field> —— stdin JSON
   node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j[process.argv[1]])})" "$1"
 }
 
+# 0.1.9 配置分层：profiles/bindings 走 admin API（明文密钥不经 HTTP），secrets 由脚本直接落盘
+af_put() { # af_put <profiles|bindings> <bodyfile> —— PUT 配置分片（整份替换）
+  curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/$1" -H 'Content-Type: application/json' -d @"$2" >/dev/null
+}
+seed_secret() { # seed_secret <id> <value> —— secrets/upstreams/<id>（0600，与迁移/导入写路径同语义）
+  mkdir -p "$GW_ROOT/secrets/upstreams"
+  printf '%s' "$2" > "$GW_ROOT/secrets/upstreams/$1"
+  chmod 600 "$GW_ROOT/secrets/upstreams/$1"
+}
+
 [ -f "$TGZ" ] || fail_exit "tarball 不存在: $TGZ"
 
 T="$(mktemp -d)"
@@ -84,18 +94,24 @@ for _ in $(seq 1 50); do
 done
 pass "5 stub upstream :$STUB_PORT"
 
-# 6. 配置：上游 + 访问密钥（全部合成哑值）
-UP_REV="$(curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/upstreams" \
+# 6. 配置：上游（profiles+bindings+secrets 分层）+ 访问密钥（全部合成哑值）
+seed_secret u1 'sk-stub-upstream-key'
+UP_REV="$(curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/profiles" \
   -H 'Content-Type: application/json' \
-  -d '{"expected_revision":0,"upstreams":{"u1":{"base_url":"http://127.0.0.1:'"$STUB_PORT"'","api_key":"sk-stub-upstream-key","models":["demo-model"]}}}' \
+  -d '{"expected_revision":0,"profiles":{"u1":{"kind":"cloud","models":["demo-model"],"credential_ref":"upstreams/u1","ingress":{"openai":true,"anthropic":true},"enabled":true,"source":"user","note":"e2e"}}}' \
+  | json_field revision)"
+BIND_REV="$(curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/bindings" \
+  -H 'Content-Type: application/json' \
+  -d '{"expected_revision":0,"bindings":{"u1":{"openai_base_url":"http://127.0.0.1:'"$STUB_PORT"'","host_scope":"this-host"}}}' \
   | json_field revision)"
 KEY_REV="$(curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/keys" \
   -H 'Content-Type: application/json' \
   -d '{"expected_revision":0,"keys":[{"id":"e2e","key":"sk-e2e-local-0000000000000000"}]}' \
   | json_field revision)"
-expect_eq "$UP_REV" "1" "上游 PUT revision"
+expect_eq "$UP_REV" "1" "profiles PUT revision"
+expect_eq "$BIND_REV" "1" "bindings PUT revision"
 expect_eq "$KEY_REV" "1" "密钥 PUT revision"
-pass "6 admin PUT upstreams/keys"
+pass "6 admin PUT profiles/bindings/keys"
 
 AUTH="Authorization: Bearer sk-e2e-local-0000000000000000"
 
@@ -144,7 +160,7 @@ pass "8 请求日志 rows=$ROWS 无 body"
 STATUS_1="$("$T/prefix/bin/atlasfabric" status --root "$GW_ROOT")"
 expect_eq "$STATUS_1" "stopped" "stop 后 status"
 "$T/prefix/bin/atlasfabric" start --port $GW_PORT --root "$GW_ROOT" >/dev/null
-REV_AFTER="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" | json_field revision)"
+REV_AFTER="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/profiles" | json_field revision)"
 expect_eq "$REV_AFTER" "$UP_REV" "重启后 revision 持久化"
 pass "9 stop/restart 持久化"
 
@@ -325,16 +341,24 @@ grep -q "atlasfabric-e2e-ok" "$T/cloud_body" || fail_exit "云路由响应体异
 REQ_ROW="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=5" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).requests[0];console.log([r.model,r.upstream].join(' '))})")"
 expect_eq "$REQ_ROW" "cloud-model-1 cloud:relay-e2e" "云路由记账行（upstream=cloud:relay-e2e）缺项"
 # upstream 同模型双声明 → upstream 优先
-UPBODY="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);j.upstreams['u-cloud']={base_url:'http://127.0.0.1:$STUB_PORT/v1',api_key:'up-e2e-key',models:['cloud-model-1']};console.log(JSON.stringify({expected_revision:j.revision,upstreams:j.upstreams}))})")"
-curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/upstreams" -H 'Content-Type: application/json' -d "$UPBODY" >/dev/null
+curl -sf "http://127.0.0.1:$GW_PORT/admin/profiles" > "$T/prof19.json"
+curl -sf "http://127.0.0.1:$GW_PORT/admin/bindings" > "$T/bnd19.json"
+node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('$T/prof19.json','utf8'));p.profiles['u-cloud']={kind:'cloud',models:['cloud-model-1'],credential_ref:'upstreams/u-cloud',ingress:{openai:true,anthropic:true},enabled:true,source:'user',note:'e2e'};fs.writeFileSync('$T/prof19put.json',JSON.stringify({expected_revision:p.revision,profiles:p.profiles}));const b=JSON.parse(fs.readFileSync('$T/bnd19.json','utf8'));b.bindings['u-cloud']={openai_base_url:'http://127.0.0.1:$STUB_PORT/v1',host_scope:'this-host'};fs.writeFileSync('$T/bnd19put.json',JSON.stringify({expected_revision:b.revision,bindings:b.bindings}))" || fail_exit "19 上游夹具构造失败"
+af_put profiles "$T/prof19put.json"
+af_put bindings "$T/bnd19put.json"
+seed_secret u-cloud 'up-e2e-key'
 curl -s -o /dev/null -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
   -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
   -d '{"model":"cloud-model-1","messages":[]}'
 REQ_ROW2="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).requests[0].upstream)})")"
 expect_eq "$REQ_ROW2" "u-cloud" "upstream 应优先于云路由"
 # 移除 upstream → 回落云路由
-UPBODY2="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);delete j.upstreams['u-cloud'];console.log(JSON.stringify({expected_revision:j.revision,upstreams:j.upstreams}))})")"
-curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/upstreams" -H 'Content-Type: application/json' -d "$UPBODY2" >/dev/null
+curl -sf "http://127.0.0.1:$GW_PORT/admin/profiles" > "$T/prof19b.json"
+curl -sf "http://127.0.0.1:$GW_PORT/admin/bindings" > "$T/bnd19b.json"
+node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('$T/prof19b.json','utf8'));delete p.profiles['u-cloud'];fs.writeFileSync('$T/prof19bput.json',JSON.stringify({expected_revision:p.revision,profiles:p.profiles}));const b=JSON.parse(fs.readFileSync('$T/bnd19b.json','utf8'));delete b.bindings['u-cloud'];fs.writeFileSync('$T/bnd19bput.json',JSON.stringify({expected_revision:b.revision,bindings:b.bindings}))" || fail_exit "19 上游移除夹具构造失败"
+af_put profiles "$T/prof19bput.json"
+af_put bindings "$T/bnd19bput.json"
+rm -f "$GW_ROOT/secrets/upstreams/u-cloud"
 curl -s -o /dev/null -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
   -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
   -d '{"model":"cloud-model-1","messages":[]}'
@@ -480,12 +504,17 @@ SR2="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GW_PORT/admin/d
 expect_eq "$SR2" "400" "search 路径穿越拒 400"
 pass "23 部署向导（options 平台自适应 / search 错误契约 no-store / 不出网）"
 
-# 24. 协议桥（0.1.6）：/v1/messages 默认桥转换 + anthropic_native 直通
-#     重建 upstreams 全集（PUT 为整份替换；此步含 u1 恢复 + u2 native 声明）
-REV24="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" | json_field revision)"
-curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/upstreams" \
+# 24. 协议桥（0.1.6）：/v1/messages 默认桥转换 + anthropic 双端点直通
+#     重建上游全集（profiles/bindings PUT 均为整份替换；此步含 u1 恢复 + u2 双端点声明）
+PROF_REV24="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/profiles" | json_field revision)"
+BIND_REV24="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/bindings" | json_field revision)"
+curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/profiles" \
   -H 'Content-Type: application/json' \
-  -d '{"expected_revision":'"$REV24"',"upstreams":{"u1":{"base_url":"http://127.0.0.1:'"$STUB_PORT"'","api_key":"sk-stub-upstream-key","models":["demo-model"]},"u2":{"base_url":"http://127.0.0.1:'"$STUB_PORT"'","api_key":"sk-stub-upstream-key","models":["native-model"],"anthropic_native":true}}}' >/dev/null
+  -d '{"expected_revision":'"$PROF_REV24"',"profiles":{"u1":{"kind":"cloud","models":["demo-model"],"credential_ref":"upstreams/u1","ingress":{"openai":true,"anthropic":true},"enabled":true,"source":"user","note":"e2e"},"u2":{"kind":"cloud","models":["native-model"],"credential_ref":"upstreams/u2","ingress":{"openai":true,"anthropic":true},"enabled":true,"source":"user","note":"e2e"}}}' >/dev/null
+curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/bindings" \
+  -H 'Content-Type: application/json' \
+  -d '{"expected_revision":'"$BIND_REV24"',"bindings":{"u1":{"openai_base_url":"http://127.0.0.1:'"$STUB_PORT"'","host_scope":"this-host"},"u2":{"openai_base_url":"http://127.0.0.1:'"$STUB_PORT"'","anthropic_base_url":"http://127.0.0.1:'"$STUB_PORT"'","host_scope":"this-host"}}}' >/dev/null
+seed_secret u2 'sk-stub-upstream-key'
 # 24a 非流式：客户端 Anthropic 形 + usage 三桶恒等（prompt 11 − cached 3 = input 8）
 B24="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/v1/messages" \
   -H "$AUTH" -H 'Content-Type: application/json' \
@@ -554,21 +583,23 @@ C25="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT
   -H 'Content-Type: application/json' -d "{\"source_path\":\"$IFROOT\"}")"
 expect_eq "$C25" "400" "未确认导入应 400"
 # 25c 冲突 fail-closed：预置同名不同值 upstream → 409 且零写入（overwrite 前置门）
-curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" > "$T/up25.json"
-node -e "const fs=require('fs');const j=JSON.parse(fs.readFileSync('$T/up25.json','utf8'));j.upstreams['if-relay-a']={base_url:'https://conflict.example',api_key:'sk-conflict',models:['m-x']};fs.writeFileSync('$T/up25put.json',JSON.stringify({expected_revision:j.revision,upstreams:j.upstreams}))" || fail_exit "25c 冲突夹具构造失败"
-curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/upstreams" \
-  -H 'Content-Type: application/json' -d @"$T/up25put.json" >/dev/null
+curl -sf "http://127.0.0.1:$GW_PORT/admin/profiles" > "$T/prof25.json"
+curl -sf "http://127.0.0.1:$GW_PORT/admin/bindings" > "$T/bnd25.json"
+node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('$T/prof25.json','utf8'));p.profiles['if-relay-a']={kind:'cloud',models:['m-x'],credential_ref:'upstreams/if-relay-a',ingress:{openai:true,anthropic:true},enabled:true,source:'user',note:'e2e'};fs.writeFileSync('$T/prof25put.json',JSON.stringify({expected_revision:p.revision,profiles:p.profiles}));const b=JSON.parse(fs.readFileSync('$T/bnd25.json','utf8'));b.bindings['if-relay-a']={openai_base_url:'https://conflict.example',host_scope:'this-host'};fs.writeFileSync('$T/bnd25put.json',JSON.stringify({expected_revision:b.revision,bindings:b.bindings}))" || fail_exit "25c 冲突夹具构造失败"
+af_put profiles "$T/prof25put.json"
+af_put bindings "$T/bnd25put.json"
+seed_secret if-relay-a 'sk-conflict'
 CODE_409="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/admin/import/apply" \
   -H 'Content-Type: application/json' -d "{\"source_path\":\"$IFROOT\",\"confirmed\":true}")"
 expect_eq "$CODE_409" "409" "存在同名冲突且未 overwrite 应 409"
-KEEP25="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j.upstreams['if-relay-a'].base_url)})")"
+KEEP25="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/bindings" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j.bindings['if-relay-a'].openai_base_url)})")"
 expect_eq "$KEEP25" "https://conflict.example" "冲突期应零写入"
 # 25d 显式 overwrite → applied + upstreams 生效（api_key 迁移，IF 侧 openai_base 明文即密钥）
 A25="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/import/apply" \
   -H 'Content-Type: application/json' -d "{\"source_path\":\"$IFROOT\",\"confirmed\":true,\"overwrite\":true}")"
 A25V="$(printf '%s' "$A25" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.status,j.imported_upstreams.length,j.imported_upstreams.includes('if-relay-a')].join(' '))})")"
 expect_eq "$A25V" "applied 2 true" "25d 导入 applied 缺项"
-IN25="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const u=j.upstreams['if-relay-a'];console.log([!!u,u.base_url,u.api_key].join(' '))})")"
+IN25="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/bindings" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const u=j.bindings['if-relay-a'];console.log([!!u,u.openai_base_url].join(' '))})") $(cat "$GW_ROOT/secrets/upstreams/if-relay-a")"
 expect_eq "$IN25" "true https://if-relay-a.example sk-if-synthetic-e2e-0001" "导入后 upstream 缺项"
 # 25e 同源重复 → noop（无副本）
 N25="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/import/apply" \

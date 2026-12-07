@@ -7,7 +7,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from tests._harness import GatewayFixture, engine_spec, fresh_port
+from atlasfabric_gateway import config
+from tests._harness import GatewayFixture, engine_spec, fresh_port, seed_upstreams
 from tests.test_importer import _make_if_root, _make_obs_root, _make_packs_root
 
 ADMIN_PREVIEW = "/admin/import/preview"
@@ -71,18 +72,19 @@ class ImportEndpointTest(unittest.TestCase):
         code, out = self._post(ADMIN_APPLY, {"source_path": str(self.src)})
         self.assertEqual(code, 400)
         self.assertEqual(out["error"], "confirmation_required")
-        code, view = call(f"{self.gw.base_url}/admin/upstreams", "GET")
-        self.assertEqual(view["upstreams"], {})  # 零写入
+        _c, pv = call(f"{self.gw.base_url}/admin/profiles", "GET")
+        _c, bv = call(f"{self.gw.base_url}/admin/bindings", "GET")
+        self.assertEqual((pv["profiles"], bv["bindings"]), ({}, {}))  # 零写入
 
     def test_apply_writes_and_state(self):
         code, out = self._post(ADMIN_APPLY,
                                {"source_path": str(self.src), "confirmed": True})
         self.assertEqual(code, 200)
         self.assertEqual(out["status"], "applied")
-        code, view = call(f"{self.gw.base_url}/admin/upstreams", "GET")
-        self.assertEqual(view["upstreams"]["relay-a"]["base_url"],
+        _c, bv = call(f"{self.gw.base_url}/admin/bindings", "GET")
+        self.assertEqual(bv["bindings"]["relay-a"]["openai_base_url"],
                          "https://relay-a.example")
-        self.assertEqual(view["upstreams"]["relay-a"]["api_key"],
+        self.assertEqual(config.read_secret(self.gw.root, "upstreams/relay-a"),
                          "sk-if-synthetic-0001")
         state = json.loads(
             (Path(self.gw.root) / "data" / "import_state.json").read_text())
@@ -96,10 +98,9 @@ class ImportEndpointTest(unittest.TestCase):
         self.assertEqual(out["status"], "noop")
 
     def test_apply_conflict_409_then_overwrite(self):
-        call(f"{self.gw.base_url}/admin/upstreams", "PUT",
-             {"expected_revision": 0,
-              "upstreams": {"relay-a": {"base_url": "https://other.example",
-                                        "api_key": "x", "models": ["m"]}}})
+        seed_upstreams(self.gw.root,
+                       {"relay-a": {"base_url": "https://other.example",
+                                    "api_key": "x", "models": ["m"]}})
         code, out = self._post(ADMIN_APPLY,
                                {"source_path": str(self.src), "confirmed": True})
         self.assertEqual(code, 409)
@@ -122,8 +123,8 @@ class ImportEndpointTest(unittest.TestCase):
         self.assertEqual(code, 409)
         self.assertEqual(out["error"], "import_conflict")
         self.assertTrue(all(c["kind"] == "engine" for c in out["conflicts"]), out)
-        code, view = call(f"{self.gw.base_url}/admin/upstreams", "GET")
-        self.assertEqual(view["upstreams"], {})  # 零写入（overwrite 不可旁路）
+        _c, pv = call(f"{self.gw.base_url}/admin/profiles", "GET")
+        self.assertEqual(pv["profiles"], {})  # 零写入（overwrite 不可旁路）
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ import urllib.request
 from atlasfabric_gateway import config
 from atlasfabric_gateway.observability import AnomalyCollector
 
-from tests._harness import GatewayFixture, engine_spec, fresh_port
+from tests._harness import GatewayFixture, seed_upstreams, engine_spec, fresh_port
 from tests._stub import StubUpstream
 
 CHAT = "/v1/chat/completions"
@@ -68,9 +68,9 @@ class AnomalyHttpTest(unittest.TestCase):
             CHAT: ("json", (200, {"ok": True})),
         })
         config.write_keys(self.gw.root, [{"id": "k1", "key": KEY}], 0)
-        config.write_upstreams(self.gw.root, {
+        seed_upstreams(self.gw.root, {
             "u1": {"base_url": self.stub.base_url, "api_key": "sk-upstream", "models": ["demo-model"]},
-        }, 0)
+        })
 
     def tearDown(self):
         self.gw.stop()

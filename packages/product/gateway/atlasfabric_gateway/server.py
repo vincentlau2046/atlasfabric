@@ -105,7 +105,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             s: set = set()
             try:
                 s |= {k.get("key") for k in config.read_keys(root).get("keys", []) if k.get("key")}
-                s |= {u.get("api_key") for u in config.read_upstreams(root).get("upstreams", {}).values()
+                s |= {u.get("api_key") for u in config.read_effective_upstreams(root).get("upstreams", {}).values()
                       if u.get("api_key")}
                 s |= {e.get("api_key") for e in config.read_engines(root).get("engines", {}).values()
                       if e.get("api_key")}
@@ -190,7 +190,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path == "/":
                 self._serve_console()
             elif path == "/api/status":
-                view = config.read_upstreams(root)
+                view = config.read_effective_upstreams(root)
                 self._json(200, {
                     "name": "atlasfabric",
                     "version": __version__,
@@ -199,8 +199,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     "upstreams": len(view["upstreams"]),
                     "requests_total": log.total(),
                 })
-            elif path == "/admin/upstreams":
-                self._json(200, config.read_upstreams(root))
+            elif path == "/admin/profiles":
+                self._json(200, config.read_profiles(root))
+            elif path == "/admin/bindings":
+                self._json(200, config.read_bindings(root))
             elif path == "/admin/cloud/providers":
                 self._json(200, self._cloud_view())
             elif path == "/admin/cloud/presets":
@@ -281,8 +283,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             path = urlsplit(self.path).path
             body = self._read_body()
-            if path == "/admin/upstreams":
-                self._handle_put_upstreams(body)
+            if path == "/admin/profiles":
+                self._handle_put_profiles(body)
+            elif path == "/admin/bindings":
+                self._handle_put_bindings(body)
             elif path == "/admin/keys":
                 self._handle_put_keys(body)
             elif path == "/admin/engines":
@@ -372,7 +376,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             return True
 
         # ---------- 管理：CAS 写入 ----------
-        def _handle_put_upstreams(self, body: bytes) -> None:
+        def _handle_put_profiles(self, body: bytes) -> None:
             try:
                 payload = json.loads(body)
             except json.JSONDecodeError:
@@ -383,16 +387,39 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(400, {"error": "invalid_config",
                                  "issues": ["expected_revision must be an integer"]})
                 return
-            issues = _validate_upstreams(payload.get("upstreams"))
+            issues = _validate_profiles(payload.get("profiles"))
             if not issues:
-                # 模型冲突双向 fail-closed（计划 R1）：upstream 不得与自有引擎声明同一模型。
+                # 模型冲突双向 fail-closed（计划 R1）：profile 不得与自有引擎声明同一模型。
                 issues = _engine_upstream_model_conflicts(
-                    config.read_engines(root)["engines"], payload.get("upstreams"))
+                    config.read_engines(root)["engines"], payload.get("profiles"))
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
             try:
-                revision = config.write_upstreams(root, payload["upstreams"], expected)
+                revision = config.write_profiles(root, payload["profiles"], expected)
+            except config.RevisionConflict as exc:
+                self._json(409, {"error": "revision_conflict",
+                                 "current_revision": exc.current_revision})
+                return
+            self._json(200, {"revision": revision})
+
+        def _handle_put_bindings(self, body: bytes) -> None:
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid_json"})
+                return
+            expected = payload.get("expected_revision")
+            if not isinstance(expected, int) or isinstance(expected, bool):
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["expected_revision must be an integer"]})
+                return
+            issues = _validate_bindings(payload.get("bindings"))
+            if issues:
+                self._json(400, {"error": "invalid_config", "issues": issues})
+                return
+            try:
+                revision = config.write_bindings(root, payload["bindings"], expected)
             except config.RevisionConflict as exc:
                 self._json(409, {"error": "revision_conflict",
                                  "current_revision": exc.current_revision})
@@ -771,7 +798,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             issues = _validate_engines(payload.get("engines"))
             if not issues:
                 issues = _engine_upstream_model_conflicts(
-                    payload.get("engines"), config.read_upstreams(root)["upstreams"])
+                    payload.get("engines"), config.read_profiles(root)["profiles"])
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
@@ -1319,7 +1346,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 all_providers = body_now["providers"]
                 local_names = {m for s in config.read_engines(root)["engines"].values()
                                for m in s.get("models", [])}
-                local_names |= {m for s in config.read_upstreams(root)["upstreams"].values()
+                local_names |= {m for s in config.read_profiles(root)["profiles"].values()
                                 for m in s.get("models", [])}
                 other_aliases = {a for p in all_providers.values()
                                  for a in (p.get("aliases") or {})}
@@ -1504,7 +1531,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     upstream_path = path
                     bridge = False
             else:
-                view = config.read_upstreams(root)
+                view = config.read_effective_upstreams(root)
                 found = next(((uid, spec) for uid, spec in view["upstreams"].items()
                               if model in spec.get("models", [])), None)
                 if found is None:
@@ -1537,7 +1564,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     upstream_path = "/chat/completions" if path == CHAT_COMPLETIONS else "/messages"
                 else:
                     target_id, upstream = found
-                    base_url = upstream["base_url"]
+                    base_url = upstream["openai_base_url"]
                     eng_key = upstream["api_key"]
                     # 0.1.6 桥：upstream 记录同款 anthropic_native 声明
                     if path == ANTHROPIC_MESSAGES and not upstream.get("anthropic_native"):
@@ -1771,29 +1798,77 @@ def _ms(t0: float) -> int:
     return int((time.monotonic() - t0) * 1000)
 
 
-def _validate_upstreams(upstreams) -> list[str]:
-    if not isinstance(upstreams, dict):
-        return ["upstreams must be an object"]
+# A1 profile 校验（fail-closed）：schema 全字段 + 未知字段拒收。
+# id 与 secrets 段同规（^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$）——credential_ref 可含 id。
+_PROFILE_KINDS = ("engine", "cloud")
+_PROFILE_SOURCES = ("builtin", "if-import", "user")
+_PROFILE_KEYS = {"kind", "models", "credential_ref", "ingress", "enabled", "source", "note"}
+_BINDING_KEYS = {"openai_base_url", "anthropic_base_url", "host_scope"}
+
+
+def _validate_profiles(profiles) -> list[str]:
+    if not isinstance(profiles, dict):
+        return ["profiles must be an object"]
     issues: list[str] = []
-    for uid, spec in upstreams.items():
-        if not isinstance(uid, str) or not uid:
-            issues.append("upstream id must be a non-empty string")
+    for pid, spec in profiles.items():
+        if not config.profile_id_valid(pid):
+            issues.append(f"{pid}: profile id 非法（安全段：字母数字开头，限 [A-Za-z0-9._-]）")
             continue
         if not isinstance(spec, dict):
-            issues.append(f"{uid}: upstream must be an object")
+            issues.append(f"{pid}: profile must be an object")
             continue
-        base = spec.get("base_url")
-        if not isinstance(base, str) or not (base.startswith("http://") or base.startswith("https://")):
-            issues.append(f"{uid}: base_url must start with http:// or https://")
-        if not isinstance(spec.get("api_key"), str) or not spec["api_key"]:
-            issues.append(f"{uid}: api_key must be a non-empty string")
+        unknown = set(spec) - _PROFILE_KEYS
+        if unknown:
+            issues.append(f"{pid}: 未知字段 {sorted(unknown)}（fail-closed 拒收）")
+            continue
+        if spec.get("kind") not in _PROFILE_KINDS:
+            issues.append(f"{pid}: kind must be one of {list(_PROFILE_KINDS)}")
         models = spec.get("models")
         if not isinstance(models, list) or not models or \
                 not all(isinstance(m, str) and m for m in models):
-            issues.append(f"{uid}: models must be a non-empty list of strings")
-        an = spec.get("anthropic_native")  # 0.1.6 桥：缺省容忍，非 bool 拒绝
-        if an is not None and not isinstance(an, bool):
-            issues.append(f"{uid}: anthropic_native must be a boolean")
+            issues.append(f"{pid}: models must be a non-empty list of strings")
+        ref = spec.get("credential_ref")
+        if ref is not None and not (isinstance(ref, str) and config.secret_ref_valid(ref)):
+            issues.append(f"{pid}: credential_ref must be null or a valid secrets 相对名")
+        ingress = spec.get("ingress")
+        if not isinstance(ingress, dict) or \
+                not isinstance(ingress.get("openai"), bool) or \
+                not isinstance(ingress.get("anthropic"), bool):
+            issues.append(f"{pid}: ingress 必须含 openai/anthropic 两个布尔（接入端声明，不从端点推导）")
+        if not isinstance(spec.get("enabled"), bool):
+            issues.append(f"{pid}: enabled must be a boolean")
+        if spec.get("source") not in _PROFILE_SOURCES:
+            issues.append(f"{pid}: source must be one of {list(_PROFILE_SOURCES)}")
+        note = spec.get("note", "")
+        if not isinstance(note, str):
+            issues.append(f"{pid}: note must be a string")
+    return issues
+
+
+def _validate_bindings(bindings) -> list[str]:
+    if not isinstance(bindings, dict):
+        return ["bindings must be an object"]
+    issues: list[str] = []
+    for pid, spec in bindings.items():
+        if not config.profile_id_valid(pid):
+            issues.append(f"{pid}: binding id 非法（须与 profile id 一致）")
+            continue
+        if not isinstance(spec, dict):
+            issues.append(f"{pid}: binding must be an object")
+            continue
+        unknown = set(spec) - _BINDING_KEYS
+        if unknown:
+            issues.append(f"{pid}: 未知字段 {sorted(unknown)}（fail-closed 拒收）")
+            continue
+        base = spec.get("openai_base_url")
+        if not isinstance(base, str) or not (base.startswith("http://") or base.startswith("https://")):
+            issues.append(f"{pid}: openai_base_url must start with http:// or https://")
+        anth = spec.get("anthropic_base_url")
+        if anth is not None and not (isinstance(anth, str) and
+                                     (anth.startswith("http://") or anth.startswith("https://"))):
+            issues.append(f"{pid}: anthropic_base_url 缺省或 http(s)（双端点直通声明）")
+        if spec.get("host_scope") != "this-host":
+            issues.append(f'{pid}: host_scope must be "this-host"（bindings 机器绑定）')
     return issues
 
 
@@ -1869,7 +1944,7 @@ def _packs_install_worker(root, pid: str, manifest: dict) -> None:
             issues = _validate_engines(engines)
             if not issues:
                 issues = _engine_upstream_model_conflicts(
-                    engines, config.read_upstreams(root)["upstreams"])
+                    engines, config.read_profiles(root)["profiles"])
             if issues:
                 _packs_fail(root, pid, {"pack_version": manifest["pack_version"],
                                         "installed_at": None},

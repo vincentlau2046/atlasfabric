@@ -1,0 +1,432 @@
+# A1 schema 分层（0.1.9 Task 1）：profiles+bindings 双文件、ingress 接入声明、
+# 自动迁移（.bak、旧字段映射、回滚闭环）、装载 unbound 语义、admin GET/PUT 改造。
+# fixture 一律合成占位（脱敏红线）。
+import json
+import os
+import shutil
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from atlasfabric_gateway import config, server as server_mod
+from tests._harness import GatewayFixture
+
+
+def call(url: str, method: str = "GET", body: dict | None = None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    if data:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+LEGACY = {
+    "revision": 5,
+    "upstreams": {
+        "prov-a": {"api_key": "k-test-a", "base_url": "https://prov-a.example/openai",
+                   "models": ["demo-model-a", "demo-model-a2"]},
+        "prov-b": {"api_key": "k-test-b", "base_url": "https://prov-b.example/v1",
+                   "models": ["demo-model-b"], "anthropic_native": True},
+    },
+}
+
+
+def write_legacy(root: Path, doc: dict) -> bytes:
+    raw = json.dumps(doc, ensure_ascii=False, indent=2).encode()
+    p = config.upstreams_path(root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(raw)
+    return raw
+
+
+class SchemaTest(unittest.TestCase):
+    """profiles/bindings 双文件读写 + CAS。"""
+
+    def setUp(self):
+        self._tmp = __import__("tempfile").TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_read_empty(self):
+        self.assertEqual(config.read_profiles(self.root), {"revision": 0, "profiles": {}})
+        self.assertEqual(config.read_bindings(self.root), {"revision": 0, "bindings": {}})
+
+    def test_write_and_cas(self):
+        prof = {"p1": {"kind": "cloud", "models": ["demo-model-a"], "credential_ref": None,
+                       "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+                       "source": "user", "note": ""}}
+        rev = config.write_profiles(self.root, prof, 0)
+        self.assertEqual(rev, 1)
+        self.assertEqual(config.read_profiles(self.root)["profiles"], prof)
+        with self.assertRaises(config.RevisionConflict) as cm:
+            config.write_profiles(self.root, prof, 0)
+        self.assertEqual(cm.exception.current_revision, 1)
+
+        bnd = {"p1": {"openai_base_url": "https://prov-a.example/openai",
+                      "host_scope": "this-host"}}
+        self.assertEqual(config.write_bindings(self.root, bnd, 0), 1)
+        self.assertEqual(config.read_bindings(self.root)["bindings"], bnd)
+        with self.assertRaises(config.RevisionConflict):
+            config.write_bindings(self.root, bnd, 0)
+
+    def test_config_files_0600(self):
+        config.write_profiles(self.root, {"p1": {"kind": "cloud", "models": ["m"],
+                                                 "credential_ref": None,
+                                                 "ingress": {"openai": True, "anthropic": True},
+                                                 "enabled": True, "source": "user",
+                                                 "note": ""}}, 0)
+        self.assertEqual(oct(os.stat(config.profiles_path(self.root)).st_mode & 0o777), "0o600")
+        config.write_bindings(self.root, {"p1": {"openai_base_url": "https://x.example/v1",
+                                                 "host_scope": "this-host"}}, 0)
+        self.assertEqual(oct(os.stat(config.bindings_path(self.root)).st_mode & 0o777), "0o600")
+
+
+class SecretStoreTest(unittest.TestCase):
+    """secrets 相对名存取：0600、roundtrip、ref 校验 fail-closed。"""
+
+    def setUp(self):
+        self._tmp = __import__("tempfile").TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_roundtrip_and_mode(self):
+        config.write_secret(self.root, "upstreams/p1", "k-test-a")
+        self.assertEqual(config.read_secret(self.root, "upstreams/p1"), "k-test-a")
+        self.assertEqual(oct(os.stat(self.root / "secrets" / "upstreams" / "p1").st_mode & 0o777),
+                         "0o600")
+        self.assertIsNone(config.read_secret(self.root, "upstreams/absent"))
+
+    def test_ref_validation(self):
+        for ref in ("upstreams/p1", "keys/k1", "a/b/c"):
+            self.assertTrue(config.secret_ref_valid(ref), ref)
+        for ref in ("../escape", "/abs", "a/../b", "", "a//b", ".", "a/b/../c", "x" * 300):
+            self.assertFalse(config.secret_ref_valid(ref), ref)
+        with self.assertRaises(config.ConfigError):
+            config.write_secret(self.root, "../escape", "v")
+
+
+class MigrationTest(unittest.TestCase):
+    """0.1.7 upstreams.json → 首启自动拆分；.bak 保留；回滚闭环。"""
+
+    def setUp(self):
+        self._tmp = __import__("tempfile").TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "afroot"
+        (self.root / "config").mkdir(parents=True)
+        self.legacy_raw = write_legacy(self.root, LEGACY)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_split_mapping_and_bak(self):
+        self.assertTrue(config.migrate_legacy_upstreams(self.root))
+        profs = config.read_profiles(self.root)
+        bnds = config.read_bindings(self.root)
+        self.assertEqual(profs["revision"], 1)
+        self.assertEqual(bnds["revision"], 1)
+
+        pa = profs["profiles"]["prov-a"]
+        self.assertEqual(pa["kind"], "cloud")
+        self.assertEqual(pa["models"], ["demo-model-a", "demo-model-a2"])
+        self.assertEqual(pa["credential_ref"], "upstreams/prov-a")
+        self.assertEqual(pa["ingress"], {"openai": True, "anthropic": True})  # 默认 true
+        self.assertTrue(pa["enabled"])
+        self.assertEqual(pa["source"], "user")
+        self.assertEqual(pa["note"], "")
+
+        ba = bnds["bindings"]["prov-a"]
+        self.assertEqual(ba["openai_base_url"], "https://prov-a.example/openai")
+        self.assertNotIn("anthropic_base_url", ba)  # 无 anthropic 端点 → 仅 openai
+        self.assertEqual(ba["host_scope"], "this-host")
+
+        # anthropic_native:true → 双端点直通（anthropic_base_url = 原 base_url）
+        pb = profs["profiles"]["prov-b"]
+        self.assertEqual(pb["credential_ref"], "upstreams/prov-b")
+        bb = bnds["bindings"]["prov-b"]
+        self.assertEqual(bb["openai_base_url"], "https://prov-b.example/v1")
+        self.assertEqual(bb["anthropic_base_url"], "https://prov-b.example/v1")
+
+        # 凭据入 secrets（0600），原值不落在任何新配置文件
+        self.assertEqual(config.read_secret(self.root, "upstreams/prov-a"), "k-test-a")
+        self.assertEqual(config.read_secret(self.root, "upstreams/prov-b"), "k-test-b")
+        for name in ("profiles.json", "bindings.json"):
+            self.assertNotIn("k-test-", (self.root / "config" / name).read_text())
+
+        # 原文件改名 .bak，字节保留；upstreams.json 不再存在
+        bak = self.root / "config" / "upstreams.json.bak"
+        self.assertTrue(bak.is_file())
+        self.assertEqual(bak.read_bytes(), self.legacy_raw)
+        self.assertFalse(config.upstreams_path(self.root).exists())
+
+    def test_idempotent(self):
+        config.migrate_legacy_upstreams(self.root)
+        self.assertFalse(config.migrate_legacy_upstreams(self.root))
+        self.assertEqual(config.read_profiles(self.root)["revision"], 1)
+        baks = list((self.root / "config").glob("upstreams.json.bak*"))
+        self.assertEqual(len(baks), 1)
+
+    def test_rollback_closure(self):
+        """0.1.7 配置 → 0.1.9 首启迁移 → 回滚 0.1.7 仍可用（.bak 恢复即旧读路径成立）。"""
+        config.migrate_legacy_upstreams(self.root)
+        bak = self.root / "config" / "upstreams.json.bak"
+        restored = self.root / "config" / "upstreams.json"
+        shutil.copy(bak, restored)
+        # 0.1.7 读路径契约：JSON 对象 {revision:int, upstreams:{id:{api_key,base_url,models}}}
+        doc = json.loads(restored.read_text())
+        self.assertIsInstance(doc["revision"], int)
+        for uid, spec in doc["upstreams"].items():
+            self.assertIsInstance(spec["api_key"], str) and self.assertTrue(spec["api_key"])
+            self.assertTrue(spec["base_url"].startswith(("http://", "https://")))
+            self.assertTrue(spec["models"])
+        self.assertEqual(doc, LEGACY)
+
+    def test_unsafe_id_derived(self):
+        write_legacy(self.root, {"revision": 1, "upstreams": {
+            "bad/id": {"api_key": "k-test-x", "base_url": "https://x.example/v1",
+                       "models": ["demo-model-x"]}}})
+        self.assertTrue(config.migrate_legacy_upstreams(self.root))
+        profs = config.read_profiles(self.root)["profiles"]
+        self.assertNotIn("bad/id", profs)
+        (pid, pspec), = profs.items()
+        self.assertRegex(pid, r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+        self.assertIn("bad/id", pspec["note"])  # 原 id 留痕
+        self.assertIn(pid, config.read_bindings(self.root)["bindings"])
+        self.assertEqual(config.read_secret(self.root, f"upstreams/{pid}"), "k-test-x")
+
+    def test_corrupt_legacy_fail_closed(self):
+        config.upstreams_path(self.root).write_text("{not json")
+        with self.assertRaises(config.ConfigError):
+            config.load_root(self.root)
+
+    def test_incomplete_state_restarts_migration(self):
+        """崩溃恢复：迁移中 profiles 已写、bindings 未写且旧文件未改名 → 重拆收敛。
+
+        （迁移完成后旧文件已改名 .bak——此后删 bindings 不自动复活，避免旧数据
+        覆盖较新的 profiles 编辑；复活只发生在迁移中断窗口内，旧文件仍在。）"""
+        config.migrate_legacy_upstreams(self.root)
+        config.bindings_path(self.root).unlink()
+        self.assertFalse(config.migrate_legacy_upstreams(self.root))  # 旧文件已 .bak → no-op
+        # 真实中断窗口：旧文件在、profiles 在、bindings 缺
+        write_legacy(self.root, LEGACY)
+        self.assertTrue(config.migrate_legacy_upstreams(self.root))
+        self.assertEqual(config.read_bindings(self.root)["bindings"]["prov-a"]["host_scope"],
+                         "this-host")
+        self.assertEqual(config.read_profiles(self.root)["revision"], 1)  # 重拆为全新 revision 1
+
+
+class EffectiveViewTest(unittest.TestCase):
+    """装载规则：有效上游 = enabled ⨝ binding(openai_base_url 在位)；unbound 不入路由视图。"""
+
+    def setUp(self):
+        self._tmp = __import__("tempfile").TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _prof(self, pid, *, enabled=True, ref=None):
+        if ref is None:
+            ref = f"upstreams/{pid}"
+        return {"kind": "cloud", "models": [f"demo-model-{pid}"], "credential_ref": ref,
+                "ingress": {"openai": True, "anthropic": True}, "enabled": enabled,
+                "source": "user", "note": ""}
+
+    def test_join_rules(self):
+        config.write_secret(self.root, "upstreams/p1", "k-test-1")
+        config.write_profiles(self.root, {
+            "p1": self._prof("p1"),                       # 有效
+            "p2": self._prof("p2"),                       # unbound：无 binding
+            "p3": self._prof("p3", enabled=False),        # disabled：有 binding 也不路由
+            "p4": self._prof("p4"),                       # binding 缺 openai_base_url → unbound
+        }, 0)
+        config.write_bindings(self.root, {
+            "p1": {"openai_base_url": "https://prov-a.example/openai", "host_scope": "this-host"},
+            "p3": {"openai_base_url": "https://prov-c.example/openai", "host_scope": "this-host"},
+            "p4": {"openai_base_url": "", "host_scope": "this-host"},
+        }, 0)
+        view = config.read_effective_upstreams(self.root)["upstreams"]
+        self.assertEqual(set(view), {"p1"})
+        e = view["p1"]
+        self.assertEqual(e["api_key"], "k-test-1")  # secrets 解析
+        self.assertEqual(e["openai_base_url"], "https://prov-a.example/openai")
+        self.assertNotIn("anthropic_base_url", e)
+        self.assertFalse(e["anthropic_native"])
+        self.assertEqual(e["models"], ["demo-model-p1"])
+        self.assertEqual(e["ingress"], {"openai": True, "anthropic": True})
+
+    def test_dual_endpoint_native_flag(self):
+        config.write_profiles(self.root, {"p1": self._prof("p1")}, 0)
+        config.write_bindings(self.root, {"p1": {
+            "openai_base_url": "https://prov-b.example/v1",
+            "anthropic_base_url": "https://prov-b.example/v1",
+            "host_scope": "this-host"}}, 0)
+        e = config.read_effective_upstreams(self.root)["upstreams"]["p1"]
+        self.assertEqual(e["anthropic_base_url"], "https://prov-b.example/v1")
+        self.assertTrue(e["anthropic_native"])  # 直通语义由端点存在性吸收
+
+    def test_missing_secret_still_routes_with_empty_key(self):
+        """credential_ref 指向的 secrets 缺失 → 仍入视图、api_key 为空（端点事实不变）。"""
+        config.write_profiles(self.root, {"p1": self._prof("p1")}, 0)
+        config.write_bindings(self.root, {"p1": {
+            "openai_base_url": "https://prov-a.example/openai", "host_scope": "this-host"}}, 0)
+        e = config.read_effective_upstreams(self.root)["upstreams"]["p1"]
+        self.assertEqual(e["api_key"], "")
+
+
+class AdminApiTest(unittest.TestCase):
+    """admin GET/PUT 改造：/admin/profiles、/admin/bindings；/admin/upstreams 退役。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_profiles_get_put(self):
+        self.assertEqual(call(f"{self.gw.base_url}/admin/profiles"),
+                         (200, {"revision": 0, "profiles": {}}))
+        body = {"expected_revision": 0, "profiles": {"p1": {
+            "kind": "cloud", "models": ["demo-model-a"], "credential_ref": None,
+            "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+            "source": "user", "note": ""}}}
+        code, out = call(f"{self.gw.base_url}/admin/profiles", "PUT", body)
+        self.assertEqual((code, out["revision"]), (200, 1))
+        code, out = call(f"{self.gw.base_url}/admin/profiles")
+        self.assertEqual((code, out["revision"]), (200, 1))
+        self.assertEqual(out["profiles"]["p1"]["kind"], "cloud")
+        # stale CAS → 409
+        code, out = call(f"{self.gw.base_url}/admin/profiles", "PUT", body)
+        self.assertEqual((code, out["error"], out["current_revision"]),
+                         (409, "revision_conflict", 1))
+
+    def test_profiles_validation_400(self):
+        base = {"kind": "cloud", "models": ["demo-model-a"], "credential_ref": None,
+                "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+                "source": "user", "note": ""}
+        bad_bodies = [
+            {"p1": dict(base, kind="vm")},                       # kind 非法
+            {"p1": dict(base, models=[])},                       # models 空
+            {"p1": dict(base, ingress={"openai": True})},        # ingress 缺 anthropic
+            {"p1": dict(base, enabled="yes")},                   # 非 bool
+            {"p1": dict(base, source="elsewhere")},              # source 非法
+            {"p1": dict(base, credential_ref="../escape")},      # ref 越界
+            {"p1": dict(base, typo_field=1)},                    # 未知字段拒收
+            {"bad/id": base},                                    # id 非法
+        ]
+        for profs in bad_bodies:
+            code, out = call(f"{self.gw.base_url}/admin/profiles", "PUT",
+                             {"expected_revision": 0, "profiles": profs})
+            self.assertEqual(code, 400, profs)
+            self.assertEqual(out["error"], "invalid_config")
+
+    def test_bindings_get_put(self):
+        body = {"expected_revision": 0, "bindings": {"p1": {
+            "openai_base_url": "https://prov-a.example/openai", "host_scope": "this-host"}}}
+        code, out = call(f"{self.gw.base_url}/admin/bindings", "PUT", body)
+        self.assertEqual((code, out["revision"]), (200, 1))
+        code, out = call(f"{self.gw.base_url}/admin/bindings")
+        self.assertEqual(out["bindings"]["p1"]["openai_base_url"],
+                         "https://prov-a.example/openai")
+        code, out = call(f"{self.gw.base_url}/admin/bindings", "PUT", body)
+        self.assertEqual((code, out["error"]), (409, "revision_conflict"))
+
+    def test_bindings_validation_400(self):
+        bad_bodies = [
+            {"p1": {"openai_base_url": "ftp://x", "host_scope": "this-host"}},
+            {"p1": {"host_scope": "this-host"}},                              # 缺 openai_base_url
+            {"p1": {"openai_base_url": "https://x.example/v1", "host_scope": "other-host"}},
+            {"p1": {"openai_base_url": "https://x.example/v1", "host_scope": "this-host",
+                    "anthropic_base_url": "ftp://x"}},
+            {"p1": {"openai_base_url": "https://x.example/v1", "host_scope": "this-host",
+                    "extra": 1}},
+        ]
+        for bnds in bad_bodies:
+            code, out = call(f"{self.gw.base_url}/admin/bindings", "PUT",
+                             {"expected_revision": 0, "bindings": bnds})
+            self.assertEqual(code, 400, bnds)
+            self.assertEqual(out["error"], "invalid_config")
+
+    def test_upstreams_endpoint_retired(self):
+        code, _ = call(f"{self.gw.base_url}/admin/upstreams")
+        self.assertEqual(code, 404)
+        code, _ = call(f"{self.gw.base_url}/admin/upstreams", "PUT",
+                       {"expected_revision": 0, "upstreams": {}})
+        self.assertEqual(code, 404)
+
+    def test_profiles_engine_model_conflict_400(self):
+        """模型冲突双向 fail-closed（R1）：profile 不得与自有引擎声明同一模型。"""
+        issues = server_mod._engine_upstream_model_conflicts(
+            {"eng1": {"models": ["demo-model-a"]}},
+            {"p1": {"models": ["demo-model-a"]}})
+        self.assertTrue(issues)
+
+    def test_status_counts_effective_only(self):
+        body = {"expected_revision": 0, "profiles": {"p1": {
+            "kind": "cloud", "models": ["demo-model-a"], "credential_ref": None,
+            "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+            "source": "user", "note": ""}, "pu": {
+            "kind": "cloud", "models": ["demo-model-u"], "credential_ref": None,
+            "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+            "source": "user", "note": ""}}}
+        call(f"{self.gw.base_url}/admin/profiles", "PUT", body)  # pu 无 binding → unbound
+        call(f"{self.gw.base_url}/admin/bindings", "PUT", {"expected_revision": 0, "bindings": {
+            "p1": {"openai_base_url": "https://prov-a.example/openai",
+                   "host_scope": "this-host"}}})
+        _code, status = call(f"{self.gw.base_url}/api/status")
+        self.assertEqual(status["upstreams"], 1)  # 仅有效（bound）计数
+
+    def test_admin_get_leaks_no_secrets(self):
+        """GET /admin/profiles|bindings 不出现凭据值（只有 credential_ref 引用名）。"""
+        write_legacy(self.gw.root, LEGACY)
+        config.load_root(self.gw.root)  # fixture 已 load 过一次；再次触发迁移
+        for path in ("/admin/profiles", "/admin/bindings"):
+            _code, out = call(f"{self.gw.base_url}{path}")
+            self.assertNotIn("k-test-", json.dumps(out))
+        code, out = call(f"{self.gw.base_url}/admin/profiles")
+        self.assertEqual(out["profiles"]["prov-a"]["credential_ref"], "upstreams/prov-a")
+
+
+class MigrationHttpTest(unittest.TestCase):
+    """迁移后网关装载：/api/status 计数与 /admin/profiles 呈现迁移结果。"""
+
+    def setUp(self):
+        import tempfile
+        import threading
+
+        from atlasfabric_gateway import server as srv
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "afroot"
+        (self.root / "config").mkdir(parents=True)
+        write_legacy(self.root, LEGACY)
+        config.load_root(self.root)  # 首启迁移
+        self.server = srv.make_server(self.root, "127.0.0.1", 0, "test-token", None)
+        self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._thread.start()
+        self.base_url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self._thread.join(timeout=3)
+        self._tmp.cleanup()
+
+    def test_status_after_migration(self):
+        _code, status = call(f"{self.base_url}/api/status")
+        self.assertEqual(status["upstreams"], 2)  # 两条全部有效（都有 binding）
+
+
+if __name__ == "__main__":
+    unittest.main()

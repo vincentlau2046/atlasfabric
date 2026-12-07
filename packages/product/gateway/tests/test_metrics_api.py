@@ -7,7 +7,7 @@ import urllib.request
 from atlasfabric_gateway import config
 from atlasfabric_gateway.observability import aggregate_metrics, render_prometheus
 
-from tests._harness import GatewayFixture
+from tests._harness import GatewayFixture, seed_upstreams
 from tests._stub import StubUpstream
 
 CHAT = "/v1/chat/completions"
@@ -83,8 +83,8 @@ class RenderPrometheusTest(unittest.TestCase):
         stub = StubUpstream()
         stub.start({CHAT: ("json", (200, {"ok": True, "usage": {"prompt_tokens": 3, "completion_tokens": 2}}))})
         config.write_keys(gw.root, [{"id": "k1", "key": KEY}], 0)
-        config.write_upstreams(gw.root, {
-            "u1": {"base_url": stub.base_url, "api_key": "sk-up", "models": ["demo-model"]}}, 0)
+        seed_upstreams(gw.root, {
+            "u1": {"base_url": stub.base_url, "api_key": "sk-up", "models": ["demo-model"]}})
         try:
             conn = http.client.HTTPConnection("127.0.0.1", gw.port, timeout=5)
             conn.request("POST", CHAT, body=json.dumps({"model": "demo-model", "messages": []}).encode(),

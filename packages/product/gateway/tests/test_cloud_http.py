@@ -9,7 +9,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from tests._harness import GatewayFixture
+from tests._harness import GatewayFixture, seed_upstreams
 
 
 def call(url: str, method: str = "GET", body: dict | None = None):
@@ -317,10 +317,9 @@ class CloudHttpTest(unittest.TestCase):
         code, rows = call(f"{self.gw.base_url}/api/requests?limit=5")
         self.assertEqual(rows["requests"][0]["upstream"], "cloud:relay1")
         # upstream 优先于 cloud：同名模型双声明 → upstream 赢
-        call(f"{self.gw.base_url}/admin/upstreams", "PUT",
-             {"expected_revision": 0,
-              "upstreams": {"u1": {"base_url": self.stub_base + "/v1", "api_key": "up-key",
-                                   "models": ["cloud-model-1"]}}})
+        seed_upstreams(self.gw.root,
+                       {"u1": {"base_url": self.stub_base + "/v1", "api_key": "up-key",
+                               "models": ["cloud-model-1"]}})
         req = urllib.request.Request(
             f"{self.gw.base_url}/v1/chat/completions",
             data=json.dumps({"model": "cloud-model-1", "messages": []}).encode(),

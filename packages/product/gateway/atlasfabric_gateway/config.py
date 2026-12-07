@@ -1,9 +1,14 @@
 # 配置服务（实施计划 Task 2）：CAS 修订、原子写、fail-closed、环境隔离。
-# 契约见 docs/superpowers/plans/2026-12-04-atlasfabric-product-vertical-slice.md Task 2 Interfaces。
+# 0.1.9 A1 schema 分层：profiles.json（可携带：kind/models/credential_ref/ingress/enabled/source/note）
+# ⨝ bindings.json（机器绑定：openai_base_url/anthropic_base_url?/host_scope），
+# 凭据值只存 secrets/<ref>（0600）；0.1.7 旧 upstreams.json 首启自动拆分（原文件改名 .bak）。
+# 端点与接入是两个概念：bindings 是上游事实（原生说什么协议），ingress 是接入端声明（不推导）。
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -43,14 +48,19 @@ def now_iso() -> str:
 
 
 def load_root(root: Path) -> None:
-    """创建目录结构并校验既有配置可解析——损坏即 fail-closed，不以空配置启动。"""
+    """创建目录结构并校验既有配置可解析——损坏即 fail-closed，不以空配置启动。
+
+    0.1.9 首启：检测 0.1.7 旧 upstreams.json 即自动拆分为 profiles+bindings+secrets
+    （原文件改名 .bak 保留，回滚 0.1.7 恢复 .bak 即旧读路径成立）。"""
     root.mkdir(parents=True, exist_ok=True)
     (root / "config").mkdir(exist_ok=True)
     (root / "data").mkdir(exist_ok=True)
     (root / "logs").mkdir(exist_ok=True)
     secrets = root / "secrets"
     secrets.mkdir(mode=0o700, exist_ok=True)
-    for name in ("upstreams.json", "keys.json", "engines.json", "cloud.json", "security.json"):
+    migrate_legacy_upstreams(root)
+    for name in ("upstreams.json", "profiles.json", "bindings.json",
+                 "keys.json", "engines.json", "cloud.json", "security.json"):
         path = root / "config" / name
         if path.exists():
             _read_json(path)
@@ -99,20 +109,211 @@ def _cas_write(path: Path, domain: str, body_key: str, next_body: Any, expected_
 
 
 def upstreams_path(root: Path) -> Path:
+    """0.1.7 旧 upstreams.json 的路径（迁移后为 .bak；新代码不读写此文件）。"""
     return root / "config" / "upstreams.json"
 
 
-def read_upstreams(root: Path) -> dict[str, Any]:
-    path = upstreams_path(root)
+# ---------- A1 schema 分层：profiles（可携带）⨝ bindings（机器绑定）----------
+
+def profiles_path(root: Path) -> Path:
+    return root / "config" / "profiles.json"
+
+
+def bindings_path(root: Path) -> Path:
+    return root / "config" / "bindings.json"
+
+
+def read_profiles(root: Path) -> dict[str, Any]:
+    path = profiles_path(root)
     if not path.exists():
-        return {"revision": 0, "upstreams": {}}
+        return {"revision": 0, "profiles": {}}
     data = _read_json(path)
-    return {"revision": int(data.get("revision", 0)), "upstreams": data.get("upstreams", {})}
+    return {"revision": int(data.get("revision", 0)), "profiles": data.get("profiles", {})}
 
 
-def write_upstreams(root: Path, next_map: dict[str, Any], expected_revision: int) -> int:
-    # upstreams 条目含 api_key（导入/手工均可带）——0600 与 keys.json 同级
-    return _cas_write(upstreams_path(root), "upstreams", "upstreams", next_map, expected_revision, mode=0o600)
+def read_bindings(root: Path) -> dict[str, Any]:
+    path = bindings_path(root)
+    if not path.exists():
+        return {"revision": 0, "bindings": {}}
+    data = _read_json(path)
+    return {"revision": int(data.get("revision", 0)), "bindings": data.get("bindings", {})}
+
+
+def write_profiles(root: Path, next_map: dict[str, Any], expected_revision: int) -> int:
+    # profiles 不含凭据明文（credential_ref 只是引用名）；0600 与既有配置同级
+    return _cas_write(profiles_path(root), "profiles", "profiles", next_map, expected_revision, mode=0o600)
+
+
+def write_bindings(root: Path, next_map: dict[str, Any], expected_revision: int) -> int:
+    return _cas_write(bindings_path(root), "bindings", "bindings", next_map, expected_revision, mode=0o600)
+
+
+# ---------- secrets 相对名存取（A2：凭据明文只存在 secrets/，0600）----------
+
+_SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def secret_ref_valid(ref: str) -> bool:
+    """secrets 相对名：1–3 段安全段（无 ..、无绝对路径、无空段）。"""
+    if not isinstance(ref, str) or not ref or len(ref) > 200:
+        return False
+    parts = ref.split("/")
+    if len(parts) > 3:
+        return False
+    return all(_SAFE_SEGMENT.match(seg) for seg in parts)
+
+
+def profile_id_valid(pid: str) -> bool:
+    """profile/binding id：单安全段（比 secrets 相对名更严——id 不得含路径分隔）。"""
+    return isinstance(pid, str) and bool(_SAFE_SEGMENT.match(pid))
+
+
+def write_secret(root: Path, ref: str, value: str) -> None:
+    if not secret_ref_valid(ref):
+        raise ConfigError(f"secrets 相对名非法：{ref!r}")
+    if not isinstance(value, str):
+        raise ConfigError("secrets 值必须是字符串")
+    path = root / "secrets" / ref
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name, suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(value)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def read_secret(root: Path, ref: str) -> str | None:
+    if not secret_ref_valid(ref):
+        return None
+    path = root / "secrets" / ref
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+
+
+# ---------- 装载：profiles ⨝ bindings → 路由视图 ----------
+
+def read_effective_upstreams(root: Path) -> dict[str, Any]:
+    """有效上游 = enabled 且 binding 在位（openai_base_url 非空）。
+
+    binding 缺失 / disabled / 缺 openai 端点 → 不入视图（unbound / disabled 不参与路由）。
+    api_key 从 secrets/<credential_ref> 解析（缺失 → ""，端点事实不变仍可路由）。
+    anthropic_native 为兼容 0.1.7 路由分支的派生标志：= anthropic_base_url 存在
+    （A1b：直通语义由端点存在性吸收，不再独立配置）。"""
+    profs = read_profiles(root)["profiles"]
+    bnds = read_bindings(root)["bindings"]
+    out: dict[str, Any] = {}
+    for pid, prof in profs.items():
+        if prof.get("enabled") is not True:
+            continue
+        bnd = bnds.get(pid)
+        if not isinstance(bnd, dict):
+            continue  # unbound
+        base = bnd.get("openai_base_url")
+        if not (isinstance(base, str) and base):
+            continue  # unbound（binding 缺 openai 端点）
+        entry = dict(prof)
+        entry["openai_base_url"] = base
+        anth = bnd.get("anthropic_base_url")
+        if isinstance(anth, str) and anth:
+            entry["anthropic_base_url"] = anth
+        if isinstance(bnd.get("host_scope"), str):
+            entry["host_scope"] = bnd["host_scope"]
+        ref = prof.get("credential_ref")
+        if isinstance(ref, str):
+            entry["api_key"] = read_secret(root, ref) or ""
+        else:
+            entry["api_key"] = ""
+        entry["anthropic_native"] = "anthropic_base_url" in entry
+        out[pid] = entry
+    return {"upstreams": out}
+
+
+# ---------- 0.1.7 → 0.1.9 自动迁移 ----------
+
+def derive_profile_id(raw: str) -> str:
+    """旧 id 兼容：安全段原样保留；含越界字符（如 /）派生稳定 id。"""
+    if isinstance(raw, str) and _SAFE_SEGMENT.match(raw):
+        return raw
+    return "u-" + hashlib.sha256(str(raw).encode("utf-8")).hexdigest()[:16]
+
+
+def _bak_legacy_upstreams(old: Path) -> None:
+    for i in range(100):
+        cand = old.with_name(old.name + (".bak" if i == 0 else f".bak-{i}"))
+        if not cand.exists():
+            os.replace(old, cand)
+            return
+    raise ConfigError("upstreams.json.bak 命名冲突（历史副本过多）")
+
+
+def migrate_legacy_upstreams(root: Path) -> bool:
+    """0.1.7 旧 upstreams.json 首启自动拆分。
+
+    - 旧文件不存在 → no-op；profiles+bindings 已齐 → 旧文件视为回滚材料，不吞不删；
+      profiles 或 bindings 缺一（迁移中断）→ 以旧文件为源重拆（幂等收敛）。
+    - 字段映射：base_url → bindings.openai_base_url；anthropic_native:true →
+      bindings.anthropic_base_url = base_url（双端点直通）；api_key → secrets/upstreams/<id>
+      （0600），profiles 只留 credential_ref；ingress 默认 {openai:true, anthropic:true}；
+      kind=cloud / enabled=true / source=user（保持 0.1.7 普通 upstream 行为）。
+    - 迁移成功后原文件改名 .bak（字节保留；恢复 .bak 即 0.1.7 旧读路径成立）。
+    - 旧文件损坏/字段非法 → ConfigError fail-closed，不以空配置启动。
+    """
+    old = upstreams_path(root)
+    if not old.exists():
+        return False
+    prof_p, bnd_p = profiles_path(root), bindings_path(root)
+    if prof_p.exists() and bnd_p.exists():
+        return False
+    data = _read_json(old)  # 损坏 → ConfigError（fail-closed）
+    legacy = data.get("upstreams")
+    if not isinstance(legacy, dict):
+        raise ConfigError(f"旧 upstreams.json 形态非法（应含 upstreams 对象）：{old.name}")
+    profiles: dict[str, Any] = {}
+    bindings: dict[str, Any] = {}
+    for uid, spec in legacy.items():
+        if not isinstance(spec, dict):
+            raise ConfigError(f"旧 upstreams.json 条目形态非法：{uid}")
+        base = spec.get("base_url")
+        if not isinstance(base, str) or not (base.startswith("http://") or base.startswith("https://")):
+            raise ConfigError(f"旧 upstreams.json 条目 base_url 非法：{uid}")
+        models = spec.get("models")
+        if not isinstance(models, list) or not models or not all(isinstance(m, str) and m for m in models):
+            raise ConfigError(f"旧 upstreams.json 条目 models 非法：{uid}")
+        api_key = spec.get("api_key")
+        if not isinstance(api_key, str):
+            raise ConfigError(f"旧 upstreams.json 条目 api_key 非法：{uid}")
+        an = spec.get("anthropic_native")
+        if an is not None and not isinstance(an, bool):
+            raise ConfigError(f"旧 upstreams.json 条目 anthropic_native 非法：{uid}")
+        pid = derive_profile_id(uid)
+        note = "" if pid == uid else f"迁移自 upstreams.json（原 id: {uid}）"
+        ref = None
+        if api_key:
+            ref = f"upstreams/{pid}"
+            write_secret(root, ref, api_key)
+        profiles[pid] = {"kind": "cloud", "models": models, "credential_ref": ref,
+                         "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+                         "source": "user", "note": note}
+        bnd: dict[str, Any] = {"openai_base_url": base, "host_scope": "this-host"}
+        if an:
+            bnd["anthropic_base_url"] = base  # 双端点直通（同 URL，0.1.7 语义等价）
+        bindings[pid] = bnd
+    # 写序：secrets → profiles → bindings → 原文件改名 .bak（提交点）。
+    # 中断恢复：profiles/bindings 缺一 → 下次启动以旧文件重拆；两者已齐而改名未及 →
+    # 旧文件残留（明文），由 0.1.9 视为回滚材料不吞不删（操作员可手动清理）。
+    _atomic_write(prof_p, {"revision": 1, "profiles": profiles}, mode=0o600)
+    _atomic_write(bnd_p, {"revision": 1, "bindings": bindings}, mode=0o600)
+    _bak_legacy_upstreams(old)
+    return True
 
 
 def keys_path(root: Path) -> Path:
