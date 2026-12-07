@@ -58,13 +58,14 @@ class PacksHttpTest(unittest.TestCase):
     def test_catalog_shape(self):
         code, body = call(f"{self.base}/admin/packs/catalog")
         self.assertEqual(code, 200)
-        self.assertEqual(len(body["packs"]), 1)
-        entry = body["packs"][0]
-        self.assertEqual(entry["pack_id"], "llm.stub-echo")
-        self.assertEqual(entry["capability"], "llm")
-        self.assertIs(entry["builtin"], True)
-        self.assertIsInstance(entry["manifest"], dict)
-        self.assertNotIn("decision", entry)  # 目录渲染绝不探测设备
+        # 0.1.10 Task 4：真实条目入库（stub + ninfer 容器 + llama 两包）
+        self.assertEqual(len(body["packs"]), 4)
+        stub = next(e for e in body["packs"] if e["pack_id"] == "llm.stub-echo")
+        self.assertEqual(stub["capability"], "llm")
+        self.assertIs(stub["builtin"], True)
+        self.assertIsInstance(stub["manifest"], dict)
+        for entry in body["packs"]:
+            self.assertNotIn("decision", entry)  # 目录渲染绝不探测设备
 
     def test_status_initial_empty(self):
         _, body = call(f"{self.base}/admin/packs/status")

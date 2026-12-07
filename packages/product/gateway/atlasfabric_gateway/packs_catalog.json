@@ -20,6 +20,104 @@
         "resources": {"gpu_role": "none", "disk_mb": 10},
         "lifecycle": {"mode": "on_demand"}
       }
+    },
+    {
+      "pack_id": "llm.ninfer-35b",
+      "display_name": "Qwen3.6-35B-A3B（NInfer NVFP4 容器）",
+      "summary": "NInfer 引擎容器包：镜像 ninfer:master、容器内 8080、参数对齐现网（vince-pc 生产）；真机签收窗口钉死最终镜像与参数",
+      "tags": ["ninfer", "docker", "nvfp4", "exclusive"],
+      "capability": "llm",
+      "builtin": true,
+      "risk_level": "high",
+      "manifest": {
+        "pack_id": "llm.ninfer-35b",
+        "pack_version": "0.1.0",
+        "capability": "llm",
+        "model": {"id": "qwen36-35b-ninfer", "parameter_count_b": 35},
+        "runtime": {
+          "engine": "docker",
+          "image": "ninfer:master",
+          "container_port": 8080,
+          "args": [
+            "ninfer-serve", "qwen3_6_35b_a3b.ninfer",
+            "--model-id", "qwen36-35b-ninfer",
+            "--host", "0.0.0.0", "--port", "8080",
+            "--max-concurrency", "2",
+            "--max-context", "131072",
+            "--kv-capacity", "auto",
+            "--kv-dtype", "fp8",
+            "--prefill-chunk", "2048",
+            "--spec", "mtp",
+            "--lm-head-draft",
+            "--vision",
+            "--media-cache-mib", "0"
+          ],
+          "volumes": [{"host": "~/models/ninfer-nvfp4", "container": "/workspace"}],
+          "env": {"NVIDIA_DISABLE_REQUIRE": "1"},
+          "docker_args": ["--gpus", "all", "--rm"]
+        },
+        "resources": {"gpu_role": "exclusive", "disk_mb": 21800},
+        "lifecycle": {"mode": "on_demand"}
+      }
+    },
+    {
+      "pack_id": "llm.qwen3-4b-instruct-2507",
+      "display_name": "Qwen3-4B-Instruct-2507（llama.cpp）",
+      "summary": "对齐 Mac 现网已装包（IF pack 1.0.0）：模型与引擎经模型库引用，仓内零权重",
+      "tags": ["llama-cpp", "shared"],
+      "capability": "llm",
+      "builtin": true,
+      "risk_level": "medium",
+      "manifest": {
+        "pack_id": "llm.qwen3-4b-instruct-2507",
+        "pack_version": "1.0.0",
+        "capability": "llm",
+        "model": {"id": "qwen3-4b-instruct-2507", "parameter_count_b": 4},
+        "runtime": {
+          "engine": "generic",
+          "launch_argv": [
+            "~/.atlasfabric/model-lib/bin/llama-server",
+            "-m", "~/.atlasfabric/model-lib/qwen3-4b-instruct-2507-q4_k_m.gguf",
+            "--port", "{port}",
+            "--alias", "qwen3-4b-instruct-2507",
+            "--jinja",
+            "-ngl", "99",
+            "-t", "8",
+            "-c", "8192"
+          ]
+        },
+        "resources": {"gpu_role": "shared", "disk_mb": 3400},
+        "lifecycle": {"mode": "on_demand"}
+      }
+    },
+    {
+      "pack_id": "embedding.bge-m3",
+      "display_name": "BGE-M3（llama.cpp CPU embedding）",
+      "summary": "对齐 Mac 现网运行配置（Q8_0、CPU、-ngl 0）：模型经模型库引用，仓内零权重",
+      "tags": ["llama-cpp", "embedding", "cpu"],
+      "capability": "embedding",
+      "builtin": true,
+      "risk_level": "medium",
+      "manifest": {
+        "pack_id": "embedding.bge-m3",
+        "pack_version": "1.0.0",
+        "capability": "embedding",
+        "model": {"id": "bge-m3", "parameter_count_b": 1},
+        "runtime": {
+          "engine": "generic",
+          "launch_argv": [
+            "~/.atlasfabric/model-lib/bin/llama-server",
+            "-m", "~/.atlasfabric/model-lib/bge-m3-q8_0.gguf",
+            "--port", "{port}",
+            "--embedding",
+            "-ngl", "0",
+            "-t", "8",
+            "-c", "8192"
+          ]
+        },
+        "resources": {"gpu_role": "none", "disk_mb": 2600},
+        "lifecycle": {"mode": "on_demand"}
+      }
     }
   ]
 }

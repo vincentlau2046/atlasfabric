@@ -21,11 +21,20 @@ VALID_MANIFEST = {
 class CatalogTest(unittest.TestCase):
     def test_bundled_catalog_loads_and_validates(self):
         packs_list = packs.load_catalog()
-        self.assertEqual(len(packs_list), 1)
-        entry = packs_list[0]
-        self.assertEqual(entry["pack_id"], "llm.stub-echo")
-        self.assertIs(entry["builtin"], True)
-        self.assertEqual(entry["manifest"]["model"]["id"], "stub-pack-model")
+        ids = {e["pack_id"] for e in packs_list}
+        self.assertEqual(ids, {"llm.stub-echo", "llm.ninfer-35b",
+                               "llm.qwen3-4b-instruct-2507", "embedding.bge-m3"})
+        self.assertTrue(all(e["builtin"] for e in packs_list))
+        stub = next(e for e in packs_list if e["pack_id"] == "llm.stub-echo")
+        self.assertEqual(stub["manifest"]["model"]["id"], "stub-pack-model")
+
+    def test_catalog_all_entries_admissible_with_default_policy(self):
+        # 0.1.10 Task 4：真实条目必须通过 validate + admit 默认策略（别造 422 目录）
+        for entry in packs.load_catalog():
+            m = entry["manifest"]
+            packs.validate_manifest(m)  # 不抛即过
+            decision = packs.admit(m, packs.POLICY_DEFAULT, disk_free_mb=10 ** 9)
+            self.assertIsNone(decision, entry["pack_id"])
 
 
 class ManifestTest(unittest.TestCase):

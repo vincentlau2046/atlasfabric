@@ -499,6 +499,22 @@ class DockerEngineTest(unittest.TestCase):
             self.assertIn("manifest unknown", cm.exception.detail)
             self.assertNotIn("e1", StateStore(root).read()["engines"])
 
+    def test_volume_host_path_expanduser(self):
+        # catalog 约定 ~ 路径（零实例配置）；docker -v 需绝对路径 → 发射器展开
+        port = fresh_port()
+        s = dspec(port, launch={"runtime": "docker", "image": "af/x:1",
+                                "container_port": 8000,
+                                "volumes": [{"host": "~/w", "container": "/w"}]})
+        fake = FakeDocker()
+        fake.on_run = lambda: self._spawn_stub(port)
+        with TempRoot() as root, \
+                mock.patch.object(_DockerLauncher, "_docker", fake):
+            mgr = EngineManager(root)
+            mgr.start("e1", s)
+            run_cmd = fake.calls[0]
+            self.assertIn(os.path.expanduser("~/w") + ":/w", run_cmd)
+            mgr.stop("e1", s)
+
 
 if __name__ == "__main__":
     unittest.main()

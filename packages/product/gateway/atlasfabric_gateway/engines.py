@@ -194,7 +194,8 @@ class _DockerLauncher:
         argv = ["run", "-d", "--name", f"af-{engine_id}",
                 "-p", f"{spec['port']}:{launch['container_port']}"]
         for v in launch.get("volumes", []):
-            argv += ["--volume", f"{v['host']}:{v['container']}"]
+            host = os.path.expanduser(v["host"])  # catalog 约定 ~ 路径（docker -v 需绝对）
+            argv += ["--volume", f"{host}:{v['container']}"]
         for k, v in launch.get("env", {}).items():
             argv += ["-e", f"{k}={v}"]
         argv += launch.get("docker_args", [])

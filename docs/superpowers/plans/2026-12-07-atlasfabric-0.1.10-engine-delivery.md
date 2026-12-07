@@ -72,8 +72,8 @@
 **Interfaces（Produces）:** 新条目——
 - `llm.ninfer-35b`（runtime docker，`image` 用 IF 现网 NInfer 镜像名——真机签收窗口在 vince-pc 只读核对后钉死；gpu_role `exclusive`，disk_mb 按现网实际）
 - `llm.qwen3-4b-instruct-2507@1.0.0`、`embedding.bge-m3@1.0.0`（对齐 Mac 现网已装包；模型 id 引用模型库，**仓内零权重**；runtime generic）
-- [ ] 测试：load_catalog 全条目过 validate_manifest + admit(默认策略)（1-2 例）
-- [ ] 落条目 → 绿 → commit
+- [x] 测试：load_catalog 全条目（4 条）过 validate_manifest + admit(默认策略)（2 例）+ 发射器 ~ 路径展开（1 例，catalog 零实例配置 ⇔ docker -v 需绝对路径的配套）
+- [x] 落条目 → 绿 → commit（现网只读核查：NInfer 镜像 ninfer:master/容器内 8080/ninfer-serve 参数序/权重实测 21734MiB→disk_mb 21800，来源 IF models.d/qwen36-35b-ninfer.yaml + process_manager/ninfer.py + vince-pc 权重 stat；llama 两包对齐 ~/.inferfabric/packs 已装包 manifest 与现网运行配置）
 
 ### Task 5: 隔离 docker 验收脚本 + e2e 扩展
 
