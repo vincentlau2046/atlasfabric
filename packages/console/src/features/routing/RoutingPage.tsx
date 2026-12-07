@@ -58,6 +58,10 @@ export function RoutingPage() {
   const [anthBase, setAnthBase] = useState("");
   const [verdict, setVerdict] = useState<PutVerdict | null>(null);
   const [saving, setSaving] = useState(false);
+  // 编辑快照（安全评审 #8-2）：表单打开时的 profile 原文——保存时与最新值
+  // 比对，条目已被他人修改（如 ingress 收紧）即拒绝写入（fail-closed），
+  // 防 stale 编辑静默回滚他人变更。
+  const [editSnap, setEditSnap] = useState<string | null>(null);
 
   const anthMode = anthropicMode(anthEnabled, anthBase);
   const parsedModels = () =>
@@ -65,6 +69,8 @@ export function RoutingPage() {
 
   function loadRow(row: UpstreamRow) {
     setEditingId(row.id);
+    const spec = view?.profilesView.profiles?.[row.id];
+    setEditSnap(spec ? JSON.stringify(spec) : null);
     setBaseUrl(row.base_url ?? "");
     setApiKey("");
     setModels(row.models.join(", "));
@@ -75,6 +81,7 @@ export function RoutingPage() {
 
   function resetForm() {
     setEditingId(null);
+    setEditSnap(null);
     setBaseUrl("");
     setApiKey("");
     setModels("");
@@ -104,6 +111,14 @@ export function RoutingPage() {
       const existingBindings = latest.bindingsView.bindings ?? {};
       const id = editingId ?? nextFreeId(new Set(Object.keys(existingProfiles)));
       const prior = editingId ? existingProfiles[id] : undefined;
+      if (editingId) {
+        // 安全评审 #8-2：stale 编辑防御——表单打开后条目已被他人改动
+        //（含被删除、ingress 被收紧）→ 拒绝写入，强制重读后再编辑。
+        if (!prior || JSON.stringify(prior) !== editSnap) {
+          setVerdict({ ok: false, kind: "conflict", current_revision: latest.profilesView.revision });
+          return;
+        }
+      }
       const spec: ProfileSpec = {
         kind: prior?.kind ?? "cloud",
         models: parsedModels(),
@@ -154,6 +169,10 @@ export function RoutingPage() {
     setVerdict(null);
     setSaving(true);
     try {
+      // 安全评审 #8-3：目标态取自点击时所见（!row.enabled），不从最新值
+      // 反转——否则并发停用会被本次操作静默重新启用。目标态已被他人达成
+      // → no-op 成功（幂等）；期间任何其他并发改动由 CAS 409 拒绝。
+      const target = !row.enabled;
       let latest: Awaited<ReturnType<typeof fetchUpstreamsLayered>>;
       try {
         latest = await fetchUpstreamsLayered();
@@ -163,9 +182,16 @@ export function RoutingPage() {
       }
       const existing = latest.profilesView.profiles ?? {};
       const prior = existing[row.id];
-      if (!prior) return;
+      if (!prior) {
+        setVerdict({ ok: false, kind: "conflict", current_revision: latest.profilesView.revision });
+        return;
+      }
+      if (prior.enabled === target) {
+        setVerdict({ ok: true, revision: latest.profilesView.revision }); // no-op：目标态已达成
+        return;
+      }
       const pv = await putProfiles(
-        { ...existing, [row.id]: { ...prior, enabled: !prior.enabled } },
+        { ...existing, [row.id]: { ...prior, enabled: target } },
         latest.profilesView.revision,
       );
       setVerdict(pv);

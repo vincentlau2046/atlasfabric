@@ -14,11 +14,11 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 /** Shell 测试统一 stub：status 页请求空 payload，其余 404。 */
-function stubGateway() {
+function stubGateway(caps?: { engine_domain: boolean; gpu: boolean }) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
     if (path === "/api/status") {
-      return jsonResponse({ name: "atlasfabric", version: "0.1.2", started_at: "", root: "", upstreams: 0, requests_total: 0 });
+      return jsonResponse({ name: "atlasfabric", version: "0.1.2", started_at: "", root: "", upstreams: 0, requests_total: 0, ...(caps ? { capabilities: caps } : {}) });
     }
     return jsonResponse({}, 404);
   }));
@@ -76,5 +76,27 @@ describe("Shell", () => {
     stubGateway();
     renderWithProviders(<Shell />);
     expect(screen.getByRole("heading", { name: "AtlasFabric Console" })).toBeInTheDocument();
+  });
+});
+
+describe("Shell 能力门控（0.1.9 C）", () => {
+  it("engine_domain=false → 能力包/向导折叠为「本机未启用」，不挂面板", async () => {
+    stubGateway({ engine_domain: false, gpu: false });
+    const user = userEvent.setup();
+    renderWithProviders(<Shell />);
+    await user.click(screen.getByRole("button", { name: /能力包/ }));
+    expect(await screen.findByTestId("packs-offline")).toHaveTextContent("本机未启用");
+    await user.click(screen.getByRole("button", { name: /向导/ }));
+    expect(await screen.findByTestId("wizard-offline")).toHaveTextContent("本机未启用");
+    expect(screen.queryByText("部署向导")).not.toBeInTheDocument();
+  });
+
+  it("engine_domain=true → 面板照常挂载（向导真挂 WizardPanel）", async () => {
+    stubGateway({ engine_domain: true, gpu: true });
+    const user = userEvent.setup();
+    renderWithProviders(<Shell />);
+    await user.click(screen.getByRole("button", { name: /向导/ }));
+    expect(await screen.findByText("部署向导")).toBeInTheDocument();
+    expect(screen.queryByTestId("wizard-offline")).not.toBeInTheDocument();
   });
 });

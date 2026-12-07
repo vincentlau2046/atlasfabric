@@ -254,3 +254,59 @@ describe("RoutingPage（0.1.9 C：分层事实源 + 健康徽标 + 接入声明�
     await screen.findByTestId("route-list-empty");
   });
 });
+
+describe("RoutingPage 并发写防御（安全评审 #8）", () => {
+  it("编辑 stale 防御：表单打开后条目被他人修改 → 保存拒绝且不发 PUT", async () => {
+    const TIGHTENED = {
+      revision: 3,
+      profiles: { u1: { ...PROFILES.profiles.u1, ingress: { openai: true, anthropic: false } } },
+    };
+    let gets = 0;
+    const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
+      if (path === "/admin/profiles" && init?.method === "PUT") {
+        throw new Error("stale save must not PUT");
+      }
+      if (path === "/admin/profiles") {
+        gets += 1;
+        return jsonResponse(gets === 1 ? PROFILES : TIGHTENED);
+      }
+      if (path === "/admin/bindings") return jsonResponse(BINDINGS);
+      if (path === "/api/status") return jsonResponse(STATUS_OK);
+      throw new Error(`unexpected fetch: ${path}`);
+    });
+    vi.stubGlobal("fetch", f);
+    renderPage();
+    await screen.findByTestId("route-list");
+    await userEvent.setup().click(screen.getByTestId("route-edit-u1"));
+    await userEvent.setup().type(screen.getByTestId("route-models"), ", m2");
+    await userEvent.setup().click(screen.getByTestId("route-save"));
+    expect(await screen.findByTestId("route-conflict")).toHaveTextContent("已被他人修改");
+  });
+
+  it("停用并发防御：目标态已被他人达成 → no-op，不回写启用", async () => {
+    const DISABLED = {
+      revision: 3,
+      profiles: { u1: { ...PROFILES.profiles.u1, enabled: false } },
+    };
+    let gets = 0;
+    const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
+      if (path === "/admin/profiles" && init?.method === "PUT") {
+        throw new Error("no-op toggle must not PUT");
+      }
+      if (path === "/admin/profiles") {
+        gets += 1;
+        return jsonResponse(gets === 1 ? PROFILES : DISABLED);
+      }
+      if (path === "/admin/bindings") return jsonResponse(BINDINGS);
+      if (path === "/api/status") return jsonResponse(STATUS_OK);
+      throw new Error(`unexpected fetch: ${path}`);
+    });
+    vi.stubGlobal("fetch", f);
+    renderPage();
+    await screen.findByTestId("route-list");
+    await userEvent.setup().click(screen.getByTestId("route-toggle-u1"));
+    expect(await screen.findByTestId("route-ok")).toBeInTheDocument();
+  });
+});

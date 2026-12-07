@@ -120,3 +120,12 @@ Task 6: Ruling: PUT /admin/profiles 增加 write-only `key` 通道 — 探索发
 - 新增行操作：编辑（载入现存行、key 留空保持、保存改原 id 不新建）、停用/启用切换（profiles PUT 翻转 enabled）。
 - 附带修复（Task 6 门禁拥有权）：SettingsPanel.import.test.tsx 预存 typecheck 错误（TS2349，闭包内赋值 + null 初始化的 CFA 收窄）改 undefined 初始化；ModelsPage/App.test fixtures 迁移到分层端点。
 - 门禁：npx vitest run → 58 files / 555 passed；tsc --noEmit → 0 errors；eslint → clean。
+
+### Task 6 第 2 块：能力门控渲染 + 安全评审 #8
+
+- 能力门控（计划 §C）：StatusPage 引擎/GPU 面板按 /api/status capabilities 渲染——engine_domain=false → engine-block-offline「本机未启用」折叠（替代空壳空态）；gpu=false → gpu-block-offline（/api/gpu source 为唯一事实源一致）；capabilities 缺失（旧网关形）维持现状不折叠（防误折叠回归，Review Focus）。Shell 能力包/装机向导同则折叠（与状态页共享 ["af-status"] 缓存）；云端/安全/异常不门控（§C 未列）。
+- 安全评审 #8（commit 1dd2370，路由页写流）— 3 findings：
+- Task 6: Ruling: #1 [MEDIUM] 双域写非原子（profiles 成功 + bindings 失败的混合窗）— no-change：网关侧跨域事务超出 0.1.x loopback 单管理员管理面比例；混合窗内两个端点均为操作员曾配置的目的地（非攻击者可选主机），暴露 = 凭据短暂到达另一操作员配置端点，且 verdict 如实呈现 failed、重试即收敛；导入写路径（_write_af_upstreams）为同一双域时序 — 若误：需同时改指向 + 轮换 + bindings 恰好 409 才触发，瞬态。
+- Task 6: fixed #2 [MEDIUM] stale 编辑静默回滚他人 ingress 收紧 → 编辑打开时快照 profile 原文，保存时与最新值比对，条目已被他人改动（含删除）即 conflict 拒写 — RoutingPage 并发写防御 RED（stale save must not PUT）→ GREEN。
+- Task 6: fixed #3 [MEDIUM] 停用操作可能反向启用（从最新值反转）→ 目标态取自点击时所见（!row.enabled），目标态已被他人达成即 no-op 成功幂等，期间其他并发改动 CAS 409 拒绝 — RED（no-op toggle must not PUT）→ GREEN。
+- 门禁：npx vitest run → 58 files / 562 passed；tsc --noEmit → 0；eslint → 0。
