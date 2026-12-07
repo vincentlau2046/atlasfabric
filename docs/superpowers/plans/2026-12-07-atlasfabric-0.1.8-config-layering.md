@@ -88,6 +88,16 @@ Mac 端 0.1.7 验收时发现（2026-12-07）：
 - 上游凭据值移入 `secrets/<credential_ref>`（0600），profiles 只存引用；`keys.json` 同样只存 `{id, ref, 识别用摘要}`，值进 `secrets/`。
 - 管理面 PUT 写路径同步改为「写 secrets + 存引用」；local guard 与审计行为不变。具体摘要字段取形由实施者按现有 keys 结构定，原则：**任何配置文件/导出物中不再出现凭据明文**。
 
+### A3 配置初始化、模板与 CLI 文档（用户裁决 2026-12-07 第三批：配置与代码隔离）
+
+- **通用工具逻辑**：配置的交付形态 = CLI 文档 + 配置模板，不是实例配置本身。全新安装必须有零起点路径。
+- `atlasfabric init`（或等价子命令）：生成配置脚手架——`profiles.json` / `bindings.json` / `keys.json` 模板，含注释化示例条目、占位端点（如 `https://your-provider.example/openai`）、合成示例 key；模板即字段参考的最小载体。
+- CLI 配置文档：配置 schema 字段参考（A1 的 profiles/bindings/ingress 语义、端点与接入分离）经 `atlasfabric config --help` 或等价入口可查。
+- **零实例配置规则**：仓与发布制品不携带任何真实实例配置（已核实仓内无真实端点/凭据——2026-12-07 git grep 扫描，保持并加防回归断言）；一切示例/fixture 用合成占位；真实配置进入产品的唯一路径 = 用户自有的导入流程（B 节）。
+- **每端独立迁移（用户第三批裁决补充，2026-12-07）**：Mac 与 vince-pc 各自独立迁移**本机**配置——导入/迁移仅作用于本机数据目录；产品**不提供**跨机配置复制路径（不得把一端配置当制品发给另一端）；跨机一致的只有 schema 与模板。0.1.9 数据面导入同此原则。
+- **配置对比（用户第三批裁决补充）**：`atlasfabric config diff`（或等价 CLI/admin 端点，UI 后置）两级对比——① 本机配置 vs 当前 schema/模板（升级漂移检测）；② 跨端对比经**脱敏导出**：profiles 层明文可携（两端应一致）、bindings 只出形状（两端应不同）、secrets 只出指纹。把「哪些该同、哪些该不同」变成可检查项。
+- **配置不是代码**：配置不走 git/PR 流（仓内只有模板与文档）；配置变更历史由网关 revision/账本自管（沿 `revision` 字段思路延伸）。
+
 ### B 导入分类
 
 - `/admin/import/preview|apply` 与 CLI 导入：IF **本地引擎** upstream 默认 `enabled:false` + `source:"if-import"` + note 标注来源机器；云 upstream 正常导入为 profile+binding。
@@ -121,12 +131,14 @@ Mac 端 0.1.7 验收时发现（2026-12-07）：
 - [ ] **Task 5（C 后端）** capabilities、upstreams_health、周期探测与退避（含探测不阻塞转发的用例）
 - [ ] **Task 6（C 前端）** 能力门控渲染、健康徽标、接入声明开关与直通/桥接模式显示、空域折叠
 - [ ] **Task 7（C1）** 命名清理
+- [ ] **Task 8（A3）** `init` 脚手架 + CLI 配置文档 + 零实例配置防回归断言（依赖 Task 1 的 schema 定稿）
 
 ## 全局约束
 
 - 0.1.8，patch 序列；**兼容旧配置**：首启自动迁移 + 备份，读路径识别旧格式。
 - 不触碰 0.1.7 数据面鉴权契约（header 优先级语义、egress 凭据规则一字不动）；不动转发核心。**例外（用户裁决 2026-12-07 第二批）**：A1b 按裁决变更托管云分支「per-protocol base 绑定、不转换」的行为与 `anthropic_native` 独立声明语义——这是本版的既定意图，不属于违约改动。
 - 凭据明文不得出现在任何配置文件、导出物、日志、测试 fixture。
+- **配置与代码隔离（用户第三批裁决）**：仓与制品零实例配置；模板与 CLI 文档是配置的交付形态，实例配置只存在于用户数据目录。
 - IF 生产树只读红线不进；不改 InferFabric 仓任何内容。
 - 发布须当次用户授权；发布链纪律照旧：合入 main 后重打制品（CHANGELOG 在 tgz 内）、双端对同一最终 tgz（sha256）验收、registry 元数据先于 blob 传播、CI 不重打包不替代制品。
 - 版本迭代约束：patch 位自主、每轮一个 patch；本计划已获用户裁决按 patch 走。
@@ -137,6 +149,7 @@ Mac 端 0.1.7 验收时发现（2026-12-07）：
 - `unbound` 上游绝不能被路由选中（A/B 测试流量在此平台上，选错即断流）。
 - **anthropic 接入判定序**：ingress=false 必须显式 404 不静默回退；双端点直通**绝不能**经过 translate（逐字节 verbatim）；OpenAI-only 桥接的 SSE 事件流不得丢 tool_use/usage/stop_reason，错误映射保持 anthropic 形状。三分支（upstream/引擎/托管云）必须走同一判定序——统一是本次裁决的核心，任一分支私改即回归。
 - 凭据不出现在 GET /admin 响应、错误消息、日志与导出物中。
+- 模板/示例/fixture 不得出现真实端点或凭据形值（防回归扫描断言，A3）。
 - 健康探测对死端点（连接拒绝 vs 超时）的收敛速度与退避，不得拖慢转发与启动。
 - capabilities 误判（有 GPU 的 linux 端误折叠 GPU 面板 / 无 GPU 端误渲染）——以 `/api/gpu` source 为唯一事实源。
 
