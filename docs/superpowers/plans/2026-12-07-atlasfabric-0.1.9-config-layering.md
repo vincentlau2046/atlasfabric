@@ -126,14 +126,37 @@ Mac 端 0.1.7 验收时发现（2026-12-07）：
 
 顺序 A1 → A1b → A2 → B → C 后端 → C 前端 → C1，每项独立可验（TDD，先测后码）：
 
-- [ ] **Task 1（A1）** schema（profiles+bindings+ingress）、自动迁移（含 `.bak`、旧字段映射与回滚兼容用例）、装载与 `unbound` 语义、admin GET/PUT 改造
-- [ ] **Task 2（A1b）** 统一 anthropic 接入语义：三分支同判定序、ingress=false 显式 404、双端点直通、OpenAI-only 桥接（含 SSE 转换与错误映射用例）
-- [ ] **Task 3（A2）** 凭据外移（0600、admin 写路径、导出物无明文的断言测试）
-- [ ] **Task 4（B）** 导入分类（preview/apply 用例：引擎条目默认禁用 + 来源标注 + ingress/直通桥接展示）
-- [ ] **Task 5（C 后端）** capabilities、upstreams_health、周期探测与退避（含探测不阻塞转发的用例）
-- [ ] **Task 6（C 前端）** 能力门控渲染、健康徽标、接入声明开关与直通/桥接模式显示、空域折叠
-- [ ] **Task 7（C1）** 命名清理
-- [ ] **Task 8（A3）** `init` 脚手架 + CLI 配置文档 + 零实例配置防回归断言（依赖 Task 1 的 schema 定稿）
+### Task 1: A1 schema 分层
+
+schema（profiles+bindings+ingress）、自动迁移（含 `.bak`、旧字段映射与回滚兼容用例）、装载与 `unbound` 语义、admin GET/PUT 改造
+
+### Task 2: A1b 统一 anthropic 接入语义
+
+三分支同判定序、ingress=false 显式 404、双端点直通、OpenAI-only 桥接（含 SSE 转换与错误映射用例）
+
+### Task 3: A2 凭据外移
+
+凭据外移（0600、admin 写路径、导出物无明文的断言测试）
+
+### Task 4: B 导入分类
+
+导入分类（preview/apply 用例：引擎条目默认禁用 + 来源标注 + ingress/直通桥接展示）
+
+### Task 5: C 后端能力与健康
+
+capabilities、upstreams_health、周期探测与退避（含探测不阻塞转发的用例）
+
+### Task 6: C 前端门控渲染
+
+能力门控渲染、健康徽标、接入声明开关与直通/桥接模式显示、空域折叠
+
+### Task 7: C1 命名清理
+
+控制台标题 `InferFabric Console` → `AtlasFabric Console`，bundle 内 IF 残留文案清理（仅命名与文案）
+
+### Task 8: A3 配置脚手架与文档
+
+`init` 脚手架 + CLI 配置文档 + 零实例配置防回归断言（依赖 Task 1 的 schema 定稿）
 
 ## 全局约束
 
