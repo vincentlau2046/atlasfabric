@@ -51,3 +51,12 @@ Task 3: complete (commits 690c038..08e1d97, tests: bash -c 'cd packages/product/
 - Ruling（安全评审 #1 发卡侧不改）：_security_append_key 保持「先写 secret 后 CAS 追加」——CAS 失败仅留无引用孤儿槽位（无害，全量替换清理）；若反转则 CAS 成功后写 secret 失败 → 在册条目缺槽位（鉴权 fail-closed 且恢复不显然）——错则发卡窗口可用性问题，无泄露面。
 - 实现期自查修复：_known_secrets 嵌套闭包内 `s |=` 误成局部绑定（UnboundLocalError 被源 try 吞掉，engines/cloud 源从不贡献）→ 改 s.update()；由新测试首断言失败暴露。
 Security-triage: complete (commits 4c24919..5fca4dc, tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 506 passed, 2 subtests passed in 182.27s (0:03:02))
+
+## 2026-12-08 Task 4（B 导入分类：引擎条目默认禁用/来源标注/anthropic 接入声明随导入落值）
+- 分类判据（实测 IF ~/.inferfabric/cloud_provider.yaml 经 ssh 只读核对）：openai_base host 为回环（127.* / localhost / ::1）的 provider = IF 本机引擎适配端（如 opencodex → 127.0.0.1:10100/v1），导入默认 enabled:false；非回环 = 云 relay 正常启用。判据错向成本：把经本机转发才可达的云供应商误判为引擎 → 默认禁用（安全方向，管理员 UI 一键启用）；反向（引擎误判云默认启用）→ 目标机黑洞路由，故判据取「回环才禁用」窄化。
+- Ruling: source_host 为操作者声明而非快照派生——IF 快照无主机名标记，apply body 传入（HTTP 校验 ≤100 字符且无控制字符，否则 400），仅烘进引擎条目 note；错则 note 误导（纯标注，无功能影响）。
+- Ruling: noop 快路径 skipped 由 [] 改为全部记录名（内容均已在位故全部跳过）——重导前管理员改过 enabled 的条目必须以 skipped 上报且不重写（_record_equal 只比 base/api_key/models，admin 字段不进内容模型）；既有 noop 测试只断言 status，无消费者依赖 skipped==[]。
+- anthropic 接入声明落值：源带 anthropic_base 的新条目落双端点 binding（_af_base_url 剥离 /v1，AF 约定 base 不带版本段）；preview 逐条展示 category / enabled（候选默认）/ ingress_anthropic（声明恒 true，与 0.1.7 一致）/ anthropic_mode（passthrough=双端点直通，bridge=OpenAI-only 桥接）/ anthropic_base_url（脱敏原值）。
+- anthropic_base 非 http(s) URL → invalid 条目（fail-closed 不静默丢字段）。
+- 既有条目回写不变（_prof/_bnd 保真，source anthropic_base 不覆盖既有 binding 双端点 URL）。
+Task 4: complete (commits 335e817..a9c8978, tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 512 passed, 2 subtests passed in 181.64s (0:03:01))
