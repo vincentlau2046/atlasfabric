@@ -197,6 +197,28 @@ class AnomalyHttpTest(unittest.TestCase):
         row = next(x for x in reqs["requests"] if x["status"] == 404)
         self.assertEqual(row["model"], "[redacted]")
 
+    def test_profile_key_value_also_redacted(self):
+        # 安全评审 #7-3 回归钉：write-only key 通道写入的上游凭据同样进脱敏集
+        #（_profiles() 按 credential_ref 解析全集；1s TTL 内首查即含新值）。
+        req = urllib.request.Request(
+            f"{self.gw.base_url}/admin/profiles", method="PUT",
+            data=json.dumps({
+                "expected_revision": config.read_profiles(self.gw.root)["revision"],
+                "profiles": {"u-sec": {"kind": "cloud", "models": ["m-sec"],
+                                       "credential_ref": None,
+                                       "ingress": {"openai": True, "anthropic": True},
+                                       "enabled": True, "source": "user", "note": "",
+                                       "key": "sk-profile-secret-9"}}}).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            self.assertEqual(r.status, 200)
+        self._post(model="sk-profile-secret-9")  # 404 no_route（模型未声明）
+        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=10",
+                                    timeout=5) as r:
+            reqs = json.loads(r.read())
+        row = next(x for x in reqs["requests"] if x["status"] == 404)
+        self.assertEqual(row["model"], "[redacted]")
+
     def test_key_value_also_redacted(self):
         # A2 保钉：keys 值外移 secrets/keys/<id> 后，脱敏集按解析值取全集——
         # 管理面 PUT 外移的明文误填进 model 字段同样遮蔽（A2 重构不得丢失）。

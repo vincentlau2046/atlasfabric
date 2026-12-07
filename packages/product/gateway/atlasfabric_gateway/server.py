@@ -457,8 +457,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 for pid, spec in specs.items():
                     if isinstance(spec, dict) and "key" in spec:
                         k = spec.pop("key")
-                        if not isinstance(k, str) or not k:
-                            issues.append(f"{pid}: key 必须为非空字符串（write-only 通道）")
+                        if not isinstance(k, str) or not k or \
+                                any(ord(c) < 32 or ord(c) == 127 for c in k):
+                            # 安全评审 #7-5：明文进 Authorization 头——空值与
+                            # 控制字符（含 CRLF 头注入形）写通道 fail-closed；
+                            # 错误信息只述形状不回显值本身。
+                            issues.append(f"{pid}: key 必须为不含控制字符的非空字符串（write-only 通道）")
                             continue
                         ref = spec.get("credential_ref")
                         if ref is not None and ref != f"upstreams/{pid}":
@@ -493,12 +497,19 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "current_revision": exc.current_revision})
                 return
             # A2 时序：CAS 成功后写槽位；中断 → 新值缺失/旧值仍在
-            #（fail-closed，重试即收敛）。全量替换清孤儿槽位（防明文累积）。
+            #（fail-closed：转发凭据解析 read_secret or "" → 上游 401 显性失败，
+            # 与 /admin/keys 同一已裁决窗口；重试即收敛）。
             for pid, k in keys_in.items():
                 config.write_secret(root, f"upstreams/{pid}", k)
             udir = root / "secrets" / "upstreams"
             if udir.is_dir():
-                keep = set(payload.get("profiles") or {})
+                # 安全评审 #7-2：孤儿判定按「已提交 credential_ref 引用集」，
+                # 不按 profile id——他指共享槽位不被任何 id 命名，误删即静默丢凭据。
+                keep = {
+                    str(spec.get("credential_ref")).split("/")[-1]
+                    for spec in (payload.get("profiles") or {}).values()
+                    if isinstance(spec, dict) and isinstance(spec.get("credential_ref"), str)
+                }
                 for p in udir.iterdir():
                     if p.is_file() and p.name not in keep:
                         p.unlink()

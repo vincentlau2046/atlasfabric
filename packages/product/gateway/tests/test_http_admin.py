@@ -216,6 +216,42 @@ class ProfilesKeyChannelTest(unittest.TestCase):
         self.assertEqual(code, 400)
         self.assertEqual(out["error"], "invalid_config")
 
+    def test_shared_foreign_ref_slot_survives_replace(self):
+        # 安全评审 #7-2：孤儿判定必须按「已提交 credential_ref 引用集」，不得按
+        # profile id——他指共享槽位不被任何 id 命名，误删即静默丢失凭据。
+        (self.gw.root / "secrets" / "upstreams").mkdir(parents=True, exist_ok=True)
+        slot = self.gw.root / "secrets" / "upstreams" / "pool-slot"
+        slot.write_text(self.KEY_A, encoding="utf-8")
+        code, _ = self._put({
+            "u1": dict(self.prof, credential_ref="upstreams/pool-slot"),
+            "u2": dict(self.prof, credential_ref="upstreams/pool-slot"),
+        }, 0)
+        self.assertEqual(code, 200)
+        self.assertTrue(slot.exists())  # 两 profile 仍引用共享槽位，不得清理
+        # 引用移除后才清理
+        code, _ = self._put({"u1": dict(self.prof, credential_ref="upstreams/pool-slot")}, 1)
+        self.assertEqual(code, 200)
+        self.assertTrue(slot.exists())  # u1 仍引用
+        code, _ = self._put({"u1": self.prof}, 2)
+        self.assertEqual(code, 200)
+        self.assertFalse(slot.exists())  # 引用归零 → 清理
+
+    def test_key_with_control_chars_rejected(self):
+        # 安全评审 #7-5：明文进 Authorization 头——控制字符（含 CRLF 头注入形）
+        # 在写通道 fail-closed 拒收；错误信息不回显值本身。
+        evil = "af-syn\r\nX-Injected: 1"
+        code, out = self._put({"u1": dict(self.prof, key=evil)}, 0)
+        self.assertEqual(code, 400)
+        self.assertEqual(out["error"], "invalid_config")
+        self.assertNotIn(evil, json.dumps(out))  # 不回显
+        self.assertFalse((self.gw.root / "secrets" / "upstreams" / "u1").exists())
+        for bad in ("af-syn\t9", "af-syn\x009", "af-syn\x0b9", "af-syn\x7f9"):
+            code, out = self._put({"u1": dict(self.prof, key=bad)}, 0)
+            self.assertEqual(code, 400)
+        # 空格是合法 header 内容（RFC 7230 field-content），不拒
+        code, out = self._put({"u1": dict(self.prof, key="af-syn 9")}, 0)
+        self.assertEqual(code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

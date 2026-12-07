@@ -102,3 +102,12 @@ Security-triage #6: complete (tests: bash -c 'cd packages/product/gateway && pyt
 ## Task 6: C 前端门控渲染
 
 Task 6: Ruling: PUT /admin/profiles 增加 write-only `key` 通道 — 探索发现 /admin/upstreams 移除后，管理面没有任何上游凭据写路径（profiles 只收 credential_ref，无 secrets 端点）；A2 自身规则「输入契约不变（条目仍带明文 key）」对上游域的忠实完成 = profiles PUT 收 write-only key，与 /admin/keys 同则：CAS 先行、secrets 落盘在后（409 零副作用）、明文只进 secrets/upstreams/<pid>（0600）、全量替换清孤儿槽位、key 与他指 credential_ref 并存 fail-closed。否则控制台无法写入上游凭据，「控制台管理云上游」产品承诺断链 — 若误：凭据写路径与 CAS 语义不一致；已按 A2 时序实现，test_http_admin.py::ProfilesKeyChannelTest 6 例（4 RED（400 未知字段=能力缺失）→ GREEN，admin 契约 11 passed）。
+
+### 安全评审 #7（commit 37212a5，write-only key 通道）— 5 findings
+
+- Task 6: Ruling: #1 [HIGH] CAS 竞态（profiles.json 提交后 secrets 落盘中断）— no-change，与 /admin/keys A2 时序（安全评审 #1 已裁决）同一窗口同一后果：新值缺失 → read_secret None → effective api_key="" → 上游 401 显性失败（fail-closed，无错凭据、无明文泄露）；轮换中断 → 旧值延续。建议的 versioned-slot 事务锁在 loopback 单管理员单写者回环下收益不成比例 — 若误：新凭据重试前不可用（显性错误非静默）。
+- Task 6: fixed #2 [MEDIUM] 孤儿判定按 profile id 误删他指共享槽位（真实凭据丢失缺陷：credential_ref 可指非 id 名槽位，无关 PUT 全量替换即删）→ keep 改按「已提交 credential_ref 引用集」basename — test_shared_foreign_ref_slot_survives_replace RED（槽位被误删）→ GREEN。
+- Task 6: fixed #5 [MEDIUM] 明文进 Authorization 头，控制字符（CRLF 头注入形）未拒 → 写通道拒收 ord<32/127，空格为合法 header 内容不拒；issue 只述形状不回显值 — test_key_with_control_chars_rejected RED（注入形 200）→ GREEN。
+- Task 6: covered-by-design #3 [MEDIUM] 上游凭据脱敏 — _known_secrets()._profiles() 早已按 credential_ref 解析全集入脱敏集（含 disabled/unbound，此前评审裁决）；按评审要求补回归钉 test_profile_key_value_also_redacted（write-only 通道写入 → model 误填 → [redacted]），钉测试先行通过属预期（钉住既有覆盖，非新行为）。
+- Task 6: Ruling: #4 [MEDIUM] secrets/upstreams 符号链接删除面 — no-change：实例配置只在操作员私有的用户数据目录（0600/0700），能在该目录植 symlink 即已具备数据目录写权限 = 整体已失守（可直接改 profiles.json）；O_NOFOLLOW 模式（importer.py）针对的是不受信导入归档输入类，不适用于自有数据目录 — 若误：需本地数据目录写权限方可触发。
+- 门禁：python -m pytest tests/ -q → 545 passed, 2 subtests（192s）。
