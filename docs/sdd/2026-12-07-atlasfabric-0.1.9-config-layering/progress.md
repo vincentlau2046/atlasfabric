@@ -138,4 +138,4 @@ Task 6: complete (commits 7164508..0aa06a2，含评审 #7/#8 两轮 triage；tes
 - RED→GREEN：index.html title 断言 + SettingsPanel 关于卡标签断言（2 例 RED → GREEN）；SettingsPanel 为 legacy 岛面不经 Shell 挂载，测试放其自身 harness（首版误挂 Shell 导航已纠正）。
 - 门禁：npx vitest run → 58 files / 564 passed；tsc --noEmit → 0；eslint → 0。
 
-Task 7: complete (commits 248621d..<this>；tests: npx vitest run → 564 passed; tsc 0; eslint 0)
+Task 7: complete (commits 248621d..8c85521；tests: npx vitest run → 564 passed; tsc 0; eslint 0)
