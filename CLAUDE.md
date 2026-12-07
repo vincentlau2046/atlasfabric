@@ -18,7 +18,7 @@
   workdir：Mac `/Users/Apple/Projects/atlasfabric`，vince-pc `/home/vince/projects/atlasfabric`；
   - **开工/复工**：`git fetch --prune origin`，从最新 `origin/main` 的明确 SHA 开短分支，续做时重新核对；不拿本地滞后的 `main`、运行版本或 npm `latest` 当开发基点。
   - **合入前**：重新 fetch，核对 `git merge-base --is-ancestor origin/main HEAD`。落后时由主写端在任务分支 `git merge origin/main`，更新 PR 并按新 head 复验受影响项。逐条合入；前一条改变 `main` 后，下一条重核。合并由用户执行，或按该次明确授权由指定端执行。
-  - **平台门禁**：`af-mainline` 用 PR 的实际 head（不是 GitHub 合成合并提交）对照当次拉取的 `origin/main`。检查在 `main` 可用后设为必过，并在分支保护开启「合入前必须与基线同步」以覆盖检查结束到点击合入之间的变化。这个 Git 检查不代替评审或双端验收。
+  - **平台门禁**：`af-mainline` 用 PR 的实际 head（不是 GitHub 合成合并提交）对照当次拉取的 `origin/main`。门禁脚本入主线后使用主线副本；引入门禁的 PR 先自测。检查在 `main` 可用后设为必过，并在分支保护开启「合入前必须与基线同步」以覆盖检查结束到点击合入之间的变化。这个 Git 检查不代替评审或双端验收。
 - **新 session 一律 worktree 隔离**：从明确基点 `git worktree add -b <branch> <隔离路径> <基点SHA>`，
   绝不切共享树 HEAD、绝不在共享树新增未提交改动；worktree 放 /tmp（禁共享树内建目录，
   会被对方 `add -A` 扫入）；`git add` 只用显式路径；共享树遗留 M 文件先快照+diff 落 /tmp

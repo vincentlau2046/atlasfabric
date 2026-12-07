@@ -23,6 +23,17 @@ jobs:
       - name: Verify the gate with synthetic branches
         run: bash scripts/acceptance/mainline-gate.sh
       - name: Check the actual PR head against origin/main
+        shell: bash
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: bash scripts/check-mainline.sh "$PR_HEAD_SHA"
+        run: |
+          gate=scripts/check-mainline.sh
+          # Use the canonical script once available; the introducing PR must
+          # bootstrap from its own copy before this check can be required.
+          if git cat-file -e "refs/remotes/origin/main:$gate" 2>/dev/null; then
+            canonical_gate=$(mktemp "$RUNNER_TEMP/af-mainline.XXXXXXXX")
+            trap 'rm -f -- "$canonical_gate"' EXIT
+            git show "refs/remotes/origin/main:$gate" > "$canonical_gate"
+            gate=$canonical_gate
+          fi
+          bash "$gate" "$PR_HEAD_SHA"
