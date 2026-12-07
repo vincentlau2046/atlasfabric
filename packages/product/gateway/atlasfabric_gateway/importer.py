@@ -342,8 +342,12 @@ def _af_base_url(openai_base):
 def _http_url_problem(u):
     """http(s) 端点校验：返回问题描述或 None（可收）。
 
-    安全评审 #4：scheme/主机名/端口一并验——端口越界在 .port 取值时才抛
-    ValueError，只 urlsplit 试解析拦不住（原实现会以 500 炸预览/apply）。"""
+    安全评审 #4/#5：scheme/主机名/端口一并验——端口越界在 .port 取值时才抛
+    ValueError，只 urlsplit 试解析拦不住（原实现会以 500 炸预览/apply）；
+    空白/控制字符在解析前拒收（urlsplit 会静默剥 tab/换行——原始串带垃圾
+    该 invalid 让操作者改源，而非清洗后入库）。"""
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in u):
+        return "含空白或控制字符"
     try:
         parts = urllib.parse.urlsplit(u)
     except ValueError:

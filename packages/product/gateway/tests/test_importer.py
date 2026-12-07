@@ -1610,3 +1610,37 @@ providers:
         self.assertIn("主机名", reasons["no-host"])
         with self.assertRaises(importer.ImportSourceError):  # apply 拒写
             importer.apply(self.root, src, confirmed=True)
+
+
+class ImportUrlHardening2Test(unittest.TestCase):
+    """安全评审 #5：空白/控制字符在 urlsplit 前拒收（urlsplit 会静默剥
+    tab/换行——原始串带垃圾就该 invalid，而非清洗后入库）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_whitespace_and_control_chars_fail_closed(self):
+        yaml_ws = (
+            "providers:\n"
+            "  sp:\n"
+            "    openai_base: \"http://ho st:8080/v1\"\n"
+            "    enabled_models:\n      - model-sp\n"
+            "  ctrl:\n"
+            "    openai_base: \"http://host\tevil/v1\"\n"  # 字面 TAB（mini-parser 不处理转义）
+            "    enabled_models:\n      - model-ctrl\n"
+        )
+        src = _make_if_root(self.base / "ifws", yaml_text=yaml_ws)
+        p = importer.preview(self.root, src)
+        reasons = {i["name"]: i["reason"] for i in p["invalid"]}
+        self.assertIn("空白", reasons["sp"])
+        self.assertIn("控制", reasons["ctrl"])
+        with self.assertRaises(importer.ImportSourceError):
+            importer.apply(self.root, src, confirmed=True)
+        # 清洗后入库的形态绝不出现（tab 被 urlsplit 静默剥除的 differential 封死）
+        self.assertNotIn("hostevil", json.dumps(p))

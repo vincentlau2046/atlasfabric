@@ -86,3 +86,8 @@ Security-triage #4: complete (tests: bash -c 'cd packages/product/gateway && pyt
 - 状态语义：ok/down=探测；unbound/disabled=配置派生（不探测）；未探测的启用上游如实呈现 down（fail-closed），启动即发的首个探测拍数秒内纠正；配置损坏 probe_once 吞掉不炸线程（损坏态由装载/HTTP 面如实报错）。
 - 验证注：HTTP 三态测试首版误触 model_conflict fail-closed（假引擎与 upstream 同模型名）——模型名错开即过，校验语义正确性的旁证。
 Task 5: complete (commits 95cf362..9d0f8ed, tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 533 passed, 2 subtests passed in 184.76s (0:03:04))
+
+## 2026-12-08 安全评审 triage #5（URL 硬化提交的自动评审，2 项）
+- 修 #1：空白/控制字符在解析前拒收（_http_url_problem 首查）——urlsplit 会静默剥 tab/换行（清洗后入库的 differential），原始串带垃圾该 invalid 让操作者改源；测试注：mini-parser 不处理 YAML 转义，fixture 用字面 TAB。
+- Ruling（#2 不改）：路径内嵌凭据不特判——path 是上游端点事实的一部分（与 host 同级），预览展示与落盘内容一致（无 differential，操作者确认前看得到全部落点）；IF 约定凭据走 api_key/secrets（已映射 secrets/<ref>），path 认证形态不做检测/重组（启发式不可靠，模板重组是新特性非本版范围）；bindings.json 0600 在用户自有数据根。
+Security-triage #5: complete (tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 534 passed, 2 subtests passed in 184.96s (0:03:04))
