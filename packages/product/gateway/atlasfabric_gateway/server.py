@@ -1862,6 +1862,63 @@ def _packs_install_worker(root, pid: str, manifest: dict) -> None:
                     message=str(exc), action="检查日志后重试")
 
 
+# 0.1.10：launch 判别式两形态（process argv ｜ docker 容器）。白名单 fail-closed，
+# 互斥即白名单效果：argv 出现在 docker 形态 = 未知键；docker 键出现在 process 形态同拒。
+_LAUNCH_PROCESS_KEYS = {"argv", "env"}
+_LAUNCH_DOCKER_KEYS = {"runtime", "image", "container_port", "args",
+                       "volumes", "env", "docker_args"}
+
+
+def _validate_process_launch(eid: str, launch: dict) -> list[str]:
+    issues: list[str] = []
+    unknown = sorted(set(launch) - _LAUNCH_PROCESS_KEYS)
+    if unknown:
+        issues.append(f"{eid}: launch 未知字段 {unknown}（process 形态仅允许 argv/env）")
+    argv = launch.get("argv")
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
+        issues.append(f"{eid}: launch.argv must be a non-empty list of strings")
+    env = launch.get("env", {})
+    if not isinstance(env, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+        issues.append(f"{eid}: launch.env must be an object of string to string")
+    return issues
+
+
+def _validate_docker_launch(eid: str, launch: dict) -> list[str]:
+    issues: list[str] = []
+    unknown = sorted(set(launch) - _LAUNCH_DOCKER_KEYS)
+    if unknown:
+        issues.append(f"{eid}: launch 未知字段 {unknown}（docker 形态仅允许 "
+                      f"{sorted(_LAUNCH_DOCKER_KEYS)}）")
+    if launch.get("runtime") != "docker":
+        issues.append(f"{eid}: launch.runtime must be 'docker'")
+    image = launch.get("image")
+    if not isinstance(image, str) or not image:
+        issues.append(f"{eid}: launch.image must be a non-empty string")
+    cp = launch.get("container_port")
+    if isinstance(cp, bool) or not isinstance(cp, int) or not (1 <= cp <= 65535):
+        issues.append(f"{eid}: launch.container_port must be an integer in [1, 65535]")
+    for key in ("args", "docker_args"):
+        if key in launch:
+            v = launch[key]
+            if not isinstance(v, list) or not all(isinstance(a, str) and a for a in v):
+                issues.append(f"{eid}: launch.{key} must be a list of strings")
+    vols = launch.get("volumes")
+    if "volumes" in launch:
+        if not isinstance(vols, list) or not all(
+                isinstance(v, dict)
+                and isinstance(v.get("host"), str) and v["host"]
+                and isinstance(v.get("container"), str) and v["container"]
+                for v in vols):
+            issues.append(f"{eid}: launch.volumes 条目必须为含非空字符串 "
+                          f"host 与 container 的对象")
+    env = launch.get("env", {})
+    if not isinstance(env, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+        issues.append(f"{eid}: launch.env must be an object of string to string")
+    return issues
+
+
 def _validate_engines(engines) -> list[str]:
     if not isinstance(engines, dict):
         return ["engines must be an object"]
@@ -1900,14 +1957,12 @@ def _validate_engines(engines) -> list[str]:
         if spec.get("gpu_role") not in _VALID_GPU_ROLES:
             issues.append(f"{eid}: gpu_role must be one of exclusive/shared/none")
         launch = spec.get("launch")
-        if not isinstance(launch, dict) or not isinstance(launch.get("argv"), list) or \
-                not launch["argv"] or not all(isinstance(a, str) and a for a in launch["argv"]):
-            issues.append(f"{eid}: launch.argv must be a non-empty list of strings")
+        if not isinstance(launch, dict):
+            issues.append(f"{eid}: launch must be an object")
+        elif "runtime" in launch:  # 0.1.10：判别键存在 → docker 容器形态
+            issues.extend(_validate_docker_launch(eid, launch))
         else:
-            env = launch.get("env", {})
-            if not isinstance(env, dict) or not all(
-                    isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
-                issues.append(f"{eid}: launch.env must be an object of string to string")
+            issues.extend(_validate_process_launch(eid, launch))
         sleep = spec.get("sleep")
         if sleep is not None and \
                 (not isinstance(sleep, dict) or not isinstance(sleep.get("enabled"), bool)):

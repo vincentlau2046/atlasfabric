@@ -65,6 +65,26 @@ class EnginesConfigTest(unittest.TestCase):
             ("type 空", eng(type="")),
             ("sleep 非布尔", eng(sleep={"enabled": "yes"})),
             ("ready_timeout 非数字", eng(ready_timeout="soon")),  # M3：类型化，防账本写入后 ValueError
+            # 0.1.10：launch 判别式（process argv ｜ docker）——docker 形态
+            ("docker 缺 image", eng(launch={"runtime": "docker", "container_port": 8100})),
+            ("docker container_port 越界", eng(launch={"runtime": "docker", "image": "af/e:1",
+                                                       "container_port": 70000})),
+            ("docker container_port 布尔", eng(launch={"runtime": "docker", "image": "af/e:1",
+                                                       "container_port": True})),
+            ("docker 与 argv 混用", eng(launch={"runtime": "docker", "image": "af/e:1",
+                                                "container_port": 8100,
+                                                "argv": ["/bin/true"]})),
+            ("docker 未知键", eng(launch={"runtime": "docker", "image": "af/e:1",
+                                          "container_port": 8100, "gpu": "x"})),
+            ("docker runtime 值非法", eng(launch={"runtime": "podman", "image": "af/e:1",
+                                                  "container_port": 8100})),
+            ("docker volumes 非法条目", eng(launch={"runtime": "docker", "image": "af/e:1",
+                                                    "container_port": 8100,
+                                                    "volumes": [{"host": "/d"}]})),
+            ("docker env 非字符串值", eng(launch={"runtime": "docker", "image": "af/e:1",
+                                                  "container_port": 8100, "env": {"K": 1}})),
+            # process 形态同样未知键 fail-closed（两形态对称）
+            ("process 未知键", eng(launch={"argv": ["/bin/true"], "image": "af/e:1"})),
             ("引擎 id 保留字 idle", None),  # 单独断言（id 层校验，见下）
         ]
         for name, spec in cases[:-1]:
@@ -77,6 +97,18 @@ class EnginesConfigTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",
                          {"expected_revision": 0, "engines": {"idle": eng()}})
         self.assertEqual((code, out["error"]), (400, "invalid_config"))
+
+    def test_docker_launch_spec_roundtrip(self):
+        # 0.1.10：合法 docker spec PUT 200，GET /admin/engines 读回 launch 字段完整
+        launch = {"runtime": "docker", "image": "af/ninfer-engine:1.0",
+                  "container_port": 8000, "args": ["--model", "m"],
+                  "volumes": [{"host": "/data/models", "container": "/models"}],
+                  "env": {"K": "V"}, "docker_args": ["--gpus", "all"]}
+        code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",
+                         {"expected_revision": 0, "engines": {"d1": eng(launch=launch)}})
+        self.assertEqual(code, 200)
+        code, view = call(f"{self.gw.base_url}/admin/engines")
+        self.assertEqual(view["engines"]["d1"]["launch"], launch)
 
     def test_engine_engine_model_conflict_400(self):
         # M1：引擎间模型重复 fail-closed（不得静默先到者优先）

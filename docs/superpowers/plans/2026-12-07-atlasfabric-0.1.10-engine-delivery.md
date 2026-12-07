@@ -33,13 +33,14 @@
 ### Task 1: engine spec 容器形态（config.py 校验）
 
 **Files:** Modify `packages/product/gateway/atlasfabric_gateway/config.py`（`read_engines` 校验路径）；Test `packages/product/gateway/tests/test_engines_config.py`
+（执行修正 2026-12-07：校验真实落点 = `server.py _validate_engines`——`read_engines` 无校验，见 SDD ledger Ruling。）
 
 **Interfaces（Produces）:** spec.launch 判别式——
 `{"argv": [...]}`（现状，不动）｜`{"runtime": "docker", "image": str非空, "container_port": int 1-65535, "args"?: [str], "volumes"?: [{"host": str, "container": str}], "env"?: {str: str}, "docker_args"?: [str]}`。两形态互斥；未知键拒绝（沿 config 既有校验风格）。
 
-- [ ] 失败测试：docker 形态缺 image / container_port 越界 / 与 argv 混用 / 未知键 → 校验错误（4 例）
-- [ ] 通过测试：合法 docker spec 读回字段完整（1 例）
-- [ ] 实现 + 全套 `test_engines_config.py` 绿 → commit
+- [x] 失败测试：docker 形态缺 image / container_port 越界 / 与 argv 混用 / 未知键 → 校验错误（4 例；实落 9 例——补 布尔/volumes/env/runtime 值/process 未知键）
+- [x] 通过测试：合法 docker spec 读回字段完整（1 例）
+- [x] 实现 + 全套 `test_engines_config.py` 绿 → commit（全套网关 391 passed）
 
 ### Task 2: Docker 发射器（engines.py 分派）
 
