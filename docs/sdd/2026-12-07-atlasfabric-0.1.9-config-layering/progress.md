@@ -152,3 +152,10 @@ Task 7: complete (commits 248621d..8c85521；tests: npx vitest run → 564 passe
 - 门禁：python -m pytest tests/ -q → 552 passed, 2 subtests（193s；test_scaffold.py 7 例 RED→GREEN）。
 
 Task 8: complete (commits 3a82f38..4a1787a；tests: python -m pytest tests/ -q → 552 passed, 2 subtests（193s）)
+
+### 安全评审 #9（commit 4a1787a，Task 8 脚手架）— 3 findings
+
+- Task 8: fixed #1 [MEDIUM] init 在 0.1.7 旧库旁生成脚手架 → 迁移见 profiles+bindings 已齐即 no-op（回滚材料语义），旧上游被静默跳过 → init 拒绝 legacy_store_present（exit 5，引导先启动网关完成持锁迁移），并与网关同锁（gateway.lock，锁持 exit 4）复检 + 生成关 TOCTOU — test_init_refuses_legacy_store / test_init_refuses_when_gateway_lock_held RED→GREEN。
+- Task 8: Ruling: #2 [MEDIUM] _ensure_layout 路径解析（属主/符号链接/TOCTOU 加固建议）— no-change：实例配置只在操作员自有数据根（--root 为操作员输入），能向该根植 symlink/换目录即已具备数据目录写权限 = 整体已失守（可直接改 profiles.json 或换掉整个 root）；与 Task 6 triage #4（secrets symlink 删除面）同一威胁模型，O_NOFOLLOW 类加固针对不受信导入输入类，不适用于自有数据根 — 若误：需本机对操作员数据根的写权限方可触发。
+- Task 8: fixed #3 [MEDIUM] 首启零可用 key 引导缺失 — 设计保持 fail-closed（零可用 key = 数据面 401 是 0.1.7 既定姿态；回环 admin 无鉴权即引导路径；不自动签发活性 key——见本任务 Ruling）→ 补 config-reference.md「引导」节：首启先 PUT /admin/keys 建第一个 key 再接入客户端（文档属 A3 交付形态，非行为变更）。
+- 门禁：python -m pytest tests/ -q → 554 passed, 2 subtests（192s）。
