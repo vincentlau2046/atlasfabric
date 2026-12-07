@@ -23,3 +23,9 @@ Task 1: complete (commits ef816f4..9076592, tests: bash -c 'cd packages/product/
 - PR #62 认领块更新为 v2 格式：`owner: vince-pc | block: config-layering | base: 3180a71`；旧「协作字段」块整块收编进正文（版本策略 0.1.8→0.1.9 按编号勘误；发布授权约束按上方 Ruling（发布授权）同步）；PR 转 draft（Task 2 起续办；draft 计入单线，§1）。
 - 状态：Task 1 complete（上行，472 passed + 安全评审三修 385cea5）；下一 Task 2（A1b 统一 anthropic 接入语义：三分支同判定序、ingress=false 显式 404、双端点直通、OpenAI-only 桥接）。
 - 24h 失联出口（v2 §4）对齐确认（第二轮 C3，无异议）：机器只做单线判定、绝不超时接管（§1/§7）；§4 出口为接手方 PR 评论公开宣告的人工/agent 动作，可审计，受 §1 用户裁决最高位随时推翻，守方恢复活动后争议交用户裁决。
+- Task 2 Ruling: 判定序 1 gate 只认显式声明——`ingress.anthropic is False` 才拒（缺字段/缺 ingress 对象 = 接纳），与引擎分支「无 ingress 声明 → gate 跳过」同哲学——错则迁移残留或手写 profile 缺 ingress 时被误拒路由。
+- Task 2 Ruling: 云分支 native 直通保留 0.1.7 语义——转发体重序列化且 model 改写为 provider 全名（别名/短名→全名；「0.1.7 契约不变」指端点/头/不转换语义，不改既有 model 改写）；桥接仅作 openai-only 兜底新增——错则与既有云行为漂移。
+- Task 2 Ruling: 云发现能力行 anthropic 恒 True（URL 推导废止）——OpenAI-only provider 经桥也可服务 /v1/messages；native/bridge 模式区分归 B 节 preview（Task 4）——错则控制台把可桥接 provider 显示为不支持 anthropic。
+- Task 2 Ruling: 派生标志 anthropic_native 保留于 read_effective_upstreams 输出（Task 1 测试钉住「= anthropic_base_url 存在」），路由判定改按 anthropic_base_url 端点存在性，不再读该标志——错则仅冗余字段，无行为影响。
+- Task 2 Ruling: 云测试复用 bridge 测试的 BodyStub/_SSE_STREAM（import 而非复制）；_StubUpstream.seen_path 为类属性跨用例累积，断言只取本用例请求后的 [-1]——错则用例间顺序耦合，已按即刻断言规避。
+Task 2: complete (commits b2a514a..2d4b46b, tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 483 passed, 2 subtests passed in 173.59s (0:02:53))
