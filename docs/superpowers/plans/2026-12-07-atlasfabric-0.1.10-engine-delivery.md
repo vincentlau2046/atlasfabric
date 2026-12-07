@@ -62,8 +62,8 @@
 
 **Interfaces（Produces）:** `runtime.engine == "docker"` ⇔ `image`+`container_port` 必填、`launch_argv` 禁止、`args/volumes/env/docker_args` 可选；`engine == "generic"` ⇔ `launch_argv` 必填、docker 字段禁止。`build_engine_spec` docker manifest → Task 1 的 docker launch spec（`{port}` 宿主端口注入 `-p` 映射）。
 
-- [ ] 失败测试：docker manifest 缺 image / generic 混入 docker 字段 / docker 带 launch_argv / build_engine_spec 产出 docker launch 且端口注入正确（4-5 例）
-- [ ] 实现 → 全套 `test_packs.py` 绿 → commit
+- [x] 失败测试：docker manifest 缺 image / container_port 越界/布尔/字符串 / volume 条目缺 container / generic 混入 docker 字段 / docker 带 launch_argv（6 例校验）+ build_engine_spec 产出 docker launch 且 {port} 注入 args（1 例）
+- [x] 实现（_RUNTIME_DOCKER_ALLOWED 白名单 + validate_manifest docker 分支 + build_engine_spec argv 可选化；worker 按 engine 分派）→ 全套网关 405 passed → commit
 
 ### Task 4: catalog 真实条目（NInfer 包化 + Mac 现网同型）
 

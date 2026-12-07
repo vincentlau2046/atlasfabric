@@ -47,6 +47,9 @@ _ALLOWED = {
 }
 _MODEL_ALLOWED = {"id", "parameter_count_b"}
 _RUNTIME_ALLOWED = {"engine", "launch_argv"}
+_RUNTIME_DOCKER_ALLOWED = {"engine", "image", "container_port", "args",
+                           "volumes", "env", "docker_args"}
+_VOLUME_ALLOWED = {"host", "container"}
 _RESOURCES_ALLOWED = {"gpu_role", "disk_mb"}
 _LIFECYCLE_ALLOWED = {"mode"}
 
@@ -83,13 +86,46 @@ def validate_manifest(m: dict[str, Any]) -> None:
     runtime = m.get("runtime")
     if not isinstance(runtime, dict):
         raise ManifestError("runtime", "必须是对象")
-    _reject_unknown(runtime, _RUNTIME_ALLOWED, "runtime")
-    if not isinstance(runtime.get("engine"), str) or not runtime["engine"]:
+    engine = runtime.get("engine")
+    if not isinstance(engine, str) or not engine:
         raise ManifestError("runtime.engine", "必须是非空字符串")
-    argv = runtime.get("launch_argv")
-    if (not isinstance(argv, list) or not argv
-            or not all(isinstance(a, str) and a for a in argv)):
-        raise ManifestError("runtime.launch_argv", "必须是非空字符串数组")
+    if engine == "docker":  # 0.1.10 Task 3：容器形态（与 engines launch docker 形态同构）
+        _reject_unknown(runtime, _RUNTIME_DOCKER_ALLOWED, "runtime")
+        image = runtime.get("image")
+        if not isinstance(image, str) or not image:
+            raise ManifestError("runtime.image", "必须是非空字符串")
+        cp = runtime.get("container_port")
+        if isinstance(cp, bool) or not isinstance(cp, int) or not (1 <= cp <= 65535):
+            raise ManifestError("runtime.container_port", "必须是 [1, 65535] 内的整数")
+        for key in ("args", "docker_args"):
+            if key in runtime:
+                v = runtime[key]
+                if not isinstance(v, list) or not all(isinstance(a, str) and a for a in v):
+                    raise ManifestError(f"runtime.{key}", "必须是字符串数组（项非空）")
+        if "volumes" in runtime:
+            vols = runtime["volumes"]
+            if not isinstance(vols, list):
+                raise ManifestError("runtime.volumes", "必须是对象数组")
+            for vol in vols:
+                if not isinstance(vol, dict):
+                    raise ManifestError("runtime.volumes[]", "必须是对象")
+                _reject_unknown(vol, _VOLUME_ALLOWED, "runtime.volumes[]")
+                for k in ("host", "container"):
+                    if not isinstance(vol.get(k), str) or not vol[k]:
+                        raise ManifestError(f"runtime.volumes.{k}", "必须是非空字符串")
+        if "env" in runtime:
+            env = runtime["env"]
+            if not isinstance(env, dict) or not all(
+                    isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+                raise ManifestError("runtime.env", "必须是字符串到字符串的对象")
+        if "launch_argv" in runtime:
+            raise ManifestError("runtime.launch_argv", "docker 形态禁止 launch_argv")
+    else:
+        _reject_unknown(runtime, _RUNTIME_ALLOWED, "runtime")
+        argv = runtime.get("launch_argv")
+        if (not isinstance(argv, list) or not argv
+                or not all(isinstance(a, str) and a for a in argv)):
+            raise ManifestError("runtime.launch_argv", "必须是非空字符串数组")
     resources = m.get("resources")
     if not isinstance(resources, dict):
         raise ManifestError("resources", "必须是对象")
@@ -186,12 +222,31 @@ def admit(manifest: dict[str, Any], policy: dict[str, int],
 # ---------- 引擎 spec 生成（E6 桥；端口/argv 由调用方解析注入） ----------
 
 def build_engine_spec(manifest: dict[str, Any], *, engine_id: str, port: int,
-                      argv: list[str], ready_timeout: int = 10) -> dict[str, Any]:
+                      argv: list[str] | None = None,
+                      ready_timeout: int = 10) -> dict[str, Any]:
+    runtime = manifest.get("runtime") or {}
+    if runtime.get("engine") == "docker":  # 0.1.10 Task 3：容器 launch spec（Task 1 形态）
+        def _sub(v: Any) -> Any:  # {port} = 宿主端口注入（-p 映射由发射器装配）
+            return v.replace("{port}", str(port)) if isinstance(v, str) else v
+
+        launch: dict[str, Any] = {"runtime": "docker", "image": runtime["image"],
+                                  "container_port": runtime["container_port"]}
+        if "args" in runtime:
+            launch["args"] = [_sub(a) for a in runtime["args"]]
+        if "volumes" in runtime:
+            launch["volumes"] = [{"host": v["host"], "container": v["container"]}
+                                 for v in runtime["volumes"]]
+        if "env" in runtime:
+            launch["env"] = {k: _sub(v) for k, v in runtime["env"].items()}
+        if "docker_args" in runtime:
+            launch["docker_args"] = [_sub(a) for a in runtime["docker_args"]]
+    else:
+        launch = {"argv": list(argv or [])}
     return {
-        "type": "generic",
+        "type": runtime.get("engine", "generic"),
         "models": [(manifest.get("model") or {}).get("id")],
         "port": port,
         "gpu_role": (manifest.get("resources") or {}).get("gpu_role", "none"),
-        "launch": {"argv": argv},
+        "launch": launch,
         "ready_timeout": ready_timeout,
     }

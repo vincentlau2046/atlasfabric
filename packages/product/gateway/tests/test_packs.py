@@ -149,5 +149,75 @@ class BuildSpecTest(unittest.TestCase):
                                 "ready_timeout": 10})
 
 
+# ---- 0.1.10 Task 3：manifest runtime docker 形态 ----
+
+DOCKER_MANIFEST = {
+    "pack_id": "llm.stub-docker",
+    "pack_version": "1.0.0",
+    "capability": "llm",
+    "model": {"id": "docker-pack-model", "parameter_count_b": 1},
+    "runtime": {"engine": "docker", "image": "af/stub:1.0", "container_port": 8000,
+                "args": ["--model", "m", "--port", "{port}"],
+                "volumes": [{"host": "/h", "container": "/c"}],
+                "env": {"MODEL": "m"},
+                "docker_args": ["--gpus", "all"]},
+    "resources": {"gpu_role": "exclusive", "disk_mb": 10},
+    "lifecycle": {"mode": "on_demand"},
+}
+
+
+class DockerManifestTest(unittest.TestCase):
+    def test_docker_manifest_valid_passes(self):
+        self.assertIsNone(packs.validate_manifest(dict(DOCKER_MANIFEST)) or None)
+
+    def test_docker_manifest_missing_image_rejected(self):
+        bad = dict(DOCKER_MANIFEST)
+        bad["runtime"] = {k: v for k, v in bad["runtime"].items() if k != "image"}
+        with self.assertRaises(ManifestError):
+            packs.validate_manifest(bad)
+
+    def test_docker_manifest_container_port_rejected(self):
+        for cp in (70000, 0, True, "8000"):
+            bad = dict(DOCKER_MANIFEST,
+                       runtime=dict(DOCKER_MANIFEST["runtime"], container_port=cp))
+            with self.assertRaises(ManifestError):
+                packs.validate_manifest(bad)
+
+    def test_docker_manifest_volume_entry_rejected(self):
+        bad = dict(DOCKER_MANIFEST,
+                   runtime=dict(DOCKER_MANIFEST["runtime"],
+                                volumes=[{"host": "/h"}]))
+        with self.assertRaises(ManifestError):
+            packs.validate_manifest(bad)
+
+    def test_generic_with_docker_field_rejected(self):
+        bad = dict(VALID_MANIFEST,
+                   runtime={"engine": "generic", "launch_argv": ["a"], "image": "af/x:1"})
+        with self.assertRaises(ManifestError):
+            packs.validate_manifest(bad)
+
+    def test_docker_with_launch_argv_rejected(self):
+        bad = dict(DOCKER_MANIFEST,
+                   runtime=dict(DOCKER_MANIFEST["runtime"], launch_argv=["{python}"]))
+        with self.assertRaises(ManifestError):
+            packs.validate_manifest(bad)
+
+
+class DockerBuildSpecTest(unittest.TestCase):
+    def test_docker_spec_shape_and_port_injection(self):
+        spec = packs.build_engine_spec(DOCKER_MANIFEST, engine_id="llm.stub-docker",
+                                       port=9100)
+        self.assertEqual(spec, {
+            "type": "docker", "models": ["docker-pack-model"], "port": 9100,
+            "gpu_role": "exclusive",
+            "launch": {"runtime": "docker", "image": "af/stub:1.0",
+                       "container_port": 8000,
+                       "args": ["--model", "m", "--port", "9100"],
+                       "volumes": [{"host": "/h", "container": "/c"}],
+                       "env": {"MODEL": "m"},
+                       "docker_args": ["--gpus", "all"]},
+            "ready_timeout": 10})
+
+
 if __name__ == "__main__":
     unittest.main()

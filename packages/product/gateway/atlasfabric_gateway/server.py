@@ -1816,9 +1816,12 @@ def _packs_install_worker(root, pid: str, manifest: dict) -> None:
     try:
         set_stage("preparing_runtime")
         port = _free_tcp_port()
-        argv = [a.replace("{python}", sys.executable).replace("{port}", str(port))
-                for a in manifest["runtime"]["launch_argv"]]
-        spec = packs_mod.build_engine_spec(manifest, engine_id=pid, port=port, argv=argv)
+        if manifest["runtime"].get("engine") == "docker":  # 0.1.10：容器包无 argv 解析
+            spec = packs_mod.build_engine_spec(manifest, engine_id=pid, port=port)
+        else:
+            argv = [a.replace("{python}", sys.executable).replace("{port}", str(port))
+                    for a in manifest["runtime"]["launch_argv"]]
+            spec = packs_mod.build_engine_spec(manifest, engine_id=pid, port=port, argv=argv)
         set_stage("writing_config")
         for _ in range(3):
             view = config.read_engines(root)
