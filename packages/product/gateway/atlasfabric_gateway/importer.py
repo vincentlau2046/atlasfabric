@@ -711,3 +711,46 @@ def preview_observability(root, source) -> dict:
             "request_log": obs["request_log"], "power": obs["power"],
             "token_stats": obs["token_stats"], "partial": obs["partial"],
             "previous": previous.get("status") == "applied" and previous or None}
+
+
+def _obs_summary(obs: dict) -> dict:
+    """台账/响应共用的 metadata 汇总（无原始行）。"""
+    rl = obs.get("request_log") or {}
+    pw = obs.get("power") or {}
+    tk = obs.get("token_stats") or {}
+    return {"rows": rl.get("rows", 0), "device_rows": pw.get("device_rows", 0),
+            "gpu_rows": pw.get("gpu_rows", 0), "days": tk.get("days", 0)}
+
+
+def apply_observability(root, source, confirmed=False, expected_fingerprint=None) -> dict:
+    """确认后写观测域 metadata 台账（metadata-only：不碰 AF 现存配置与数据）。
+
+    - confirmed=false → ImportConfirmationRequired（端点 400）。
+    - 源不可解析 → ImportSourceError（端点 400）。
+    - expected_fingerprint 绑定预览：与源现状不符 → ImportSourceError（stale）。
+    - 同指纹且台账 status=applied → noop（无副本写入）。
+    - 无冲突概念（不写 config stores），不接 ImportConflict。
+    """
+    if not confirmed:
+        raise ImportConfirmationRequired("缺少 confirmed=true 显式确认")
+    obs = _load_observability(source)
+    fp = obs["fingerprint"]
+    if expected_fingerprint is not None and expected_fingerprint != fp:
+        raise ImportSourceError("预览指纹与源现状不符（stale preview，请重新预览）")
+
+    state_path = Path(root) / "data" / "import_observability.json"
+    summary = _obs_summary(obs)
+    if state_path.exists():
+        prev = _state_load(state_path)
+        if prev.get("source_fingerprint") == fp and prev.get("status") == "applied":
+            return {"status": "noop", "fingerprint": fp,
+                    "applied_at": prev.get("applied_at"),
+                    "summary": prev.get("summary", summary)}
+
+    applied_at = config.now_iso()
+    _state_write(state_path, {
+        "domain": "observability", "source_fingerprint": fp,
+        "status": "applied", "applied_at": applied_at,
+        "summary": summary, "partial": obs["partial"]})
+    return {"status": "applied", "fingerprint": fp, "applied_at": applied_at,
+            "summary": summary}

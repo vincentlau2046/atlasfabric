@@ -754,3 +754,66 @@ class ObservabilityPreviewTest(unittest.TestCase):
         os.utime(src / "token-stats.json", ns=(1_000_000_000, 1_000_000_000))
         fp3 = importer.preview_observability(self.root, src)["source_fingerprint"]
         self.assertNotEqual(fp1, fp3)
+
+
+class ObservabilityApplyTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+        self.src = _make_obs_root(self.base)
+        self.fp = importer.preview_observability(self.root, self.src)["source_fingerprint"]
+        self.ledger = self.root / "data" / "import_observability.json"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_apply_unconfirmed_rejected(self):
+        with self.assertRaises(importer.ImportConfirmationRequired):
+            importer.apply_observability(self.root, self.src)
+        self.assertFalse(self.ledger.exists())
+
+    def test_apply_writes_metadata_ledger_only(self):
+        out = importer.apply_observability(self.root, self.src, confirmed=True,
+                                           expected_fingerprint=self.fp)
+        self.assertEqual(out["status"], "applied")
+        self.assertEqual(out["fingerprint"], self.fp)
+        self.assertEqual(out["summary"]["rows"], 3)
+        self.assertEqual(out["summary"]["device_rows"], 2)
+        self.assertEqual(out["summary"]["days"], 2)
+        led = json.loads(self.ledger.read_text(encoding="utf-8"))
+        self.assertEqual(led["status"], "applied")
+        self.assertEqual(led["source_fingerprint"], self.fp)
+        self.assertIn("applied_at", led)
+        # metadata-only 红线：AF 根除台账外无新增文件（无原始行落库、无 .db）
+        data_files = {p.name for p in (self.root / "data").iterdir()}
+        self.assertEqual(data_files, {"import_observability.json"})
+        dbs = [p for p in self.root.rglob("*") if p.suffix in (".db", ".sqlite")]
+        self.assertEqual(dbs, [])
+
+    def test_apply_reruns_after_ledger_deleted(self):
+        # Review 4：台账被手工删除 → 不误报 noop，幂等重写
+        first = importer.apply_observability(self.root, self.src, confirmed=True,
+                                             expected_fingerprint=self.fp)
+        self.ledger.unlink()
+        again = importer.apply_observability(self.root, self.src, confirmed=True)
+        self.assertEqual(again["status"], "applied")
+        self.assertEqual(again["fingerprint"], first["fingerprint"])
+        self.assertEqual(again["summary"], first["summary"])
+
+    def test_apply_same_source_noop(self):
+        first = importer.apply_observability(self.root, self.src, confirmed=True,
+                                             expected_fingerprint=self.fp)
+        out = importer.apply_observability(self.root, self.src, confirmed=True)
+        self.assertEqual(out["status"], "noop")
+        self.assertEqual(out["applied_at"], first["applied_at"])
+        self.assertEqual(out["summary"], first["summary"])
+
+    def test_apply_stale_fingerprint_rejected(self):
+        importer.apply_observability(self.root, self.src, confirmed=True,
+                                     expected_fingerprint=self.fp)
+        os.utime(self.src / "token-stats.json", ns=(1_000_000_000, 1_000_000_000))
+        with self.assertRaises(importer.ImportSourceError):
+            importer.apply_observability(self.root, self.src, confirmed=True,
+                                         expected_fingerprint=self.fp)
