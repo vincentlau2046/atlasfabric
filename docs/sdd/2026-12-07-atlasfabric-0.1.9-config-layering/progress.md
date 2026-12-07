@@ -184,3 +184,19 @@ Task 8: complete (commits 3a82f38..4a1787a；tests: python -m pytest tests/ -q �
 - Final: Ruling: I16 文档半（config-reference.md 不入 package 文件清单）— CLI 文档可达性由 `atlasfabric config --help` epilog 自足承担（四域字段 + 写语义 + 退出码），包内复制 md 反与 docs/architecture/config-reference.md 漂移 — 若误：help 释义滞后，修订面在 epilog 单点。
 - Final: minor (deferred): M1 test_scaffold.py:69 rglob 扫描覆盖模板与仓面、未覆盖打包 tarball — 打包期检查归发布链（CI build 后置），实施面不改。
 - 门禁（终审修复批次全量）：gateway python -m pytest tests/ -q → 574 passed, 2 subtests；console npx vitest run → 58 files / 566 passed + tsc --noEmit 0 + eslint 0；bin node --test bin/lib.test.cjs bin/spawn.test.cjs → 11/11（ATLASFABRIC_GATEWAY_DIR 指向源码树，vendor 快照为 0.1.8 旧构建属发布链重建范围）。
+
+### 自动安全评审 #10（55a7780 终审修复批次的提交后自动评审）— 12 findings：4 fixed / 8 ruled
+
+- Sec#10: fixed #3 [HIGH] 数据面 JSON 解析差分绕过模型路由 — 路由按 json.loads（重复成员后者胜）取 model、直通转发原始字节，上游解析器可取前者，per-profile 模型约束可被差分化绕过 — 路由解析挂 object_pairs_hook 拒绝重复成员名（RFC 8259 SHOULD unique），重复即 400 duplicate_json（独立记账/审计原因），不路由不转发；直通保真只在无歧义模型选择子上进行 — test_duplicate_model_member_rejected_before_routing（test_cloud_http.py）RED（200 转发≠400）→ GREEN，stub.received 空。
+- Sec#10: fixed #8 [MEDIUM] config export --out 跟随符号链接写穿目标 + O_CREAT 对已存在文件不收敛权限 — O_NOFOLLOW 拒链接（fail-closed 干净报错 out_unwritable exit 2）+ fchmod 恒定 0600 — test_export_out_rejects_symlink_and_pins_0600（test_config_cli.py）RED（exit 0 写穿）→ GREEN（目标未动 + 0644→0600）。
+- Sec#10: fixed #9 [MEDIUM] 导入确认表开关失真 — overwrite 保留管理员态（I8）后预览行 enabled 仍按分类给新条目默认，既有停用云条目被显示为「云 · 启用」— 网关预览 enabled 报告落盘后状态（既有档案 _prof.enabled 为 bool 时以其为准，新条目才按分类默认）；ImportCard 开关列按预览行 enabled 渲染「导入后启用/停用」（缺省回退分类默认，旧载荷兼容）— test_preview_reports_post_apply_enabled_for_overwrite（test_importer.py）+ SettingsPage.import.test.tsx 停用云条目断言，双端 RED→GREEN。
+- Sec#10: ruled #10 [MEDIUM] 确认表凭据型 URL 回显 — no-change（已缓解）：预览两 URL（base_url/anthropic_base_url）出站前均经 _redact_base（importer.py:398——剥 userinfo + 去 query/fragment，评审 #3 既有面），确认表只渲染投影值；改动点在服务端投影不在控制台。
+- Sec#10: Ruling: #1 [HIGH] 导入「profiles+bindings 双 CAS 后落凭据槽」非单事务 — no-change（延伸 I7/I6 裁决）：崩溃窗口残留 = 新绑定指向旧槽值或缺槽——缺槽 fail-closed（401/502），旧值路径收敛于重试；代际事务（不可变版本化引用）属架构级改造出计划范围 — 若误：导入中途崩溃后操作员重跑导入即收敛。
+- Sec#10: Ruling: #4 [MEDIUM] key 轮换策略与凭据分两写 — no-change（与 #1 同类）：崩溃窗口 = 旧 key 短暂仍有效（≤秒级，操作员动作触发非攻击者可控时序），重试收敛；inference 校验 key_digest 属新机件出范围 — 若误：轮换中断后操作员重 PUT 即收敛。
+- Sec#10: Ruling: #5 [HIGH] bin 启动器不可信代码加载 — no-change（前提不成立）：数据根不参与代码解析（gatewaySourceDir 基于 __dirname 安装位 + vendor 快照 + ATLASFABRIC_GATEWAY_DIR 显式开发覆盖）；能写操作员环境变量者本可直接注 PYTHONPATH——env 覆盖面不高于既有面；生产构建 vendor 先行。
+- Sec#10: Ruling: #2 [MEDIUM] 回环分类按 URL 文本而非实际连接目标 — no-change：分类是导入默认开关（引擎→停用）的启发式非安全边界；边界 = 回环 admin + 确认表显式端点呈现（I15 决策字段）+ 操作员编辑面；回环目的地本身是引擎接入的合法形态。
+- Sec#10: Ruling: #6 [MEDIUM] 脱敏导出 profiles 明文整拷 — no-change：A1 schema fail-closed 拒收未知字段（credential_ref 间接即设计点，凭据值不在 profiles 域）；note 为操作员自由文本、可携性是 §A3 明文可携的意图；write 侧校验使投影去字段冗余。
+- Sec#10: Ruling: #7 [MEDIUM] 导出暴露 key sha256[:16] 离线比对面 — no-change：截断指纹即计划 §A3 用户裁决的对比机制（「keys/secrets 只出 sha256[:16] 指纹」）；高熵 key 的 64 位离线爆破不可行；导出文件是操作员手动产出并选择流向的工件。
+- Sec#10: Ruling: #11 [MEDIUM] 「枚举过 secrets 域但为空」的备份回退不清理现场新增凭据 — no-change（I3 裁决的既定保守方向）：假保留成本 = 孤儿文件（无害可清），假清理成本 = 凭据不可再生——不对称成立；manifest 加版本/捕获标志属格式变更，收益不抵兼容负担。
+- Sec#10: Ruling: #12 [MEDIUM] 健康探测线程扇出无上界 — no-change（已核）：probe 循环串行（health.py:157-159 while wait(1.0) 同步调 probe_once，拍与拍不重叠），线程数上界 = 操作员配置的启用+绑定上游数；固定 worker 池属重构，当前上界（单操作员桌面网关量级）不构成风险。
+- 门禁：gateway python -m pytest tests/ -q → 577 passed, 2 subtests（574+3 新测试）；console vitest 58 files / 566 passed + tsc 0 + eslint 0；bin 12/12。
