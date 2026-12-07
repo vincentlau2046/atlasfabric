@@ -139,3 +139,16 @@ Task 6: complete (commits 7164508..0aa06a2，含评审 #7/#8 两轮 triage；tes
 - 门禁：npx vitest run → 58 files / 564 passed；tsc --noEmit → 0；eslint → 0。
 
 Task 7: complete (commits 248621d..8c85521；tests: npx vitest run → 564 passed; tsc 0; eslint 0)
+
+## Task 8: A3 配置脚手架与文档（init + 模板 + 零实例防回归）
+
+- Task 8: Ruling: 「注释化示例条目」的载体 — JSON 无注释语法，注释化落为条目自描述字段（profile.note / key.name）+ docs/architecture/config-reference.md 字段参考表；模板保持合法 JSON（init 逐文件解析自检 + _validate_* 同一校验断言不漂移）——若误：模板带注释即解析失败，零起点路径断裂。
+- Task 8: Ruling: 模板 = PUT payload 形态（keys.json 示例条目含明文 key 字段）而非存储形态 — 模板是操作员的字段参考（该向 /admin/keys POST 什么），_validate_keys 校验的就是 payload 形；disabled 示例 key（enabled=false）不构成可用凭据（鉴权侧 enabled=false 恒拒）；首启 migrate_legacy_keys 自动收敛为 ref 形（幂等、.bak 回滚材料，test_init_scaffolds_fresh_root 钉住整个生命周期）——若误：payload/存储两形任一不被钉住，模板与 API 漂移。
+- Task 8: Ruling: init 不生成活性随机 key、不调 load_root — 计划 §A3 说「合成示例 key」（模板字段参考语义），生成活性 key 是计划外功能面（stdout 泄露面 + 会话外持久化凭据）；init 是纯文件脚手架，迁移归网关首启持锁执行（load_root 会跑 migrate_*，init 调用即副作用越权）——若误：init 期间写 secrets/ 与回滚材料时序混乱。
+- config._ensure_layout 从 load_root 提出（目录骨架与迁移解耦，init/网关共用同一布局逻辑；load_root 行为不变，既有 suite 验证）。
+- 退出码 5 = 已有配置（fail-closed 不覆盖，O_EXCL 防竞态；2/3/4 已被 参数/端口/锁 占用）。
+- 防回归断言（计划 Review Focus）：模板/示例无 sk- 形密钥、端点仅 .example/127.0.0.1、仓与制品零实例配置（rglob 扫描；模板目录、点目录、node_modules 豁免）。
+- 配置 diff（计划 §A3 两级对比）不在 Task 8 一行交付内 — deferred，后续裁决。
+- 门禁：python -m pytest tests/ -q → 552 passed, 2 subtests（193s；test_scaffold.py 7 例 RED→GREEN）。
+
+Task 8: complete (commits 3a82f38..4a1787a；tests: python -m pytest tests/ -q → 552 passed, 2 subtests（193s）)
