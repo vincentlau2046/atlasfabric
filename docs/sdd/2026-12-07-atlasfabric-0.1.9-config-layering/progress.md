@@ -60,3 +60,12 @@ Security-triage: complete (commits 4c24919..5fca4dc, tests: bash -c 'cd packages
 - anthropic_base 非 http(s) URL → invalid 条目（fail-closed 不静默丢字段）。
 - 既有条目回写不变（_prof/_bnd 保真，source anthropic_base 不覆盖既有 binding 双端点 URL）。
 Task 4: complete (commits 335e817..a9c8978, tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 512 passed, 2 subtests passed in 181.64s (0:03:01))
+
+## 2026-12-08 安全评审 triage #3（Task 4 提交的自动评审，5 项）
+- 修 #1（HIGH）：回环判定补数值缩写/映射形——inet_aton（十进制 2130706433、hex 0x7f.*、缺省 octet）+ ipaddress（含 ::ffff:127.x 的 ipv4_mapped）+ *.localhost + 尾点归一；只认 "127." 字面前缀时伪装成云的回环端点会默认启用（串机黑洞，本特性要根治的问题面本身）。
+- 修 #3：userinfo（user:pass@）绝不落 bindings.json——_af_base_url 重建 URL 剥凭据（openai/anthropic 同规则，鉴权值唯一归 secrets/<ref>）；畸形 URL（urlsplit 失败）进 invalid 清单拒写，_redact_base 解析失败回 "" 不回显原文（凭据明文不进配置文件红线）。
+- 修 #4：源声明的 anthropic 目的地计入内容等价（_record_equal +anth_base）——变了就是冲突（需 overwrite）/noop 失效，不得静默沿用旧落点；源未声明不比较（不推翻管理员后加的双端点，0.1.8 幂等语义保持）。
+- 修 #5：source_host 在 importer 层自验（≤100 字符无控制字符）——HTTP 层之外的直接库调用方同受约束（深度防御；值仅进 note，非注入面）。
+- Ruling（#2 不改，设计已覆盖）：双端点激活的显式批准 = preview（逐条展示 openai/anthropic 两落点脱敏值 + 直通/桥接模式）→ expected_fingerprint 绑定快照 → confirmed=true apply；再要求独立批准记录是同一确认的双门票。连接时本地目的地策略不引入：目标机回环上游是引擎特性的正身（管理员显式启用即 opt-in，note 已标注源机回环），一刀切阻断即毁掉引擎导入。
+- 验证：test_reimport_detects_changed_anthropic_destination 首版测试前提双错（src1 用无 anthropic 的默认 fixture）——修正测试后以 git stash 复验「无修复必红、有修复必绿」（RED=ImportConflict 未抛出）。
+Security-triage #3: complete (tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 516 passed, 2 subtests passed in 181.78s (0:03:01))

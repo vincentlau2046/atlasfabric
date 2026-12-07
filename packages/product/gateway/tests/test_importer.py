@@ -1467,3 +1467,84 @@ class ImportClassificationTest(unittest.TestCase):
         self.assertIn("local-engine", out["skipped"])
         self.assertIs(config.read_profiles(self.root)["profiles"][pid]["enabled"],
                       True)
+
+
+IF_YAML_SEC = """\
+providers:
+  relay-sh:
+    openai_base: https://user:secret9@relay-sh.example/v1
+    anthropic_base: https://user:secret9@relay-sh.example/anthropic/v1
+    api_key: sk-if-synthetic-0007
+    enabled_models:
+      - model-sh
+  loop-dec:
+    openai_base: http://2130706433:10100/v1
+    enabled_models:
+      - model-dec
+  loop-hex:
+    openai_base: http://0x7f.0.0.1:10100/v1
+    enabled_models:
+      - model-hex
+  loop-mapped:
+    openai_base: "http://[::ffff:127.0.0.1]:10100/v1"
+    enabled_models:
+      - model-mapped
+"""
+
+
+class ImportClassificationSecurityTest(unittest.TestCase):
+    """Task 4 安全评审 #3：分类绕过/明文落盘/noop 目的地失真/source_host 深度防御。
+
+    - 回环判定必须覆盖数值缩写（十进制 2130706433、hex 0x7f.*、IPv4-mapped ::ffff:127.x）
+      ——只认 "127." 前缀/localhost/::1 时，伪装成云的回环端点默认启用（串机黑洞）。
+    - base URL 携带 userinfo（user:pass@）时绝不能落 bindings.json（凭据明文不进配置文件）。
+    - 源声明的 anthropic 目的地计入内容等价：变了就是冲突/noop 失效，不得静默沿用旧落点。
+    - source_host 在 importer 层再验一道（HTTP 层之外的直接库调用方）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_loopback_numeric_shorthand_classified_engine(self):
+        src = _make_if_root(self.base / "ifsec", yaml_text=IF_YAML_SEC)
+        p = importer.preview(self.root, src)
+        rows = {u["name"]: u for u in p["upstreams"]}
+        for name in ("loop-dec", "loop-hex", "loop-mapped"):
+            self.assertEqual(rows[name]["category"], "engine", name)
+            self.assertIs(rows[name]["enabled"], False, name)
+        self.assertEqual(rows["relay-sh"]["category"], "cloud")
+
+    def test_userinfo_never_persisted_and_never_in_preview(self):
+        src = _make_if_root(self.base / "ifsec", yaml_text=IF_YAML_SEC)
+        p = importer.preview(self.root, src)
+        self.assertNotIn("secret9", json.dumps(p))  # 预览零明文
+        importer.apply(self.root, src, confirmed=True)
+        bnds = config.read_bindings(self.root)["bindings"]
+        sh = bnds[config.derive_profile_id("relay-sh")]
+        self.assertEqual(sh["openai_base_url"], "https://relay-sh.example")
+        self.assertEqual(sh["anthropic_base_url"], "https://relay-sh.example/anthropic")
+        self.assertNotIn("secret9", json.dumps(config.read_bindings(self.root)))
+
+    def test_reimport_detects_changed_anthropic_destination(self):
+        src1 = _make_if_root(self.base / "ifsec1", yaml_text=IF_YAML_CLASSIFIED)
+        importer.apply(self.root, src1, confirmed=True)
+        changed = IF_YAML_CLASSIFIED.replace(
+            "https://relay-a.example/anthropic/v1", "https://other.example/anthropic/v1")
+        src2 = _make_if_root(self.base / "ifsec2", yaml_text=changed)
+        with self.assertRaises(importer.ImportConflict):
+            importer.apply(self.root, src2, confirmed=True)  # 目的地变了 ≠ noop/skip
+        bnd = config.read_bindings(self.root)["bindings"][
+            config.derive_profile_id("relay-a")]
+        self.assertEqual(bnd["anthropic_base_url"],
+                         "https://relay-a.example/anthropic")  # 旧落点未被静默沿用误报
+
+    def test_apply_rejects_unsafe_source_host_at_library_layer(self):
+        src = _make_if_root(self.base / "ifsec", yaml_text=IF_YAML_CLASSIFIED)
+        for bad in ("bad\nhost", "x" * 101, "", 123):
+            with self.assertRaises(importer.ImportSourceError, msg=repr(bad)):
+                importer.apply(self.root, src, confirmed=True, source_host=bad)

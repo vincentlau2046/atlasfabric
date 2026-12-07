@@ -29,10 +29,12 @@ flow 集合 / 多行指示符 / Tab 缩进 / 重复键一律拒绝（fail-closed
 """
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import stat
 import tempfile
@@ -313,32 +315,66 @@ def _scan_keys(main_blob, wal_blob=None):
 
 
 def _af_base_url(openai_base):
-    """IF openai_base 含 /v1（转发自拼），AF base_url 不带 /v1（网关自拼）——剥离。"""
+    """IF openai_base 含 /v1（转发自拼），AF base_url 不带 /v1（网关自拼）——剥离。
+
+    安全评审 #3：userinfo（user:pass@）绝不落 bindings.json（凭据明文不进配置
+    文件）——鉴权值走 secrets/<credential_ref>，URL 一律重建为无 userinfo 形态。"""
     b = (openai_base or "").strip().rstrip("/")
     if b.endswith("/v1"):
         b = b[:-3]
-    return b
+    try:
+        parts = urllib.parse.urlsplit(b)
+    except ValueError:
+        return b
+    if parts.username is None and parts.password is None:
+        return b
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = "[%s]" % host
+    netloc = host + (":%d" % parts.port if parts.port else "")
+    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 
 def _is_loopback_url(url):
-    """回环端点判定（0.1.9 B 导入分类判据）：host 为 127.*/localhost/::1。
+    """回环端点判定（0.1.9 B 导入分类判据）：host 解析为回环地址。
 
     实测 IF ~/.inferfabric/cloud_provider.yaml：本机引擎适配端以回环 provider
     形态在册（如 openai_base: http://127.0.0.1:10100/v1）——此类上游导入后
-    默认禁用（端点是源机回环，目标机直接启用即黑洞路由）。"""
+    默认禁用（端点是源机回环，目标机直接启用即黑洞路由）。
+
+    安全评审 #1：不能只认 "127." 前缀/localhost/::1 字面——数值缩写
+    （十进制 2130706433、hex 0x7f.*、缺省 octet 127.1）与 IPv4-mapped
+    （::ffff:127.0.0.1）都解析到回环，伪装成云会被默认启用（串机黑洞）。"""
     try:
-        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
     except ValueError:
         return False
-    return host == "localhost" or host == "::1" or host.startswith("127.")
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if mapped is not None:
+            return mapped.is_loopback  # ::ffff:127.0.0.1 → IPv4 回环
+        return ip.is_loopback
+    try:
+        raw = socket.inet_aton(host)  # 数值缩写（十进制/hex/octal 组合，不做 DNS）
+    except OSError:
+        return False
+    return raw[0] == 127
 
 
 def _redact_base(url):
-    """预览展示用：剥 userinfo（凭据不进预览）；导入仍用完整 URL。"""
+    """预览展示用：剥 userinfo（凭据不进预览）；解析失败不回显原文（评审 #3）。"""
     try:
         parts = urllib.parse.urlsplit(url)
     except ValueError:
-        return url
+        return ""
     if parts.username is None and parts.password is None:
         return url
     host = parts.hostname or ""
@@ -390,6 +426,19 @@ def _provider_records(doc, secrets_map):
         if anth and not anth.startswith(("http://", "https://")):
             invalid.append({"name": name,
                             "reason": "anthropic_base 非 http(s) URL"})
+            continue
+        # 安全评审 #3：畸形 URL（urlsplit 解析失败）先拒后写——不可解析的
+        # 端点进 invalid 清单，绝不带着无法消毒的原文落 binding/预览
+        malformed = False
+        for label, u in (("openai_base", base), ("anthropic_base", anth)):
+            if u:
+                try:
+                    urllib.parse.urlsplit(u)
+                except ValueError:
+                    invalid.append({"name": name, "reason": f"{label} 无法解析"})
+                    malformed = True
+                    break
+        if malformed:
             continue
         enabled = rec.get("enabled_models")
         if isinstance(enabled, list) and enabled:
@@ -443,11 +492,22 @@ def _engine_model_owner(engines, model):
     return None
 
 
-def _record_equal(existing, base, api_key, models):
-    return (isinstance(existing, dict)
+def _record_equal(existing, base, api_key, models, anth_base=None):
+    """内容等价（幂等 skip / noop 复核 / 冲突判定的共同依据）。
+
+    安全评审 #4：源**声明** anthropic 端点时，落点一致性计入内容——变了就是
+    冲突（需 overwrite），不得 noop/skip 静默沿用旧落点；源未声明（None/""）
+    不比较（不推翻管理员后加的双端点，幂等语义保持 0.1.8）。"""
+    if not (isinstance(existing, dict)
             and existing.get("base_url") == base
             and (existing.get("api_key") or "") == api_key
-            and list(existing.get("models") or []) == models)
+            and list(existing.get("models") or []) == models):
+        return False
+    if anth_base:
+        cur = (existing.get("_bnd") or {}).get("anthropic_base_url") or ""
+        if _af_base_url(cur) != anth_base:
+            return False
+    return True
 
 
 def _af_merged_view(root):
@@ -498,10 +558,12 @@ def _analyze_views(af, engines, records):
         # 预览/apply 若按原名查 pid 键控视图，不安全源名会漏判直接覆盖。
         existing = af.get(config.derive_profile_id(rec["name"]))
         if existing is not None and not _record_equal(existing, base, rec["api_key"],
-                                                      rec["models"]):
+                                                      rec["models"],
+                                                      _af_base_url(anth)):
             # 同名才是冲突；AF 尚不存在的新上游不是冲突
             conflicts.append({"name": rec["name"], "kind": "upstream",
-                              "reason": "同名 upstream 内容不同（base_url/models/密钥）"})
+                              "reason": "同名 upstream 内容不同"
+                                        "（base_url/models/密钥/anthropic 端点）"})
         for m in rec["models"]:
             owner = _engine_model_owner(engines, m)
             if owner is not None:
@@ -632,7 +694,8 @@ def _content_current(root, records):
     for rec in records:
         pid = config.derive_profile_id(rec["name"])
         base = _af_base_url(rec["openai_base"])
-        if not _record_equal(cur.get(pid), base, rec["api_key"], rec["models"]):
+        if not _record_equal(cur.get(pid), base, rec["api_key"], rec["models"],
+                             _af_base_url(rec.get("anthropic_base") or "")):
             return False
     return True
 
@@ -661,6 +724,11 @@ def apply(root, source, confirmed=False, overwrite=False, expected_fingerprint=N
                                 + json.dumps(invalid, ensure_ascii=False))
     if expected_fingerprint is not None and expected_fingerprint != fp:
         raise ImportSourceError("预览指纹与源现状不符（stale preview，请重新预览）")
+    # 安全评审 #5：source_host 在 importer 层自验（HTTP 层之外的直接库调用方同受约束）
+    if source_host is not None and (not isinstance(source_host, str)
+                                    or not source_host or len(source_host) > 100
+                                    or any(ord(c) < 32 for c in source_host)):
+        raise ImportSourceError("source_host 非法（≤100 字符且无控制字符）")
 
     state_path = Path(root) / "data" / "import_state.json"
     if state_path.exists():
@@ -694,7 +762,8 @@ def apply(root, source, confirmed=False, overwrite=False, expected_fingerprint=N
             pid = config.derive_profile_id(name)
             existing = cur.get(pid)
             base = _af_base_url(rec["openai_base"])
-            if _record_equal(existing, base, rec["api_key"], rec["models"]):
+            if _record_equal(existing, base, rec["api_key"], rec["models"],
+                             _af_base_url(rec.get("anthropic_base") or "")):
                 skipped.append(name)  # 同内容幂等，不重写
                 continue
             imported.append(name)
