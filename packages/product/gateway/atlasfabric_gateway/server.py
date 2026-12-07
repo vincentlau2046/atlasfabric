@@ -29,6 +29,7 @@ from . import importer as importer_mod
 from . import translate as translate_mod
 from .observability import AnomalyCollector
 from .requestlog import RequestLog
+from . import upgrade
 
 CHAT_COMPLETIONS = "/v1/chat/completions"
 ANTHROPIC_MESSAGES = "/v1/messages"
@@ -61,6 +62,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     """组装网关服务；log=None 时在 <root>/data/requests.db 自建请求日志；
     console_path 缺省取包内 console/index.html（测试可注入）。"""
     root = Path(root)
+    # 0.1.8 ③：迁移前置备份（fail-closed）——旧 schema 库在打开迁移前先整代备份；
+    # 备份失败即启动失败，绝不在无副本的情况下触发 schema 迁移。
+    upgrade.ensure_backup(root)
     log = log if log is not None else RequestLog(root / "data" / "requests.db")
     console_file = Path(console_path) if console_path is not None else _default_console_path()
     started_at = config.now_iso()
@@ -526,7 +530,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     continue
             raise RuntimeError("keys CAS contention")
 
-        # ---------- 0.1.6 显式导入首批：IF 配置根 → AF ----------
+        # ---------- 0.1.6 显式导入首批：IF 配置根 → AF（0.1.8 起按 domain 分发） ----------
         def _import_source_of(self, payload) -> str | None:
             source = payload.get("source_path")
             if not isinstance(source, str) or not source:
@@ -534,6 +538,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "detail": "source_path 必须是非空字符串"})
                 return None
             return source
+
+        def _import_domain_of(self, payload) -> str | None:
+            """可选 domain 字段：缺省 config（0.1.6 契约不变）；未知值 → None（400）。"""
+            domain = payload.get("domain", "config")
+            if domain not in importer_mod.IMPORT_DOMAINS:
+                self._json(400, {"error": "invalid_import_domain",
+                                 "detail": f"domain 须为 {'/'.join(importer_mod.IMPORT_DOMAINS)}"})
+                return None
+            return domain
 
         def _handle_import_preview(self, body: bytes) -> None:
             payload = self._cloud_parse(body)
@@ -543,8 +556,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             source = self._import_source_of(payload)
             if source is None:
                 return
+            domain = self._import_domain_of(payload)
+            if domain is None:
+                return
             try:
-                out = importer_mod.preview(root, source)
+                if domain == "observability":
+                    out = importer_mod.preview_observability(root, Path(source))
+                elif domain == "packs":
+                    out = importer_mod.preview_packs(root, Path(source))
+                else:
+                    out = importer_mod.preview(root, source)
             except importer_mod.ImportSourceError as exc:
                 self._json(400, {"error": "invalid_import_source",
                                  "detail": str(exc)})
@@ -560,6 +581,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             source = self._import_source_of(payload)
             if source is None:
                 return
+            domain = self._import_domain_of(payload)
+            if domain is None:
+                return
             confirmed = payload.get("confirmed", False)
             overwrite = payload.get("overwrite", False)
             expected_fp = payload.get("expected_fingerprint")
@@ -568,9 +592,19 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(400, {"error": "invalid request"})
                 return
             try:
-                out = importer_mod.apply(root, source, confirmed=confirmed,
-                                         overwrite=overwrite,
-                                         expected_fingerprint=expected_fp)
+                if domain == "observability":
+                    # metadata-only：无 overwrite/冲突语义（传入值忽略）
+                    out = importer_mod.apply_observability(
+                        root, Path(source), confirmed=confirmed,
+                        expected_fingerprint=expected_fp)
+                elif domain == "packs":
+                    out = importer_mod.apply_packs(
+                        root, Path(source), confirmed=confirmed,
+                        expected_fingerprint=expected_fp)
+                else:
+                    out = importer_mod.apply(root, source, confirmed=confirmed,
+                                             overwrite=overwrite,
+                                             expected_fingerprint=expected_fp)
             except importer_mod.ImportConfirmationRequired:
                 self._json(400, {"error": "confirmation_required"})
                 return
