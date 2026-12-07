@@ -1,6 +1,8 @@
-# AtlasFabric 0.1.8 配置分层与能力门禁 实施计划
+# AtlasFabric 0.1.9 配置分层与能力门禁 实施计划
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+> **编号勘误（2026-12-07，vince-pc 接手时落盘）**：本块工作名曾为「0.1.8」——Mac 端写计划时 npm latest 尚为 0.1.7。实况：0.1.8 已被数据面收尾（#63，2026-12-07 发布）占用；按路线图既定裁决「合入序即版本序」，本块发布号为 **npm 0.1.9**。原排 0.1.10 的引擎交付块经用户裁决退场（PR #65 不合入），PR #64 的 v2 编号映射表随之作废。文中残余「0.1.8 patch 序列」字样均按本注解读作 0.1.9。
 
 **Goal:** 配置内部按「可携带 profile / 机器绑定 binding」分层，导入按目标机器分类，控制台按能力声明与健康状态渲染——根治跨机部署时"别的机器的内容混进来"与"面板有壳没魂"两类问题。
 
