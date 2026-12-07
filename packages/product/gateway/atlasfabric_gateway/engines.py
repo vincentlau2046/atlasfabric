@@ -158,6 +158,135 @@ class StateStore:
         self.write(data)
 
 
+# ---------- 容器发射（0.1.10 Task 2：docker 形态，经 docker CLI，零 SDK 依赖） ----------
+
+class _DockerLauncher:
+    """docker 形态引擎的发射/归属/停止。红线同 R2：只对账本容器且 inspect
+    运行中且名为 af-<engine_id> 的自有容器发操作；docker 不可用 → StartFailed
+    （fail-visible，绝不拖垮网关）；容器停止绝不走进程组信号（容器内 pid
+    非宿主 pid）。命令装配（计划契约）：
+    docker run -d --name af-<id> -p {port}:{container_port} [--volume h:c]
+    [-e k=v] [docker_args...] {image} [args...] → stdout 首行 = container_id。"""
+
+    RUN_TIMEOUT = 120  # run -d 可能触发镜像拉取
+    OP_TIMEOUT = 30
+
+    def __init__(self, mgr: "EngineManager"):
+        self.mgr = mgr
+
+    # ---- CLI 单一 choke point（测试桩位） ----
+    def _docker(self, *args: str, timeout: int):
+        import shutil
+        binary = shutil.which("docker")
+        if not binary:
+            raise StartFailed("docker CLI 不可用（binary 缺失），无法操作容器引擎")
+        try:
+            return subprocess.run([binary, *args], capture_output=True, text=True,
+                                  timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise StartFailed(f"docker {' '.join(args[:2])} 超时") from exc
+        except OSError as exc:
+            raise StartFailed(f"docker 执行失败: {exc}") from exc
+
+    # ---- 发射 ----
+    def start(self, engine_id: str, spec: dict) -> dict:
+        launch = spec["launch"]
+        argv = ["run", "-d", "--name", f"af-{engine_id}",
+                "-p", f"{spec['port']}:{launch['container_port']}"]
+        for v in launch.get("volumes", []):
+            argv += ["--volume", f"{v['host']}:{v['container']}"]
+        for k, v in launch.get("env", {}).items():
+            argv += ["-e", f"{k}={v}"]
+        argv += launch.get("docker_args", [])
+        argv.append(launch["image"])
+        argv += launch.get("args", [])
+        proc = self._docker(*argv, timeout=self.RUN_TIMEOUT)
+        container_id = proc.stdout.strip().splitlines()[0] if proc.stdout.strip() else ""
+        if proc.returncode != 0 or not container_id:
+            raise StartFailed(
+                f"docker run 失败 rc={proc.returncode}: "
+                f"{(proc.stderr or '').strip()[-400:]}")
+        self.mgr.store.set_engine(engine_id, {
+            "container_id": container_id, "runtime": "docker",
+            "port": spec["port"], "started_at": _now()})
+        try:
+            self.mgr._wait_ready(spec)
+            running, name = self.inspect_state(container_id)
+            # 评审红线：就绪 ≠ 归属——端口在听可能是他人容器/进程抢占；
+            # inspect 必须匹配账本容器的命名（af-<engine_id>），不能只看端口在听
+            if not running or name != f"af-{engine_id}":
+                raise StartFailed(
+                    f"容器 {container_id[:12]} 就绪后归属异常"
+                    f"（name={name} running={running}），已回滚")
+        except EngineOpError:
+            try:
+                self._docker("rm", "-f", container_id, timeout=self.OP_TIMEOUT)
+            except StartFailed:
+                pass  # 回滚尽力而为，原始 StartFailed 照抛
+            self.mgr.store.set_engine(engine_id, None)
+            raise
+        return {"status": "started", "container_id": container_id,
+                "port": spec["port"], "health": self.mgr.probe_health(spec)}
+
+    # ---- 归属 ----
+    def inspect_state(self, container_id: str) -> tuple[bool, str | None]:
+        """→ (Running, Name)。容器不存在 → (False, None)；CLI 不可用/输出不可解析
+        → ProbeError（fail-visible，绝不误判 stopped）。"""
+        try:
+            proc = self._docker("inspect", container_id, timeout=self.OP_TIMEOUT)
+        except StartFailed as exc:
+            raise ProbeError(exc.detail) from exc
+        if proc.returncode != 0:
+            return False, None
+        try:
+            data = json.loads(proc.stdout)[0]
+            return (bool(data.get("State", {}).get("Running")),
+                    (data.get("Name") or "").lstrip("/") or None)
+        except (ValueError, IndexError, TypeError, AttributeError) as exc:
+            raise ProbeError("docker inspect 输出不可解析") from exc
+
+    def classify(self, engine_id: str, spec: dict, entry: dict) -> tuple[str, int | None]:
+        """docker 账本条目的三分类。owned = 账本 container_id + inspect 运行中
+        + 名匹配 af-<engine_id>；名不匹配/容器亡 → 落端口判定（占用=foreign）。"""
+        running, name = self.inspect_state(entry["container_id"])
+        if running and name == f"af-{engine_id}":
+            return "owned", port_owner(spec["port"])
+        owner = port_owner(spec["port"])
+        if owner is not None:
+            return "foreign", owner
+        return "stopped", None
+
+    # ---- 停止 ----
+    def stop(self, engine_id: str, spec: dict) -> dict:
+        entry = self.mgr.store.read()["engines"].get(engine_id)
+        cid = entry.get("container_id") if entry else None
+        if not cid:
+            self.mgr.store.set_engine(engine_id, None)
+            if self.mgr.store.get_sleeping() == engine_id:
+                self.mgr.store.set_sleeping(None)
+            return {"status": "already_stopped"}
+        proc = self._docker("stop", "-t", "10", cid, timeout=self.OP_TIMEOUT)
+        if proc.returncode != 0:
+            raise EngineOpError(
+                f"docker stop 失败 rc={proc.returncode}: "
+                f"{(proc.stderr or '').strip()[-400:]}",
+                code="engine_op_failed", http=502)
+        rm = self._docker("rm", cid, timeout=self.OP_TIMEOUT)
+        self.mgr.store.set_engine(engine_id, None)
+        if self.mgr.store.get_sleeping() == engine_id:
+            self.mgr.store.set_sleeping(None)
+        note = None
+        if rm.returncode != 0:
+            note = f"容器 {cid[:12]} 已停但 rm 失败（下次 start 前需手动清理）"
+        try:
+            still = port_owner(spec["port"])
+            if still is not None:
+                note = f"port {spec['port']} still held by pid {still}"
+        except ProbeError:
+            note = "port release unverified (probe failed)"
+        return {"status": "stopped", **({"note": note} if note else {})}
+
+
 # ---------- 管理器 ----------
 
 class _LifecycleMutex:
@@ -193,6 +322,7 @@ class EngineManager:
         self._health_fail: dict[str, int] = {}
         self.anomaly_sink = None  # ③-3：健康断连事件回调（make_server 注入）
         self._error_notified: set[str] = set()
+        self.docker = _DockerLauncher(self)  # 0.1.10：docker 形态发射器
 
     # ---- 分类 ----
     def classify(self, engine_id: str, spec: dict) -> tuple[str, int | None]:
@@ -202,6 +332,8 @@ class EngineManager:
         清理职责归 stop（本就清账本）与 reconcile（cleared_stale_ledger）。"""
         port = spec["port"]
         entry = self.store.read()["engines"].get(engine_id)
+        if entry and entry.get("runtime") == "docker":  # 0.1.10：容器条目按容器归属
+            return self.docker.classify(engine_id, spec, entry)
         owner = port_owner(port)
         if entry and pid_alive(entry.get("pid")) and owner == entry.get("pid"):
             return "owned", entry["pid"]
@@ -218,6 +350,8 @@ class EngineManager:
             if kind == "foreign":
                 raise ForeignPort(f"端口 {spec['port']} 已被 PID {owner} 持有（非 AF 账本）",
                                   owner_pid=owner)
+            if spec["launch"].get("runtime") == "docker":  # 0.1.10：容器形态分派
+                return self.docker.start(engine_id, spec)
             argv = spec["launch"]["argv"]
             env = {**os.environ, **spec["launch"].get("env", {})}
             log_dir = self.root / "logs" / "engines"
@@ -278,6 +412,9 @@ class EngineManager:
                 raise ForeignPort(f"端口 {spec['port']} 由 PID {owner} 持有，非 AF 自有，拒绝停止",
                                   owner_pid=owner)
             entry = self.store.read()["engines"].get(engine_id)
+            if (entry or {}).get("runtime") == "docker" or \
+                    spec["launch"].get("runtime") == "docker":  # 0.1.10：容器分派
+                return self.docker.stop(engine_id, spec)
             pid = entry.get("pid") if entry else None
             if kind == "stopped" or not pid:
                 self.store.set_engine(engine_id, None)
@@ -371,7 +508,22 @@ class EngineManager:
         with self.lock:
             for eid, spec in engines_cfg.items():
                 entry = self.store.read()["engines"].get(eid)
-                if entry and not pid_alive(entry.get("pid")):
+                if entry and entry.get("runtime") == "docker" and entry.get("container_id"):
+                    # 0.1.10：容器条目 reconcile——绝不把自有运行容器误报为 foreign_port
+                    running, name = self.docker.inspect_state(entry["container_id"])
+                    if running and name == f"af-{eid}":
+                        actions.append(f"confirmed: {eid} "
+                                       f"(container {entry['container_id'][:12]})")
+                    else:
+                        owner = port_owner(spec["port"])
+                        if owner is None:
+                            self.store.set_engine(eid, None)
+                            actions.append(f"cleared_stale_ledger: {eid} "
+                                           f"(container gone, port free)")
+                        else:
+                            actions.append(f"foreign_port: {eid} held by pid {owner} "
+                                           f"(container gone; adopt 显式收编后才可管理)")
+                elif entry and not pid_alive(entry.get("pid")):
                     owner = port_owner(spec["port"])
                     if owner is None:
                         self.store.set_engine(eid, None)
@@ -492,7 +644,8 @@ class EngineManager:
                     raise StartFailed(f"切换失败: {exc.detail}",
                                       rollback=rollback) from exc
                 return {"status": "started", "engine": target, "stopped": rolled,
-                        "pid": out["pid"]}
+                        "pid": out.get("pid"),  # docker 形态无宿主 pid（0.1.10）
+                        "container_id": out.get("container_id")}
             finally:
                 self.switch_target = None
         finally:

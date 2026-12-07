@@ -15,7 +15,7 @@ from pathlib import Path
 from atlasfabric_gateway import config
 from atlasfabric_gateway.engines import (EngineManager, EngineOpError, ProbeError,
                                          StartFailed, StateStore,
-                                         pid_alive, port_owner)
+                                         _DockerLauncher, pid_alive, port_owner)
 
 STUB = str(Path(__file__).parent / "_stub_engine.py")
 
@@ -300,6 +300,204 @@ class EngineManagerTest(unittest.TestCase):
                 return
             time.sleep(0.1)
         raise AssertionError(f"stub 未在 {timeout}s 内监听 {port}")
+
+
+# ---- 0.1.10 Task 2：Docker 发射器（mock docker CLI，不依赖真 docker） ----
+
+def dspec(port: int, **over):
+    s = {"type": "ninfer", "models": ["docker-model"], "port": port,
+         "gpu_role": "exclusive",
+         "launch": {"runtime": "docker", "image": "af/stub:latest",
+                    "container_port": 8000},
+         "ready_timeout": 3}
+    s.update(over)
+    return s
+
+
+class FakeDocker:
+    """docker CLI 桩：按首参分发 run/inspect/stop/rm；记录全部调用。"""
+
+    def __init__(self, container_id="cid1234567890", run_rc=0, run_stderr=""):
+        self.calls = []
+        self.container_id = container_id
+        self.run_rc = run_rc
+        self.run_stderr = run_stderr
+        self.running = True
+        self.name = "af-e1"  # 默认回匹配名（测试引擎 id 固定 e1）；mismatch 测试显式改写
+        self.on_run = None  # run 时的副作用钩子（如拉起真 stub 占宿主端口）
+
+    def __call__(self, *args, timeout=None):
+        self.calls.append(args)
+        if args[0] == "run":
+            if self.on_run:
+                self.on_run()
+            if self.run_rc != 0:
+                return subprocess.CompletedProcess(args, self.run_rc, "", self.run_stderr)
+            return subprocess.CompletedProcess(args, 0, self.container_id + "\n", "")
+        if args[0] == "inspect":
+            if not self.running:
+                return subprocess.CompletedProcess(args, 1, "", "no such container")
+            name = self.name if self.name is not None else args[1]
+            return subprocess.CompletedProcess(
+                args, 0,
+                json.dumps([{"Name": f"/{name}", "State": {"Running": True}}]), "")
+        return subprocess.CompletedProcess(args, 0, "", "")  # stop / rm
+
+
+class DockerEngineTest(unittest.TestCase):
+    def setUp(self):
+        self._stubs = []  # (proc,) 需收尾的真 stub 子进程
+
+    def tearDown(self):
+        for proc in self._stubs:
+            if pid_alive(proc.pid):
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                proc.wait(timeout=5)
+
+    def _spawn_stub(self, port, mode="healthy"):
+        proc = subprocess.Popen(
+            [sys.executable, STUB, str(port), mode],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+        self._stubs.append(proc)
+        return proc
+
+    def _wait_port(self, port, timeout=10):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if port_owner(port) is not None:
+                return
+            time.sleep(0.1)
+        raise AssertionError(f"stub 未在 {timeout}s 内监听 {port}")
+
+    def test_start_docker_runs_and_ledgers_container_id(self):
+        port = fresh_port()
+        s = dspec(port, launch={"runtime": "docker", "image": "af/ninfer:1.0",
+                                "container_port": 8000,
+                                "args": ["--model", "m"],
+                                "volumes": [{"host": "/h", "container": "/c"}],
+                                "env": {"K": "V"},
+                                "docker_args": ["--gpus", "all"]})
+        fake = FakeDocker()
+        fake.on_run = lambda: self._spawn_stub(port)  # 容器"起"后宿主端口在听
+        with TempRoot() as root, \
+                mock.patch.object(_DockerLauncher, "_docker", fake):
+            mgr = EngineManager(root)
+            out = mgr.start("e1", s)
+            self.assertEqual(out["status"], "started")
+            self.assertEqual(out["container_id"], fake.container_id)
+            run_cmd = fake.calls[0]
+            self.assertEqual(run_cmd, (
+                "run", "-d", "--name", "af-e1", "-p", f"{port}:8000",
+                "--volume", "/h:/c", "-e", "K=V", "--gpus", "all",
+                "af/ninfer:1.0", "--model", "m"))
+            entry = StateStore(root).read()["engines"]["e1"]
+            self.assertEqual(entry["container_id"], fake.container_id)
+            self.assertEqual(entry["runtime"], "docker")
+            self.assertEqual(entry["port"], port)
+            self.assertEqual(mgr.classify("e1", s)[0], "owned")
+            self.assertEqual(mgr.probe_health(s), "healthy")
+            # 重复 start → already_running 409（与进程形态同语义）
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.start("e1", s)
+            self.assertEqual(cm.exception.code, "engine_already_running")
+            mgr.stop("e1", s)
+
+    def test_stop_docker_uses_docker_stop_never_killpg(self):
+        port = fresh_port()
+        s = dspec(port)
+        fake = FakeDocker()
+        fake.on_run = lambda: self._spawn_stub(port)
+        with TempRoot() as root, \
+                mock.patch.object(_DockerLauncher, "_docker", fake), \
+                mock.patch.object(EngineManager, "_kill_process_group") as kp:
+            mgr = EngineManager(root)
+            mgr.start("e1", s)
+            fake.calls.clear()
+            out = mgr.stop("e1", s)
+            self.assertEqual(out["status"], "stopped")
+            self.assertIn(("stop", "-t", "10", fake.container_id), fake.calls)
+            kp.assert_not_called()  # 容器形态绝不走进程组信号（容器内 pid 非宿主 pid）
+            self.assertNotIn("e1", StateStore(root).read()["engines"])
+
+    def test_docker_missing_is_start_failed_fail_visible(self):
+        import shutil
+        s = dspec(fresh_port())
+        real_which = shutil.which
+        with TempRoot() as root, \
+                mock.patch("shutil.which",
+                           side_effect=lambda n: None if n == "docker"
+                           else real_which(n)):
+            mgr = EngineManager(root)
+            with self.assertRaises(StartFailed):
+                mgr.start("e1", s)
+            self.assertNotIn("e1", StateStore(root).read()["engines"])
+            # 不拖垮网关：管理器仍可用（无账本 + 端口空闲 → 无需 docker 即可判定）
+            self.assertEqual(mgr.classify("e1", s)[0], "stopped")
+
+    def test_classify_docker_states(self):
+        port = fresh_port()
+        s = dspec(port)
+        fake = FakeDocker()
+        with TempRoot() as root, \
+                mock.patch.object(_DockerLauncher, "_docker", fake):
+            mgr = EngineManager(root)
+            # 无账本 + 端口空闲 → stopped（不经 docker）
+            self.assertEqual(mgr.classify("e1", s), ("stopped", None))
+            StateStore(root).set_engine(
+                "e1", {"container_id": fake.container_id, "runtime": "docker",
+                       "port": port, "started_at": "x"})
+            # 账本容器 + inspect Running + 名匹配 → owned
+            self.assertEqual(mgr.classify("e1", s)[0], "owned")
+            # 容器已亡（inspect 非运行）+ 端口空闲 → stopped
+            fake.running = False
+            self.assertEqual(mgr.classify("e1", s), ("stopped", None))
+
+    def test_classify_name_mismatch_is_foreign(self):
+        # 评审红线：不能只看端口在听——inspect 名不匹配账本名 → 降级 foreign，零信号
+        port = fresh_port()
+        s = dspec(port)
+        fake = FakeDocker()
+        fake.name = "af-someone-else"
+        with TempRoot() as root, \
+                mock.patch.object(_DockerLauncher, "_docker", fake):
+            mgr = EngineManager(root)
+            StateStore(root).set_engine(
+                "e1", {"container_id": fake.container_id, "runtime": "docker",
+                       "port": port, "started_at": "x"})
+            self._spawn_stub(port)  # 端口被占（非本容器回名）
+            self._wait_port(port)
+            kind, owner = mgr.classify("e1", s)
+            self.assertEqual(kind, "foreign")
+            self.assertTrue(pid_alive(owner))
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.stop("e1", s)
+            self.assertEqual(cm.exception.code, "engine_port_foreign")
+
+    def test_run_partial_success_rolls_back_ledger(self):
+        # run -d 返回了容器 id 但引擎未就绪 → rm -f（按名）+ 清账本 + StartFailed
+        port = fresh_port()
+        s = dspec(port, ready_timeout=1)
+        fake = FakeDocker()  # on_run 无副作用：端口永不在听
+        with TempRoot() as root, \
+                mock.patch.object(_DockerLauncher, "_docker", fake):
+            mgr = EngineManager(root)
+            with self.assertRaises(StartFailed):
+                mgr.start("e1", s)
+            self.assertNotIn("e1", StateStore(root).read()["engines"])
+            self.assertIn(("rm", "-f", fake.container_id), fake.calls)
+
+    def test_run_nonzero_fails_with_stderr(self):
+        port = fresh_port()
+        s = dspec(port)
+        fake = FakeDocker(run_rc=1, run_stderr="manifest unknown")
+        with TempRoot() as root, \
+                mock.patch.object(_DockerLauncher, "_docker", fake):
+            mgr = EngineManager(root)
+            with self.assertRaises(StartFailed) as cm:
+                mgr.start("e1", s)
+            self.assertIn("manifest unknown", cm.exception.detail)
+            self.assertNotIn("e1", StateStore(root).read()["engines"])
 
 
 if __name__ == "__main__":

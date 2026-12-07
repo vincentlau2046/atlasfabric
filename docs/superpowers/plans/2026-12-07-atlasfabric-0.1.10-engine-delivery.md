@@ -52,9 +52,9 @@
 - classify(docker) = owned(账本 container_id + inspect Running + 名匹配) / foreign(端口被占无账本) / stopped
 - stop(docker) = `docker stop -t 10` → 清账本；失败带 stderr 抛 EngineOpError(http=502)
 
-- [ ] 失败测试（mock docker CLI）：docker spec start 调用 docker run 且账本记 container_id；docker 缺失 → StartFailed 不拖垮；stop 走 docker stop 不走 killpg；classify 三态；名字不匹配判 foreign；run 部分失败回滚清账本（6-7 例）
-- [ ] 实现分派 + `_Docker` 助手；进程路径回归测试全绿
-- [ ] 全套 `test_engine_manager.py` 绿 → commit
+- [x] 失败测试（mock docker CLI）：docker spec start 调用 docker run 且账本记 container_id；docker 缺失 → StartFailed 不拖垮；stop 走 docker stop 不走 killpg；classify 三态；名字不匹配判 foreign；run 部分失败回滚清账本（7 例：含 run rc≠0 stderr 透出、重复 start 409）
+- [x] 实现分派 + `_DockerLauncher` 助手；进程路径回归测试全绿（15/15）
+- [x] 全套网关绿 → commit（398 passed）
 
 ### Task 3: manifest runtime docker 形态（packs.py）
 
