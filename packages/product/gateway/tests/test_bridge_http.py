@@ -1,5 +1,6 @@
 # 0.1.6 Task 2：数据面桥接线（server.py）——/v1/messages ↔ /v1/chat/completions。
-# per-后端 anthropic_native 声明（缺省 false=转换；true=verbatim 直通）；
+# A1b 统一判定序：profiles 直通 ⇔ binding 有 anthropic_base_url（端点存在性吸收
+# anthropic_native）；引擎仍按 anthropic_native 声明（无 ingress 声明，gate 跳过）。
 # usage 记账吃上游原始数据（OpenAI 形），客户端拿 Anthropic 形。
 import json
 import threading
@@ -318,6 +319,61 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(out2["choices"][0]["message"]["content"],
                          "stub-echo")  # verbatim 透传
+
+    # ---------- A1b 统一判定序（upstream 分支） ----------
+
+    def test_anthropic_ingress_disabled_explicit_404_no_fallback(self):
+        # 判定序 1：ingress.anthropic == false → 显式 404 带原因，
+        # 不静默回退到同模型的其他上游；openai 入口不受影响。
+        self.stub.behavior = {CHAT: ("json", (200, _OPENAI_OK))}
+        self._put_upstream("u-off", "shared-model",
+                           ingress={"openai": True, "anthropic": False})
+        self._put_upstream("u-alt", "shared-model")
+        body = {"model": "shared-model", "max_tokens": 5,
+                "messages": [{"role": "user", "content": "x"}]}
+        status, out = call(f"{self.gw.base_url}{MSG}", "POST", body)
+        self.assertEqual(status, 404)
+        self.assertEqual(out["error"], "anthropic_ingress_disabled")
+        self.assertEqual(self.stub.received, [])  # 未回退到 u-alt，也未外打 u-off
+        row = self._latest_row()
+        self.assertEqual(row["route"], MSG)
+        self.assertEqual(row["model"], "shared-model")
+        self.assertEqual(row["upstream"], "u-off")
+        self.assertEqual(row["status"], 404)
+        self.assertEqual(row["error"], "anthropic_ingress_disabled")
+        # openai 入口照常路由（u-off 自身可服务）
+        status, out = call(f"{self.gw.base_url}{CHAT}", "POST", body)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(self.stub.received), 1)
+
+    def test_dual_endpoint_native_passthrough_hits_anthropic_base(self):
+        # 判定序 2：双端点 binding → 原生直通必须打 anthropic_base_url
+        # （不是 openai_base_url），verbatim 不经 translate，
+        # egress x-api-key + anthropic-version、无 Authorization。
+        stub2 = BodyStub()
+        stub2.start()
+        self.addCleanup(stub2.stop)
+        native = {"id": "msg_native", "type": "message", "role": "assistant",
+                  "model": "nat-model",
+                  "content": [{"type": "text", "text": "native-ok"}],
+                  "stop_reason": "end_turn",
+                  "usage": {"input_tokens": 3, "output_tokens": 1}}
+        stub2.behavior = {MSG: ("json", (200, native))}
+        self._put_upstream("u-nat", "nat-model", base_url=self.stub.base_url,
+                           anthropic_base_url=stub2.base_url)
+        body = {"model": "nat-model", "max_tokens": 5,
+                "messages": [{"role": "user", "content": "x"}]}
+        status, out = call(f"{self.gw.base_url}{MSG}", "POST", body)
+        self.assertEqual(status, 200)
+        self.assertEqual(out, native)  # verbatim 响应
+        self.assertEqual(self.stub.received, [])  # openai 端点未被触碰
+        self.assertEqual(len(stub2.received), 1)
+        rec = stub2.received[0]
+        self.assertEqual(rec["path"], MSG)
+        self.assertEqual(json.loads(rec["body"]), body)  # verbatim 请求体
+        self.assertEqual(rec["headers"].get("x-api-key"), "sk-upstream-0001")
+        self.assertEqual(rec["headers"].get("anthropic-version"), "2023-06-01")
+        self.assertNotIn("authorization", rec["headers"])
 
     # ---------- 错误路径 ----------
 

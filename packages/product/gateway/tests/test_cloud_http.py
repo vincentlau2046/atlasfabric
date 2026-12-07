@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from tests._harness import GatewayFixture, seed_upstreams
+from tests.test_bridge_http import BodyStub, _SSE_STREAM
 
 
 def call(url: str, method: str = "GET", body: dict | None = None):
@@ -359,6 +360,119 @@ class CloudHttpTest(unittest.TestCase):
         except urllib.error.HTTPError as e:
             self.assertEqual(e.code, 404)
             self.assertEqual(json.loads(e.read())["error"], "no_route")
+
+    # ---------- A1b 统一判定序（云分支） ----------
+
+    def _post_data(self, path, body):
+        """数据面请求（带推理 key）；SSE 时返回 (status, text, ctype)。"""
+        req = urllib.request.Request(
+            f"{self.gw.base_url}{path}",
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json",
+                     "Authorization": "Bearer gw-test-key"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                raw = r.read()
+                ctype = r.headers.get("Content-Type", "")
+                if "event-stream" in ctype:
+                    return r.status, raw.decode(), ctype
+                return r.status, json.loads(raw)
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_cloud_anthropic_openai_only_bridged(self):
+        # 判定序 3（云分支废止 per-protocol 不转换）：仅 openai_base 的
+        # 云 provider 服务 /v1/messages → 网关桥接，不再 404 no_route。
+        call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+             {"name": "relay-oo", "api_key": "cloud-key-9",
+              "openai_base": self.stub_base + "/v1"})
+        call(f"{self.gw.base_url}/admin/cloud/provider-models", "POST",
+             {"provider": "relay-oo", "action": "enable", "model": "cloud-model-1"})
+        status, out = self._post_data(
+            "/v1/messages",
+            {"model": "cloud-model-1", "max_tokens": 5,
+             "messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual(status, 200)
+        self.assertEqual(out["type"], "message")
+        self.assertEqual(out["content"][0]["text"], "cloud-stub-ok")
+        self.assertEqual(out["stop_reason"], "end_turn")
+        self.assertEqual(out["usage"]["input_tokens"], 3)
+        self.assertEqual(out["usage"]["output_tokens"], 1)
+        self.assertEqual(_StubUpstream.seen_path[-1], "/v1/chat/completions")
+
+    def test_cloud_anthropic_dual_base_native_passthrough(self):
+        # 判定序 2（云分支）：双 base provider → anthropic_base 原生直通
+        # （/messages 端点，不经转换）——0.1.7 契约钉，桥接化不得破坏。
+        call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+             {"name": "relay-dual", "api_key": "cloud-key-9",
+              "openai_base": self.stub_base + "/v1",
+              "anthropic_base": self.stub_base + "/v1"})
+        call(f"{self.gw.base_url}/admin/cloud/provider-models", "POST",
+             {"provider": "relay-dual", "action": "enable", "model": "cloud-model-1"})
+        status, out = self._post_data(
+            "/v1/messages",
+            {"model": "cloud-model-1", "max_tokens": 5,
+             "messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual(status, 200)
+        self.assertEqual(out["id"], "msg-stub")  # 桩 /messages 原样响应
+        self.assertEqual(_StubUpstream.seen_path[-1], "/v1/messages")
+
+    def test_cloud_anthropic_sse_bridged(self):
+        # OpenAI-only 云 provider + stream → 桥 SSE：openai chunk 流 →
+        # anthropic 事件序列（message_start…message_stop），不漏 openai 事件名。
+        stub2 = BodyStub({"/v1/chat/completions": ("sse", _SSE_STREAM)})
+        stub2.start()
+        self.addCleanup(stub2.stop)
+        call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+             {"name": "relay-sse", "api_key": "cloud-key-9",
+              "openai_base": stub2.base_url + "/v1"})
+        call(f"{self.gw.base_url}/admin/cloud/provider-models", "POST",
+             {"provider": "relay-sse", "action": "enable", "model": "cloud-model-1"})
+        status, text, ctype = self._post_data(
+            "/v1/messages",
+            {"model": "cloud-model-1", "max_tokens": 5, "stream": True,
+             "messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual(status, 200)
+        self.assertIn("event-stream", ctype)
+        events = [line[len("event: "):] for block in text.split("\n\n")
+                  for line in block.splitlines() if line.startswith("event: ")]
+        self.assertEqual(events, ["message_start", "content_block_start",
+                                  "content_block_delta", "content_block_delta",
+                                  "content_block_stop", "message_delta",
+                                  "message_stop"])
+        self.assertNotIn("chat.completion.chunk", text)
+
+    def test_cloud_anthropic_upstream_error_mapped(self):
+        # 桥接错误映射：上游 429 → anthropic error 信封（rate_limit_error）。
+        stub2 = BodyStub({"/v1/chat/completions":
+                          ("json", (429, {"error": {"message": "quota"}}))})
+        stub2.start()
+        self.addCleanup(stub2.stop)
+        call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+             {"name": "relay-err", "api_key": "cloud-key-9",
+              "openai_base": stub2.base_url + "/v1"})
+        call(f"{self.gw.base_url}/admin/cloud/provider-models", "POST",
+             {"provider": "relay-err", "action": "enable", "model": "cloud-model-1"})
+        status, out = self._post_data(
+            "/v1/messages",
+            {"model": "cloud-model-1", "max_tokens": 5,
+             "messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual(status, 429)
+        self.assertEqual(out["type"], "error")
+        self.assertEqual(out["error"]["type"], "rate_limit_error")
+        self.assertIn("quota", out["error"]["message"])
+
+    def test_discovery_anthropic_capability_not_url_derived(self):
+        # A1b：能力记录 anthropic 不再从 anthropic_base URL 推导——
+        # OpenAI-only provider 经桥也能服务 anthropic 入口 → 恒可声明接受。
+        call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+             {"name": "relay-cap", "api_key": "k3",
+              "openai_base": self.stub_base + "/v1"})
+        code, out = call(f"{self.gw.base_url}/admin/cloud/discover", "POST", {})
+        self.assertEqual(code, 200)
+        row = next(r for r in out["models"] if r["provider"] == "relay-cap")
+        self.assertTrue(row["openai"])
+        self.assertTrue(row["anthropic"])
 
     def test_cloud_secret_value_redacted_in_observations(self):
         call(f"{self.gw.base_url}/admin/cloud/providers", "POST",

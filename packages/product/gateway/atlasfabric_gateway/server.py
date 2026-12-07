@@ -1079,7 +1079,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # models=行数组（id/provider/openai/anthropic/discovered_at）
                 results.extend({"id": i, "provider": name,
                                 "openai": True,
-                                "anthropic": bool(rec.get("anthropic_base")),
+                                # A1b：能力声明不再从 anthropic_base URL 推导——
+                                # OpenAI-only provider 经网关桥也能服务 anthropic 入口
+                                "anthropic": True,
                                 "discovered_at": now}
                                for i in ids)
             _cloud_last_discovery[0] = config.now_iso()
@@ -1522,8 +1524,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 target_id = eng_id
                 base_url = f"http://127.0.0.1:{es['port']}"
                 eng_key = es.get("api_key") or ""
-                # 0.1.6 桥：Anthropic 客户端 × OpenAI-only 引擎 → 转发前转 OpenAI 形；
+                # A1b（引擎分支）：引擎无 ingress 声明 → 判定序 1 跳过（gate 不适用）；
                 # anthropic_native: true 声明引擎原生说 Anthropic → verbatim 直通
+                # （判定序 2），否则 OpenAI-only → 转发前转 OpenAI 形（判定序 3 同款桥）
                 if path == ANTHROPIC_MESSAGES and not es.get("anthropic_native"):
                     upstream_body = self._translate_messages_or_none(payload)
                     if upstream_body is None:
@@ -1558,42 +1561,98 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         return
                     provider_name, target_model = hit
                     crec = cproviders[provider_name]
-                    base_url = crec.get("anthropic_base" if path == ANTHROPIC_MESSAGES
-                                        else "openai_base")
-                    if not base_url:
-                        self._record(path, model, provider_name, 404, _ms(t0), len(body), 0,
-                                     "no_route")
-                        self._emit("routing", "warning", model, 404, "no_route",
-                                   "云端 provider 未配置该协议的 base（检查 provider 编辑）",
-                                   f"cloud={provider_name}")
-                        self._json(404, {"error": "no_route", "model": model})
-                        return
                     target_id = f"cloud:{provider_name}"
                     eng_key = self._cloud_key(crec)
                     payload["model"] = target_model  # 别名/短名 → 转发全名（记账用原名）
-                    upstream_body = json.dumps(payload).encode()
                     # 云 base 是 API 根（含 /v1，IF 约定）——转发拼端点后缀，不得再加全路径
-                    upstream_path = "/chat/completions" if path == CHAT_COMPLETIONS else "/messages"
+                    if path == ANTHROPIC_MESSAGES:
+                        # A1b 统一判定序（云分支）：per-protocol base 绑定不转换的旧语义
+                        # 废止——双 base → anthropic_base 原生直通（判定序 2）；
+                        # 仅 openai_base → 网关桥接（判定序 3）；两者皆缺 → no_route。
+                        anth_base = crec.get("anthropic_base")
+                        if anth_base:
+                            base_url = anth_base
+                            upstream_body = json.dumps(payload).encode()
+                            upstream_path = "/messages"
+                            bridge = False
+                        else:
+                            base_url = crec.get("openai_base")
+                            if not base_url:
+                                self._record(path, model, provider_name, 404, _ms(t0),
+                                             len(body), 0, "no_route")
+                                self._emit("routing", "warning", model, 404, "no_route",
+                                           "云端 provider 未配置可服务 anthropic 的 base"
+                                           "（检查 provider 编辑）",
+                                           f"cloud={provider_name}")
+                                self._json(404, {"error": "no_route", "model": model})
+                                return
+                            upstream_body = self._translate_messages_or_none(payload)
+                            if upstream_body is None:
+                                # 畸形 /v1/messages → 400 Anthropic 信封，不 500（I18）
+                                self._record(path, model, target_id, 400, _ms(t0),
+                                             len(body), 0, "invalid_request")
+                                self._emit("routing", "warning", model, 400,
+                                           "invalid_request",
+                                           "/v1/messages 请求体形状非法（转换桥拒收）")
+                                self._json(400, translate_mod.map_upstream_error(
+                                    400, b"invalid request body")[1])
+                                return
+                            upstream_path = "/chat/completions"
+                            bridge = True
+                    else:
+                        base_url = crec.get("openai_base")
+                        if not base_url:
+                            self._record(path, model, provider_name, 404, _ms(t0), len(body), 0,
+                                         "no_route")
+                            self._emit("routing", "warning", model, 404, "no_route",
+                                       "云端 provider 未配置该协议的 base（检查 provider 编辑）",
+                                       f"cloud={provider_name}")
+                            self._json(404, {"error": "no_route", "model": model})
+                            return
+                        upstream_body = json.dumps(payload).encode()
+                        upstream_path = "/chat/completions"
                 else:
                     target_id, upstream = found
-                    base_url = upstream["openai_base_url"]
                     eng_key = upstream["api_key"]
-                    # 0.1.6 桥：upstream 记录同款 anthropic_native 声明
-                    if path == ANTHROPIC_MESSAGES and not upstream.get("anthropic_native"):
-                        upstream_body = self._translate_messages_or_none(payload)
-                        if upstream_body is None:
-                            # 畸形 /v1/messages → 400 Anthropic 信封，不 500（I18）
-                            self._record(path, model, target_id, 400, _ms(t0),
-                                         len(body), 0, "invalid_request")
-                            self._emit("routing", "warning", model, 400,
-                                       "invalid_request",
-                                       "/v1/messages 请求体形状非法（转换桥拒收）")
-                            self._json(400, translate_mod.map_upstream_error(
-                                400, b"invalid request body")[1])
+                    if path == ANTHROPIC_MESSAGES:
+                        # A1b 统一判定序（upstream 分支）：
+                        # 1) ingress.anthropic == false → 显式 404 带原因，不静默回退
+                        #    到同模型其他上游/云端（声明即边界）；
+                        # 2) 双端点 binding（anthropic_base_url）→ 原生直通（0.1.7 契约）；
+                        # 3) 仅 openai_base_url → 网关桥接（anthropic→openai）。
+                        if (upstream.get("ingress") or {}).get("anthropic") is False:
+                            self._record(path, model, target_id, 404, _ms(t0),
+                                         len(body), 0, "anthropic_ingress_disabled")
+                            self._emit("routing", "warning", model, 404,
+                                       "anthropic_ingress_disabled",
+                                       "上游声明不接纳 anthropic 入口"
+                                       "（检查 profile ingress.anthropic）",
+                                       f"upstream={target_id}")
+                            self._json(404, {"error": "anthropic_ingress_disabled",
+                                             "model": model})
                             return
-                        upstream_path = CHAT_COMPLETIONS
-                        bridge = True
+                        base_url = (upstream.get("anthropic_base_url")
+                                    or upstream["openai_base_url"])
+                        if upstream.get("anthropic_base_url"):
+                            upstream_body = body
+                            upstream_path = path
+                            bridge = False
+                        else:
+                            upstream_body = self._translate_messages_or_none(payload)
+                            if upstream_body is None:
+                                # 畸形 /v1/messages → 400 Anthropic 信封，不 500（I18）
+                                self._record(path, model, target_id, 400, _ms(t0),
+                                             len(body), 0, "invalid_request")
+                                self._emit("routing", "warning", model, 400,
+                                           "invalid_request",
+                                           "/v1/messages 请求体形状非法（转换桥拒收）")
+                                self._json(400, translate_mod.map_upstream_error(
+                                    400, b"invalid request body")[1])
+                                return
+                            upstream_path = CHAT_COMPLETIONS
+                            bridge = True
                     else:
+                        base_url = upstream["openai_base_url"]
                         upstream_body = body
                         upstream_path = path
                         bridge = False

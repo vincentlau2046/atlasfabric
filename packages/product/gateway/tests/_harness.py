@@ -56,7 +56,8 @@ class GatewayFixture:
 def seed_upstreams(root, entries: dict) -> None:
     """测试播种垫片：0.1.7 旧形 upstream entries → profiles+bindings+secrets。
 
-    entries: {id: {base_url, api_key, models[, anthropic_native]}}；合并进既有
+    entries: {id: {base_url, api_key, models[, anthropic_native]
+             [, anthropic_base_url][, ingress]}}；合并进既有
     profiles/bindings（可多次调用），revision 取当前值（CAS 串行）。
     """
     cur = config.read_profiles(root)
@@ -69,11 +70,14 @@ def seed_upstreams(root, entries: dict) -> None:
             ref = f"upstreams/{pid}"
             config.write_secret(root, ref, e["api_key"])
         profs[pid] = {"kind": "cloud", "models": list(e["models"]), "credential_ref": ref,
-                      "ingress": {"openai": True, "anthropic": True}, "enabled": True,
-                      "source": "user", "note": ""}
+                      "ingress": dict(e.get("ingress")
+                                      or {"openai": True, "anthropic": True}),
+                      "enabled": True, "source": "user", "note": ""}
         bnd = {"openai_base_url": e["base_url"], "host_scope": "this-host"}
-        if e.get("anthropic_native"):
-            bnd["anthropic_base_url"] = e["base_url"]
+        anth = e.get("anthropic_base_url") or (
+            e["base_url"] if e.get("anthropic_native") else None)
+        if anth:
+            bnd["anthropic_base_url"] = anth
         bnds[pid] = bnd
     config.write_profiles(root, profs, cur["revision"])
     config.write_bindings(root, bnds, curb["revision"])
