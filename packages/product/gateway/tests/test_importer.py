@@ -625,7 +625,8 @@ CREATE TABLE gpu_power_samples (ts INTEGER, watts REAL);
 
 def _make_obs_root(base: Path, *, with_request_log: bool = True,
                    with_power: bool = True, with_token_stats: bool = True,
-                   corrupt_db: bool = False, wal: bool = False) -> Path:
+                   corrupt_db: bool = False, wal: bool = False,
+                   security_keys: int = 0) -> Path:
     src = base / "obsroot"
     src.mkdir(parents=True, exist_ok=True)
     if with_request_log:
@@ -653,6 +654,17 @@ def _make_obs_root(base: Path, *, with_request_log: bool = True,
             con.close()
         if wal:
             (src / "request_log.db-wal").write_bytes(b"")
+    if security_keys:
+        db = src / "security.db"
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE api_keys (id TEXT, digest TEXT, name TEXT,"
+                    " models TEXT, created_at TEXT, expires_at TEXT, revoked_at TEXT)")
+        for i in range(security_keys):
+            con.execute("INSERT INTO api_keys VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (f"k-{i}", f"digest-{i}", f"key-{i}", None,
+                         "2026-01-01T00:00:00Z", None, None))
+        con.commit()
+        con.close()
     if with_token_stats:
         (src / "token-stats.json").write_text(json.dumps({
             "local": {
@@ -746,14 +758,35 @@ class ObservabilityPreviewTest(unittest.TestCase):
         with self.assertRaises(importer.ImportSourceError):
             importer.preview_observability(self.root, src)
 
-    def test_preview_fingerprint_stability(self):
+    def test_preview_fingerprint_content_bound(self):
+        # 指纹 = 源内容摘要（安全评审）：纯 mtime/size 触碰不改指纹；
+        # 内容变化（追加行）必改指纹
         src = _make_obs_root(self.base)
         fp1 = importer.preview_observability(self.root, src)["source_fingerprint"]
         fp2 = importer.preview_observability(self.root, src)["source_fingerprint"]
         self.assertEqual(fp1, fp2)
         os.utime(src / "token-stats.json", ns=(1_000_000_000, 1_000_000_000))
+        os.utime(src / "request_log.db", ns=(1_000_000_000, 1_000_000_000))
         fp3 = importer.preview_observability(self.root, src)["source_fingerprint"]
-        self.assertNotEqual(fp1, fp3)
+        self.assertEqual(fp1, fp3)
+        con = sqlite3.connect(src / "request_log.db")
+        con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                    " tokens_out, tokens_in_cached, timestamp, ts)"
+                    " VALUES ('r9','if-model-a',200,1,1,0,9.0,'2026-12-05T00:00:00Z')")
+        con.commit()
+        con.close()
+        fp4 = importer.preview_observability(self.root, src)["source_fingerprint"]
+        self.assertNotEqual(fp1, fp4)
+
+    def test_preview_security_metadata(self):
+        # PR-61 评审 #2（2026-12-04 用户裁定）：security.db 随观测数据域转换导入
+        src = _make_obs_root(self.base, security_keys=2)
+        out = importer.preview_observability(self.root, src)
+        self.assertEqual(out["security"]["count"], 2)
+        self.assertFalse(out["security"]["migratable"])
+        bare = _make_obs_root(self.base / "b2", security_keys=0)
+        out2 = importer.preview_observability(self.root, bare)
+        self.assertEqual(out2["security"]["count"], 0)
 
 
 class ObservabilityApplyTest(unittest.TestCase):
@@ -813,7 +846,12 @@ class ObservabilityApplyTest(unittest.TestCase):
     def test_apply_stale_fingerprint_rejected(self):
         importer.apply_observability(self.root, self.src, confirmed=True,
                                      expected_fingerprint=self.fp)
-        os.utime(self.src / "token-stats.json", ns=(1_000_000_000, 1_000_000_000))
+        con = sqlite3.connect(self.src / "request_log.db")
+        con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                    " tokens_out, tokens_in_cached, timestamp, ts)"
+                    " VALUES ('ra','if-model-a',200,1,1,0,9.5,'2026-12-05T00:00:09Z')")
+        con.commit()
+        con.close()
         with self.assertRaises(importer.ImportSourceError):
             importer.apply_observability(self.root, self.src, confirmed=True,
                                          expected_fingerprint=self.fp)
@@ -916,6 +954,45 @@ class PacksImportTest(unittest.TestCase):
         rerun = importer.apply_packs(self.root, self.src, confirmed=True)
         self.assertEqual(rerun["status"], "applied")
         self.assertEqual(rerun["fingerprint"], out["fingerprint"])
+
+    def test_packs_fingerprint_content_bound(self):
+        # 同 size + 同 mtime 的内容替换 → 指纹必变（内容摘要，非 stat）
+        fp1 = importer.preview_packs(self.root, self.src)["source_fingerprint"]
+        sp = self.src / "packs" / "state.json"
+        doc = json.loads(sp.read_text(encoding="utf-8"))
+        before = sp.read_bytes()
+        # 字节级等长替换（"ready"→"read0"）：size 不变，纯内容变化
+        assert b'"stage": "ready"' in before
+        after = before.replace(b'"stage": "ready"', b'"stage": "read0"', 1)
+        assert len(after) == len(before)
+        sp.write_bytes(after)
+        os.utime(sp, ns=(1_000_000_000, 1_000_000_000))
+        st = sp.stat()
+        assert (st.st_size, st.st_mtime_ns) == (
+            len(after), 1_000_000_000)
+        fp2 = importer.preview_packs(self.root, self.src)["source_fingerprint"]
+        self.assertNotEqual(fp1, fp2)
+
+    def test_pack_error_bounded(self):
+        sp = self.src / "packs" / "state.json"
+        doc = json.loads(sp.read_text(encoding="utf-8"))
+        doc["vl.demo-pack"]["error"] = "E" * 500
+        sp.write_text(json.dumps(doc), encoding="utf-8")
+        out = importer.preview_packs(self.root, self.src)
+        bad = next(p for p in out["packs"] if p["pack_id"] == "vl.demo-pack")
+        self.assertLessEqual(len(bad["error"]), 200)
+
+    def test_ledger_permissions_0600(self):
+        importer.apply_packs(self.root, self.src, confirmed=True,
+                             expected_fingerprint=self.fp)
+        mode = (self.root / "data" / "import_packs.json").stat().st_mode & 0o777
+        self.assertEqual(mode, 0o600)
+        obs_src = _make_obs_root(self.base / "obs")
+        obs_fp = importer.preview_observability(self.root, obs_src)["source_fingerprint"]
+        importer.apply_observability(self.root, obs_src, confirmed=True,
+                                     expected_fingerprint=obs_fp)
+        mode2 = (self.root / "data" / "import_observability.json").stat().st_mode & 0o777
+        self.assertEqual(mode2, 0o600)
 
     def test_apply_never_touches_engines(self):
         # 包清单红线：不写 engines.json / 不碰权重与 runtime

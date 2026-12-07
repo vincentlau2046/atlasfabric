@@ -488,6 +488,7 @@ def _state_write(state_path, payload):
     state_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = state_path.with_name(state_path.name + ".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.chmod(tmp, 0o600)  # 台账含密钥元数据/包状态，最小权限（安全评审）
     os.replace(tmp, state_path)
 
 
@@ -578,58 +579,77 @@ def apply(root, source, confirmed=False, overwrite=False, expected_fingerprint=N
 # 语义（delivery §2/0.1.8）：metadata-only 转换导入 —— 只读预览（无密钥值、无原始行）
 # → 显式确认 → 写 AF 台账；绝不把 IF 原始行写进 AF 根，keys 域绝不写入。
 
+
+
+# ---------- 0.1.8 ④：导入第二批 —— 观测数据域 / 已装能力包清单域 ----------
+# 语义（delivery §2/0.1.8）：metadata-only 转换导入 —— 只读预览（无密钥值、无原始行）
+# → 显式确认 → 写 AF 台账；绝不把 IF 原始行写进 AF 根，keys 域绝不写入。
+# SQLite 一律走「字节快照 → 0700 私有临时目录 → 原生打开」（_scan_keys 同型，安全
+# 评审裁决）：不用 URI 拼源路径、不追随源 sidecar、WAL 帧一并快照，指纹 = 内容摘要。
+
 IMPORT_DOMAINS: tuple[str, ...] = ("config", "observability", "packs")
 
-# 指纹参与文件：-shm 是瞬态共享内存（只读连接也可能触碰），不计入源现状。
-_OBS_FP_FILES = ("request_log.db", "request_log.db-wal", "token-stats.json")
 _OBS_MODELS_CAP = 200
+_OBS_MODEL_NAME_MAX = 256
 
 
-def _stat_fingerprint(source, names) -> str:
-    """源现状指纹：names 中实际存在的文件按 (name, size, mtime_ns) 排序后 sha256。
+def _read_bound(path: Path) -> bytes:
+    """单次 O_NOFOLLOW 打开读全部字节（check-then-read TOCTOU 收口）。"""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        chunks = []
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
 
-    stat 级指纹（免整库读取，40 万行级库零拷贝）；一个参与文件都不存在 →
-    ImportSourceError（端点 400）。"""
-    source = Path(source)
-    blobs = []
-    for name in names:
-        p = source / name
-        if p.is_file():
-            st = p.stat()
-            blobs.append([name, st.st_size, st.st_mtime_ns])
-    if not blobs:
-        raise ImportSourceError("源目录缺少本域所需文件")
-    blobs.sort()
-    payload = json.dumps(blobs, separators=(",", ":")).encode("utf-8")
+
+def _stage_sqlite(db_path: Path):
+    """源库 + -wal 字节快照 → 0700 私有临时目录，流式复制并累计内容摘要。
+
+    返回 (tmpdir, staged_db_path, digest_hex)。源成员为符号链接 → OSError
+    （O_NOFOLLOW ELOOP）→ 上层转 ImportSourceError。"""
+    tmpdir = Path(tempfile.mkdtemp(prefix="af-import-obs-"))
+    os.chmod(tmpdir, 0o700)
+    hasher = hashlib.sha256()
+    staged = tmpdir / "snapshot.db"
+    with open(db_path, "rb", opener=lambda p, f: os.open(p, f | getattr(os, "O_NOFOLLOW", 0))) as src, \
+            open(staged, "wb") as dst:
+        while True:
+            chunk = src.read(1 << 20)
+            if not chunk:
+                break
+            hasher.update(chunk)
+            dst.write(chunk)
+    wal = db_path.with_name(db_path.name + "-wal")
+    if wal.is_file() and not wal.is_symlink():
+        with open(wal, "rb", opener=lambda p, f: os.open(p, f | getattr(os, "O_NOFOLLOW", 0))) as src:
+            while True:
+                chunk = src.read(1 << 20)
+                if not chunk:
+                    break
+                hasher.update(b"wal:" + chunk)
+    return tmpdir, staged, hasher.hexdigest()
+
+
+def _content_fingerprint(parts: dict) -> str:
+    """{name: digest_hex} → 域指纹（内容摘要级，preview↔apply 绑定）。"""
+    payload = json.dumps(sorted(parts.items()), separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
 
-def _ro_connect(db_path: Path):
-    """sqlite 只读连接（绝不写源文件）。
-
-    URI 用 Path.as_uri() 序列化：?/#/空格/非 ASCII 无歧义，且根路径双斜杠
-    不会落入 authority 形态（file://host/…）。打开失败一律上抛 fail-closed，
-    不退 immutable 静默快照——快照读可能掩盖正在写入的源（安全评审 4）。"""
-    uri = db_path.absolute().as_uri() + "?mode=ro"
-    con = sqlite3.connect(uri, uri=True)
-    try:
-        con.execute("SELECT count(*) FROM sqlite_master").fetchone()
-    except sqlite3.Error:
-        con.close()
-        raise
-    return con
-
-
 def _load_observability(source) -> dict:
-    """观测源读取：聚合 metadata（SQL GROUP BY，Python 不逐行装载）。
+    """观测源读取：字节快照 → 私有目录 SQL 聚合（Python 不逐行装载）。
 
-    返回 {request_log, power, token_stats, partial, fingerprint, files}；
-    源不可解析/库损坏 → ImportSourceError。"""
+    返回 {request_log, power, token_stats, security, partial, fingerprint, files}；
+    源不可解析/库损坏/成员符号链接 → ImportSourceError。"""
     source = Path(source)
     if not source.is_dir():
         raise ImportSourceError(f"源目录不存在: {source}")
-    fp = _stat_fingerprint(source, _OBS_FP_FILES)
-    files = [n for n in _OBS_FP_FILES if (source / n).is_file()]
+    digests: dict = {}
     partial: list[str] = []
     request_log = None
     power = None
@@ -637,46 +657,53 @@ def _load_observability(source) -> dict:
 
     db_path = source / "request_log.db"
     if db_path.is_file():
-        for member in (db_path, source / "request_log.db-wal"):
-            if member.is_symlink():  # 评审 1：不追随源目录之外的符号链接
-                raise ImportSourceError(f"源成员为符号链接（fail-closed）: {member.name}")
-        con = None
+        tmpdir = None
         try:
-            con = _ro_connect(db_path)
-            tables = {r[0] for r in
-                      con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if "request_log" not in tables:
-                raise ImportSourceError("request_log.db 缺少 request_log 表")
-            if con.execute("SELECT EXISTS(SELECT 1 FROM request_log"
-                           " WHERE length(model) > 256)").fetchone()[0]:
-                # 评审 6：GROUP BY 键先验输入界（超长模型名 → 临时存储无界）
-                raise ImportSourceError("模型名超长（>256 字符），拒绝聚合（fail-closed）")
-            rows, first_ts, last_ts = con.execute(
-                "SELECT COUNT(*), MIN(ts), MAX(ts) FROM request_log").fetchone()
-            model_rows = con.execute(
-                "SELECT model, COUNT(*), COALESCE(SUM(tokens_in),0),"
-                " COALESCE(SUM(tokens_in_cached),0), COALESCE(SUM(tokens_out),0)"
-                " FROM request_log GROUP BY model ORDER BY 2 DESC, 1 LIMIT ?",
-                (_OBS_MODELS_CAP + 1,)).fetchall()
-            if "device_power_samples" in tables or "gpu_power_samples" in tables:
-                bounds = []
-                counts = []
-                for table in ("device_power_samples", "gpu_power_samples"):
-                    if table not in tables:
-                        counts.append(0)
-                        continue
-                    n, lo, hi = con.execute(
-                        f"SELECT COUNT(*), MIN(ts), MAX(ts) FROM {table}").fetchone()
-                    counts.append(n)
-                    bounds += [v for v in (lo, hi) if v is not None]
-                power = {"device_rows": counts[0], "gpu_rows": counts[1],
-                         "first_ts": min(bounds) if bounds else None,
-                         "last_ts": max(bounds) if bounds else None}
-        except sqlite3.Error as exc:
+            tmpdir, staged, digests["request_log.db"] = _stage_sqlite(db_path)
+            con = sqlite3.connect(str(staged))
+            try:
+                if hasattr(con, "setlimit"):
+                    # 引擎级值长度上限（安全评审：聚合输入界的第二条防线）
+                    con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1 << 20)
+                tables = {r[0] for r in con.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                if "request_log" not in tables:
+                    raise ImportSourceError("request_log.db 缺少 request_log 表")
+                if con.execute("SELECT EXISTS(SELECT 1 FROM request_log"
+                               " WHERE length(model) > ?)",
+                               (_OBS_MODEL_NAME_MAX,)).fetchone()[0]:
+                    raise ImportSourceError(
+                        f"模型名超长（>{_OBS_MODEL_NAME_MAX} 字符），拒绝聚合（fail-closed）")
+                rows, first_ts, last_ts = con.execute(
+                    "SELECT COUNT(*), MIN(ts), MAX(ts) FROM request_log").fetchone()
+                model_rows = con.execute(
+                    "SELECT model, COUNT(*), COALESCE(SUM(tokens_in),0),"
+                    " COALESCE(SUM(tokens_in_cached),0), COALESCE(SUM(tokens_out),0)"
+                    " FROM request_log GROUP BY model ORDER BY 2 DESC, 1 LIMIT ?",
+                    (_OBS_MODELS_CAP + 1,)).fetchall()
+                if "device_power_samples" in tables or "gpu_power_samples" in tables:
+                    bounds = []
+                    counts = []
+                    for table in ("device_power_samples", "gpu_power_samples"):
+                        if table not in tables:
+                            counts.append(0)
+                            continue
+                        n, lo, hi = con.execute(
+                            f"SELECT COUNT(*), MIN(ts), MAX(ts) FROM {table}").fetchone()
+                        counts.append(n)
+                        bounds += [v for v in (lo, hi) if v is not None]
+                    power = {"device_rows": counts[0], "gpu_rows": counts[1],
+                             "first_ts": min(bounds) if bounds else None,
+                             "last_ts": max(bounds) if bounds else None}
+            except sqlite3.Error as exc:
+                raise ImportSourceError(f"源观测库不可读: {exc}") from exc
+            finally:
+                con.close()
+        except OSError as exc:
             raise ImportSourceError(f"源观测库不可读: {exc}") from exc
         finally:
-            if con is not None:
-                con.close()  # 网关长驻：预览反复执行不得泄漏只读句柄
+            if tmpdir is not None:
+                shutil.rmtree(tmpdir, ignore_errors=True)
         models = [{"model": m, "requests": c, "tokens_in": ti,
                    "tokens_in_cached": tic, "tokens_out": to}
                   for m, c, ti, tic, to in model_rows]
@@ -686,11 +713,16 @@ def _load_observability(source) -> dict:
 
     ts_path = source / "token-stats.json"
     if ts_path.is_file():
-        if ts_path.is_symlink():  # 评审 1：不追随源目录之外的符号链接
+        if ts_path.is_symlink():
             raise ImportSourceError("源成员为符号链接（fail-closed）: token-stats.json")
         try:
-            doc = json.loads(ts_path.read_text(encoding="utf-8"))
-        except (ValueError, OSError) as exc:
+            blob = _read_bound(ts_path)
+        except OSError as exc:
+            raise ImportSourceError(f"token-stats.json 不可读: {exc}") from exc
+        digests["token-stats.json"] = hashlib.sha256(blob).hexdigest()
+        try:
+            doc = json.loads(blob.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
             raise ImportSourceError(f"token-stats.json 不可解析: {exc}") from exc
         if not isinstance(doc, dict):
             raise ImportSourceError("token-stats.json 形态非法（顶层须为对象）")
@@ -699,6 +731,25 @@ def _load_observability(source) -> dict:
             if isinstance(by_date, dict):
                 days.update(by_date.keys())
         token_stats = {"sources": sorted(str(k) for k in doc), "days": len(days)}
+
+    # PR-61 评审 #2（2026-12-04 用户裁定）：security.db 纳入观测数据域随转换导入——
+    # metadata 转换（计数/可迁移性声明），keys 域绝不写入的例外语义与 0.1.6 一致。
+    sec_main = source / "security.db"
+    sec_wal = source / "security.db-wal"
+    main_blob = None
+    wal_blob = None
+    if sec_main.is_file():
+        if sec_main.is_symlink():
+            raise ImportSourceError("源成员为符号链接（fail-closed）: security.db")
+        try:
+            main_blob = _read_bound(sec_main)
+            if sec_wal.is_file() and not sec_wal.is_symlink():
+                wal_blob = _read_bound(sec_wal)
+        except OSError as exc:
+            raise ImportSourceError(f"security.db 不可读: {exc}") from exc
+        digests["security.db"] = hashlib.sha256(main_blob).hexdigest()
+    security = _scan_keys(main_blob, wal_blob)
+    security["present"] = main_blob is not None
 
     if request_log is None and token_stats is None:
         raise ImportSourceError(
@@ -710,7 +761,8 @@ def _load_observability(source) -> dict:
     if token_stats is None:
         partial.append("token-stats.json 缺席")
     return {"request_log": request_log, "power": power, "token_stats": token_stats,
-            "partial": partial, "fingerprint": fp, "files": files}
+            "security": security, "partial": partial,
+            "fingerprint": _content_fingerprint(digests), "files": sorted(digests)}
 
 
 def preview_observability(root, source) -> dict:
@@ -719,7 +771,8 @@ def preview_observability(root, source) -> dict:
     previous = _state_load(Path(root) / "data" / "import_observability.json")
     return {"domain": "observability", "source_fingerprint": obs["fingerprint"],
             "request_log": obs["request_log"], "power": obs["power"],
-            "token_stats": obs["token_stats"], "partial": obs["partial"],
+            "token_stats": obs["token_stats"], "security": obs["security"],
+            "partial": obs["partial"],
             "previous": previous.get("status") == "applied" and previous or None}
 
 
@@ -737,7 +790,7 @@ def apply_observability(root, source, confirmed=False, expected_fingerprint=None
 
     - confirmed=false → ImportConfirmationRequired（端点 400）。
     - 源不可解析 → ImportSourceError（端点 400）。
-    - expected_fingerprint 绑定预览：与源现状不符 → ImportSourceError（stale）。
+    - expected_fingerprint 绑定预览（内容摘要）：与源现状不符 → ImportSourceError。
     - 同指纹且台账 status=applied → noop（无副本写入）。
     - 无冲突概念（不写 config stores），不接 ImportConflict。
     """
@@ -761,7 +814,9 @@ def apply_observability(root, source, confirmed=False, expected_fingerprint=None
     _state_write(state_path, {
         "domain": "observability", "source_fingerprint": fp,
         "status": "applied", "applied_at": applied_at,
-        "summary": summary, "partial": obs["partial"]})
+        "summary": summary, "partial": obs["partial"],
+        "security": {"count": obs["security"].get("count", 0),
+                     "present": obs["security"].get("present", False)}})
     return {"status": "applied", "fingerprint": fp, "applied_at": applied_at,
             "summary": summary}
 
@@ -783,7 +838,7 @@ def _af_catalog_ids() -> set:
 
 
 def _pack_rows(state: dict) -> tuple:
-    """state.json → (packs 预览行, catalog_match 处置行)。"""
+    """state.json → (packs 预览行, catalog_match 处置行)。诊断串有界（≤200 字符）。"""
     packs = []
     matches = []
     catalog_ids = _af_catalog_ids()
@@ -791,6 +846,7 @@ def _pack_rows(state: dict) -> tuple:
         if not isinstance(rec, dict):
             continue
         ownership = rec.get("ownership")
+        err = rec.get("error")
         packs.append({
             "pack_id": rec.get("pack_id", pid),
             "pack_version": rec.get("pack_version"),
@@ -799,7 +855,7 @@ def _pack_rows(state: dict) -> tuple:
             "installed_at": rec.get("installed_at"),
             "gpu_devices": (ownership or {}).get("gpu_devices")
                            if isinstance(ownership, dict) else None,
-            "error": rec.get("error"),
+            "error": str(err)[:200] if err else None,
         })
         installed = rec.get("status") == "installed"
         in_catalog = rec.get("pack_id", pid) in catalog_ids
@@ -813,28 +869,33 @@ def _pack_rows(state: dict) -> tuple:
     return packs, matches
 
 
-def _load_packs_state(source) -> dict:
-    """IF 根 packs/state.json 读取（缺文件/坏 JSON/形态非法 → ImportSourceError）。"""
+def _load_packs_state(source) -> tuple:
+    """IF 根 packs/state.json 单次有界读取 → (state, 内容摘要指纹)。
+
+    解析与指纹绑定同一份字节（安全评审：确认绑定被解析的内容）。"""
     source = Path(source)
     state_path = source.joinpath(*_PACKS_STATE_RELPATH)
     if not state_path.is_file():
         raise ImportSourceError(
             f"源缺少已装包清单: {state_path.name}（packs/state.json）")
-    if state_path.is_symlink():  # 评审 1：不追随源目录之外的符号链接
+    if state_path.is_symlink():
         raise ImportSourceError("源成员为符号链接（fail-closed）: packs/state.json")
     try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-    except (ValueError, OSError) as exc:
+        blob = _read_bound(state_path)
+    except OSError as exc:
+        raise ImportSourceError(f"packs/state.json 不可读: {exc}") from exc
+    try:
+        state = json.loads(blob.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
         raise ImportSourceError(f"packs/state.json 不可解析: {exc}") from exc
     if not isinstance(state, dict):
         raise ImportSourceError("packs/state.json 形态非法（顶层须为对象）")
-    return state
+    return state, hashlib.sha256(blob).hexdigest()
 
 
 def preview_packs(root, source) -> dict:
     """包清单域只读预览：已装包 id/版本/status/GPU ownership + catalog 比对处置。"""
-    state = _load_packs_state(source)
-    fp = _stat_fingerprint(source, ["packs/state.json"])
+    state, fp = _load_packs_state(source)
     packs, matches = _pack_rows(state)
     previous = _state_load(Path(root) / "data" / "import_packs.json")
     return {"domain": "packs", "source_fingerprint": fp, "packs": packs,
@@ -846,8 +907,7 @@ def apply_packs(root, source, confirmed=False, expected_fingerprint=None) -> dic
     """确认后写包清单处置台账（不触碰权重/runtime/engines.json）。"""
     if not confirmed:
         raise ImportConfirmationRequired("缺少 confirmed=true 显式确认")
-    state = _load_packs_state(source)
-    fp = _stat_fingerprint(source, ["packs/state.json"])
+    state, fp = _load_packs_state(source)
     if expected_fingerprint is not None and expected_fingerprint != fp:
         raise ImportSourceError("预览指纹与源现状不符（stale preview，请重新预览）")
 
