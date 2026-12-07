@@ -189,6 +189,51 @@ class UpgradeUnitTest(unittest.TestCase):
         upgrade.restore_data_root(self.root, backup)
         self.assertTrue((self.root / "config" / "keys.json.bak").is_file())
 
+    def test_restore_rejects_manifest_path_escape(self):
+        # 安全评审 #5：manifest 成员名越界（secrets/../../…）→ fail-closed 拒绝，
+        # 目标零变更——路径穿越不得借 restore 落盘。
+        config.write_secret(self.root, "keys/k-a", "sk-value-a")
+        backup = upgrade.backup_data_root(self.root)
+        manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+        manifest["members"]["secrets/../../config/keys.json"] = True
+        (backup / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (backup / "secrets" / "keys" / "k-a").write_text("sk-poison", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            upgrade.restore_data_root(self.root, backup)
+        self.assertEqual((self.root / "secrets" / "keys" / "k-a").read_text(),
+                         "sk-value-a")
+
+    def test_restore_validates_members_before_mutation(self):
+        # 安全评审 #5：在册成员缺文件 → 先整体校验后落笔——不得出现
+        # 「前半已回填、后半中断」的部分恢复（校验失败时目标零变更）。
+        (self.root / "config" / "upstreams.json").write_text('{"v":"pre"}',
+                                                             encoding="utf-8")
+        (self.root / "config" / "keys.json").write_text("{}", encoding="utf-8")
+        backup = upgrade.backup_data_root(self.root)
+        (self.root / "config" / "upstreams.json").write_text('{"v":"post"}',
+                                                             encoding="utf-8")
+        (backup / "config" / "keys.json").unlink()  # 在册却缺文件
+        with self.assertRaises(FileNotFoundError):
+            upgrade.restore_data_root(self.root, backup)
+        # 零变更：排在缺件成员之前的 upstreams.json 不得已被回填
+        self.assertEqual((self.root / "config" / "upstreams.json").read_text(),
+                         '{"v":"post"}')
+        self.assertEqual((self.root / "config" / "keys.json").read_text(), "{}")
+
+    def test_restore_rejects_manifest_secrets_undercount(self):
+        # 安全评审 #6：新格式 manifest 的 secrets 清单缺失 ≠ 空清单——
+        # 备份 secrets/ 有文件而清单零 secrets 成员 → 清单疑似损坏，fail-closed。
+        config.write_secret(self.root, "keys/k-a", "sk-value-a")
+        backup = upgrade.backup_data_root(self.root)
+        manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+        manifest["members"] = {k: v for k, v in manifest["members"].items()
+                               if not k.startswith("secrets/")}
+        (backup / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            upgrade.restore_data_root(self.root, backup)
+        self.assertEqual((self.root / "secrets" / "keys" / "k-a").read_text(),
+                         "sk-value-a")
+
     def test_probe_opens_readonly_uri(self):
         # 终审 I9（契约钉）：探测必须以 mode=ro 打开——独占场景下 rw close
         # 会 checkpoint/回收 wal，先于备份改变源库

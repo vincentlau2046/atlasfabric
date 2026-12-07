@@ -239,8 +239,9 @@ class SecurityHttpTest(unittest.TestCase):
         byid = {e["id"]: e for e in view["keys"]}
         self.assertEqual(byid["k1"]["ref"], "keys/k1")
         self.assertNotIn("key", byid["k1"])
-        self.assertEqual(byid["k1"]["key_digest"],
-                         hashlib.sha256(b"sk-plain-aaa").hexdigest()[:16])
+        # 安全评审 #3：key_digest 是值的 sha256 前缀——admin 无鉴权（回环裁定）
+        # 下不给本地进程留离线猜测 oracle，识别摘要不出 HTTP 面（盘上保留）
+        self.assertNotIn("key_digest", json.dumps(view))
         # 磁盘：活动配置零明文；secrets 0600
         live = (self.f.root / "config" / "keys.json").read_text(encoding="utf-8")
         self.assertNotIn("sk-plain", live)
@@ -289,6 +290,64 @@ class SecurityHttpTest(unittest.TestCase):
              {"expected_revision": 2, "keys": [{"id": "k2", "key": "sk-here-2"}]})
         self.assertFalse((self.f.root / "secrets" / "keys" / "k1").exists())
         self.assertTrue((self.f.root / "secrets" / "keys" / "k2").is_file())
+
+    def test_put_keys_conflict_leaves_active_credential_untouched(self):
+        # 安全评审 #1：secrets 写必须后于 keys.json CAS 提交——409 路径零副作用，
+        # 被拒请求不得轮换活跃凭据（旧值照常过闸、新值不得生效）。
+        code, _, _ = call(f"{self.base}/admin/keys", "PUT",
+                          {"expected_revision": 1,
+                           "keys": [{"id": "t", "key": "sk-orig-1"}]})
+        self.assertEqual(code, 200)
+        code, _, _ = call(f"{self.base}/admin/keys", "PUT",
+                          {"expected_revision": 99,
+                           "keys": [{"id": "t", "key": "sk-evil-9"}]})
+        self.assertEqual(code, 409)
+        self.assertEqual((self.f.root / "secrets" / "keys" / "t").read_text(),
+                         "sk-orig-1")
+        code, _, _ = call(f"{self.base}/v1/chat/completions", "POST",
+                          {"model": "nope", "messages": []},
+                          headers={"Authorization": "Bearer sk-orig-1"})
+        self.assertEqual(code, 404)  # 旧值仍过闸（no_route 非 401）
+        code, _, _ = call(f"{self.base}/v1/chat/completions", "POST",
+                          {"model": "nope", "messages": []},
+                          headers={"Authorization": "Bearer sk-evil-9"})
+        self.assertEqual(code, 401)  # 被拒请求携带的新值不生效
+
+    def test_revoke_removes_secret_slot(self):
+        # 安全评审 #4：吊销即清明文槽位——明文不残留活跃 secrets 域。
+        call(f"{self.base}/admin/keys", "PUT",
+             {"expected_revision": 1,
+              "keys": [{"id": "t", "key": "gw-sec-key"},
+                       {"id": "gone", "key": "sk-gone-1"}]})
+        code, _, _ = call(f"{self.base}/admin/security/keys/revoke", "POST",
+                          {"id": "gone"})
+        self.assertEqual(code, 200)
+        self.assertFalse((self.f.root / "secrets" / "keys" / "gone").exists())
+        self.assertTrue((self.f.root / "secrets" / "keys" / "t").is_file())
+
+    def test_put_keys_rejects_unsafe_ids(self):
+        # 安全评审 #8：id 必须是单安全段——越界 id 不得借 write_secret 变 500，
+        # 也不得派生嵌套/穿越 secrets 槽位。
+        for bad in ("bad/id", "../escape", "a b"):
+            code, body, _ = call(f"{self.base}/admin/keys", "PUT",
+                                 {"expected_revision": 1,
+                                  "keys": [{"id": bad, "key": "sk-x-1"}]})
+            self.assertEqual(code, 400, bad)
+            self.assertEqual(body["error"], "invalid_config", bad)
+
+    def test_put_profiles_rejects_keys_namespace_ref(self):
+        # 安全评审 #7：凭据命名空间隔离——上游 credential_ref 不得指向 keys/
+        # （网关鉴权域），防上游写路径覆写鉴权槽位。
+        code, body, _ = call(f"{self.base}/admin/profiles", "PUT", {
+            "expected_revision": 0,
+            "profiles": {"u1": {
+                "kind": "cloud", "models": ["demo-model"],
+                "credential_ref": "keys/t",
+                "ingress": {"openai": True, "anthropic": True},
+                "enabled": True, "source": "user", "note": ""}}})
+        self.assertEqual(code, 400)
+        self.assertEqual(body["error"], "invalid_config")
+        self.assertTrue(any("keys/" in i for i in body["issues"]), body)
 
 
 # ---------- 0.1.7 鉴权兼容：x-api-key 入站 ----------

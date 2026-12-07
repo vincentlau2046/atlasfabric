@@ -103,12 +103,25 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
         now = time.time()
         if now - _secrets_cache[0] > 1.0:
             s: set = set()
-            try:
+            failed = False
+
+            def _source(fn) -> None:
+                # 安全评审 #2：单一配置源失败不吞掉其余源——各源独立 try，
+                # 整体不再「部分集整替换上一全量集」（见下）。
+                nonlocal failed
+                try:
+                    fn()
+                except Exception:
+                    failed = True
+
+            def _keys() -> None:
                 # A2：keys 值外移 secrets/keys/<id>——脱敏集按解析值取全集
                 for _k in config.read_keys(root).get("keys", []):
                     _kv = config.key_value(root, _k)
                     if _kv:
                         s.add(_kv)
+
+            def _profiles() -> None:
                 # 凭据集与可路由性解耦（安全评审）：disabled/unbound 上游的 secrets
                 # 同样可能被误填进 model 字段——按 profiles 全集取值。
                 for _prof in config.read_profiles(root).get("profiles", {}).values():
@@ -117,13 +130,20 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         _v = config.read_secret(root, _ref)
                         if _v:
                             s.add(_v)
-                s |= {e.get("api_key") for e in config.read_engines(root).get("engines", {}).values()
-                      if e.get("api_key")}
-                s |= {v for v in cloud_mod.secrets_all(root).values() if v}  # 云端块 secrets
-            except Exception:
-                pass  # 配置读取失败不扰观测（脱敏按当前已知集）
+
+            def _engines() -> None:
+                s.update(e.get("api_key") for e in config.read_engines(root).get("engines", {}).values()
+                         if e.get("api_key"))
+
+            def _cloud() -> None:
+                s.update(v for v in cloud_mod.secrets_all(root).values() if v)  # 云端块 secrets
+
+            for _fn in (_keys, _profiles, _engines, _cloud):
+                _source(_fn)
+            # 失败时并入上一集（只增不减）：部分成功源照常贡献，已知凭据值
+            # 不因一次读取失败脱敏失效（密钥样 model 漏进审计行即泄露）。
+            _secrets_cache[1] = s if not failed else (_secrets_cache[1] | s)
             _secrets_cache[0] = now
-            _secrets_cache[1] = s
         return _secrets_cache[1]
 
     def _scrub_model(model):
@@ -221,9 +241,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                              for pid, p in presets.items()]})
             elif path == "/admin/keys":
                 # 终审 I-D：密钥清单（含明文域）不进任何缓存。
-                # A2：读侧零明文——条目只出 ref + 识别摘要（值在 secrets/keys/<id>）
+                # A2：读侧零明文——条目只出 ref；key_digest 是值的 sha256 前缀，
+                # admin 无鉴权（回环裁定）下不给本地进程离线猜测 oracle，
+                # 识别摘要不出 HTTP 面（盘上保留供对账；安全评审 #3）
                 view = config.read_keys(root)
-                safe = [{k: v for k, v in e.items() if k != "key"}
+                safe = [{k: v for k, v in e.items()
+                         if k not in ("key", "key_digest")}
                         for e in view.get("keys", [])]
                 self._json(200, {"revision": view["revision"], "keys": safe},
                            headers={"Cache-Control": "no-store"})
@@ -469,17 +492,27 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(400, {"error": "invalid_config",
                                  "issues": [f"id 大小写歧义（secrets 槽位互撞风险）：{amb}"]})
                 return
-            # A2：管理面写路径 =「写 secrets + 存引用」——输入契约不变
-            #（条目仍带明文 key），落盘条目只存 ref + 识别摘要
+            # A2：管理面写路径 =「存引用 + 写 secrets」——输入契约不变
+            #（条目仍带明文 key），落盘条目只存 ref + 识别摘要。
+            # 安全评审 #1：keys.json CAS 先行提交，secrets 落盘在后——
+            # 409 路径零副作用（被拒请求不得轮换活跃凭据）；CAS 成功后
+            # 写槽位中断 → 新值缺失/旧值仍在（fail-closed，重试即收敛）。
             entries = []
             for e in keys_in:
                 stored = {k: v for k, v in e.items()
                           if k not in ("key", "ref", "key_digest")}
                 ref = f"keys/{e['id']}"
-                config.write_secret(root, ref, e["key"])
                 stored["ref"] = ref
                 stored["key_digest"] = config.key_digest(e["key"])
                 entries.append(stored)
+            try:
+                revision = config.write_keys(root, entries, expected)
+            except config.RevisionConflict as exc:
+                self._json(409, {"error": "revision_conflict",
+                                 "current_revision": exc.current_revision})
+                return
+            for e, stored in zip(keys_in, entries):
+                config.write_secret(root, stored["ref"], e["key"])
             # 全量替换：清掉不再在册的 secrets 槽位（防孤儿明文累积）
             keep = {e["ref"] for e in entries}
             kdir = root / "secrets" / "keys"
@@ -487,12 +520,6 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 for p in kdir.iterdir():
                     if p.is_file() and f"keys/{p.name}" not in keep:
                         p.unlink()
-            try:
-                revision = config.write_keys(root, entries, expected)
-            except config.RevisionConflict as exc:
-                self._json(409, {"error": "revision_conflict",
-                                 "current_revision": exc.current_revision})
-                return
             self._json(200, {"revision": revision})
 
         # ---------- P2 安全深化：/admin/security/*（console schema.ts 契约） ----------
@@ -605,6 +632,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 try:
                     config.write_keys(root, [e for e in keys if e.get("id") != kid],
                                       view["revision"])
+                    # 安全评审 #4：吊销即清明文槽位（ref 与 id 一一对应，余下
+                    # 条目不再引用）；kid 先过安全段校验再拼路径（不可穿越）。
+                    if config.secret_ref_valid(f"keys/{kid}"):
+                        try:
+                            (root / "secrets" / "keys" / kid).unlink(missing_ok=True)
+                        except OSError:
+                            pass  # 残留不构成鉴权面（无条目引用）；全量替换兜底
                     self._json(200, {"status": "ok"})
                     return
                 except config.RevisionConflict:
@@ -1943,8 +1977,12 @@ def _validate_profiles(profiles) -> list[str]:
                 not all(isinstance(m, str) and m for m in models):
             issues.append(f"{pid}: models must be a non-empty list of strings")
         ref = spec.get("credential_ref")
-        if ref is not None and not (isinstance(ref, str) and config.secret_ref_valid(ref)):
-            issues.append(f"{pid}: credential_ref must be null or a valid secrets 相对名")
+        if ref is not None and not (isinstance(ref, str) and config.secret_ref_valid(ref)
+                                    and ref.startswith("upstreams/")):
+            # 安全评审 #7：凭据命名空间隔离——keys/ 是网关鉴权域，上游
+            # credential_ref 不得指向（否则上游写路径可覆写鉴权槽位）
+            issues.append(f"{pid}: credential_ref 必须为 null 或 upstreams/ 域的"
+                          " secrets 相对名（keys/ 为网关鉴权域，禁止上游引用）")
         ingress = spec.get("ingress")
         if not isinstance(ingress, dict) or \
                 not isinstance(ingress.get("openai"), bool) or \
@@ -2226,6 +2264,11 @@ def _validate_keys(keys) -> list[str]:
             continue
         if not isinstance(entry.get("id"), str) or not entry["id"]:
             issues.append(f"keys[{i}]: id must be a non-empty string")
+        elif not config.profile_id_valid(entry["id"]):
+            # 安全评审 #8：id 派生 secrets 槽位 keys/<id>——必须是单安全段
+            #（拒嵌套/穿越/带空白 id，防 500 与越界槽位）
+            issues.append(f"keys[{i}]: id 必须是单安全段"
+                          "（字母数字开头，限 [A-Za-z0-9._-]）")
         if not isinstance(entry.get("key"), str) or not entry["key"]:
             issues.append(f"keys[{i}]: key must be a non-empty string")
         name = entry.get("name")

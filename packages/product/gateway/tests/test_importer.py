@@ -1319,3 +1319,36 @@ class FinalReviewFixTest(unittest.TestCase):
         self.assertEqual(leftovers, [])
         importer.apply_packs(self.root, _make_packs_root(self.base / "pk2"),
                              confirmed=True)  # 重试成功
+
+
+class UpstreamWriteNamespaceTest(unittest.TestCase):
+    """安全评审 #7：上游凭据命名空间隔离——_write_af_upstreams 对既有条目
+    的 credential_ref 不得把明文写进 keys/（网关鉴权域）；污染一并消毒。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_existing_keys_ref_rewritten_to_upstreams_domain(self):
+        config.write_secret(self.root, "keys/auth-key", "sk-auth-value")
+        cur = {"u1": {
+            "base_url": "https://relay-a.example", "api_key": "sk-if-new",
+            "models": ["m1"],
+            "_prof": {"kind": "cloud", "credential_ref": "keys/auth-key",
+                      "ingress": {"openai": True, "anthropic": True},
+                      "enabled": True, "source": "user", "note": ""},
+            "_bnd": {"openai_base_url": "https://relay-a.example",
+                     "host_scope": "this-host"},
+        }}
+        importer._write_af_upstreams(self.root, cur, 0, 0)
+        prof = config.read_profiles(self.root)["profiles"]["u1"]
+        self.assertEqual(prof["credential_ref"], "upstreams/u1")
+        self.assertEqual(config.read_secret(self.root, "upstreams/u1"),
+                         "sk-if-new")
+        # 鉴权域槽位不被上游写路径触碰
+        self.assertEqual(config.read_secret(self.root, "keys/auth-key"),
+                         "sk-auth-value")

@@ -36,3 +36,18 @@ Task 2: complete (commits b2a514a..2d4b46b, tests: bash -c 'cd packages/product/
 - Task 3 Ruling: 旧形内联 key 字段读路径保留回落（config.key_value：ref 优先、缺 ref 回落 key）——迁移前读/迁移中断窗口不炸；测试直写 config.write_keys 的旧形种子照常工作。
 - Task 3 验证：product e2e 33 PASS（含 28b 打包态回滚演练——restore 现按 secrets 世代对账）；tarball sha256 6458dfa9。
 Task 3: complete (commits 690c038..08e1d97, tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 494 passed, 2 subtests passed in 175.67s (0:02:55))
+
+2026-12-08 安全评审 triage #2（后台自动评审对 Task 2+3 已推代码 10 项；RED→GREEN 各一，套件 494→506 passed）：
+- 修 #1（HIGH）：PUT /admin/keys 改「keys.json CAS 先行、secrets 落盘在后」——409 路径零副作用，被拒请求不得轮换活跃凭据（原实现 409 时槽位已被新值覆盖）；CAS 后写中断 → 新值缺失/旧值仍在（fail-closed，重试收敛）。
+- 修 #2：_known_secrets 四源独立 try + 失败时并入上一集（只增不减）——单一配置源失败不得整替换上一全量集（cloud secret 借审计行 model 漏出即泄露）；测试场景经两轮修正（profiles/engines 损坏会炸请求路径本身，唯一不炸路径的损毁源 = cloud secrets 文件→同名目录）。
+- 修 #3：GET /admin/keys 不再出 key_digest（值的 sha256 前缀）——admin 无鉴权（回环裁定）下不给本地进程离线猜测 oracle；盘上保留供对账，console 未用此字段（已核）。
+- 修 #4：revoke 即清明文槽位（kid 过 secret_ref_valid 再拼路径，防 unlink 穿越）——残留不构成鉴权面，全量替换兜底。
+- 修 #5（HIGH）：restore 先整体验证后落笔——manifest 成员名越界（secrets/../../…）fail-closed 拒绝 + 在册成员文件在位预检；中途失败不得留下部分恢复。
+- 修 #6：新格式 manifest 的 secrets 清单缺失 ≠ 空清单——备份 secrets/ 有文件而清单零 secrets 成员 → 清单疑似损坏，fail-closed。
+- 修 #7：凭据命名空间隔离——profiles PUT credential_ref 必须 null 或 upstreams/ 域（keys/ 是网关鉴权域）；importer._write_af_upstreams 对既有 keys/ 引用消毒改写 upstreams/<pid>。
+- 修 #8：keys id 收紧单安全段（profile_id_valid）——越界 id 400（原借 write_secret ConfigError 变 500），杜绝嵌套/穿越槽位。
+- 修 #9：明文回滚件 0600 起步——keys 迁移 .bak 用 O_EXCL 创建（原 copy2 继承源 mode，旧代 0644 文件成 0644 明文副本）；upstreams 迁移 os.replace 后补 chmod。
+- 修 #10：__main__ 启动序 = 先取 gateway.lock 再 load_root（凭据迁移在独占锁内执行）；config 坏退出前释放锁。
+- Ruling（安全评审 #1 发卡侧不改）：_security_append_key 保持「先写 secret 后 CAS 追加」——CAS 失败仅留无引用孤儿槽位（无害，全量替换清理）；若反转则 CAS 成功后写 secret 失败 → 在册条目缺槽位（鉴权 fail-closed 且恢复不显然）——错则发卡窗口可用性问题，无泄露面。
+- 实现期自查修复：_known_secrets 嵌套闭包内 `s |=` 误成局部绑定（UnboundLocalError 被源 try 吞掉，engines/cloud 源从不贡献）→ 改 s.update()；由新测试首断言失败暴露。
+Security-triage: complete (commits 4c24919..5fca4dc, tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 506 passed, 2 subtests passed in 182.27s (0:03:02))

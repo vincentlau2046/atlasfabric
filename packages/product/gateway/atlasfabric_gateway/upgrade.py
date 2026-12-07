@@ -13,6 +13,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+from atlasfabric_gateway import config
 from atlasfabric_gateway.requestlog import RequestLog
 
 # 受管存储清单：存在才备份，缺席记录进 manifest（restore 据此对账，终审 C1）。
@@ -187,6 +188,27 @@ def restore_data_root(root: Path, backup: Path) -> None:
             for p in sec_b.rglob("*"):
                 if p.is_file():
                     manifest[p.relative_to(backup).as_posix()] = True
+    backup_secrets = {rel for rel, ok in manifest.items()
+                      if ok and rel.startswith("secrets/")}
+    # 安全评审 #6：新格式 manifest 的 secrets 清单缺失 ≠ 空清单——备份
+    # secrets/ 有文件而清单零 secrets 成员 → 清单疑似损坏/被截改，fail-closed
+    #（旧格式无 manifest，按文件对账不受此限）。
+    if mpath.is_file() and not backup_secrets:
+        sec_b = backup / "secrets"
+        if sec_b.is_dir() and any(p.is_file() for p in sec_b.rglob("*")):
+            raise ValueError("备份 manifest 无 secrets 成员但备份含 secrets 文件"
+                             "（清单不可信，拒绝回退）")
+    # 安全评审 #5：先整体验证再落笔——成员名越界（secrets/../../… 穿越）
+    # 拒绝；在册成员文件必须在位。中途失败不得留下部分恢复。
+    for rel, ok in manifest.items():
+        if not ok:
+            continue
+        if rel.startswith("secrets/"):
+            tail = rel[len("secrets/"):]
+            if not tail or not config.secret_ref_valid(tail):
+                raise ValueError(f"备份 manifest 成员名越界：{rel}")
+        if not (backup / rel).is_file():
+            raise FileNotFoundError(f"备份缺在册成员: {rel}")
     for rel in MANAGED_STORES:
         dst = root / rel
         _drop_sidecars(dst)

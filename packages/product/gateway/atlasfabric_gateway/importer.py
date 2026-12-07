@@ -526,7 +526,10 @@ def _write_af_upstreams(root, cur, profs_expected, bnds_expected):
             bnd["anthropic_base_url"] = bnd["openai_base_url"]
         ref = prof.get("credential_ref")
         if api_key:
-            if not isinstance(ref, str) or not config.secret_ref_valid(ref):
+            if not isinstance(ref, str) or not config.secret_ref_valid(ref) \
+                    or ref.startswith("keys/"):
+                # 安全评审 #7：凭据命名空间隔离——keys/ 是网关鉴权域，导入写
+                # 路径一律落 upstreams/ 本域槽位（既有污染一并消毒）
                 ref = f"upstreams/{pid}"
             config.write_secret(root, ref, api_key)
             prof["credential_ref"] = ref

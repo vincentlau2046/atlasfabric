@@ -216,6 +216,34 @@ class AnomalyHttpTest(unittest.TestCase):
         row = next(x for x in reqs["requests"] if x["status"] == 404)
         self.assertEqual(row["model"], "[redacted]")
 
+    def test_redaction_set_survives_config_read_failure(self):
+        # 安全评审 #2：脱敏集重建遇单一配置源失败，不得用部分集整替换上一全量集。
+        # 场景：云端块 secrets 源（源序第 4，请求路径不读它）不可读——keys/
+        # profiles/engines 源照常贡献，cloud 贡献不得丢失（密钥样 model 不漏进审计行）。
+        import time as _time
+        from atlasfabric_gateway import cloud as cloud_mod
+        cloud_mod.secrets_set(self.gw.root, "CLOUD_KEY", "sk-cloud-secret-8")
+        self._post(model="sk-cloud-secret-8")  # 404 no_route——首轮健康集建成
+        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=1",
+                                    timeout=5) as r:
+            first = json.loads(r.read())["requests"][0]
+        self.assertEqual(first["model"], "[redacted]")
+        # cloud secrets 文件 → 同名目录（读取必炸）：源失败但请求路径无感
+        env = cloud_mod.secrets_path(self.gw.root)
+        env.unlink()
+        env.mkdir()
+        _time.sleep(1.1)
+        self._post(model="sk-cloud-secret-8")
+        deadline = _time.monotonic() + 2.0
+        while True:
+            with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=1",
+                                        timeout=5) as r:
+                row = json.loads(r.read())["requests"][0]
+            if row["ts"] > first["ts"]:  # 记账行无 id，以 ts 区分第二笔
+                break
+            self.assertLess(_time.monotonic(), deadline, "第二笔请求行未落库")
+        self.assertEqual(row["model"], "[redacted]")
+
 
 if __name__ == "__main__":
     unittest.main()

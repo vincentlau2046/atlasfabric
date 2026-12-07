@@ -528,6 +528,26 @@ class KeysExternalizationTest(unittest.TestCase):
         self.assertEqual(config.key_value(
             self.root, config.read_keys(self.root)["keys"][0]), "sk-legacy-key-one")
 
+    def test_migration_bak_mode_is_0600(self):
+        # 安全评审 #9：明文回滚件 0600 起步——不继承源文件宽松权限
+        # （旧代 keys.json 可能 0644，copy2 不得照搬）。
+        os.chmod(config.keys_path(self.root), 0o644)
+        self.assertTrue(config.migrate_legacy_keys(self.root))
+        bak = self.root / "config" / "keys.json.bak"
+        self.assertEqual(stat.S_IMODE(bak.stat().st_mode), 0o600)
+
+    def test_upstreams_migration_bak_mode_is_0600(self):
+        # 安全评审 #9 同则（upstreams 迁移）：os.replace 改名保留源 mode——
+        # 旧文件若 0644，改名后的明文回滚件须收紧到 0600。
+        up = self.root / "config" / "upstreams.json"
+        up.write_text(json.dumps({"upstreams": {"u1": {
+            "base_url": "http://127.0.0.1:9", "models": ["m1"],
+            "api_key": "sk-legacy-up"}}}), encoding="utf-8")
+        os.chmod(up, 0o644)
+        self.assertTrue(config.migrate_legacy_upstreams(self.root))
+        bak = self.root / "config" / "upstreams.json.bak"
+        self.assertEqual(stat.S_IMODE(bak.stat().st_mode), 0o600)
+
 
 if __name__ == "__main__":
     unittest.main()

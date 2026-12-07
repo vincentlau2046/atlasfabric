@@ -35,17 +35,21 @@ def main(argv=None) -> int:
         return 2
 
     root = config.resolve_root(args.root, os.environ)
-    try:
-        config.load_root(root)
-    except config.ConfigError as exc:
-        print(json.dumps({"error": "config_error", "detail": str(exc)}), flush=True)
-        return 2
 
     try:
         lock = locking.acquire(root, args.port)
     except locking.LockBusy as exc:
         print(json.dumps({"error": "lock_busy", "detail": str(exc)}), flush=True)
         return 4
+
+    # 安全评审 #10：凭据迁移（load_root 内 A1/A2 自动迁移）在独占锁内执行——
+    # 并发启动不得锁外改写 config 域；config 坏退出前释放锁。
+    try:
+        config.load_root(root)
+    except config.ConfigError as exc:
+        locking.release(lock)
+        print(json.dumps({"error": "config_error", "detail": str(exc)}), flush=True)
+        return 2
 
     try:
         srv = server.make_server(root, args.host, args.port, lock.token, None,

@@ -9,7 +9,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -268,6 +267,8 @@ def _bak_legacy_upstreams(old: Path) -> None:
         cand = old.with_name(old.name + (".bak" if i == 0 else f".bak-{i}"))
         if not cand.exists():
             os.replace(old, cand)
+            # 安全评审 #9：改名保留源 mode——旧文件若 0644，明文回滚件收紧 0600
+            os.chmod(cand, 0o600)
             return
     raise ConfigError("upstreams.json.bak 命名冲突（历史副本过多）")
 
@@ -400,7 +401,17 @@ def migrate_legacy_keys(root: Path) -> bool:
         out.append(stored)
     bak = path.with_name(path.name + ".bak")
     if not bak.exists():
-        shutil.copy2(path, bak)  # 字节保留；不覆盖已有 .bak
+        # 安全评审 #9：明文回滚件 0600 起步——copy2 会继承源 mode（旧代文件
+        # 可能 0644）；O_EXCL 创建即 0600，不覆盖已有 .bak 的语义不变。
+        fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(path.read_bytes())
+                f.flush()
+                os.fsync(f.fileno())
+        except BaseException:
+            bak.unlink(missing_ok=True)
+            raise
     _atomic_write(path, {"revision": int(data.get("revision", 0)), "keys": out},
                   mode=0o600)
     return True
