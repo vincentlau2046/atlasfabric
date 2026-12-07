@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { Shell } from "./Shell";
 
 afterEach(() => {
@@ -98,5 +99,13 @@ describe("Shell 能力门控（0.1.9 C）", () => {
     await user.click(screen.getByRole("button", { name: /向导/ }));
     expect(await screen.findByText("部署向导")).toBeInTheDocument();
     expect(screen.queryByTestId("wizard-offline")).not.toBeInTheDocument();
+  });
+});
+
+describe("C1 命名清理（0.1.9 Task 7）", () => {
+  it("index.html <title> = AtlasFabric Console（产品自命名不残留 IF）", () => {
+    const html = readFileSync("index.html", "utf-8");
+    expect(html).toContain("<title>AtlasFabric Console</title>");
+    expect(html).not.toContain("InferFabric Console");
   });
 });

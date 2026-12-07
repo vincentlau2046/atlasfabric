@@ -131,3 +131,11 @@ Task 6: Ruling: PUT /admin/profiles 增加 write-only `key` 通道 — 探索发
 - 门禁：npx vitest run → 58 files / 562 passed；tsc --noEmit → 0；eslint → 0。
 
 Task 6: complete (commits 7164508..0aa06a2，含评审 #7/#8 两轮 triage；tests: python -m pytest tests/ -q → 545 passed, 2 subtests（191s）；npx vitest run → 58 files / 562 passed；tsc --noEmit → 0；eslint → 0)
+
+## Task 7: C1 命名清理
+
+- Task 7: Ruling: IF 残留 vs 事实性引用的界线 — 产品自命名残留清理（index.html <title>、关于卡「InferFabric 网关」→ AtlasFabric）；导入面文案中的「InferFabric 配置根/根目录路径」为迁移源事实指称（用户导入的源就是 InferFabric 装机），非残留，保留不改；islands/api 注释中的契约源出处（代码注释不进 bundle、且为事实出处）保留 — 若误：改掉迁移源指称会让导入指引失真。
+- RED→GREEN：index.html title 断言 + SettingsPanel 关于卡标签断言（2 例 RED → GREEN）；SettingsPanel 为 legacy 岛面不经 Shell 挂载，测试放其自身 harness（首版误挂 Shell 导航已纠正）。
+- 门禁：npx vitest run → 58 files / 564 passed；tsc --noEmit → 0；eslint → 0。
+
+Task 7: complete (commits 248621d..<this>；tests: npx vitest run → 564 passed; tsc 0; eslint 0)
