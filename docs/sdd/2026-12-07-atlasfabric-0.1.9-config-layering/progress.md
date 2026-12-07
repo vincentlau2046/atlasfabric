@@ -129,3 +129,5 @@ Task 6: Ruling: PUT /admin/profiles 增加 write-only `key` 通道 — 探索发
 - Task 6: fixed #2 [MEDIUM] stale 编辑静默回滚他人 ingress 收紧 → 编辑打开时快照 profile 原文，保存时与最新值比对，条目已被他人改动（含删除）即 conflict 拒写 — RoutingPage 并发写防御 RED（stale save must not PUT）→ GREEN。
 - Task 6: fixed #3 [MEDIUM] 停用操作可能反向启用（从最新值反转）→ 目标态取自点击时所见（!row.enabled），目标态已被他人达成即 no-op 成功幂等，期间其他并发改动 CAS 409 拒绝 — RED（no-op toggle must not PUT）→ GREEN。
 - 门禁：npx vitest run → 58 files / 562 passed；tsc --noEmit → 0；eslint → 0。
+
+Task 6: complete (commits 7164508..0aa06a2，含评审 #7/#8 两轮 triage；tests: python -m pytest tests/ -q → 545 passed, 2 subtests（191s）；npx vitest run → 58 files / 562 passed；tsc --noEmit → 0；eslint → 0)
