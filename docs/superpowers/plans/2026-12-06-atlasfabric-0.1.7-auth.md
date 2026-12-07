@@ -35,7 +35,7 @@ Mac 0.1.6 实测：相同有效 AF key、相同 OpenAI 兼容后端，`POST /v1/
 - [x] **RED**：复用 `packages/product/gateway/tests/test_bridge_http.py` 的本地桩，写有效 `x-api-key` 在 `/v1/messages` 返回完整 Anthropic 信封的用例（旧版应 401）；补 `/v1/chat/completions` 成功且形状未变。保留已有 Bearer 断言，使用不同合成 key 验证入站与出站隔离。复用 `tests/test_security_http.py` 钉住双头有效时的 Bearer 身份、错误 Bearer 不回退、错误/停用/过期及空值路径、401/异常与 `key_name`、`off` 放行和审计。未知模型 404 可证明鉴权通过，但不能代替消息和补全的 200 端到端断言。
 - [x] **GREEN**：最小改动仅提取一个入站候选；重用匹配、安全策略和审计。不要改原生直通、云/池配置或协议转换层。针对上述 RED 和现有 Bearer 回归复测，再跑 gateway 全量、console/workspace 回归及类型检查。网关命令从 `packages/product/gateway` 运行 `python3 -m unittest discover -s tests -v`（记录所用解释器；产品 e2e 使用包内 Python 3.11）；Node 侧在根目录 `npm test`，控制台类型检查在 `packages/console` 用本地 `tsc --noEmit`。保留命令退出码，不用 `| tail` 包住命令。
 - [x] **成品门禁**：更新 `packages/product/package.json` 和 `packages/product/CHANGELOG.md` 为 0.1.7；在 `scripts/acceptance/product-e2e.sh` 步骤 24 新增 24d：仅传合成 `x-api-key` 打 `/v1/messages`，断言完整 Anthropic 信封，旧 Bearer 24a/b/c（非流式、流式、native）保留。用 `node scripts/build-product.mjs` 构建，以 `bash scripts/acceptance/product-e2e.sh <完整 tgz 路径>` 对有 `.sha256` 旁车的同一制品跑 Mac / Ubuntu 两端。先核对隔离目录、端口与测试哨兵；用桩不占真实引擎，不触碰生产。记录平台、SHA、断言计数、退出码、清场；长链挂真实终态和失败监视。Mac 暂不方便时，可先完成开发与 Ubuntu 验证，Mac 验收明确标待办，不用 0.1.6 数据或 GitHub CI 代签。
-- [ ] **集成/发布**：按项目约定 fresh-context 评审，一切经 PR，不直推 main。要发布时确认已获当次授权；合入后的干净 main 先重打（CHANGELOG 入包），双端以最终同一 SHA256 重验，才 tag → Release 附 tgz + `.sha256` → `publish.yml` (`tag` + `expected_sha256`) → registry 元数据、`npm pack` 原件摘要、provenance 三验。workflow 若仅 registry 传播复核超时但 publish 已成功，回查原件，不重复发同版本。生产升级或 IF 接管另行处理。
+- [x] **集成/发布**：按项目约定 fresh-context 评审，一切经 PR，不直推 main。要发布时确认已获当次授权；合入后的干净 main 先重打（CHANGELOG 入包），双端以最终同一 SHA256 重验，才 tag → Release 附 tgz + `.sha256` → `publish.yml` (`tag` + `expected_sha256`) → registry 元数据、`npm pack` 原件摘要、provenance 三验。workflow 若仅 registry 传播复核超时但 publish 已成功，回查原件，不重复发同版本。生产升级或 IF 接管另行处理。
 
 ---
 
@@ -50,4 +50,12 @@ Mac 0.1.6 实测：相同有效 AF key、相同 OpenAI 兼容后端，`POST /v1/
   - RED：4 失败全为功能缺失（401≠404、None≠'x'、401≠200×2），45 项既有+边界钉子用例全绿。
   - GREEN：`python3 -m unittest discover -s tests -v` = **390/390 OK**（381 基线 + 9 新增；解释器 = miniconda Python 3.13.13，非交接所记系统 3.14.4，如实记录）；根目录 `npm test` = 控制台 **538/538** + workspace 8/8（2 skip 按既有惯例）；`tsc --noEmit` = 0 错。
   - 产品 e2e 步骤 24d 证据见 PR 描述回填（构建制品 SHA256 + 退出码 + 清场）。
-- 阻塞/待办：Mac 端验收（同一制品 SHA256 双端重验）待 Mac 可用后补做；发布（tag/Release/publish.yml）须用户当次授权，本 PR 不含发布动作。
+- ~~阻塞/待办~~ → 已闭环（2026-12-07）：Mac 端验收与发布均已完成，发布链证据全文回填于 [PR #57 评论](https://github.com/vincentlau2046/atlasfabric/pull/57#issuecomment-7469657131)。
+
+## 发布链证据回填（vince-pc，2026-12-07）
+
+- 合入 `1e9a8fd`（merge #57）→ 干净 main 重打 SHA256 `b6b67d99…dfa8` 与验收制品一致（确定性重打复核通过）。
+- **双端同一制品 e2e**：Ubuntu x64 25 步全 PASS、exit 0；macOS arm64 收货 SHA 三方一致、25 组全 PASS、exit 0（均含 24d）。
+- **跨端构建 SHA 差异归因（实锤）**：两制品解包 `diff -rq` 零差异，差异纯在 gzip 层（node 22/24 内置 zlib）——构建确定性为**单机级**；本方案「同一制品跑 Mac / Ubuntu 两端」的门禁口径（0.1.6 先例）不受影响，后续沿用。
+- tag `v0.1.7` → Release 附 tgz + `.sha256` → publish run 47733304135 全绿（SHA 校验 → publish --provenance 原件直发 → registry 退避复核）；首次 dispatch 报备 SHA 手抄错一位，被 fail-closed 拦截于校验步（未 publish），旁车直读重派。
+- registry 三验：`latest=0.1.7`、integrity + SLSA provenance/v1 attestations、registry 原件 sha256 与 Release 附件一致。
