@@ -25,6 +25,7 @@ from . import engines as engine_mod
 from . import observability as obs
 from . import packs as packs_mod
 from . import deploy_wizard as deploy_wizard_mod
+from . import health as health_mod
 from . import importer as importer_mod
 from . import translate as translate_mod
 from .observability import AnomalyCollector
@@ -41,6 +42,12 @@ class GatewayServer(ThreadingHTTPServer):
     # 对「活监听」的占用仍报错（exit 3 语义不变，posix 不因 REUSEADDR 抢占监听）。
     allow_reuse_address = True
     daemon_threads = True
+    health = None  # UpstreamHealthMonitor（make_server 注入并启动）
+
+    def server_close(self):
+        if self.health is not None:
+            self.health.stop()  # 探测线程随监听关闭（测试/进程退出不留悬线程）
+        super().server_close()
 
 
 class _CloudHttpError(Exception):
@@ -72,6 +79,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     mgr = engine_mod.EngineManager(root)
     anomalies = AnomalyCollector()  # ③-3：纯内存环形缓冲；引擎健康断连事件经 sink 注入
     mgr.anomaly_sink = anomalies.record
+
+    # 上游健康周期探测（0.1.9 C）：独立线程 TCP 探活，绝不阻塞转发与启动；
+    # 间隔取 config/health.json（缺省 60s，损坏 fail-closed——load_root 已校验）
+    health_mon = health_mod.UpstreamHealthMonitor(
+        root, interval_s=config.read_health_config(root)["interval_s"])
 
     # 终审 I-A 启动对账：上次进程的 in-flight 装配行随进程消亡，标 failed
     # （自解释 + 可重装）；worker 只在本进程内存活，重启后 installing 必为孤儿。
@@ -221,6 +233,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._serve_console()
             elif path == "/api/status":
                 view = config.read_effective_upstreams(root)
+                engines = config.read_engines(root)["engines"]
                 self._json(200, {
                     "name": "atlasfabric",
                     "version": __version__,
@@ -228,6 +241,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     "root": str(root),
                     "upstreams": len(view["upstreams"]),
                     "requests_total": log.total(),
+                    # C 能力门控：UI 按声明渲染，不做平台硬编码判断。
+                    # engine_domain = 引擎域有实例在册（无实例即无面板可渲染，
+                    # 不渲染空壳）；gpu = /api/gpu source 唯一事实源。
+                    "capabilities": {
+                        "engine_domain": bool(engines),
+                        "gpu": engine_mod.read_nvidia_smi()["source"] != "unavailable",
+                    },
+                    # C 逐上游健康：ok/down=探测结果；unbound/disabled=配置派生
+                    "upstreams_health": health_mon.snapshot(),
                 })
             elif path == "/admin/profiles":
                 self._json(200, config.read_profiles(root))
@@ -1946,6 +1968,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             return (0 if client_broken else len(body)), client_broken, upstream_broken, code
 
     srv = GatewayServer((host, port), Handler)
+    srv.health = health_mon
+    health_mon.start()
     srv.mgr = mgr  # 测试/视图经 server.mgr 访问互斥态（switch_target 等）
     srv.anomalies = anomalies  # ③-3：异常缓冲（测试与诊断入口）
     return srv

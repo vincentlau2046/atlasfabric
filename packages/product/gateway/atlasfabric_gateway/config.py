@@ -61,7 +61,8 @@ def load_root(root: Path) -> None:
     migrate_legacy_upstreams(root)
     migrate_legacy_keys(root)
     for name in ("upstreams.json", "profiles.json", "bindings.json",
-                 "keys.json", "engines.json", "cloud.json", "security.json"):
+                 "keys.json", "engines.json", "cloud.json", "security.json",
+                 "health.json"):
         path = root / "config" / name
         if path.exists():
             _read_json(path)
@@ -251,6 +252,30 @@ def read_effective_upstreams(root: Path) -> dict[str, Any]:
         entry["anthropic_native"] = "anthropic_base_url" in entry
         out[pid] = entry
     return {"upstreams": out}
+
+
+# ---------- C 健康探测配置（可选 config/health.json）----------
+
+def health_path(root: Path) -> Path:
+    return root / "config" / "health.json"
+
+
+def read_health_config(root: Path) -> dict[str, Any]:
+    """健康探测间隔；缺省 60s（plan §C：复用既有健康检查配置，如无则新增）。
+
+    文件存在即 fail-closed 校验（损坏/越界/未知字段拒读，与其余 config/* 一致）——
+    探测节拍错了宁可不启动让操作者改对，不以错误节奏打扰上游。"""
+    path = health_path(root)
+    if not path.exists():
+        return {"interval_s": 60}
+    data = _read_json(path)
+    unknown = set(data) - {"interval_s"}
+    if unknown:
+        raise ConfigError(f"health.json 含未知字段：{sorted(unknown)}")
+    iv = data.get("interval_s", 60)
+    if not isinstance(iv, int) or isinstance(iv, bool) or not 5 <= iv <= 3600:
+        raise ConfigError(f"health.json interval_s 必须是 5–3600 的整数：{iv!r}")
+    return {"interval_s": iv}
 
 
 # ---------- 0.1.7 → 0.1.9 自动迁移 ----------
