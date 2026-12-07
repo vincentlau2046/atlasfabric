@@ -111,3 +111,12 @@ Task 6: Ruling: PUT /admin/profiles 增加 write-only `key` 通道 — 探索发
 - Task 6: covered-by-design #3 [MEDIUM] 上游凭据脱敏 — _known_secrets()._profiles() 早已按 credential_ref 解析全集入脱敏集（含 disabled/unbound，此前评审裁决）；按评审要求补回归钉 test_profile_key_value_also_redacted（write-only 通道写入 → model 误填 → [redacted]），钉测试先行通过属预期（钉住既有覆盖，非新行为）。
 - Task 6: Ruling: #4 [MEDIUM] secrets/upstreams 符号链接删除面 — no-change：实例配置只在操作员私有的用户数据目录（0600/0700），能在该目录植 symlink 即已具备数据目录写权限 = 整体已失守（可直接改 profiles.json）；O_NOFOLLOW 模式（importer.py）针对的是不受信导入归档输入类，不适用于自有数据目录 — 若误：需本地数据目录写权限方可触发。
 - 门禁：python -m pytest tests/ -q → 545 passed, 2 subtests（192s）。
+
+### Task 6 第 1 块：分层客户端 + 路由页（健康徽标/接入声明/编辑停用）
+
+- Task 6: Ruling: 控制台上游页换分层事实源 — /admin/upstreams 移除（A1）后 RoutingPage/ModelsPage 整面对死端点；客户端重写为 fetchUpstreamsLayered（GET profiles+bindings 合并行）+ putProfiles/putBindings 分域 CAS（verdict 语义平移不变）；凭据经 write-only key 通道进 PUT 请求体，GET 永不回显（表单编辑留空=保持原值）。
+- 健康徽标：route-health-<id> 四态（正常/不可达/未绑定/已停用），down/unbound 操作置灰（编辑+停用切换均 disabled）；行状态单源 = /api/status upstreams_health，status 缺失时客户端降级派生（enabled→down fail-closed，disabled→不置灰可再启用）。
+- 接入声明（计划 §C）：支持 Anthropic 客户端（Claude Code）开关（默认开）+ 可选 anthropic 端点字段（勾选时显示，双端点直通落 bindings.anthropic_base_url）+ 派生模式显示 关闭/桥接/直通（route-anthropic-mode，随输入即时派生）。
+- 新增行操作：编辑（载入现存行、key 留空保持、保存改原 id 不新建）、停用/启用切换（profiles PUT 翻转 enabled）。
+- 附带修复（Task 6 门禁拥有权）：SettingsPanel.import.test.tsx 预存 typecheck 错误（TS2349，闭包内赋值 + null 初始化的 CFA 收窄）改 undefined 初始化；ModelsPage/App.test fixtures 迁移到分层端点。
+- 门禁：npx vitest run → 58 files / 555 passed；tsc --noEmit → 0 errors；eslint → clean。

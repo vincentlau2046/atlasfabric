@@ -2,100 +2,243 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card } from "@atlaswork/ui-kit";
 import {
-  fetchUpstreamsView,
-  putUpstreams,
+  fetchUpstreamsLayered,
+  putBindings,
+  putProfiles,
+  type BindingSpec,
+  type ProfileSpec,
   type PutVerdict,
-  type UpstreamsView,
+  type UpstreamHealthState,
+  type UpstreamRow,
 } from "../../api/af/upstreams";
+import { fetchGatewayStatus } from "../../api/af/status";
 
-/** 路由页（③-1 首批）：upstreams 全集 CAS 编辑——阶段②「真实管理闭环」的
- * 控制台面。逻辑吸收 UpstreamsCard（读最新→合并→PUT 整份+expected_revision）
- * + model-pools verdict 语义：409 显式冲突（表单输入保留、不静默覆盖）、
- * 400 issues 透出、其他失败 failed 消息。密钥仅写入不回显。 */
+/** 健康徽标（Task 5/6）：ok/down/unbound/disabled → 中文徽标；
+ * down/unbound 条目操作置灰（计划 §C）。 */
+const HEALTH_LABEL: Record<UpstreamHealthState, string> = {
+  ok: "正常",
+  down: "不可达",
+  unbound: "未绑定",
+  disabled: "已停用",
+};
+
+/** 接入声明派生模式（ingress.anthropic × anthropic_base_url）：关闭/直通/桥接 */
+function anthropicMode(declared: boolean, endpoint: string): string {
+  if (!declared) return "关闭";
+  return endpoint.trim() ? "直通" : "桥接";
+}
+
+/** 路由页（0.1.9 C）：上游 = profiles ∘ bindings 分层事实源（A1 后旧单域
+ * /admin/upstreams 已移除）。健康徽标取 /api/status upstreams_health；
+ * 接入声明语义：支持 Anthropic 客户端开关 + 可选 anthropic 端点（双端点
+ * 直通）+ 派生模式显示。CAS verdict 语义不变（409 冲突/400 issues/failed）。
+ * 密钥仅写入不回显（write-only key 通道，编辑留空=保持原值）。 */
 export function RoutingPage() {
   const qc = useQueryClient();
   const { data: view, isError } = useQuery({
     queryKey: ["af-upstreams"],
-    queryFn: fetchUpstreamsView,
+    queryFn: fetchUpstreamsLayered,
     refetchInterval: 5000,
   });
+  const { data: status } = useQuery({
+    queryKey: ["af-status"],
+    queryFn: fetchGatewayStatus,
+    refetchInterval: 5000,
+  });
+  // 健康映射：未在册的活跃上游 → down（fail-closed：未探测不冒充健康）
+  const health = new Map(
+    (status?.upstreams_health ?? []).map((h) => [h.id, h.state]),
+  );
 
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [models, setModels] = useState("");
+  const [anthEnabled, setAnthEnabled] = useState(true);
+  const [anthBase, setAnthBase] = useState("");
   const [verdict, setVerdict] = useState<PutVerdict | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const anthMode = anthropicMode(anthEnabled, anthBase);
+  const parsedModels = () =>
+    models.split(",").map((s) => s.trim()).filter(Boolean);
+
+  function loadRow(row: UpstreamRow) {
+    setEditingId(row.id);
+    setBaseUrl(row.base_url ?? "");
+    setApiKey("");
+    setModels(row.models.join(", "));
+    setAnthEnabled(row.ingress.anthropic);
+    setAnthBase(row.anthropic_base_url ?? "");
+    setVerdict(null);
+  }
+
+  function resetForm() {
+    setEditingId(null);
+    setBaseUrl("");
+    setApiKey("");
+    setModels("");
+    setAnthEnabled(true);
+    setAnthBase("");
+  }
+
+  function nextFreeId(existing: Set<string>): string {
+    let n = existing.size + 1;
+    while (existing.has(`u${n}`)) n += 1;
+    return `u${n}`;
+  }
 
   async function save() {
     setVerdict(null);
     setSaving(true);
     try {
       // 读最新再合并（并发窗口由 expected_revision CAS 兜底）
-      let latest: UpstreamsView;
+      let latest: Awaited<ReturnType<typeof fetchUpstreamsLayered>>;
       try {
-        latest = await fetchUpstreamsView();
+        latest = await fetchUpstreamsLayered();
       } catch {
         setVerdict({ ok: false, kind: "failed", status: 0, message: "读取当前配置失败" });
         return;
       }
-      // id 取未占用最小后缀（数量+1 会在删除后撞名静默覆盖现存上游）
-      const existing = new Set(Object.keys(latest.upstreams ?? {}));
-      let n = existing.size + 1;
-      while (existing.has(`u${n}`)) n += 1;
-      const id = `u${n}`;
-      const merged: UpstreamsView = {
-        revision: latest.revision,
-        upstreams: {
-          ...latest.upstreams,
-          [id]: {
-            base_url: baseUrl.trim(),
-            api_key: apiKey,
-            models: models.split(",").map((s) => s.trim()).filter(Boolean),
-          },
+      const existingProfiles = latest.profilesView.profiles ?? {};
+      const existingBindings = latest.bindingsView.bindings ?? {};
+      const id = editingId ?? nextFreeId(new Set(Object.keys(existingProfiles)));
+      const prior = editingId ? existingProfiles[id] : undefined;
+      const spec: ProfileSpec = {
+        kind: prior?.kind ?? "cloud",
+        models: parsedModels(),
+        credential_ref: prior?.credential_ref ?? null,
+        ingress: {
+          openai: prior?.ingress?.openai ?? true,
+          anthropic: anthEnabled,
         },
+        enabled: prior?.enabled ?? true,
+        source: prior?.source ?? "user",
+        note: prior?.note ?? "",
+        ...(apiKey ? { key: apiKey } : {}), // write-only：留空=保持原值
       };
-      const v = await putUpstreams(merged, latest.revision);
-      setVerdict(v);
-      if (v.ok) {
-        setBaseUrl("");
-        setApiKey("");
-        setModels("");
+      const pv = await putProfiles(
+        { ...existingProfiles, [id]: spec },
+        latest.profilesView.revision,
+      );
+      if (!pv.ok) {
+        setVerdict(pv);
+        return;
+      }
+      const priorBinding: BindingSpec | undefined = existingBindings[id];
+      const binding: BindingSpec = {
+        ...priorBinding,
+        openai_base_url: baseUrl.trim(),
+        host_scope: priorBinding?.host_scope ?? "this-host",
+        ...(anthEnabled && anthBase.trim()
+          ? { anthropic_base_url: anthBase.trim() }
+          : { anthropic_base_url: undefined }),
+      };
+      if (!binding.anthropic_base_url) delete binding.anthropic_base_url;
+      const bv = await putBindings(
+        { ...existingBindings, [id]: binding },
+        latest.bindingsView.revision,
+      );
+      setVerdict(bv);
+      if (bv.ok) {
+        resetForm();
         await qc.invalidateQueries({ queryKey: ["af-upstreams"] });
+        await qc.invalidateQueries({ queryKey: ["af-status"] });
       }
     } finally {
       setSaving(false);
     }
   }
 
+  async function toggle(row: UpstreamRow) {
+    setVerdict(null);
+    setSaving(true);
+    try {
+      let latest: Awaited<ReturnType<typeof fetchUpstreamsLayered>>;
+      try {
+        latest = await fetchUpstreamsLayered();
+      } catch {
+        setVerdict({ ok: false, kind: "failed", status: 0, message: "读取当前配置失败" });
+        return;
+      }
+      const existing = latest.profilesView.profiles ?? {};
+      const prior = existing[row.id];
+      if (!prior) return;
+      const pv = await putProfiles(
+        { ...existing, [row.id]: { ...prior, enabled: !prior.enabled } },
+        latest.profilesView.revision,
+      );
+      setVerdict(pv);
+      if (pv.ok) await qc.invalidateQueries({ queryKey: ["af-upstreams"] });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const rows = view?.rows ?? [];
+  // 行状态单源：/api/status 在册值优先；status 缺失时客户端降级派生
+  //（enabled→down fail-closed，disabled→disabled 不置灰可再启用）。
+  const rowState = (row: UpstreamRow): UpstreamHealthState =>
+    health.get(row.id) ?? (row.enabled ? "down" : "disabled");
+
   return (
     <div className="af-product">
       <Card title="上游路由">
         {isError ? (
-          <p className="af-product__muted" data-testid="route-error">读取上游配置失败（/admin/upstreams）</p>
+          <p className="af-product__muted" data-testid="route-error">读取上游配置失败（/admin/profiles、/admin/bindings）</p>
         ) : !view ? (
           <p className="af-product__muted">加载中…</p>
-        ) : (Object.keys(view.upstreams ?? {})).length === 0 ? (
+        ) : rows.length === 0 ? (
           <p className="af-product__muted" data-testid="route-list-empty">尚无上游——添加第一个。</p>
         ) : (
           <table className="af-table" data-testid="route-list">
             <thead>
-              <tr><th>ID</th><th>地址</th><th>模型</th></tr>
+              <tr><th>ID</th><th>地址</th><th>模型</th><th>健康</th><th>操作</th></tr>
             </thead>
             <tbody>
-              {Object.entries(view.upstreams ?? {}).map(([id, spec]) => (
-                <tr key={id}>
-                  <td>{id}</td>
-                  <td>{spec.base_url}</td>
-                  <td>{(spec.models ?? []).join(", ")}</td>
-                </tr>
-              ))}
+              {rows.map((row) => {
+                const state = rowState(row);
+                const greyed = state === "down" || state === "unbound";
+                return (
+                  <tr key={row.id}>
+                    <td>{row.id}</td>
+                    <td>{row.base_url ?? "—"}</td>
+                    <td>{row.models.join(", ")}</td>
+                    <td>
+                      <span data-testid={`route-health-${row.id}`}>
+                        {HEALTH_LABEL[state]}
+                      </span>
+                    </td>
+                    <td>
+                      <Button
+                        variant="ghost"
+                        data-testid={`route-edit-${row.id}`}
+                        disabled={greyed || saving}
+                        onClick={() => loadRow(row)}
+                      >
+                        编辑
+                      </Button>{" "}
+                      <Button
+                        variant="ghost"
+                        data-testid={`route-toggle-${row.id}`}
+                        disabled={greyed || saving}
+                        onClick={() => toggle(row)}
+                      >
+                        {row.enabled ? "停用" : "启用"}
+                      </Button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
-        <p className="af-product__muted">当前 revision：{view?.revision ?? "—"}</p>
+        <p className="af-product__muted">
+          当前 revision：profiles {view?.profilesView.revision ?? "—"} / bindings {view?.bindingsView.revision ?? "—"}
+        </p>
       </Card>
 
-      <Card title="添加上游">
+      <Card title={editingId ? `编辑上游 ${editingId}` : "添加上游"}>
         <form
           className="af-product__form"
           onSubmit={(e) => {
@@ -109,12 +252,36 @@ export function RoutingPage() {
           </label>
           <label>
             上游 API Key
-            <input data-testid="route-api-key" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-…" />
+            <input data-testid="route-api-key" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={editingId ? "留空保持原值" : "sk-…"} />
           </label>
           <label>
             模型列表（逗号分隔）
             <input data-testid="route-models" value={models} onChange={(e) => setModels(e.target.value)} placeholder="demo-model, another-model" />
           </label>
+          <fieldset>
+            <legend>Anthropic 接入声明</legend>
+            <label>
+              <input
+                data-testid="route-anthropic-enabled"
+                type="checkbox"
+                checked={anthEnabled}
+                onChange={(e) => setAnthEnabled(e.target.checked)}
+              />{" "}
+              支持 Anthropic 客户端（Claude Code）
+            </label>
+            {anthEnabled && (
+              <label>
+                Anthropic 端点（可选——双端点直通；留空则桥接翻译）
+                <input data-testid="route-anthropic-base-url" value={anthBase} onChange={(e) => setAnthBase(e.target.value)} placeholder="http://127.0.0.1:9101" />
+              </label>
+            )}
+            <p className="af-product__muted">
+              派生模式：<span data-testid="route-anthropic-mode">{anthMode}</span>
+              {anthMode === "直通" && "（该端点原样转发，不经翻译）"}
+              {anthMode === "桥接" && "（经网关 OpenAI→Anthropic 翻译）"}
+              {anthMode === "关闭" && "（/v1/messages 显式 404）"}
+            </p>
+          </fieldset>
           <Button type="submit" variant="primary" data-testid="route-save" disabled={saving}>
             {saving ? "保存中…" : "保存上游"}
           </Button>

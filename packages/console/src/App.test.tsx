@@ -21,7 +21,8 @@ function stubGateway() {
     if (path === "/api/status") {
       return jsonResponse({ name: "atlasfabric", version: "0.0.0", started_at: "", root: "", upstreams: 0, requests_total: 0 });
     }
-    if (path === "/admin/upstreams") return jsonResponse({ revision: 0, upstreams: {} });
+    if (path === "/admin/profiles") return jsonResponse({ revision: 0, profiles: {} });
+    if (path === "/admin/bindings") return jsonResponse({ revision: 0, bindings: {} });
     if (path === "/api/requests") return jsonResponse({ requests: [] });
     if (path === "/admin/keys") return jsonResponse({ revision: 0, keys: [] });
     return jsonResponse({}, 404);
