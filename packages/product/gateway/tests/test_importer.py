@@ -817,3 +817,167 @@ class ObservabilityApplyTest(unittest.TestCase):
         with self.assertRaises(importer.ImportSourceError):
             importer.apply_observability(self.root, self.src, confirmed=True,
                                          expected_fingerprint=self.fp)
+
+
+# ---------- 0.1.8 Task 3：已装能力包清单导入域（catalog 比对处置） ----------
+
+def _make_packs_root(base: Path) -> Path:
+    """IF 侧 packs/state.json —— 形态对齐 vince-pc 现网取证（含 failed 条目）。"""
+    src = base / "packsroot"
+    (src / "packs").mkdir(parents=True, exist_ok=True)
+    (src / "packs" / "state.json").write_text(json.dumps({
+        "llm.stub-echo": {
+            "pack_id": "llm.stub-echo", "pack_version": "1.0.0",
+            "status": "installed", "stage": "ready",
+            "installed_at": "2026-11-20T10:00:00Z",
+            "ownership": {"marker_version": 1, "role": "owned",
+                          "gpu_devices": ["0"]},
+        },
+        "vl.demo-pack": {
+            "pack_id": "vl.demo-pack", "pack_version": "0.9.0",
+            "status": "failed", "stage": "isolated_healthcheck",
+            "error": "healthcheck_error: exec format error",
+            "installed_at": None, "ownership": None,
+        },
+    }), encoding="utf-8")
+    return src
+
+
+class PacksImportTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+        self.src = _make_packs_root(self.base)
+        self.fp = importer.preview_packs(self.root, self.src)["source_fingerprint"]
+        self.ledger = self.root / "data" / "import_packs.json"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_preview_lists_entries_with_failed_shape(self):
+        out = importer.preview_packs(self.root, self.src)
+        self.assertEqual(out["domain"], "packs")
+        self.assertEqual(len(out["packs"]), 2)
+        by_id = {p["pack_id"]: p for p in out["packs"]}
+        ok = by_id["llm.stub-echo"]
+        self.assertEqual(ok["status"], "installed")
+        self.assertEqual(ok["gpu_devices"], ["0"])
+        bad = by_id["vl.demo-pack"]
+        self.assertEqual(bad["status"], "failed")
+        self.assertEqual(bad["stage"], "isolated_healthcheck")
+        self.assertIn("exec format error", bad["error"])
+        self.assertIsNone(bad["installed_at"])
+        self.assertIsNone(bad["gpu_devices"])
+
+    def test_preview_failed_entry_recorded_only(self):
+        # Review 2：vince-pc 现网真实形态（failed + null installed_at/ownership）
+        out = importer.preview_packs(self.root, self.src)
+        match = {m["pack_id"]: m for m in out["catalog_match"]}
+        self.assertIn("仅记录", match["vl.demo-pack"]["guidance"])
+
+    def test_preview_catalog_match(self):
+        out = importer.preview_packs(self.root, self.src)
+        match = {m["pack_id"]: m for m in out["catalog_match"]}
+        self.assertTrue(match["llm.stub-echo"]["in_af_catalog"])
+        self.assertIn("已有条目", match["llm.stub-echo"]["guidance"])
+        self.assertFalse(match["vl.demo-pack"]["in_af_catalog"])
+        self.assertIn("无对应条目", match["vl.demo-pack"]["guidance"])
+
+    def test_preview_missing_state(self):
+        empty = self.base / "emptyroot"
+        empty.mkdir()
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_packs(self.root, empty)
+
+    def test_preview_bad_state_json(self):
+        bad = self.base / "badroot"
+        (bad / "packs").mkdir(parents=True)
+        (bad / "packs" / "state.json").write_text("{not json", encoding="utf-8")
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_packs(self.root, bad)
+
+    def test_apply_full_chain(self):
+        with self.assertRaises(importer.ImportConfirmationRequired):
+            importer.apply_packs(self.root, self.src)
+        self.assertFalse(self.ledger.exists())
+        out = importer.apply_packs(self.root, self.src, confirmed=True,
+                                   expected_fingerprint=self.fp)
+        self.assertEqual(out["status"], "applied")
+        self.assertEqual(out["summary"]["packs"], 2)
+        self.assertEqual(out["summary"]["installed"], 1)
+        self.assertEqual(json.loads(self.ledger.read_text(encoding="utf-8"))["status"],
+                         "applied")
+        again = importer.apply_packs(self.root, self.src, confirmed=True)
+        self.assertEqual(again["status"], "noop")
+        self.assertEqual(again["applied_at"], out["applied_at"])
+        self.ledger.unlink()
+        rerun = importer.apply_packs(self.root, self.src, confirmed=True)
+        self.assertEqual(rerun["status"], "applied")
+        self.assertEqual(rerun["fingerprint"], out["fingerprint"])
+
+    def test_apply_never_touches_engines(self):
+        # 包清单红线：不写 engines.json / 不碰权重与 runtime
+        before = sorted(str(p.relative_to(self.root))
+                        for p in self.root.rglob("*") if p.is_file())
+        importer.apply_packs(self.root, self.src, confirmed=True,
+                             expected_fingerprint=self.fp)
+        after = sorted(str(p.relative_to(self.root))
+                       for p in self.root.rglob("*") if p.is_file())
+        self.assertEqual(after, before + ["data/import_packs.json"])
+        self.assertFalse((self.root / "config" / "engines.json").exists())
+
+
+class ObservabilityHardeningTest(unittest.TestCase):
+    """0.1.8 安全评审修复：symlink 拒绝 / URI 无歧义 / 聚合输入界。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_symlinked_db_rejected(self):
+        # 评审 1：源成员是符号链接 → fail-closed（不追随到源目录之外）
+        src = _make_obs_root(self.base / "s1")
+        outside = self.base / "outside.db"
+        (src / "request_log.db").rename(outside)   # 真库挪到源目录之外
+        (src / "request_log.db").symlink_to(outside)  # 源内留符号链接
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_observability(self.root, src)
+
+    def test_symlinked_packs_state_rejected(self):
+        src = _make_packs_root(self.base / "s2")
+        real = src / "packs" / "state.json"
+        (src / "packs" / "state.real.json").write_text(
+            real.read_text(encoding="utf-8"), encoding="utf-8")
+        real.unlink()
+        (src / "packs" / "state.json").symlink_to(src / "packs" / "state.real.json")
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_packs(self.root, src)
+
+    def test_oversized_model_name_rejected(self):
+        # 评审 6：模型名超长 → fail-closed（GROUP BY 键不受输入界约束则临时存储无界）
+        src = _make_obs_root(self.base / "s3")
+        con = sqlite3.connect(src / "request_log.db")
+        con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                    " tokens_out, tokens_in_cached, timestamp, ts)"
+                    " VALUES ('rz', ?, 200, 1, 1, 0, 9.0, '2026-12-04T00:00:00Z')",
+                    ("m" * 300,))
+        con.commit()
+        con.close()
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_observability(self.root, src)
+
+    def test_uri_special_chars_in_source_path(self):
+        # 评审 2：路径含 ? # 空格 与非 ASCII → URI 序列化无歧义，预览可用
+        src = _make_obs_root(self.base / "od d?x#y 统")
+        out = importer.preview_observability(self.root, src)
+        self.assertEqual(out["request_log"]["rows"], 3)
+        fp1 = out["source_fingerprint"]
+        fp2 = importer.preview_observability(self.root, src)["source_fingerprint"]
+        self.assertEqual(fp1, fp2)

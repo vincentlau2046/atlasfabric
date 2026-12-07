@@ -39,6 +39,7 @@ import urllib.parse
 from pathlib import Path
 
 from . import config
+from . import packs as packs_mod
 
 # 快照成员（单次读取；指纹与解析共用同一份字节）
 _IMPORT_FILES = ("cloud_provider.yaml", "security.db", "security.db-wal", "secrets.env")
@@ -604,19 +605,19 @@ def _stat_fingerprint(source, names) -> str:
 
 
 def _ro_connect(db_path: Path):
-    """sqlite 只读连接（绝不写源文件）；-shm 不可写等场景退 immutable 快照。
+    """sqlite 只读连接（绝不写源文件）。
 
-    immutable 语义 = 忽略 journal/-wal 的独立快照读，仅在源静止时使用（导入
-    演练属迁移停机窗口），partial/注释如实声明。"""
-    uri = f"file:{urllib.parse.quote(str(db_path))}?mode=ro"
+    URI 用 Path.as_uri() 序列化：?/#/空格/非 ASCII 无歧义，且根路径双斜杠
+    不会落入 authority 形态（file://host/…）。打开失败一律上抛 fail-closed，
+    不退 immutable 静默快照——快照读可能掩盖正在写入的源（安全评审 4）。"""
+    uri = db_path.absolute().as_uri() + "?mode=ro"
+    con = sqlite3.connect(uri, uri=True)
     try:
-        con = sqlite3.connect(uri, uri=True)
         con.execute("SELECT count(*) FROM sqlite_master").fetchone()
-        return con
-    except sqlite3.OperationalError:
-        con = sqlite3.connect(uri + "&immutable=1", uri=True)
-        con.execute("SELECT count(*) FROM sqlite_master").fetchone()
-        return con
+    except sqlite3.Error:
+        con.close()
+        raise
+    return con
 
 
 def _load_observability(source) -> dict:
@@ -636,6 +637,9 @@ def _load_observability(source) -> dict:
 
     db_path = source / "request_log.db"
     if db_path.is_file():
+        for member in (db_path, source / "request_log.db-wal"):
+            if member.is_symlink():  # 评审 1：不追随源目录之外的符号链接
+                raise ImportSourceError(f"源成员为符号链接（fail-closed）: {member.name}")
         con = None
         try:
             con = _ro_connect(db_path)
@@ -643,6 +647,10 @@ def _load_observability(source) -> dict:
                       con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "request_log" not in tables:
                 raise ImportSourceError("request_log.db 缺少 request_log 表")
+            if con.execute("SELECT EXISTS(SELECT 1 FROM request_log"
+                           " WHERE length(model) > 256)").fetchone()[0]:
+                # 评审 6：GROUP BY 键先验输入界（超长模型名 → 临时存储无界）
+                raise ImportSourceError("模型名超长（>256 字符），拒绝聚合（fail-closed）")
             rows, first_ts, last_ts = con.execute(
                 "SELECT COUNT(*), MIN(ts), MAX(ts) FROM request_log").fetchone()
             model_rows = con.execute(
@@ -678,6 +686,8 @@ def _load_observability(source) -> dict:
 
     ts_path = source / "token-stats.json"
     if ts_path.is_file():
+        if ts_path.is_symlink():  # 评审 1：不追随源目录之外的符号链接
+            raise ImportSourceError("源成员为符号链接（fail-closed）: token-stats.json")
         try:
             doc = json.loads(ts_path.read_text(encoding="utf-8"))
         except (ValueError, OSError) as exc:
@@ -752,5 +762,110 @@ def apply_observability(root, source, confirmed=False, expected_fingerprint=None
         "domain": "observability", "source_fingerprint": fp,
         "status": "applied", "applied_at": applied_at,
         "summary": summary, "partial": obs["partial"]})
+    return {"status": "applied", "fingerprint": fp, "applied_at": applied_at,
+            "summary": summary}
+
+
+# ---------- 已装能力包清单域：只读 packs/state.json → catalog 比对处置 ----------
+# 红线（delivery §2/0.1.8 ②）：不搬权重、不复制 runtime、不写 engines.json/keys。
+
+_PACKS_STATE_RELPATH = ("packs", "state.json")
+_GUIDE_IN_CATALOG = "AF catalog 已有条目，可在 AF 侧 packs 安装"
+_GUIDE_NOT_IN_CATALOG = "AF catalog 无对应条目，已记录待补（真实 catalog 落地后可装）"
+_GUIDE_RECORDED_ONLY = "；IF 侧未完成安装，仅记录"
+
+
+def _af_catalog_ids() -> set:
+    try:
+        return {c["pack_id"] for c in packs_mod.load_catalog() if c.get("pack_id")}
+    except (ValueError, OSError, KeyError) as exc:
+        raise ImportSourceError(f"AF 包目录不可读（fail-closed）: {exc}") from exc
+
+
+def _pack_rows(state: dict) -> tuple:
+    """state.json → (packs 预览行, catalog_match 处置行)。"""
+    packs = []
+    matches = []
+    catalog_ids = _af_catalog_ids()
+    for pid, rec in state.items():
+        if not isinstance(rec, dict):
+            continue
+        ownership = rec.get("ownership")
+        packs.append({
+            "pack_id": rec.get("pack_id", pid),
+            "pack_version": rec.get("pack_version"),
+            "status": rec.get("status"),
+            "stage": rec.get("stage"),
+            "installed_at": rec.get("installed_at"),
+            "gpu_devices": (ownership or {}).get("gpu_devices")
+                           if isinstance(ownership, dict) else None,
+            "error": rec.get("error"),
+        })
+        installed = rec.get("status") == "installed"
+        in_catalog = rec.get("pack_id", pid) in catalog_ids
+        guidance = _GUIDE_IN_CATALOG if in_catalog else _GUIDE_NOT_IN_CATALOG
+        if not installed:
+            guidance += _GUIDE_RECORDED_ONLY
+        matches.append({"pack_id": rec.get("pack_id", pid),
+                        "in_af_catalog": in_catalog, "guidance": guidance})
+    packs.sort(key=lambda r: r["pack_id"])
+    matches.sort(key=lambda r: r["pack_id"])
+    return packs, matches
+
+
+def _load_packs_state(source) -> dict:
+    """IF 根 packs/state.json 读取（缺文件/坏 JSON/形态非法 → ImportSourceError）。"""
+    source = Path(source)
+    state_path = source.joinpath(*_PACKS_STATE_RELPATH)
+    if not state_path.is_file():
+        raise ImportSourceError(
+            f"源缺少已装包清单: {state_path.name}（packs/state.json）")
+    if state_path.is_symlink():  # 评审 1：不追随源目录之外的符号链接
+        raise ImportSourceError("源成员为符号链接（fail-closed）: packs/state.json")
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (ValueError, OSError) as exc:
+        raise ImportSourceError(f"packs/state.json 不可解析: {exc}") from exc
+    if not isinstance(state, dict):
+        raise ImportSourceError("packs/state.json 形态非法（顶层须为对象）")
+    return state
+
+
+def preview_packs(root, source) -> dict:
+    """包清单域只读预览：已装包 id/版本/status/GPU ownership + catalog 比对处置。"""
+    state = _load_packs_state(source)
+    fp = _stat_fingerprint(source, ["packs/state.json"])
+    packs, matches = _pack_rows(state)
+    previous = _state_load(Path(root) / "data" / "import_packs.json")
+    return {"domain": "packs", "source_fingerprint": fp, "packs": packs,
+            "catalog_match": matches,
+            "previous": previous.get("status") == "applied" and previous or None}
+
+
+def apply_packs(root, source, confirmed=False, expected_fingerprint=None) -> dict:
+    """确认后写包清单处置台账（不触碰权重/runtime/engines.json）。"""
+    if not confirmed:
+        raise ImportConfirmationRequired("缺少 confirmed=true 显式确认")
+    state = _load_packs_state(source)
+    fp = _stat_fingerprint(source, ["packs/state.json"])
+    if expected_fingerprint is not None and expected_fingerprint != fp:
+        raise ImportSourceError("预览指纹与源现状不符（stale preview，请重新预览）")
+
+    state_path = Path(root) / "data" / "import_packs.json"
+    packs, matches = _pack_rows(state)
+    summary = {"packs": len(packs),
+               "installed": sum(1 for p in packs if p["status"] == "installed")}
+    if state_path.exists():
+        prev = _state_load(state_path)
+        if prev.get("source_fingerprint") == fp and prev.get("status") == "applied":
+            return {"status": "noop", "fingerprint": fp,
+                    "applied_at": prev.get("applied_at"),
+                    "summary": prev.get("summary", summary)}
+
+    applied_at = config.now_iso()
+    _state_write(state_path, {
+        "domain": "packs", "source_fingerprint": fp, "status": "applied",
+        "applied_at": applied_at, "summary": summary,
+        "packs": packs, "catalog_match": matches})
     return {"status": "applied", "fingerprint": fp, "applied_at": applied_at,
             "summary": summary}
