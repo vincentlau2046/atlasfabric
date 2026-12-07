@@ -116,3 +116,37 @@ describe("SettingsPage 配置导入卡（出货路由）", () => {
     expect(applyCalls[1].overwrite).toBe(true);
   });
 });
+
+/* 0.1.8 ④：出货设置路由上的三域导入卡——观测数据域 smoke（共享 ImportCard）。 */
+
+describe("SettingsPage 导入卡三域（出货路由）", () => {
+  it("观测数据域预览：请求体含 domain，渲染聚合摘要", async () => {
+    const user = userEvent.setup();
+    const calls: Array<{ path: string; body: unknown }> = [];
+    const f = fetchRouter((path, init) => {
+      if (path === "/admin/keys") return jsonResponse({ revision: 1, keys: [] });
+      if (path === "/admin/import/preview") {
+        calls.push({ path, body: JSON.parse(String(init?.body)) });
+        return jsonResponse({
+          domain: "observability",
+          source_fingerprint: "fp-obs-page",
+          request_log: { rows: 3, first_ts: "2026-12-01T00:00:00Z", last_ts: "2026-12-02T00:00:00Z", truncated: false,
+            models: [{ model: "if-model-a", requests: 2, tokens_in: 100, tokens_in_cached: 10, tokens_out: 50 }] },
+          power: null,
+          token_stats: null,
+          security: { count: 4, migratable: false, note: "IF security.db 仅存 digest", present: true },
+          partial: [],
+          previous: null,
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", f);
+    renderPage();
+    await user.click(screen.getByRole("button", { name: "观测数据" }));
+    await user.type(screen.getByLabelText("IF 配置根路径"), "/tmp/ifroot");
+    await user.click(screen.getByRole("button", { name: "预览" }));
+    await waitFor(() => expect(screen.getByText(/请求 3 条/)).toBeTruthy());
+    expect(calls[0].body).toEqual({ source_path: "/tmp/ifroot", domain: "observability" });
+  });
+});
