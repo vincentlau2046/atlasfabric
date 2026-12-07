@@ -47,17 +47,24 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _ensure_layout(root: Path) -> None:
+    """目录骨架：config/data/logs 常规位；secrets 0700（凭据域，仅属主可入）。
+
+    Task 8（A3）：从 load_root 提出——init 是纯文件脚手架，只建骨架不触发
+    0.1.7 迁移（迁移归网关启动，持锁执行）。"""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config").mkdir(exist_ok=True)
+    (root / "data").mkdir(exist_ok=True)
+    (root / "logs").mkdir(exist_ok=True)
+    (root / "secrets").mkdir(mode=0o700, exist_ok=True)
+
+
 def load_root(root: Path) -> None:
     """创建目录结构并校验既有配置可解析——损坏即 fail-closed，不以空配置启动。
 
     0.1.9 首启：检测 0.1.7 旧 upstreams.json 即自动拆分为 profiles+bindings+secrets
     （原文件改名 .bak 保留，回滚 0.1.7 恢复 .bak 即旧读路径成立）。"""
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "config").mkdir(exist_ok=True)
-    (root / "data").mkdir(exist_ok=True)
-    (root / "logs").mkdir(exist_ok=True)
-    secrets = root / "secrets"
-    secrets.mkdir(mode=0o700, exist_ok=True)
+    _ensure_layout(root)
     migrate_legacy_upstreams(root)
     migrate_legacy_keys(root)
     for name in ("upstreams.json", "profiles.json", "bindings.json",

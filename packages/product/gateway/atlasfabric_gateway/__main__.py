@@ -18,14 +18,67 @@ def _is_loopback_host(host: str) -> bool:
     return server._is_loopback_name(host)
 
 
+# ---------- Task 8（A3）：init 零起点配置脚手架 ----------
+
+# 模板即字段参考的最小载体（计划 §A3）：包内随附、PUT payload 形态
+# （与 _validate_* 同一校验，tests/test_scaffold.py 断言不漂移）。
+# 示例条目一律 disabled + 占位端点/合成 key——拷贝即用不会劫持路由，
+# 已知占位 key（enabled=false）不构成可用凭据。
+_CONFIG_TEMPLATES = Path(__file__).parent / "config_templates"
+_CONFIG_FILES = ("profiles.json", "bindings.json", "keys.json", "health.json")
+
+
+def _cmd_init(root: Path) -> int:
+    """零起点路径：从包内模板生成实例配置骨架后退出。
+
+    - 已有任一实例配置即拒绝（exit 5，fail-closed 不覆盖——init 不碰既有值）；
+    - 文件 0600、secrets 0700（与运行期写路径同规）；
+    - 不触发 0.1.7 迁移（迁移归网关启动持锁执行）；
+    - 逐文件 O_EXCL 原子写 + 解析自检（模板损坏即失败，不留半份脚手架信任）。"""
+    present = [n for n in _CONFIG_FILES if (root / "config" / n).exists()]
+    if present:
+        print(json.dumps({"error": "config_exists", "present": present}), flush=True)
+        return 5
+    config._ensure_layout(root)
+    created: list[str] = []
+    for name in _CONFIG_FILES:
+        payload = (_CONFIG_TEMPLATES / name).read_bytes()
+        json.loads(payload.decode("utf-8"))  # 模板解析自检：损坏模板 fail-closed
+        dst = root / "config" / name
+        try:
+            fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            print(json.dumps({"error": "config_exists",
+                              "present": [n for n in _CONFIG_FILES
+                                          if (root / "config" / n).exists()]}), flush=True)
+            return 5
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
+        except BaseException:
+            dst.unlink(missing_ok=True)
+            raise
+        created.append(name)
+    print(json.dumps({"ok": True, "root": str(root), "created": created}), flush=True)
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="atlasfabric-gateway")
+    parser.add_argument("command", nargs="?", choices=("init",), default=None,
+                        help="init：生成零起点配置脚手架后退出（缺省启动网关）")
     parser.add_argument("--root", default=None, help="数据根目录（默认 ~/.atlasfabric）")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=9200)
     parser.add_argument("--console", default=None,
                         help="控制台 index.html 路径（launcher 按包根显式传入；缺省从网关包位置派生）")
     args = parser.parse_args(argv)
+
+    if args.command == "init":
+        # init 不绑定端口：回环校验只约束网关伺服，脚手架在任意 root 上合法。
+        return _cmd_init(config.resolve_root(args.root, os.environ))
 
     # 0.1.x 本机产品裁定：admin API 无鉴权（回环 + 本机控制台），拒绝非回环绑定。
     if not _is_loopback_host(args.host):
