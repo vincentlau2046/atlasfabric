@@ -415,8 +415,9 @@ pass "21 安全深化（初态/off 放行/首把一次性/revoke/过期拒/审�
 
 # 22. 能力包（0.1.5 P3）：目录 → 安装（桥写 engines.json）→ 引擎启动 → 数据面 → 卸载序列 → 重装 → 收尾
 PACKS_JQ() { node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(($1)(j))})"; }
-CAT_N="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/catalog" | PACKS_JQ "j=>{const p=j.packs;return [p.length,p[0].pack_id,p[0].manifest.model.id].join(' ')}")"
-expect_eq "$CAT_N" "1 llm.stub-echo stub-pack-model" "目录缺项"
+# 终审 I7：目录按 pack_id 取数（不依赖目录排序），长度钉当前随包目录 4 项
+CAT_N="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/catalog" | PACKS_JQ "j=>{const p=j.packs;const s=p.find(x=>x.pack_id==='llm.stub-echo');return [p.length,s?s.manifest.model.id:'missing'].join(' ')}")"
+expect_eq "$CAT_N" "4 stub-pack-model" "目录缺项"
 POL0="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/policy" | PACKS_JQ "j=>[j.max_model_parameters_b,j.system_reserved_memory_mb].join(' ')")"
 expect_eq "$POL0" "65536 8192" "策略默认缺项"
 INST="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/packs/install" -H 'Content-Type: application/json' \
@@ -579,6 +580,7 @@ pass "25 显式导入首批（预览 /v1 剥离/确认门/冲突 409 零写入/o
 # 26. 容器引擎全生命周期（0.1.10）：docker/daemon 可用才跑，缺失 SKIP 如实标注（不伪造 PASS）
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   ENG3_PORT=9189
+  EID26="d1-$RANDOM$RANDOM"
   DREV="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/engines" | json_field revision)"
   DSPEC="$(node -e '
 const code = [
@@ -602,26 +604,39 @@ const spec = {type: "docker-e2e", models: ["docker-e2e-model"], port: parseInt(p
   launch: {runtime: "docker", image: "python:3-alpine", container_port: 8080,
            args: ["python3", "-c", code], docker_args: ["--rm"]}};
 console.log(JSON.stringify({expected_revision: parseInt(process.argv[2]),
-  engines: {d1: spec}}));
-' "$ENG3_PORT" "$DREV")"
+  engines: {[process.argv[3]]: spec}}));
+' "$ENG3_PORT" "$DREV" "$EID26")"
   curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/engines" \
     -H 'Content-Type: application/json' -d "$DSPEC" >/dev/null \
     || fail_exit "26 docker spec PUT 被拒"
-  curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/d1/start" \
-    | grep -q '"status": "started"\|"status":"started"' || fail_exit "26 d1 start 异常"
-  DOWN="$(curl -sf "http://127.0.0.1:$GW_PORT/api/engines" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).engines.d1.ownership))")"
+  curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/$EID26/start" \
+    | grep -q '"status": "started"\|"status":"started"' || fail_exit "26 $EID26 start 异常"
+  DOWN="$(curl -sf "http://127.0.0.1:$GW_PORT/api/engines" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).engines['$EID26'].ownership))")"
   expect_eq "$DOWN" "owned" "26 容器启动后归属"
   DCODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
     -H "$AUTH" -H 'Content-Type: application/json' \
     -d '{"model":"docker-e2e-model","messages":[{"role":"user","content":"hi"}]}')"
   expect_eq "$DCODE" "200" "26 容器引擎路由"
-  curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/d1/stop" \
-    | grep -q '"status": "stopped"\|"status":"stopped"' || fail_exit "26 d1 stop 异常"
-  DSTopped="$(curl -sf "http://127.0.0.1:$GW_PORT/api/engines" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).engines.d1.ownership))")"
+  # 终审 C2/I7：身份与发布按账本完整 CID 逐字断言（名字/标签/loopback 端口映射）
+  LEDGER26="$GW_ROOT/data/engines-state.json"
+  [ -f "$LEDGER26" ] || fail_exit "26 账本文件缺失"
+  CID26="$(node -e "const j=JSON.parse(require('fs').readFileSync('$LEDGER26','utf8'));console.log(j.engines['$EID26'].container_id)")"
+  echo "$CID26" | grep -qE '^[0-9a-f]{64}$' || fail_exit "26 账本 CID 非完整 64 位十六进制"
+  [ "$(docker inspect -f '{{.State.Running}}' "$CID26" 2>/dev/null)" = "true" ] \
+    || fail_exit "26 账本 CID 容器未在运行"
+  [ "$(docker inspect -f '{{.Name}}' "$CID26")" = "/af-$EID26" ] \
+    || fail_exit "26 账本 CID 容器名非 af-$EID26"
+  docker inspect -f '{{index .Config.Labels "org.atlasfabric.launch"}}' "$CID26" | grep -qE '^[0-9a-f-]{36}$' \
+    || fail_exit "26 容器缺 org.atlasfabric.launch 标签"
+  node -e "const j=JSON.parse(require('child_process').execSync('docker inspect -f \'{{json .NetworkSettings.Ports}}\' $CID26').toString());const e={'8080/tcp':[{HostIp:'127.0.0.1',HostPort:'$ENG3_PORT'}]};if(JSON.stringify(j)!==JSON.stringify(e)){console.error('Ports 实得 '+JSON.stringify(j));process.exit(1)}" \
+    || fail_exit "26 端口发布非逐字 loopback 127.0.0.1:$ENG3_PORT->8080"
+  curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/$EID26/stop" \
+    | grep -q '"status": "stopped"\|"status":"stopped"' || fail_exit "26 $EID26 stop 异常"
+  DSTopped="$(curl -sf "http://127.0.0.1:$GW_PORT/api/engines" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).engines['$EID26'].ownership))")"
   expect_eq "$DSTopped" "stopped" "26 容器停止后归属"
-  docker ps -a --format '{{.Names}}' | grep -qx 'af-d1' \
-    && fail_exit "26 容器 af-d1 未移除"
-  pass "26 容器引擎全生命周期（start→owned→路由 200→stop→容器移除）"
+  docker inspect "$CID26" >/dev/null 2>&1 \
+    && fail_exit "26 账本 CID 容器未移除（--rm 自动清理或 stop 清理失效）"
+  pass "26 容器引擎全生命周期（start→owned→路由 200→账本 CID/loopback 断言→stop→按 CID 移除）"
 else
   pass "26 容器引擎步骤 SKIP（docker 不可用——如实标注，未执行）"
 fi

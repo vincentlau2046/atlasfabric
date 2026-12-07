@@ -110,6 +110,21 @@ class EnginesConfigTest(unittest.TestCase):
         code, view = call(f"{self.gw.base_url}/admin/engines")
         self.assertEqual(view["engines"]["d1"]["launch"], launch)
 
+    def test_docker_launch_rejects_unmanaged_options_and_malformed_mounts(self):
+        base = {"runtime": "docker", "image": "af/stub:1", "container_port": 8000}
+        for fields in (
+            {"docker_args": ["--hostname", "stub"]},
+            {"docker_args": ["--gpus"]},
+            {"volumes": [{"host": "/fixture", "container": "/data", "read_only": "yes"}]},
+            {"volumes": [{"host": "/fixture", "container": "/data", "unexpected": True}]},
+        ):
+            with self.subTest(fields=fields):
+                url = f"{self.gw.base_url}/admin/engines"
+                _, current = call(url)
+                code, out = call(url, "PUT", {"expected_revision": current["revision"],
+                                              "engines": {"e1": eng(launch={**base, **fields})}})
+                self.assertEqual((code, out.get("error")), (400, "invalid_config"))
+
     def test_engine_engine_model_conflict_400(self):
         # M1：引擎间模型重复 fail-closed（不得静默先到者优先）
         code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",

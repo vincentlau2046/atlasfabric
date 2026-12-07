@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, config, proxy
+from . import __version__, config, docker_spec, proxy
 from . import cloud as cloud_mod
 from . import engines as engine_mod
 from . import observability as obs
@@ -643,11 +643,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "message": decision.get("message", "准入拒绝"),
                                  "decision": decision})
                 return
-            # 记账先于响应：所有权登记（installed_at 先空，worker 完成时补）
-            state = packs_mod.read_state(root)["packs"]
-            state[pid] = {"pack_version": manifest["pack_version"], "status": "installing",
-                          "stage": "preflight", "installed_at": None}
-            packs_mod.write_state(root, state)
+            # 记账先于响应；在锁内重新检查，避免并发请求共享安装许可。
+            if not packs_mod.update_record(root, pid, {
+                    "pack_version": manifest["pack_version"], "status": "installing",
+                    "stage": "preflight", "installed_at": None},
+                    from_status=(None, "removed", "failed"), replace=True):
+                self._json(409, {"error": "already_installed_or_installing", "pack_id": pid})
+                return
             threading.Thread(target=_packs_install_worker, args=(root, pid, manifest),
                              daemon=True).start()
             self._json(202, {"pack_id": pid, "status": "preflight"})
@@ -661,8 +663,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if not isinstance(pid, str) or not pid:
                 self._json(400, {"error": "invalid request"})
                 return
-            state = packs_mod.read_state(root)["packs"]
-            rec = state.get(pid)
+            rec = packs_mod.read_state(root)["packs"].get(pid)
             if rec is None or rec.get("status") in ("removed", "failed"):
                 self._json(404, {"error": "not_installed", "pack_id": pid})
                 return
@@ -678,48 +679,25 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # E4 安全默认（比 IF「无候选即执行」保守，记账）：未显式确认一律 409
                 self._json(409, {"affected_pools": []})
                 return
-            # 终审 C2 所有权核验：只删自己写入的 spec。engines 声明在安装后被
-            # 外部改动（或包从未写入该声明）→ 拒卸并保留现场
-            engines_view = config.read_engines(root)
-            es = engines_view["engines"].get(pid)
-            snap = rec.get("engine_spec")
-            if es is not None and (snap is None or es != snap):
-                self._json(409, {"error": "engine_modified_since_install", "pack_id": pid,
-                                 "message": "引擎声明在安装后被外部修改，包卸载不会删除它"
-                                            "（请先在引擎域处理该声明）"})
+            if not packs_mod.update_record(root, pid, {"stage": "removing", "status": "removing"},
+                                           from_status=("installed",)):
+                self._json(409, {"error": "pack_state_conflict", "pack_id": pid})
                 return
-            # 卸载序列（E7）：removing → 停引擎（尽力）→ CAS 移除 → removed
-            state[pid]["stage"] = "removing"
-            state[pid]["status"] = "removing"
-            packs_mod.write_state(root, state)
-            if es is not None:
-                try:
-                    mgr.stop(pid, es)  # 尽力停；不用 _eng_call（其会先发错误响应 → 与 200 双写）
-                except Exception:  # noqa: BLE001 — 引擎已停/不存在均视为可移除
-                    pass
-            removed = False
-            for _ in range(3):
-                view = config.read_engines(root)
-                engines = dict(view["engines"])
-                engines.pop(pid, None)
-                try:
-                    config.write_engines(root, engines, view["revision"])
-                    removed = True
-                    break
-                except config.RevisionConflict:
-                    continue
-            if not removed:
-                # 终审 I-A：CAS 耗尽 ≠ removed——回滚 installed，可重试
-                state = packs_mod.read_state(root)["packs"]
-                state[pid].update({"stage": "installed", "status": "installed"})
-                packs_mod.write_state(root, state)
-                self._json(503, {"error": "remove_failed", "pack_id": pid,
-                                 "message": "engines.json 持续并发冲突，卸载未生效"
-                                            "（已回滚到 installed，可重试）"})
+            try:
+                _packs_remove_engine(root, mgr, pid, rec.get("engine_spec"))
+            except (engine_mod.EngineOpError, OSError) as exc:
+                # Keep the spec and restore the retryable management entry.
+                packs_mod.update_record(root, pid, {"stage": "installed", "status": "installed"},
+                                        from_status=("removing",))
+                if isinstance(exc, engine_mod.EngineOpError):
+                    self._json(exc.http, {"error": exc.code, "pack_id": pid,
+                                          "message": exc.detail, "detail": exc.detail})
+                else:
+                    self._json(503, {"error": "remove_failed", "pack_id": pid,
+                                     "message": "卸载未完成，请检查网关运行状态后重试"})
                 return
-            state = packs_mod.read_state(root)["packs"]
-            state[pid].update({"stage": "removed", "status": "removed"})
-            packs_mod.write_state(root, state)
+            packs_mod.update_record(root, pid, {"stage": "removed", "status": "removed"},
+                                    from_status=("removing",))
             self._json(200, {"pack_id": pid, "status": "removed", "affected_pools": []})
 
         # ---------- 引擎配置域（③-2 Task 1） ----------
@@ -769,12 +747,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(404, {"error": "not_found", "path": path})
                 return
             eid, action = parts[3], parts[4]
-            engines_cfg = config.read_engines(root)["engines"]
-            spec = engines_cfg.get(eid)
-            if spec is None:
-                self._json(404, {"error": "no_such_engine", "engine": eid})
-                return
-            self._eng_call(lambda: getattr(mgr, action)(eid, spec))
+            def dispatch():
+                # Load the spec inside the lifecycle gate, so uninstall cannot
+                # remove it between selection and an in-flight start.
+                with mgr.lock:
+                    spec = config.read_engines(root)["engines"].get(eid)
+                    if spec is None:
+                        raise engine_mod.EngineOpError("未知引擎", code="no_such_engine",
+                                                      http=404, engine=eid)
+                    return getattr(mgr, action)(eid, spec)
+
+            self._eng_call(dispatch)
 
         def _handle_engines_switch(self, body: bytes) -> None:
             try:
@@ -1796,31 +1779,57 @@ def _packs_status_record(pid: str, rec: dict) -> dict:
     return out
 
 
-def _packs_fail(root, pid: str, rec: dict, *, reason: str, kind: str,
-                message: str, action: str) -> None:
-    rec.update({"status": "failed", "stage": "failed", "reason": reason,
-                "kind": kind, "message": message, "action": action})
-    state = packs_mod.read_state(root)["packs"]
-    state[pid] = rec
-    packs_mod.write_state(root, state)
+def _packs_remove_engine(root, mgr, pid: str, installed_spec: dict | None) -> None:
+    # Keep the lifecycle gate through stop + CAS. An unconfirmed stop is a
+    # failure, not permission to delete the only management entry.
+    with mgr.lock:
+        for attempt in range(3):
+            view = config.read_engines(root)
+            engines = dict(view["engines"])
+            current = engines.get(pid)
+            if current is not None and current != installed_spec:
+                raise engine_mod.EngineOpError("引擎声明在安装后被外部修改，拒绝卸载",
+                                             code="engine_modified_since_install", http=409)
+            if attempt == 0 and installed_spec is not None:
+                mgr.stop(pid, installed_spec)
+            if current is None:
+                return
+            del engines[pid]
+            try:
+                config.write_engines(root, engines, view["revision"])
+                return
+            except config.RevisionConflict:
+                continue
+        raise engine_mod.EngineOpError("engines.json 持续并发冲突，可重试卸载",
+                                     code="remove_failed", http=503)
+
+
+def _packs_fail(root, pid: str, *, reason: str, kind: str, message: str, action: str) -> None:
+    packs_mod.update_record(root, pid, {"status": "failed", "stage": "failed", "reason": reason,
+                                       "kind": kind, "message": message, "action": action},
+                            from_status=("installing",))
 
 
 def _packs_install_worker(root, pid: str, manifest: dict) -> None:
     # 后台线程推进 preflight → preparing_runtime → writing_config → installed
     # （记账先于响应：所有权已在受理时落 state；engines.json 写失败 → failed 自解释行）
     def set_stage(stage: str) -> None:
-        state = packs_mod.read_state(root)["packs"]
-        state[pid]["stage"] = stage
-        packs_mod.write_state(root, state)
+        if not packs_mod.update_record(root, pid, {"stage": stage}, from_status=("installing",)):
+            raise RuntimeError("pack installation reservation no longer exists")
 
     try:
         set_stage("preparing_runtime")
         port = _free_tcp_port()
-        if manifest["runtime"].get("engine") == "docker":  # 0.1.10：容器包无 argv 解析
+        if manifest["runtime"].get("engine") == "docker":  # 容器包无本地资产解析
             spec = packs_mod.build_engine_spec(manifest, engine_id=pid, port=port)
         else:
-            argv = [a.replace("{python}", sys.executable).replace("{port}", str(port))
-                    for a in manifest["runtime"]["launch_argv"]]
+            try:
+                argv = packs_mod.resolve_pack_argv(root, manifest["runtime"]["launch_argv"],
+                                                   python=sys.executable, port=port)
+            except packs_mod.AssetUnavailable as exc:
+                _packs_fail(root, pid, reason="runtime_asset_missing", kind="dependency",
+                            message=str(exc), action="挂载或安装所引用模型库资产后重试")
+                return
             spec = packs_mod.build_engine_spec(manifest, engine_id=pid, port=port, argv=argv)
         set_stage("writing_config")
         for _ in range(3):
@@ -1828,9 +1837,7 @@ def _packs_install_worker(root, pid: str, manifest: dict) -> None:
             engines = dict(view["engines"])
             if pid in engines:
                 # 终审 C2 兜底：受理后同名声明并发出现 → 绝不覆盖
-                _packs_fail(root, pid, {"pack_version": manifest["pack_version"],
-                                        "installed_at": None},
-                            reason="engine_id_occupied", kind="conflict",
+                _packs_fail(root, pid, reason="engine_id_occupied", kind="conflict",
                             message="engines.json 已有同名引擎声明（与受理时并发出现）",
                             action="移除同名引擎后重试")
                 return
@@ -1840,9 +1847,7 @@ def _packs_install_worker(root, pid: str, manifest: dict) -> None:
                 issues = _engine_upstream_model_conflicts(
                     engines, config.read_upstreams(root)["upstreams"])
             if issues:
-                _packs_fail(root, pid, {"pack_version": manifest["pack_version"],
-                                        "installed_at": None},
-                            reason="model_conflict", kind="conflict",
+                _packs_fail(root, pid, reason="model_conflict", kind="conflict",
                             message="；".join(issues),
                             action="改用其他模型名或移除既有声明后重试")
                 return
@@ -1853,23 +1858,20 @@ def _packs_install_worker(root, pid: str, manifest: dict) -> None:
                 continue
         else:
             raise RuntimeError("engines CAS contention")
-        state = packs_mod.read_state(root)["packs"]
-        state[pid].update({"stage": "installed", "status": "installed",
-                           "installed_at": int(time.time()), "port": port,
-                           # 所有权快照（终审 C2）：卸载只删与此逐字相等的声明
-                           "engine_spec": spec})
-        packs_mod.write_state(root, state)
+        # 所有权快照（终审 C2）：卸载只删与此逐字相等的声明
+        if not packs_mod.update_record(root, pid, {
+                "stage": "installed", "status": "installed",
+                "installed_at": int(time.time()), "port": port, "engine_spec": spec},
+                from_status=("installing",)):
+            raise RuntimeError("pack installation reservation no longer exists")
     except Exception as exc:  # noqa: BLE001 — 状态机终态必须落盘
-        _packs_fail(root, pid, packs_mod.read_state(root)["packs"].get(pid, {}),
-                    reason="install_error", kind="unknown",
+        _packs_fail(root, pid, reason="install_error", kind="unknown",
                     message=str(exc), action="检查日志后重试")
 
 
 # 0.1.10：launch 判别式两形态（process argv ｜ docker 容器）。白名单 fail-closed，
 # 互斥即白名单效果：argv 出现在 docker 形态 = 未知键；docker 键出现在 process 形态同拒。
 _LAUNCH_PROCESS_KEYS = {"argv", "env"}
-_LAUNCH_DOCKER_KEYS = {"runtime", "image", "container_port", "args",
-                       "volumes", "env", "docker_args"}
 
 
 def _validate_process_launch(eid: str, launch: dict) -> list[str]:
@@ -1880,41 +1882,6 @@ def _validate_process_launch(eid: str, launch: dict) -> list[str]:
     argv = launch.get("argv")
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
         issues.append(f"{eid}: launch.argv must be a non-empty list of strings")
-    env = launch.get("env", {})
-    if not isinstance(env, dict) or not all(
-            isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
-        issues.append(f"{eid}: launch.env must be an object of string to string")
-    return issues
-
-
-def _validate_docker_launch(eid: str, launch: dict) -> list[str]:
-    issues: list[str] = []
-    unknown = sorted(set(launch) - _LAUNCH_DOCKER_KEYS)
-    if unknown:
-        issues.append(f"{eid}: launch 未知字段 {unknown}（docker 形态仅允许 "
-                      f"{sorted(_LAUNCH_DOCKER_KEYS)}）")
-    if launch.get("runtime") != "docker":
-        issues.append(f"{eid}: launch.runtime must be 'docker'")
-    image = launch.get("image")
-    if not isinstance(image, str) or not image:
-        issues.append(f"{eid}: launch.image must be a non-empty string")
-    cp = launch.get("container_port")
-    if isinstance(cp, bool) or not isinstance(cp, int) or not (1 <= cp <= 65535):
-        issues.append(f"{eid}: launch.container_port must be an integer in [1, 65535]")
-    for key in ("args", "docker_args"):
-        if key in launch:
-            v = launch[key]
-            if not isinstance(v, list) or not all(isinstance(a, str) and a for a in v):
-                issues.append(f"{eid}: launch.{key} must be a list of strings")
-    vols = launch.get("volumes")
-    if "volumes" in launch:
-        if not isinstance(vols, list) or not all(
-                isinstance(v, dict)
-                and isinstance(v.get("host"), str) and v["host"]
-                and isinstance(v.get("container"), str) and v["container"]
-                for v in vols):
-            issues.append(f"{eid}: launch.volumes 条目必须为含非空字符串 "
-                          f"host 与 container 的对象")
     env = launch.get("env", {})
     if not isinstance(env, dict) or not all(
             isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
@@ -1963,7 +1930,8 @@ def _validate_engines(engines) -> list[str]:
         if not isinstance(launch, dict):
             issues.append(f"{eid}: launch must be an object")
         elif "runtime" in launch:  # 0.1.10：判别键存在 → docker 容器形态
-            issues.extend(_validate_docker_launch(eid, launch))
+            issues.extend(f"{eid}: launch.{field} {reason}"
+                          for field, reason in docker_spec.validate(launch, "runtime"))
         else:
             issues.extend(_validate_process_launch(eid, launch))
         sleep = spec.get("sleep")

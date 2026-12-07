@@ -45,14 +45,17 @@
             "--max-concurrency", "2",
             "--max-context", "131072",
             "--kv-capacity", "auto",
+            "--default-max-tokens", "32768",
+            "--pending-timeout-ms", "600000",
             "--kv-dtype", "fp8",
             "--prefill-chunk", "2048",
-            "--spec", "mtp",
+            "--spec", "mtp", "--draft-tokens", "3",
             "--lm-head-draft",
             "--vision",
-            "--media-cache-mib", "0"
+            "--media-cache-mib", "0",
+            "--media-live-mib", "512"
           ],
-          "volumes": [{"host": "~/models/ninfer-nvfp4", "container": "/workspace"}],
+          "volumes": [{"host": "~/models/ninfer-nvfp4", "container": "/workspace", "read_only": true}],
           "env": {"NVIDIA_DISABLE_REQUIRE": "1"},
           "docker_args": ["--gpus", "all", "--rm"]
         },
@@ -76,8 +79,8 @@
         "runtime": {
           "engine": "generic",
           "launch_argv": [
-            "~/.atlasfabric/model-lib/bin/llama-server",
-            "-m", "~/.atlasfabric/model-lib/qwen3-4b-instruct-2507-q4_k_m.gguf",
+            "{llama_server}",
+            "-m", "{model_lib}/qwen3-4b-instruct-2507-q4_k_m.gguf",
             "--port", "{port}",
             "--alias", "qwen3-4b-instruct-2507",
             "--jinja",
@@ -106,8 +109,8 @@
         "runtime": {
           "engine": "generic",
           "launch_argv": [
-            "~/.atlasfabric/model-lib/bin/llama-server",
-            "-m", "~/.atlasfabric/model-lib/bge-m3-q8_0.gguf",
+            "{llama_server}",
+            "-m", "{model_lib}/bge-m3-q8_0.gguf",
             "--port", "{port}",
             "--embedding",
             "-ngl", "0",

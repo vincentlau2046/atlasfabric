@@ -36,6 +36,16 @@ class CatalogTest(unittest.TestCase):
             decision = packs.admit(m, packs.POLICY_DEFAULT, disk_free_mb=10 ** 9)
             self.assertIsNone(decision, entry["pack_id"])
 
+    def test_ninfer_catalog_preserves_release_baseline_options(self):
+        runtime = next(e["manifest"]["runtime"] for e in packs.load_catalog()
+                       if e["pack_id"] == "llm.ninfer-35b")
+        for flag, value in (("--default-max-tokens", "32768"),
+                            ("--pending-timeout-ms", "600000"),
+                            ("--draft-tokens", "3"), ("--media-live-mib", "512")):
+            self.assertIn(flag, runtime["args"])
+            self.assertEqual(runtime["args"][runtime["args"].index(flag) + 1], value)
+        self.assertTrue(all(v["read_only"] is True for v in runtime["volumes"]))
+
 
 class ManifestTest(unittest.TestCase):
     def test_valid_passes(self):
@@ -104,6 +114,26 @@ class StateTest(unittest.TestCase):
         packs.write_state(self.root, {"llm.stub-echo": {"status": "removed"}})
         self.assertIsNone(packs.active_record(self.root, "llm.stub-echo"))
         self.assertIsNone(packs.active_record(self.root, "nope"))
+
+    def test_update_record_single_winner_and_status_guard(self):
+        # 终审 I12：锁内单包 CAS——受理只有第一个 from_status 命中者赢，阶段推进按状态守卫。
+        self.assertTrue(packs.update_record(self.root, "p", {"status": "installing", "stage": "preflight"},
+                                           from_status=(None, "removed", "failed"), replace=True))
+        self.assertFalse(packs.update_record(self.root, "p", {"status": "installing", "stage": "x"},
+                                             from_status=(None, "removed", "failed"), replace=True))
+        self.assertTrue(packs.update_record(self.root, "p", {"stage": "installed", "status": "installed"},
+                                            from_status=("installing",)))
+        row = packs.read_state(self.root)["packs"]["p"]
+        self.assertEqual(row["status"], "installed")
+        self.assertEqual(row["stage"], "installed")
+        self.assertFalse(packs.update_record(self.root, "p", {"stage": "y"},
+                                             from_status=("installing",)))
+
+    def test_resolve_pack_argv_passthrough_for_generic_manifests(self):
+        # 终审 I5：无 {llama_server}/{model_lib} 引用的既有 manifest 保持原替换语义。
+        argv = packs.resolve_pack_argv(self.root, ["{python}", "-m", "x", "--port", "{port}"],
+                                       python="py", port=1234)
+        self.assertEqual(argv, ["py", "-m", "x", "--port", "1234"])
 
 
 class PolicyTest(unittest.TestCase):
@@ -213,6 +243,18 @@ class DockerManifestTest(unittest.TestCase):
 
 
 class DockerBuildSpecTest(unittest.TestCase):
+    def test_docker_read_only_mount_survives_manifest_bridge(self):
+        volumes = [{"host": "/fixture", "container": "/data", "read_only": True}]
+        manifest = dict(DOCKER_MANIFEST,
+                        runtime=dict(DOCKER_MANIFEST["runtime"], volumes=volumes))
+        packs.validate_manifest(manifest)
+        spec = packs.build_engine_spec(manifest, engine_id="llm.stub-docker", port=9100)
+        self.assertEqual(spec["launch"]["volumes"], volumes)
+        for fields in ({"docker_args": ["--hostname", "stub"]},
+                       {"volumes": [dict(volumes[0], read_only="yes")]}):
+            with self.subTest(fields=fields), self.assertRaises(ManifestError):
+                packs.validate_manifest(dict(manifest, runtime={**manifest["runtime"], **fields}))
+
     def test_docker_spec_shape_and_port_injection(self):
         spec = packs.build_engine_spec(DOCKER_MANIFEST, engine_id="llm.stub-docker",
                                        port=9100)

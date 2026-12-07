@@ -1,11 +1,16 @@
 # 能力包线契约（0.1.5 P3 Step 2+3）：/admin/packs/* 逐字段对照 console schema.ts
 # + 桥（install → engines.json spec CAS / uninstall → 移除）。
 import json
+import os
 import time
 import unittest
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest import mock
 
+from atlasfabric_gateway import engines as engine_mod, packs as packs_mod
 from tests._harness import GatewayFixture
 
 
@@ -139,6 +144,91 @@ class PacksHttpTest(unittest.TestCase):
         self.assertTrue(rec.get("message"))
         _, engines = call(f"{self.base}/admin/engines")
         self.assertNotIn("llm.stub-echo", engines["engines"])
+
+    def test_concurrent_install_keeps_both_pack_records_and_specs(self):
+        # 受理与阶段推进都走 packs.update_record（锁内单包 CAS），并发装两包互不丢行。
+        template = next(e for e in packs_mod.load_catalog() if e["pack_id"] == "llm.stub-echo")
+        ids = ("llm.fixture-a", "llm.fixture-b")
+        entries = [dict(template, pack_id=pid, manifest=dict(template["manifest"],
+                        pack_id=pid, model={"id": pid, "parameter_count_b": 1})) for pid in ids]
+
+        def install(pid):
+            return call(f"{self.base}/admin/packs/install", "POST", {"pack_id": pid})[0]
+
+        with mock.patch.object(packs_mod, "load_catalog", return_value=entries), \
+                ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(install, ids)), [202, 202])
+            deadline = time.monotonic() + 3
+            rows = {}
+            while time.monotonic() < deadline:
+                _, body = call(f"{self.base}/admin/packs/status")
+                rows = {r["pack_id"]: r["stage"] for r in body["packs"]}
+                if len(rows) == 2 and all(v in ("installed", "failed") for v in rows.values()):
+                    break
+                time.sleep(0.02)
+        self.assertEqual(rows, {pid: "installed" for pid in ids})
+        _, body = call(f"{self.base}/admin/engines")
+        self.assertEqual(set(body["engines"]), set(ids))
+
+    def _llama_entries(self):
+        return [e for e in packs_mod.load_catalog()
+                if e["manifest"]["runtime"].get("launch_argv", [""])[0] == "{llama_server}"]
+
+    def test_llama_catalog_packs_use_original_assets_and_can_start(self):
+        entries = self._llama_entries()
+        self.assertEqual(len(entries), 2)
+        lib = self.f.root.parent / "original weights"
+        lib.mkdir()
+        runner = self.f.root.parent / "fixture runtime"
+        runner.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "from pathlib import Path\n"
+            "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+            "assert Path(sys.argv[sys.argv.index('-m') + 1]).read_text() == 'fixture'\n"
+            "class H(BaseHTTPRequestHandler):\n"
+            "    def do_GET(self):\n"
+            "        self.send_response(200)\n"
+            "        self.send_header('Content-Length', '0')\n"
+            "        self.end_headers()\n"
+            "HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), H).serve_forever()\n",
+            encoding="utf-8")
+        runner.chmod(0o700)
+        with mock.patch.dict(os.environ, {"ATLASFABRIC_MODEL_LIB": str(lib),
+                                         "ATLASFABRIC_LLAMA_SERVER": str(runner),
+                                         "HOME": str(self.f.root.parent / "other-home")}), \
+                mock.patch("atlasfabric_gateway.server._disk_free_mb", return_value=100000):
+            for entry in entries:
+                pid = entry["pack_id"]
+                with self.subTest(pack_id=pid):
+                    argv = entry["manifest"]["runtime"]["launch_argv"]
+                    weight = lib / Path(argv[argv.index("-m") + 1]).name
+                    weight.write_text("fixture", encoding="utf-8")
+                    code, _ = call(f"{self.base}/admin/packs/install", "POST", {"pack_id": pid})
+                    self.assertEqual(code, 202)
+                    self.assertEqual(wait_installed(self.base, pid)["stage"], "installed")
+                    _, view = call(f"{self.base}/admin/engines")
+                    argv = view["engines"][pid]["launch"]["argv"]
+                    self.assertEqual(argv[0], str(runner))
+                    self.assertEqual(argv[argv.index("-m") + 1], str(weight))
+                    try:
+                        code, out = call(f"{self.base}/admin/engines/{pid}/start", "POST")
+                        self.assertEqual((code, out["health"]), (200, "healthy"))
+                    finally:
+                        call(f"{self.base}/admin/engines/{pid}/stop", "POST")
+                    self.assertEqual(weight.read_text(encoding="utf-8"), "fixture")
+
+    def test_llama_missing_original_assets_fails_without_registering_spec(self):
+        (entry, *_) = self._llama_entries()
+        pid = entry["pack_id"]
+        with mock.patch.dict(os.environ, {"ATLASFABRIC_MODEL_LIB": str(self.f.root / "absent"),
+                                         "ATLASFABRIC_LLAMA_SERVER": str(self.f.root / "absent-exe")}), \
+                mock.patch("atlasfabric_gateway.server._disk_free_mb", return_value=100000):
+            self.assertEqual(call(f"{self.base}/admin/packs/install", "POST", {"pack_id": pid})[0], 202)
+            rec = wait_installed(self.base, pid)
+        self.assertEqual((rec["stage"], rec.get("reason")), ("failed", "runtime_asset_missing"))
+        self.assertTrue(rec.get("action"))
+        self.assertNotIn(pid, call(f"{self.base}/admin/engines")[1]["engines"])
 
     # ---------- uninstall（序列 + 安全默认） ----------
 
@@ -292,6 +382,22 @@ class PacksHttpTest(unittest.TestCase):
                           {"pack_id": "llm.stub-echo", "confirmed": True})
         self.assertEqual(code, 409)
         self.assertEqual(body["error"], "uninstall_in_progress")
+
+    def test_uninstall_preserves_management_when_stop_is_not_confirmed(self):
+        pid = "llm.stub-echo"
+        self.assertEqual(call(f"{self.base}/admin/packs/install", "POST", {"pack_id": pid})[0], 202)
+        before = wait_installed(self.base, pid)
+        self.assertEqual(before["stage"], "installed")
+        code, current = call(f"{self.base}/admin/engines")
+        self.assertEqual(code, 200)
+        with mock.patch.object(engine_mod.EngineManager, "stop", side_effect=
+                               engine_mod.EngineOpError("synthetic stop failure", http=502)):
+            code, out = call(f"{self.base}/admin/packs/uninstall", "POST",
+                             {"pack_id": pid, "confirmed": True})
+        self.assertEqual(code, 502)
+        self.assertIn("synthetic stop failure", out["detail"])
+        self.assertEqual(call(f"{self.base}/admin/engines")[1], current)
+        self.assertEqual(wait_installed(self.base, pid)["stage"], "installed")
 
     def test_uninstall_cas_exhaust_503(self):
         # CAS 耗尽 ≠ removed：503 + 回滚 installed（可重试），engines 不动
