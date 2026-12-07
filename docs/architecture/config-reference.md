@@ -106,6 +106,16 @@ ref 形（幂等；原文件存 `.bak` 作回滚材料）。
 数据面鉴权：`Authorization: Bearer <key>`；`security.policy` 为 `off` 时跳过鉴权
 （仍记账），`all`/null 恒鉴权。
 
+**引导（首启零可用 key）**：init 后实例没有任何可用 key（模板示例条目
+`enabled: false`，永不通过鉴权），数据面对所有请求 401——这是既定的
+fail-closed 姿态，不是锁死：回环 admin API 无鉴权，首启后先建第一个 key
+再接入客户端：
+
+```bash
+curl -X PUT http://127.0.0.1:9200/admin/keys \
+  -d '{"revision": 0, "keys": [{"id": "default", "key": "<自定随机值>"}]}'
+```
+
 ## health.json
 
 ```json

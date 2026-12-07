@@ -7,7 +7,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from atlasfabric_gateway import config
+from atlasfabric_gateway import config, locking
 
 PKG = Path(__file__).resolve().parent.parent
 TEMPLATES = PKG / "atlasfabric_gateway" / "config_templates"
@@ -135,6 +135,33 @@ class InitCliTest(unittest.TestCase):
         # 原配置未被触碰
         self.assertEqual(json.loads(
             (self.root / "config" / "profiles.json").read_text(encoding="utf-8"))["revision"], 1)
+
+    def test_init_refuses_legacy_store(self):
+        # 安全评审 #9（Task 8）：0.1.7 旧 upstreams.json 存在 → init 拒绝。
+        # 根因：migrate_legacy_upstreams 见 profiles+bindings 已齐即 no-op
+        # （视为回滚材料）——脚手架先于迁移就位会让首启迁移静默跳过，
+        # 操作员的旧上游被无声丢弃。
+        (self.root / "config").mkdir(parents=True)
+        (self.root / "config" / "upstreams.json").write_text(
+            json.dumps({"upstreams": {"legacy-up": {
+                "base_url": "https://legacy-host.example/v1",
+                "models": ["legacy-model"], "api_key": ""}}}),
+            encoding="utf-8")
+        r = self._run("init", "--root", str(self.root))
+        self.assertEqual(r.returncode, 5)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["error"], "legacy_store_present")
+        self.assertFalse((self.root / "config" / "profiles.json").exists())
+
+    def test_init_refuses_when_gateway_lock_held(self):
+        # 与网关启动同锁（gateway.lock）：并发启动窗口内 init 不得与迁移交错。
+        self.root.mkdir(parents=True)
+        lock = locking.acquire(self.root, 0)
+        try:
+            r = self._run("init", "--root", str(self.root))
+            self.assertEqual(r.returncode, 4)
+        finally:
+            locking.release(lock)
 
     def test_init_default_root_from_env(self):
         # 缺省 root 语义 = config.resolve_root（--root > ATLASFABRIC_HOME > ~/.atlasfabric），

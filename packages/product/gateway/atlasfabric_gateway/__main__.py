@@ -32,37 +32,66 @@ def _cmd_init(root: Path) -> int:
     """零起点路径：从包内模板生成实例配置骨架后退出。
 
     - 已有任一实例配置即拒绝（exit 5，fail-closed 不覆盖——init 不碰既有值）；
-    - 文件 0600、secrets 0700（与运行期写路径同规）；
-    - 不触发 0.1.7 迁移（迁移归网关启动持锁执行）；
+    - 0.1.7 旧 upstreams.json 存在即拒绝（legacy_store_present）：迁移见
+      profiles+bindings 已齐即 no-op（视为回滚材料），脚手架先于迁移就位会
+      让首启迁移静默跳过——正确顺序是先启动网关完成持锁迁移（原文件自动
+      改 .bak），迁移后 init 已无必要；
+    - 与网关启动同锁（gateway.lock）复检 + 生成：并发启动窗口内不与迁移交错
+      （锁被持 exit 4，与网关锁冲突同码）；
+    - 文件 0600、secrets 0700（与运行期写路径同规）；不触发迁移（归首启）；
     - 逐文件 O_EXCL 原子写 + 解析自检（模板损坏即失败，不留半份脚手架信任）。"""
     present = [n for n in _CONFIG_FILES if (root / "config" / n).exists()]
     if present:
         print(json.dumps({"error": "config_exists", "present": present}), flush=True)
         return 5
+    if config.upstreams_path(root).exists():
+        # 快速路径免锁：常规情形读检查即可；持锁复检只关 TOCTOU 竞态
+        print(json.dumps({"error": "legacy_store_present",
+                          "detail": "检测到 0.1.7 旧 upstreams.json：先启动网关完成持锁"
+                                    "自动迁移（原文件改 .bak 保留），迁移后 init 已无必要"}), flush=True)
+        return 5
     config._ensure_layout(root)
-    created: list[str] = []
-    for name in _CONFIG_FILES:
-        payload = (_CONFIG_TEMPLATES / name).read_bytes()
-        json.loads(payload.decode("utf-8"))  # 模板解析自检：损坏模板 fail-closed
-        dst = root / "config" / name
-        try:
-            fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            print(json.dumps({"error": "config_exists",
-                              "present": [n for n in _CONFIG_FILES
-                                          if (root / "config" / n).exists()]}), flush=True)
+    try:
+        lock = locking.acquire(root, 0)  # port 0：init 不伺服，仅占互斥
+    except locking.LockBusy as exc:
+        print(json.dumps({"error": "lock_busy", "detail": str(exc)}), flush=True)
+        return 4
+    try:
+        # 持锁复检：检查与生成之间网关可能已在迁移/写配置
+        present = [n for n in _CONFIG_FILES if (root / "config" / n).exists()]
+        if present:
+            print(json.dumps({"error": "config_exists", "present": present}), flush=True)
             return 5
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(payload)
-                f.flush()
-                os.fsync(f.fileno())
-        except BaseException:
-            dst.unlink(missing_ok=True)
-            raise
-        created.append(name)
-    print(json.dumps({"ok": True, "root": str(root), "created": created}), flush=True)
-    return 0
+        if config.upstreams_path(root).exists():
+            print(json.dumps({"error": "legacy_store_present",
+                              "detail": "检测到 0.1.7 旧 upstreams.json：先启动网关完成持锁"
+                                        "自动迁移（原文件改 .bak 保留），迁移后 init 已无必要"}), flush=True)
+            return 5
+        created: list[str] = []
+        for name in _CONFIG_FILES:
+            payload = (_CONFIG_TEMPLATES / name).read_bytes()
+            json.loads(payload.decode("utf-8"))  # 模板解析自检：损坏模板 fail-closed
+            dst = root / "config" / name
+            try:
+                fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                print(json.dumps({"error": "config_exists",
+                                  "present": [n for n in _CONFIG_FILES
+                                              if (root / "config" / n).exists()]}), flush=True)
+                return 5
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(payload)
+                    f.flush()
+                    os.fsync(f.fileno())
+            except BaseException:
+                dst.unlink(missing_ok=True)
+                raise
+            created.append(name)
+        print(json.dumps({"ok": True, "root": str(root), "created": created}), flush=True)
+        return 0
+    finally:
+        locking.release(lock)
 
 
 def main(argv=None) -> int:
