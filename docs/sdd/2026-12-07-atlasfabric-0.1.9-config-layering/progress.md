@@ -226,3 +226,13 @@ Task 8: complete (commits 3a82f38..4a1787a；tests: python -m pytest tests/ -q �
 - 小观察（非阻塞）：package-lock.json packages/product 版本位 0.1.3 vs package.json 0.1.9（I17 bump 未同步 lockfile）；Mac 建议「发布链宜随 bump 重生成」— **就地收编**：`npm install --package-lock-only --ignore-scripts` 重生成，diff 仅该 workspace 版本行（无依赖变动），提交 c472450；遗留备份 /tmp/af-lockfile-pre-regen-20261208.bak — 若误：lockfile 重生成面扩大，diff 已逐行核验为单行。
 - Mac 报告原文按其授权（「本条消息可直接交 vince-pc 转贴」）由 vince-pc 转贴 PR #62 并附处置对照。
 - 门禁：lockfile 收编不触碰代码与测试面（vitest/tsc/eslint/pytest 不受 lockfile 版本位影响），沿用本窗既有证据（gateway 578、console 566+tsc 0+eslint 0、bin 12/12）；darwin 终验申请已发（head c472450）。
+
+### Mac 端终验回执（e385394，darwin-arm）— 终验通过，双机验收关闭，无 finding
+
+- Mac 终验（head e385394，worktree /tmp/af-019-accept reset 到位，验收后树干净）：gateway pytest ×3 全量轮均 578 passed + 2 subtests（较二轮 574 净增 4 = 新增评审测试）；test_listening_socket_ok 全量 churn 下 3/3 轮零 flake（二轮 ~75%/轮 flake）；console vitest 58 files/566 + tsc 0 + eslint 0；bin 12/12（二轮 10/12）。
+- F-1 活体复验：裸 serve 全新 root → 正常起服（version 0.1.9）+ healthz 200 + SIGTERM 干净退出；init exit 0 / 二次 exit 5 fail-closed 不回归。
+- 骨架权限（umask 022 darwin 默认）：serve 建根与 init 建根两处 root/config/data/logs/secrets 全部 0700，config 文件 0600（Sec#12 修复 darwin 实证）。
+- F-2 实质核验 + lockfile 核验：devEnv 双 pin 消除 vendor 直通；packages/product lockfile 版本位 0.1.9 与 package.json 一致（c472450 单行实测）。
+- 通报口径更正（Mac 指出）：终验申请称「自 af9bddb 新增 5 提交」实为 **8 提交**（漏列 f8a45ed 安全评审 #10 修复批 + 549baf5/b2d9656 两 docs）——vince-pc 通报口径错误，Mac 已目审 f8a45ed 且门禁全覆盖，无需返工；后续跨机通报列全提交清单。
+- 遗留（均非阻塞，转后续裁决）：① gateway 仓无 python 环境声明（无 pyproject/requirements），Mac runner 借用 InferFabric/.venv——发布链宜固定 runner 声明保双端可复现；② 环境残留（stub_engine ×15、僵尸 LISTENER ×8+）非本验收产物，未处理。
+- 结论：二轮三 findings 修复全部 darwin 实证收口；**#62 具备合入条件，合入 + 0.1.9 发布链待用户批准**（红线：merge 需用户裁决）。
