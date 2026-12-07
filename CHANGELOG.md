@@ -4,6 +4,15 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.17] - 2026-12-08
+
+- 产品包 0.1.9（A3 配置分层）：0.1.7 单文件 upstreams.json 首启持锁自动拆分为 profiles+bindings+secrets（原文件改 .bak 保留，回滚即恢复 .bak）；keys 值外移 `secrets/keys/<id>`（存储形 digest，写路径仍收 payload 形）。
+- 管理面分层 CAS：`/admin/profiles` `/admin/bindings` `/admin/keys` 独立 revision 全量替换（冲突 409）；跨域写串行化 + 凭据槽位写后置（先双 CAS 后落槽，冲突不碰活跃凭据）；导入器 overwrite 保留管理员态（enabled/ingress/source/note）、既有 unbound 档案不拦无关导入、凭据槽位写在双 CAS 之后。
+- 零起点脚手架：`atlasfabric init`（包内 config_templates 模板、已有配置/旧存储/锁占用 fail-closed exit 5/4）；配置参考文档 `atlasfabric config --help` 离线可查。
+- 配置对比 CLI（用户第三批裁决 §A3）：`atlasfabric config export`（跨端脱敏导出——profiles 明文可携、bindings 只出形状、keys/secrets 只出 sha256[:16] 指纹）+ `config diff`（本机 vs 当前 schema/模板升级漂移；`--against` 他端导出对比；exit 0/1）。
+- 桥接错误出站脱敏：上游回显凭据的错误 message 在 JSON 错误信封与 SSE event:error 帧出站前按已知凭据集 `[redacted]`。
+- 观测面：`engine_domain` 能力改宿主语义（Linux 宿主零实例即见装机向导，不再鸡生蛋）；`/api/status` GPU 探测 TTL 缓存 + 0.5s 短预算（launcher 1s 窗口内必答）；健康探测一拍内到期条目并行（墙钟 ≈ 最慢单探）；导入分类含 anthropic 端点回环判定；导入确认表呈现决策字段（分类/默认开关/anthropic 声明）+ 来源机器标注随 apply 提交。
+
 ## [0.1.16] - 2026-12-07
 
 - 产品包 0.1.8（④ 数据面收尾）：导入第二批两域 + 升级回滚演练。`/admin/import/preview|apply` 增 `domain` 三路分发（缺省 `config` 向后兼容）：`observability` 将 IF 请求日志/功耗/token 统计转换为聚合元数据台账（metadata-only 不搬原始行；security.db 元数据转换计数、keys 域绝不写入）；`packs` 导入已装包清单 + AF catalog 比对（不搬权重、不写引擎/密钥）；两域同源指纹重复导入 noop，预览指纹绑内容摘要。

@@ -83,6 +83,9 @@ export function ImportCard() {
   const [importPreviewErr, setImportPreviewErr] = useState<string | null>(null);
   const [importBusy, setImportBusy] = useState<"" | "preview" | "apply">("");
   const [importVerdict, setImportVerdict] = useState<ApplyVerdict | null>(null);
+  // 终审 I15：来源机器标注（操作者声明，快照无主机名）——引擎条目 note 标注用；
+  // 留空不提交（不伪造来源）。不属于源内容，不改预览失效。
+  const [sourceHost, setSourceHost] = useState("");
   // 终审 I4：在途请求序号——路径/域切换即作废，迟到的 preview/apply 响应不得回填
   const seqRef = useRef(0);
 
@@ -110,7 +113,8 @@ export function ImportCard() {
     const seq = ++seqRef.current;
     setImportBusy("apply");
     try {
-      const v = await applyImport(importPath.trim(), overwrite, importPreview?.source_fingerprint, importDomain);
+      const v = await applyImport(importPath.trim(), overwrite, importPreview?.source_fingerprint,
+        importDomain, sourceHost.trim() || undefined);
       if (seq !== seqRef.current) return;   // 竞态：裁决落在失效之后
       setImportVerdict(v);
       if (v.ok && importDomain === "config") {
@@ -187,6 +191,15 @@ export function ImportCard() {
                   <td>{u.has_key
                     ? <span className="af-badge af-badge--ok">有密钥</span>
                     : <span className="af-badge">无密钥</span>}</td>
+                  {/* 终审 I15：导入决策字段显式呈现（分类/默认开关/anthropic 声明） */}
+                  <td data-testid={`imp-cat-${u.name}`}>{u.category === "engine"
+                    ? <span className="af-badge">引擎 · 导入后停用</span>
+                    : <span className="af-badge af-badge--ok">云 · 启用</span>}</td>
+                  <td data-testid={`imp-anth-${u.name}`}>{u.ingress_anthropic === false
+                    ? <span className="af-badge">anthropic 关闭</span>
+                    : <span className="af-badge">{u.anthropic_mode === "passthrough"
+                      ? `anthropic 直通 ${u.anthropic_base_url ?? ""}`
+                      : "anthropic 桥接"}</span>}</td>
                 </tr>
               ))}
             </tbody>
@@ -202,6 +215,9 @@ export function ImportCard() {
             </p>
           )}
           <div className="af-wiz__actions">
+            <input className="af-packs__input" aria-label="来源机器标注（可选）"
+              placeholder="来源机器标注（可选，引擎条目备注用）"
+              value={sourceHost} onChange={(e) => setSourceHost(e.target.value)} />
             <Button variant="primary" disabled={importBusy !== "" || hasInvalid}
               onClick={() => void runImportApply(false)}>确认导入</Button>
             {hasInvalid && <span className="af-packs__hint">含无效 provider — 修复源后重新预览</span>}

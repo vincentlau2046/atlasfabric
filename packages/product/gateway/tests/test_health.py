@@ -3,8 +3,10 @@
 import json
 import socket
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from atlasfabric_gateway import config
@@ -123,6 +125,31 @@ class MonitorTest(unittest.TestCase):
         mon.probe_once()  # 摘除发生在探测拍内（线程拍会带上）
         self.assertEqual(mon.snapshot(), [])
         self.assertNotIn("gone", mon._state)
+
+    def test_probe_once_probes_due_entries_concurrently(self):
+        # 终审 I14：一拍内到期条目并行探测——串行实现一个慢端点拖住整拍
+        # （N×(timeout+2) 才出一拍），并行后一拍墙钟 ≈ 最慢单探。
+        _seed(self.root, {"a": self._prof(), "b": self._prof()},
+              {"a": dict(BND), "b": dict(BND)})
+        mon = UpstreamHealthMonitor(self.root, interval_s=60)
+        state = {"active": 0, "max_active": 0}
+        lock = threading.Lock()
+
+        def prober(base, timeout_s):
+            with lock:
+                state["active"] += 1
+                state["max_active"] = max(state["max_active"], state["active"])
+            time.sleep(0.15)
+            with lock:
+                state["active"] -= 1
+            return True
+
+        with mock.patch.object(mon, "_prober", prober):
+            mon.probe_once()
+        self.assertGreaterEqual(state["max_active"], 2)
+        rows = {r["id"]: r for r in mon.snapshot()}
+        self.assertEqual(rows["a"]["state"], "ok")
+        self.assertEqual(rows["b"]["state"], "ok")
 
     def test_probe_once_survives_corrupt_config(self):
         _seed(self.root, {"ok": self._prof()}, {"ok": dict(BND)})

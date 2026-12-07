@@ -181,6 +181,22 @@ class UpgradeUnitTest(unittest.TestCase):
                          "sk-snap-value-a")
         self.assertFalse((self.root / "secrets" / "keys" / "k-late").exists())
 
+    def test_restore_preserves_secrets_when_manifest_predates_enumeration(self):
+        # 终审 I3：0.1.8 代 manifest 无 secrets 成员 =「该代未枚举 secrets 域」，
+        # ≠「备份时 secrets 为空」——restore 不得把现场 secrets（如升级后配置的
+        # cloud_secrets.env）当混代残留删除（凭据不可再生；孤儿文件无害可清）。
+        backup = upgrade.backup_data_root(self.root)
+        manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+        self.assertFalse(
+            [rel for rel in manifest["members"] if rel.startswith("secrets/")])
+        config.write_secret(self.root, "keys/k-a", "sk-live-value")
+        (self.root / "secrets" / "cloud_secrets.env").write_text(
+            "CF_KEY=sk-cloud\n", encoding="utf-8")
+        upgrade.restore_data_root(self.root, backup)
+        self.assertEqual((self.root / "secrets" / "keys" / "k-a").read_text(),
+                         "sk-live-value")
+        self.assertTrue((self.root / "secrets" / "cloud_secrets.env").is_file())
+
     def test_backup_includes_keys_bak(self):
         # A2：keys.json.bak（0.1.7 回滚材料）与 upstreams.json.bak 同则入册
         (self.root / "config" / "keys.json.bak").write_text("{}", encoding="utf-8")

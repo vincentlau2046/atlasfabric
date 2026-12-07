@@ -227,11 +227,15 @@ def restore_data_root(root: Path, backup: Path) -> None:
         else:
             dst.unlink(missing_ok=True)
     # A2：secrets 世代对账——备份在册的回填；目标有而备份无的（快照后新增槽位）
-    # ＝混代残留，移除（旧代明文在 keys.json/upstreams.json 内，与 secrets 无关）
+    # ＝混代残留，移除（旧代明文在 keys.json/upstreams.json 内，与 secrets 无关）。
+    # 终审 I3：对账只在备份代「枚举过 secrets 域」时进行——manifest 零 secrets
+    # 成员 = 该代未枚举（0.1.8 代备份、或备份时本无 secrets），缺席 ≠ 备份时
+    # 为空，现场 secrets（如升级后配置的 cloud_secrets.env）不得当残留删除。
     backup_secrets = {rel for rel, ok in manifest.items()
                       if ok and rel.startswith("secrets/")}
+    secrets_domain_captured = any(rel.startswith("secrets/") for rel in manifest)
     sec = root / "secrets"
-    if sec.is_dir():
+    if sec.is_dir() and secrets_domain_captured:
         for p in sorted(sec.rglob("*")):
             if p.is_file() and p.relative_to(root).as_posix() not in backup_secrets:
                 p.unlink()

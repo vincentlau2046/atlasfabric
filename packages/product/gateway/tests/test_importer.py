@@ -1644,3 +1644,100 @@ class ImportUrlHardening2Test(unittest.TestCase):
             importer.apply(self.root, src, confirmed=True)
         # 清洗后入库的形态绝不出现（tab 被 urlsplit 静默剥除的 differential 封死）
         self.assertNotIn("hostevil", json.dumps(p))
+
+
+class FinalReviewImportTest(unittest.TestCase):
+    """终审修复回归：I7 凭据槽位写后置（CAS 全过后落盘）、I8 overwrite 保管理
+    员态（enabled/ingress/source/note 随身）、I9 既有 unbound 档案不拦无关导入。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+        self.src = _make_if_root(self.base)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_cas_conflict_leaves_existing_secret_slot_untouched(self):
+        # I7：bindings 域 CAS 冲突时不得已把活跃凭据换成导入值（槽位写在双 CAS 后）
+        seed_upstreams(self.root, {
+            "relay-a": {"base_url": "https://relay-a.example",
+                        "api_key": "sk-live-credential", "models": ["model-a"]},
+        })
+
+        def write_bindings(root, next_map, expected_revision):
+            raise config.RevisionConflict(expected_revision + 1)
+
+        with unittest.mock.patch.object(config, "write_bindings", write_bindings):
+            # 重试 3 次未成功 → ImportSourceError（CAS 争用）
+            with self.assertRaises(importer.ImportSourceError):
+                importer.apply(self.root, self.src, confirmed=True, overwrite=True)
+        self.assertEqual(config.read_secret(self.root, "upstreams/relay-a"),
+                         "sk-live-credential")
+
+    def test_overwrite_keeps_admin_state_when_content_changes(self):
+        # I8：密钥轮换触发的 overwrite 不得复活已停用路由/重开已关接入/改署名
+        seed_upstreams(self.root, {
+            "relay-a": {"base_url": "https://relay-a.example",
+                        "api_key": "sk-if-synthetic-0001", "models": ["model-a"],
+                        "ingress": {"openai": True, "anthropic": False}},
+        })
+        cur = config.read_profiles(self.root)
+        profs = dict(cur["profiles"])
+        profs["relay-a"]["enabled"] = False
+        profs["relay-a"]["source"] = "user"
+        profs["relay-a"]["note"] = "运维停用"
+        config.write_profiles(self.root, profs, cur["revision"])
+        self.src.joinpath("cloud_provider.yaml").write_text(
+            IF_YAML.replace("sk-if-synthetic-0001", "sk-if-synthetic-rot"),
+            encoding="utf-8")
+        out = importer.apply(self.root, self.src, confirmed=True, overwrite=True)
+        self.assertEqual(out["status"], "applied")
+        self.assertEqual(_read_af(self.root)["upstreams"]["relay-a"]["api_key"],
+                         "sk-if-synthetic-rot")
+        prof = config.read_profiles(self.root)["profiles"]["relay-a"]
+        self.assertFalse(prof["enabled"])
+        self.assertFalse(prof["ingress"]["anthropic"])
+        self.assertTrue(prof["ingress"]["openai"])
+        self.assertEqual(prof["source"], "user")
+        self.assertEqual(prof["note"], "运维停用")
+
+    def test_loopback_anthropic_endpoint_classified_engine(self):
+        # 终审 I15：分类判据含 anthropic 端点——公网 openai_base + 回环
+        # anthropic_base 同样是源机引擎适配（落点机无此回环，启用即黑洞），
+        # 不得按云启用
+        self.src.joinpath("cloud_provider.yaml").write_text("""\
+# IF 导出快照（合成数据）
+providers:
+  hybrid:
+    openai_base: https://public-relay.example/v1
+    anthropic_base: http://127.0.0.1:10100/v1
+    api_key: sk-if-synthetic-0007
+    enabled_models:
+      - model-h
+""", encoding="utf-8")
+        p = importer.preview(self.root, self.src)
+        row = p["upstreams"][0]
+        self.assertEqual(row["category"], "engine")
+        self.assertFalse(row["enabled"])
+
+    def test_unbound_profile_does_not_block_unrelated_import(self):
+        # I9：既有 unbound 档案（可携域在、本机无 binding）原样保留——
+        # 全量重序化不得因无端点拒绝无关导入，也不得替它造 binding
+        cur = config.read_profiles(self.root)
+        config.write_profiles(self.root, {
+            **cur["profiles"],
+            "manual-local": {"kind": "cloud", "models": ["local-m"],
+                             "credential_ref": None,
+                             "ingress": {"openai": True, "anthropic": False},
+                             "enabled": False, "source": "user",
+                             "note": "手工建档未绑定"},
+        }, cur["revision"])
+        out = importer.apply(self.root, self.src, confirmed=True)
+        self.assertEqual(out["status"], "applied")
+        prof = config.read_profiles(self.root)["profiles"]["manual-local"]
+        self.assertEqual(prof["note"], "手工建档未绑定")
+        self.assertNotIn("manual-local", config.read_bindings(self.root)["bindings"])
+        self.assertIn("relay-a", config.read_bindings(self.root)["bindings"])

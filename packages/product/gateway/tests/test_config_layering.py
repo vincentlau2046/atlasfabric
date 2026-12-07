@@ -549,5 +549,61 @@ class KeysExternalizationTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(bak.stat().st_mode), 0o600)
 
 
+class KeysMigrationIntegrityTest(unittest.TestCase):
+    """终审修复批1：迁移对 keys 的三条完整性红线。
+
+    C1 同 id 不难并存（0.1.7 按内联值鉴权）；外移后共写一槽——disabled 值借
+    enabled 元数据复活 = fail-open，迁移与 PUT 都必须拒绝。I2 旧 id 越界字符
+    不得 brick 升级（与 upstream 迁移 derive 同则）。I1 .bak 存在≠完整，
+    中断残件必须在重启时被完整副本替换。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "afroot"
+        (self.root / "config").mkdir(parents=True)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _write(self, entries):
+        return _write_legacy_keys(self.root, {"revision": 1, "keys": entries})
+
+    def test_duplicate_legacy_ids_fail_closed(self):
+        # 终审 C1：同 id 两记录（一 enabled 一 disabled，值不同）→ 外移后
+        # 后写值占槽、先写条目的 enabled 元数据仍在 = disabled 凭据复活。
+        self._write([
+            {"id": "dup", "key": "sk-legacy-key-one", "enabled": True},
+            {"id": "dup", "key": "sk-legacy-key-two", "enabled": False},
+        ])
+        with self.assertRaises(config.ConfigError):
+            config.migrate_legacy_keys(self.root)
+        # fail-closed 零副作用：槽位未写、活动配置未改写
+        self.assertFalse((self.root / "secrets" / "keys" / "dup").exists())
+        self.assertIn("sk-legacy-key-one",
+                      config.keys_path(self.root).read_text(encoding="utf-8"))
+
+    def test_legacy_unsafe_key_id_derived(self):
+        # 终审 I2：0.1.7 接受任意非空 id；升级不得因越界字符拒绝启动——
+        # 派生稳定安全段（与 upstream 迁移 derive_profile_id 同则）。
+        self._write([{"id": "ops key/1", "key": "sk-legacy-key-one"}])
+        self.assertTrue(config.migrate_legacy_keys(self.root))
+        entry = config.read_keys(self.root)["keys"][0]
+        self.assertNotEqual(entry["ref"], "keys/ops key/1")
+        self.assertTrue(config.secret_ref_valid(entry["ref"]))
+        self.assertEqual(config.key_value(self.root, entry), "sk-legacy-key-one")
+        # 原始 id 留痕（展示名），回滚材料 .bak 保留原文
+        self.assertEqual(entry.get("name"), "ops key/1")
+
+    def test_truncated_bak_repaired_on_restart(self):
+        # 终审 I1：.bak 直写中断 → 存在≠完整；重启迁移不得拿残缺回滚件
+        # 换走仍完好的 inline keys.json（temp+replace 原子落盘后以完整副本修复）。
+        self._write(KEYS_LEGACY["keys"])
+        bak = self.root / "config" / "keys.json.bak"
+        bak.write_text('{"revision": 2, "keys": [{"id": "trunc"', encoding="utf-8")
+        self.assertTrue(config.migrate_legacy_keys(self.root))
+        self.assertIn("sk-legacy-key-one", bak.read_text(encoding="utf-8"))
+        self.assertIn("sk-legacy-key-two", bak.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

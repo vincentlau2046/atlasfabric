@@ -113,8 +113,22 @@ class UpstreamHealthMonitor:
                 # binding 变更即刻到期（不等退避/间隔）；正常到期按 next_due
                 if st is None or st.get("base") != base or st["next_due"] <= now:
                     due[pid] = base
+        if due:
+            # 终审 I14：到期条目并行探测（每条仍走 _probe_bounded 墙钟上限）。
+            # 串行时 N 个死端点要 N×(timeout+2) 才出一拍，慢拍拖住快照与监测
+            # 节拍；并行后一拍墙钟 ≈ 最慢单探，互不拖住。
+            results: dict = {}
+            workers = []
+            for pid, base in due.items():
+                def work(pid=pid, base=base):
+                    results[pid] = self._probe_bounded(base)
+                t = threading.Thread(target=work, daemon=True)
+                workers.append(t)
+                t.start()
+            for t in workers:
+                t.join(self.timeout_s + 3.0)  # 收尾等待；_probe_bounded 已封顶
         for pid, base in due.items():
-            ok = self._probe_bounded(base)
+            ok = results.get(pid, False)  # 迟到弃探按 down（fail-closed 不变）
             with self._lock:
                 prev = self._state.get(pid, {})
                 if ok:

@@ -97,3 +97,58 @@ test('test_start_status_stop_roundtrip', async () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// 终审 I16：出货 bin 必须放行 init 与 config 子命令（python 侧同名子命令的
+// 直通——stdio 继承、退出码透传）。config diff exit 0（无漂移）/ 1（有漂移）。
+test('test_init_and_config_subcommands_passthrough', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-cfg-'));
+  const root = path.join(tmp, 'root');
+  const py = resolveDevPython();
+  assert.ok(py, 'dev python not found (ATLASFABRIC_PYTHON or uv 3.11)');
+  // 对准当前源码（开发树 vendor 快照滞后于分支代码；出货物仍 vendor 优先）
+  const env = { ATLASFABRIC_PYTHON: py,
+                ATLASFABRIC_GATEWAY_DIR: path.join(__dirname, '..', 'gateway') };
+  try {
+    const init = runCli(['init', '--root', root], env);
+    assert.equal(init.status, 0, `stderr=${init.stderr}`);
+    const j = JSON.parse(init.stdout);
+    assert.equal(j.ok, true);
+    assert.ok(fs.existsSync(path.join(root, 'config', 'profiles.json')));
+
+    const diff = runCli(['config', 'diff', '--root', root], env);
+    assert.equal(diff.status, 0, `stderr=${diff.stderr} stdout=${diff.stdout}`);
+    assert.equal(JSON.parse(diff.stdout).drift.length, 0);
+
+    // 未知字段 → 升级漂移 exit 1（透传 python 退出码，不吞）
+    const profPath = path.join(root, 'config', 'profiles.json');
+    const prof = JSON.parse(fs.readFileSync(profPath, 'utf8'));
+    prof.profiles.legacy = { kind: 'cloud', models: ['m'], credential_ref: null,
+      ingress: { openai: true, anthropic: true }, enabled: true,
+      source: 'user', note: '', legacy_field: 1 };
+    fs.writeFileSync(profPath, JSON.stringify(prof), 'utf8');
+    const drift = runCli(['config', 'diff', '--root', root], env);
+    assert.equal(drift.status, 1, `stderr=${drift.stderr} stdout=${drift.stdout}`);
+    assert.match(drift.stdout, /legacy_field/);
+
+    // help 面可达（CLI 配置文档入口）
+    const help = runCli(['config', '--help'], env);
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /export/);
+    assert.match(help.stdout, /profiles\.json/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('test_version_alignment_package_gateway', () => {
+  // 终审 I17：npm 包版本与网关 __version__ 单一对齐（发布链以 package.json 为准）。
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  const initPy = fs.readFileSync(
+    path.join(__dirname, '..', 'gateway', 'atlasfabric_gateway', '__init__.py'), 'utf8');
+  const m = initPy.match(/__version__\s*=\s*"([^"]+)"/);
+  assert.ok(m, `gateway __version__ not found: ${initPy.slice(0, 120)}`);
+  assert.equal(m[1], pkg.version,
+    `gateway __version__ ${m[1]} != package.json ${pkg.version}`);
+  // 硬规则：0.1.x 只升 patch 位（次/主位冻结）
+  assert.match(pkg.version, /^0\.1\.\d+$/);
+});

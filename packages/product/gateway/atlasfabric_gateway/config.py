@@ -178,15 +178,17 @@ def profile_id_valid(pid: str) -> bool:
 
 
 def case_collisions(ids) -> list[str]:
-    """大小写歧义 id 列表：lower 后互撞的 id（不区分大小写文件系统上会共写
-    同一 secrets 槽位，静默交叉覆写凭据）——写路径一律 fail-closed 拒收。"""
+    """重复/大小写歧义 id 列表：精确重复或 lower 后互撞的 id（不区分大小写
+    文件系统上会共写同一 secrets 槽位，静默交叉覆写凭据）——写路径一律
+    fail-closed 拒收。终审 C1：精确重复同样共写一槽（后写值胜、各条目保留
+    自身 enabled 元数据 → disabled 凭据借 enabled 条目复活，fail-open）。"""
     seen: dict[str, str] = {}
     dups: list[str] = []
     for i in ids:
         if not isinstance(i, str):
             continue
         k = i.lower()
-        if k in seen and seen[k] != i and i not in dups:
+        if k in seen and i not in dups:
             dups.append(i)
         seen.setdefault(k, i)
     return dups
@@ -387,18 +389,29 @@ def key_value(root: Path, entry: Any) -> str | None:
     return v if isinstance(v, str) and v else None
 
 
+def _safe_display_name(s: Any) -> bool:
+    """展示名约束（与 server._valid_key_name 同则）：1–100 字符、无控制字符。"""
+    return (isinstance(s, str) and 1 <= len(s) <= 100
+            and not any(ord(c) < 32 or ord(c) == 127 for c in s))
+
+
 def migrate_legacy_keys(root: Path) -> bool:
     """0.1.9 A2：keys.json 明文值外移 secrets/keys/<id>（0600）。
 
     - 无 keys.json / 条目已全为 ref 形 → no-op（返回 False）；
     - 字段映射：key → secrets/keys/<id>，条目改 {ref, key_digest}（识别摘要），
       其余字段原样，revision 保留；混合形态（部分已外移）逐条收敛；
+    - 终审 I2：0.1.7 接受任意非空 id——越界字符派生稳定安全段
+      （derive_profile_id 同则），不得 brick 升级；原始 id 入展示名留痕；
+    - 终审 C1：id 重复/大小写歧义 fail-closed（外移后共写一槽 → disabled 值
+      借 enabled 元数据复活），在任何写副作用前拒绝；
     - 原文件字节复制 keys.json.bak（0.1.7 回滚材料，与 upstreams 同则）；
-      .bak 已存在不覆盖（首代明文即回滚材料）；
+      终审 I1：.bak 经 temp+os.replace 原子落盘——存在≠完整，中断残件在
+      重启时被完整副本替换（直写中断会留下截断回滚件）；
     - 损坏/字段非法 → ConfigError fail-closed。
 
     写序：secrets → 复制 .bak → 原子改写 keys.json。中断恢复：secrets 已写而
-    改写未及 → 重跑幂等收敛（write_secret 同值覆盖、.bak 不重复）；改写已及 →
+    改写未及 → 重跑幂等收敛（write_secret 同值覆盖、.bak 原子重放）；改写已及 →
     条目全 ref 形，重跑 no-op。"""
     path = keys_path(root)
     if not path.exists():
@@ -409,41 +422,49 @@ def migrate_legacy_keys(root: Path) -> bool:
         raise ConfigError(f"keys.json 形态非法（应含 keys 数组）：{path.name}")
     if not any(isinstance(e, dict) and "key" in e for e in keys):
         return False  # 已外移（或空表）
-    out: list[dict[str, Any]] = []
+    derived: list[tuple[dict, str, str]] = []  # (条目, 原始 id, 安全 id)
     for e in keys:
         if not isinstance(e, dict):
             raise ConfigError(f"keys.json 条目形态非法：{e!r}")
-        eid = e.get("id")
-        if not isinstance(eid, str) or not eid:
-            raise ConfigError(f"keys.json 条目 id 非法：{eid!r}")
+        raw = e.get("id")
+        if not isinstance(raw, str) or not raw:
+            raise ConfigError(f"keys.json 条目 id 非法：{raw!r}")
+        derived.append((e, raw, derive_profile_id(raw)))
+    amb = case_collisions([sid for _, _, sid in derived])
+    if amb:
+        raise ConfigError(
+            f"keys.json 条目 id 重复或大小写歧义（secrets 槽位互撞风险）：{amb}")
+    out: list[dict[str, Any]] = []
+    for e, raw, sid in derived:
         if "key" in e:
             value = e["key"]
             if not (isinstance(value, str) and value):
-                raise ConfigError(f"keys.json 条目 key 值非法：{eid!r}")
-            ref = f"keys/{eid}"
-            if not secret_ref_valid(ref):
-                raise ConfigError(f"keys.json 条目 id 不可作 secrets 槽位：{eid!r}")
+                raise ConfigError(f"keys.json 条目 key 值非法：{raw!r}")
+            ref = f"keys/{sid}"
             write_secret(root, ref, value)
             stored = {k: v for k, v in e.items()
                       if k not in ("key", "ref", "key_digest")}
             stored["ref"] = ref
             stored["key_digest"] = key_digest(value)
+            if sid != raw and "name" not in stored and _safe_display_name(raw):
+                stored["name"] = raw  # 原始 id 留痕（展示名）
         else:
             stored = dict(e)  # 已外移条目（ref 形）原样保留
         out.append(stored)
     bak = path.with_name(path.name + ".bak")
-    if not bak.exists():
-        # 安全评审 #9：明文回滚件 0600 起步——copy2 会继承源 mode（旧代文件
-        # 可能 0644）；O_EXCL 创建即 0600，不覆盖已有 .bak 的语义不变。
-        fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(path.read_bytes())
-                f.flush()
-                os.fsync(f.fileno())
-        except BaseException:
-            bak.unlink(missing_ok=True)
-            raise
+    # 终审 I1：temp + os.replace 原子落盘（安全评审 #9 的 0600 起步语义不变）。
+    tmp = bak.with_name(bak.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(path.read_bytes())
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    os.replace(tmp, bak)
     _atomic_write(path, {"revision": int(data.get("revision", 0)), "keys": out},
                   mode=0o600)
     return True

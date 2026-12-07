@@ -478,7 +478,10 @@ def _provider_records(doc, secrets_map):
         records.append({"name": name, "openai_base": base,
                         "anthropic_base": anth,
                         # B 导入分类：回环端点 = IF 本机引擎适配（默认禁用），其余 = 云
-                        "category": "engine" if _is_loopback_url(base) else "cloud",
+                        # （终审 I15：anthropic 端点同判——公网 openai_base 配回环
+                        # anthropic_base 也是源机引擎适配，按云启用即黑洞路由）
+                        "category": ("engine" if _is_loopback_url(base)
+                                     or _is_loopback_url(anth) else "cloud"),
                         "api_key": api_key, "models": models})
     return records, skipped, invalid
 
@@ -618,6 +621,13 @@ def _candidate_for(rec, existing):
         cand["anthropic_base"] = _af_base_url(anth)
     elif isinstance(existing, dict) and existing.get("anthropic_native"):
         cand["anthropic_native"] = True
+    if isinstance(existing, dict) and isinstance(existing.get("_prof"), dict):
+        # 终审 I8：内容变化的 overwrite 不得改管理员态——enabled/ingress/source/
+        # note 从既有档案随身携带（_keep），落盘时原样回填（源只定 source 三字段）
+        ep = existing["_prof"]
+        cand["_keep"] = {"enabled": ep.get("enabled"), "source": ep.get("source"),
+                         "note": ep.get("note", ""),
+                         "ingress": dict(ep.get("ingress") or {})}
     return cand
 
 
@@ -625,20 +635,30 @@ def _write_af_upstreams(root, cur, profs_expected, bnds_expected, source_host=No
     """旧形候选 map → profiles+bindings+secrets 双 CAS 写（先 profiles 后 bindings）。
 
     既有条目（带 _prof/_bnd）原样回写（不改 source/ingress/kind，双端点 URL 保真）；
+    内容变化的 overwrite 候选经 _keep 回填管理员态（enabled/ingress/source/note，
+    终审 I8——源内容只定 base_url/models/密钥/anthropic 端点）；
     新条目按导入默认 + B 导入分类：kind=cloud / source=if-import /
     ingress={openai:true, anthropic:true}（声明恒 true）；云条目 enabled=true，
     引擎条目（回环端点）enabled=false + note 标注来源机器（source_host 由 apply
     传入，操作者声明——快照本身无主机名）。源带 anthropic_base 的新条目落双端点
-    binding（/v1 已剥离）。任一 revision 冲突 → RevisionConflict（调用方重试）。"""
+    binding（/v1 已剥离）。任一 revision 冲突 → RevisionConflict（调用方重试）。
+    既有 unbound 档案（无本机 binding）原样保留（终审 I9）。凭据槽位写在双 CAS
+    全部成功之后（终审 I7——任一域冲突不得碰活跃凭据）。"""
     amb = config.case_collisions(cur)
     if amb:
         raise ImportSourceError(f"导入结果 id 大小写歧义（secrets 槽位互撞风险）：{amb}")
     profs, bnds = {}, {}
+    slot_writes: list[tuple[str, str]] = []
     for pid, e in cur.items():
         api_key = e.get("api_key") or ""
         if "_prof" in e:
             prof = dict(e["_prof"])
             bnd = dict(e["_bnd"])
+            if not bnd:
+                # 终审 I9：既有 unbound 档案（可携域在、本机无 binding）原样保留——
+                # 全量重序化不得因无端点拒绝无关导入，也不得替它造 binding
+                profs[pid] = prof
+                continue
         else:
             engine = e.get("category") == "engine"
             if engine:
@@ -649,6 +669,19 @@ def _write_af_upstreams(root, cur, profs_expected, bnds_expected, source_host=No
             prof = {"kind": "cloud", "credential_ref": None,
                     "ingress": {"openai": True, "anthropic": True},
                     "enabled": not engine, "source": "if-import", "note": note}
+            keep = e.get("_keep")
+            if isinstance(keep, dict):
+                # 终审 I8：内容变化的 overwrite 回填管理员态（源管不到的字段）
+                if isinstance(keep.get("enabled"), bool):
+                    prof["enabled"] = keep["enabled"]
+                if keep.get("source") in ("builtin", "if-import", "user"):
+                    prof["source"] = keep["source"]
+                if isinstance(keep.get("note"), str):
+                    prof["note"] = keep["note"]
+                ing = keep.get("ingress")
+                if isinstance(ing, dict) and isinstance(ing.get("openai"), bool) \
+                        and isinstance(ing.get("anthropic"), bool):
+                    prof["ingress"] = ing
             bnd = {"host_scope": "this-host"}
         prof["models"] = list(e.get("models") or [])
         bnd["openai_base_url"] = e.get("base_url") or ""
@@ -668,7 +701,7 @@ def _write_af_upstreams(root, cur, profs_expected, bnds_expected, source_host=No
                 # 安全评审 #7：凭据命名空间隔离——keys/ 是网关鉴权域，导入写
                 # 路径一律落 upstreams/ 本域槽位（既有污染一并消毒）
                 ref = f"upstreams/{pid}"
-            config.write_secret(root, ref, api_key)
+            slot_writes.append((ref, api_key))
             prof["credential_ref"] = ref
         else:
             prof["credential_ref"] = None
@@ -676,6 +709,10 @@ def _write_af_upstreams(root, cur, profs_expected, bnds_expected, source_host=No
         bnds[pid] = bnd
     config.write_profiles(root, profs, profs_expected)
     config.write_bindings(root, bnds, bnds_expected)
+    # 终审 I7：凭据槽位写在双 CAS 全过之后——profiles 或 bindings 任一域冲突
+    # （含重试后仍失败）都不得碰活跃凭据；同值幂等，轮换值此刻才生效
+    for ref, value in slot_writes:
+        config.write_secret(root, ref, value)
 
 
 def preview(root, source):

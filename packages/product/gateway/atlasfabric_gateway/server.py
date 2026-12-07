@@ -28,6 +28,12 @@ from . import deploy_wizard as deploy_wizard_mod
 from . import health as health_mod
 from . import importer as importer_mod
 from . import translate as translate_mod
+
+# 终审 C2：CAS 只序列化 JSON revision，secrets 槽位写/孤儿清理在其后——并发
+# 管理写可交错出「两请求均 200、槽位值与已提交 digest 不一致」。admin 写全部
+# 发生在本进程：进程内互斥把「CAS + 槽位写 + 清理」整体串行化（槽位写相对
+# 其他管理写原子），恢复不变量 = 槽位值恒与最后一次成功提交的 digest 一致。
+_ADMIN_WRITE_LOCK = threading.Lock()
 from .observability import AnomalyCollector
 from .requestlog import RequestLog
 from . import upgrade
@@ -163,6 +169,30 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             return "[redacted]"
         return model
 
+    # 观测面 GPU 能力缓存（终审 I13）：/api/status 是 launcher 启动探测与 UI
+    # 5s 轮询的热路径，nvidia-smi 子进程（正常数十 ms，驱动挂死可拖满超时）
+    # 不得逐请求同步支付——TTL 5s；能力探测用短预算（launcher fetchOk 1s 窗口
+    # 内必须应答），引擎域面板 /api/gpu 仍走全预算实时读。
+    _gpu_cache: list = [0.0, {"source": "unavailable"}]
+
+    def _gpu_capability() -> bool:
+        now = time.time()
+        if now - _gpu_cache[0] > 5.0:
+            _gpu_cache[1] = engine_mod.read_nvidia_smi(timeout=0.5)
+            _gpu_cache[0] = now
+        return _gpu_cache[1].get("source") != "unavailable"
+
+    def _scrub_secret_text(text):
+        """终审 I11：桥接错误出站脱敏——上游会把鉴权信息回显进错误 message
+        （回显 Bearer、网关误配把密钥送进模型字段），JSON 错误信封与 SSE
+        event:error 帧出站前对已知凭据值一律 [redacted]，其余内容照常透传。"""
+        if not isinstance(text, str) or not text:
+            return text
+        for sec in _known_secrets():
+            if sec and sec in text:
+                text = text.replace(sec, "[redacted]")
+        return text
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = f"atlasfabric/{__version__}"
@@ -242,11 +272,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     "upstreams": len(view["upstreams"]),
                     "requests_total": log.total(),
                     # C 能力门控：UI 按声明渲染，不做平台硬编码判断。
-                    # engine_domain = 引擎域有实例在册（无实例即无面板可渲染，
-                    # 不渲染空壳）；gpu = /api/gpu source 唯一事实源。
+                    # engine_domain = 引擎域可用性（终审 I12 语义修正）：
+                    # 有实例在册，或本机是引擎域可能宿主（Linux 类——引擎
+                    # 运行时仅支持 Linux）。全新 GPU 机零实例即见装机向导，
+                    # 不再「无实例→无面板→无法经 UI 注册首实例」；darwin 等
+                    # 非宿主且零实例才折叠。gpu = /api/gpu source 唯一事实源。
                     "capabilities": {
-                        "engine_domain": bool(engines),
-                        "gpu": engine_mod.read_nvidia_smi()["source"] != "unavailable",
+                        "engine_domain": bool(engines)
+                                         or sys.platform.startswith("linux"),
+                        "gpu": _gpu_capability(),
                     },
                     # C 逐上游健康：ok/down=探测结果；unbound/disabled=配置派生
                     "upstreams_health": health_mon.snapshot(),
@@ -491,28 +525,30 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
             try:
-                revision = config.write_profiles(root, payload["profiles"], expected)
+                # 终审 C2：进程内互斥——CAS + 槽位写 + 孤儿清理对其他管理写原子。
+                with _ADMIN_WRITE_LOCK:
+                    revision = config.write_profiles(root, payload["profiles"], expected)
+                    # A2 时序：CAS 成功后写槽位；中断 → 新值缺失/旧值仍在
+                    #（fail-closed：转发凭据解析 read_secret or "" → 上游 401 显性失败，
+                    # 与 /admin/keys 同一已裁决窗口；重试即收敛）。
+                    for pid, k in keys_in.items():
+                        config.write_secret(root, f"upstreams/{pid}", k)
+                    udir = root / "secrets" / "upstreams"
+                    if udir.is_dir():
+                        # 安全评审 #7-2：孤儿判定按「已提交 credential_ref 引用集」，
+                        # 不按 profile id——他指共享槽位不被任何 id 命名，误删即静默丢凭据。
+                        keep = {
+                            str(spec.get("credential_ref")).split("/")[-1]
+                            for spec in (payload.get("profiles") or {}).values()
+                            if isinstance(spec, dict) and isinstance(spec.get("credential_ref"), str)
+                        }
+                        for p in udir.iterdir():
+                            if p.is_file() and p.name not in keep:
+                                p.unlink()
             except config.RevisionConflict as exc:
                 self._json(409, {"error": "revision_conflict",
                                  "current_revision": exc.current_revision})
                 return
-            # A2 时序：CAS 成功后写槽位；中断 → 新值缺失/旧值仍在
-            #（fail-closed：转发凭据解析 read_secret or "" → 上游 401 显性失败，
-            # 与 /admin/keys 同一已裁决窗口；重试即收敛）。
-            for pid, k in keys_in.items():
-                config.write_secret(root, f"upstreams/{pid}", k)
-            udir = root / "secrets" / "upstreams"
-            if udir.is_dir():
-                # 安全评审 #7-2：孤儿判定按「已提交 credential_ref 引用集」，
-                # 不按 profile id——他指共享槽位不被任何 id 命名，误删即静默丢凭据。
-                keep = {
-                    str(spec.get("credential_ref")).split("/")[-1]
-                    for spec in (payload.get("profiles") or {}).values()
-                    if isinstance(spec, dict) and isinstance(spec.get("credential_ref"), str)
-                }
-                for p in udir.iterdir():
-                    if p.is_file() and p.name not in keep:
-                        p.unlink()
             self._json(200, {"revision": revision})
 
         def _handle_put_bindings(self, body: bytes) -> None:
@@ -554,12 +590,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
             keys_in = payload["keys"]
-            # A2：id 大小写歧义 → secrets/keys 槽位互撞风险，fail-closed
-            #（与 profiles/导入写路径同则，安全评审 #8）
+            # A2：id 重复/大小写歧义 → secrets/keys 槽位互撞风险，fail-closed
+            #（与 profiles/导入写路径同则，安全评审 #8；终审 C1：精确重复
+            # 同样共写一槽——disabled 值借 enabled 元数据复活）
             amb = config.case_collisions([e.get("id") for e in keys_in])
             if amb:
                 self._json(400, {"error": "invalid_config",
-                                 "issues": [f"id 大小写歧义（secrets 槽位互撞风险）：{amb}"]})
+                                 "issues": [f"id 重复或大小写歧义（secrets 槽位互撞风险）：{amb}"]})
                 return
             # A2：管理面写路径 =「存引用 + 写 secrets」——输入契约不变
             #（条目仍带明文 key），落盘条目只存 ref + 识别摘要。
@@ -575,20 +612,23 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 stored["key_digest"] = config.key_digest(e["key"])
                 entries.append(stored)
             try:
-                revision = config.write_keys(root, entries, expected)
+                # 终审 C2：进程内互斥——CAS + 槽位写 + 孤儿清理对其他管理写原子
+                #（与 _handle_put_profiles 同则）。
+                with _ADMIN_WRITE_LOCK:
+                    revision = config.write_keys(root, entries, expected)
+                    for e, stored in zip(keys_in, entries):
+                        config.write_secret(root, stored["ref"], e["key"])
+                    # 全量替换：清掉不再在册的 secrets 槽位（防孤儿明文累积）
+                    keep = {e["ref"] for e in entries}
+                    kdir = root / "secrets" / "keys"
+                    if kdir.is_dir():
+                        for p in kdir.iterdir():
+                            if p.is_file() and f"keys/{p.name}" not in keep:
+                                p.unlink()
             except config.RevisionConflict as exc:
                 self._json(409, {"error": "revision_conflict",
                                  "current_revision": exc.current_revision})
                 return
-            for e, stored in zip(keys_in, entries):
-                config.write_secret(root, stored["ref"], e["key"])
-            # 全量替换：清掉不再在册的 secrets 槽位（防孤儿明文累积）
-            keep = {e["ref"] for e in entries}
-            kdir = root / "secrets" / "keys"
-            if kdir.is_dir():
-                for p in kdir.iterdir():
-                    if p.is_file() and f"keys/{p.name}" not in keep:
-                        p.unlink()
             self._json(200, {"revision": revision})
 
         # ---------- P2 安全深化：/admin/security/*（console schema.ts 契约） ----------
@@ -1718,7 +1758,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     crec = cproviders[provider_name]
                     target_id = f"cloud:{provider_name}"
                     eng_key = self._cloud_key(crec)
-                    payload["model"] = target_model  # 别名/短名 → 转发全名（记账用原名）
+                    aliased = target_model != model
+                    if aliased:
+                        payload["model"] = target_model  # 别名/短名 → 转发全名（记账用原名）
                     # 云 base 是 API 根（含 /v1，IF 约定）——转发拼端点后缀，不得再加全路径
                     if path == ANTHROPIC_MESSAGES:
                         # A1b 统一判定序（云分支）：per-protocol base 绑定不转换的旧语义
@@ -1727,7 +1769,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         anth_base = crec.get("anthropic_base")
                         if anth_base:
                             base_url = anth_base
-                            upstream_body = json.dumps(payload).encode()
+                            # 终审 I5：原生直通逐字节 verbatim——仅别名改写需要重组；
+                            # 客户端已用全名时 json 重序列化会改变字节形
+                            #（Review Focus：直通绝不经过转换/重排）。
+                            upstream_body = json.dumps(payload).encode() if aliased else body
                             upstream_path = "/messages"
                             bridge = False
                         else:
@@ -1764,7 +1809,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                        f"cloud={provider_name}")
                             self._json(404, {"error": "no_route", "model": model})
                             return
-                        upstream_body = json.dumps(payload).encode()
+                        upstream_body = json.dumps(payload).encode() if aliased else body
                         upstream_path = "/chat/completions"
                 else:
                     target_id, upstream = found
@@ -1922,7 +1967,21 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 nonlocal sent, client_broken
                 if client_broken or not events:
                     return
-                blob = b"".join(translate_mod.sse_event_bytes(e) for e in events)
+                out_events = []
+                for name, payload in events:
+                    if name == "error" and isinstance(payload, dict):
+                        # 终审 I11：错误 message 可能平铺或嵌套在 error 对象里
+                        if isinstance(payload.get("message"), str):
+                            payload = {**payload, "message":
+                                       _scrub_secret_text(payload["message"])}
+                        err = payload.get("error")
+                        if isinstance(err, dict) \
+                                and isinstance(err.get("message"), str):
+                            payload = {**payload, "error":
+                                       {**err, "message":
+                                        _scrub_secret_text(err["message"])}}
+                    out_events.append((name, payload))
+                blob = b"".join(translate_mod.sse_event_bytes(e) for e in out_events)
                 try:
                     self.wfile.write(blob)
                     self.wfile.flush()
@@ -2003,6 +2062,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 if code == 200:
                     code = 502  # 200 但体不可解析 / 内嵌错误对象 → 502 api_error
                 _, env = translate_mod.map_upstream_error(code, raw)
+                if isinstance(env.get("error"), dict):
+                    # 终审 I11：错误 message 出站前对已知凭据值脱敏
+                    env["error"]["message"] = _scrub_secret_text(
+                        env["error"]["message"])
             body = json.dumps(env).encode()
             try:
                 self.send_response(code)

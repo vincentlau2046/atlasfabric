@@ -417,6 +417,29 @@ class CloudHttpTest(unittest.TestCase):
         self.assertEqual(out["id"], "msg-stub")  # 桩 /messages 原样响应
         self.assertEqual(_StubUpstream.seen_path[-1], "/v1/messages")
 
+    def test_cloud_native_passthrough_bytes_verbatim(self):
+        # 终审 I5：原生直通逐字节 verbatim——客户端已用全名时不得重序列化
+        #（json 重排会改分隔符/转义等字节形；Review Focus：直通绝不经过转换）。
+        stub3 = BodyStub({"/v1/messages": ("json", (200, {"id": "msg-stub"}))})
+        stub3.start()
+        self.addCleanup(stub3.stop)
+        call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+             {"name": "relay-raw", "api_key": "cloud-key-9",
+              "openai_base": stub3.base_url + "/v1",
+              "anthropic_base": stub3.base_url + "/v1"})
+        call(f"{self.gw.base_url}/admin/cloud/provider-models", "POST",
+             {"provider": "relay-raw", "action": "enable", "model": "cloud-model-1"})
+        raw = json.dumps({"model": "cloud-model-1", "max_tokens": 5,
+                          "messages": [{"role": "user", "content": "x"}]},
+                         separators=(",", ":")).encode()  # 紧凑形——重序列化即变
+        req = urllib.request.Request(f"{self.gw.base_url}/v1/messages", data=raw,
+                                     method="POST",
+                                     headers={"Content-Type": "application/json",
+                                              "Authorization": "Bearer gw-test-key"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            self.assertEqual(r.status, 200)
+        self.assertEqual(stub3.received[-1]["body"], raw)  # 逐字节相同
+
     def test_cloud_anthropic_sse_bridged(self):
         # OpenAI-only 云 provider + stream → 桥 SSE：openai chunk 流 →
         # anthropic 事件序列（message_start…message_stop），不漏 openai 事件名。
@@ -743,3 +766,74 @@ class CloudReviewFixTest(unittest.TestCase):
         self.assertEqual(code, 200, body)
         retired = cloud_mod.read_cloud(self.gw.root)["retired_aliases"]
         self.assertNotIn("nick-a", retired.get("relay", {}))
+
+
+class BridgedErrorScrubTest(unittest.TestCase):
+    """终审 I11：桥接错误出站脱敏——上游会把鉴权信息回显进错误 message
+    （回显 Bearer / 网关误配把密钥送进模型字段）。JSON 错误信封与 SSE
+    event:error 帧出站前对已知凭据值一律 [redacted]。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        call(f"{self.gw.base_url}/admin/keys", "PUT",
+             {"expected_revision": 0, "keys": [{"id": "t", "key": "gw-test-key"}]})
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _wire(self, stub):
+        call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+             {"name": "relay-scrub", "api_key": "sk-upstream-credential-9",
+              "openai_base": stub.base_url + "/v1"})
+        call(f"{self.gw.base_url}/admin/cloud/provider-models", "POST",
+             {"provider": "relay-scrub", "action": "enable", "model": "cloud-model-1"})
+
+    def _post_data(self, path, body):
+        req = urllib.request.Request(
+            f"{self.gw.base_url}{path}",
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json",
+                     "Authorization": "Bearer gw-test-key"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                raw = r.read()
+                ctype = r.headers.get("Content-Type", "")
+                if "event-stream" in ctype:
+                    return r.status, raw.decode(), ctype
+                return r.status, json.loads(raw)
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_json_error_envelope_scrubs_upstream_echoed_credential(self):
+        stub = BodyStub({"/v1/chat/completions":
+                         ("json", (401, {"error": {"message":
+                          "bad Bearer sk-upstream-credential-9 for acct 7"}}))})
+        stub.start()
+        self.addCleanup(stub.stop)
+        self._wire(stub)
+        status, out = self._post_data(
+            "/v1/messages",
+            {"model": "cloud-model-1", "max_tokens": 5,
+             "messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual(status, 401)
+        self.assertEqual(out["type"], "error")
+        self.assertNotIn("sk-upstream-credential-9", json.dumps(out))
+        self.assertIn("[redacted]", out["error"]["message"])
+        self.assertIn("acct 7", out["error"]["message"])  # 其余内容照常透传
+
+    def test_sse_error_frame_scrubs_upstream_echoed_credential(self):
+        stream = (b'data: {"error": {"message": '
+                  b'"key sk-upstream-credential-9 rejected"}}\n\n')
+        stub = BodyStub({"/v1/chat/completions": ("sse", stream)})
+        stub.start()
+        self.addCleanup(stub.stop)
+        self._wire(stub)
+        status, text, ctype = self._post_data(
+            "/v1/messages",
+            {"model": "cloud-model-1", "max_tokens": 5, "stream": True,
+             "messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual(status, 200)
+        self.assertIn("event-stream", ctype)
+        self.assertNotIn("sk-upstream-credential-9", text)
+        self.assertIn("[redacted]", text)

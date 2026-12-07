@@ -1,10 +1,17 @@
 # 管理 API 契约（实施计划 Task 3）：CAS 409/400、全集替换、健康与状态。
+import hashlib
 import json
 import socket
+import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 import unittest
+from unittest import mock
+
+from atlasfabric_gateway import config
+from atlasfabric_gateway import engines as engine_mod
 
 from tests._harness import GatewayFixture
 
@@ -29,6 +36,20 @@ class AdminApiTest(unittest.TestCase):
         self.gw.stop()
         self.gw.cleanup()
 
+    def test_keys_put_exact_duplicate_ids_rejected(self):
+        # 终审 C1：case_collisions 原语义只拦大小写歧义，精确重复 id 两条目
+        # 外移后共写同一槽位（后写值胜）+ 各保留自身 enabled 元数据 →
+        # disabled 凭据借 enabled 元数据复活（fail-open）。必须 400 零副作用。
+        code, body = call(f"{self.gw.base_url}/admin/keys", method="PUT", body={
+            "expected_revision": 0,
+            "keys": [
+                {"id": "dup", "key": "sk-synthetic-dup-one", "enabled": True},
+                {"id": "dup", "key": "sk-synthetic-dup-two", "enabled": False},
+            ]})
+        self.assertEqual(code, 400)
+        self.assertIn("重复", json.dumps(body, ensure_ascii=False))
+        self.assertFalse((self.gw.root / "secrets" / "keys" / "dup").exists())
+
     def test_healthz_and_status(self):
         self.assertEqual(call(f"{self.gw.base_url}/healthz"), (200, {"ok": True}))
         code, status = call(f"{self.gw.base_url}/api/status")
@@ -37,12 +58,35 @@ class AdminApiTest(unittest.TestCase):
         self.assertTrue(status["version"])
         self.assertEqual(status["upstreams"], 0)
 
+    def test_status_gpu_probe_throttled_within_ttl(self):
+        # 终审 I13：/api/status 是 launcher 启动探测 + UI 5s 轮询的热路径——
+        # nvidia-smi 子进程探测带 TTL 缓存（不逐请求同步支付），且能力探测
+        # 用短预算（launcher fetchOk 1s 窗口内必须应答）
+        calls = []
+
+        def probe(timeout=5.0):
+            calls.append(timeout)
+            return {"source": "unavailable"}
+
+        with mock.patch.object(engine_mod, "read_nvidia_smi", probe):
+            code, _ = call(f"{self.gw.base_url}/api/status")
+            self.assertEqual(code, 200)
+            code, _ = call(f"{self.gw.base_url}/api/status")
+            self.assertEqual(code, 200)
+        self.assertEqual(len(calls), 1)  # TTL 内第二次轮询不再探测
+        self.assertLessEqual(calls[0], 1.0)  # 能力探测短预算，不拖满 5s
+
     def test_status_capabilities_and_upstreams_health(self):
         # 0.1.9 C：能力门控 + 逐上游健康（空根形态）
         code, status = call(f"{self.gw.base_url}/api/status")
         self.assertEqual(code, 200)
         self.assertEqual(set(status["capabilities"]), {"engine_domain", "gpu"})
-        self.assertIs(status["capabilities"]["engine_domain"], False)  # 无引擎在册
+        # 终审 I12：engine_domain = 有实例在册 或 本机是引擎域可能宿主
+        # （Linux 类——引擎运行时仅支持 Linux）。零实例 Linux 宿主即见装机
+        # 向导（全新 GPU 机不再「无实例→无面板→无法经 UI 注册首实例」）；
+        # darwin 等非宿主且零实例才折叠。
+        self.assertIs(status["capabilities"]["engine_domain"],
+                      sys.platform.startswith("linux"))
         self.assertIsInstance(status["capabilities"]["gpu"], bool)  # 值随机器，不 assert
         self.assertEqual(status["upstreams_health"], [])
 
@@ -126,6 +170,62 @@ class AdminApiTest(unittest.TestCase):
         self.assertEqual((code, out["revision"]), (200, 2))
         _, view = call(f"{self.gw.base_url}/admin/profiles")
         self.assertEqual(set(view["profiles"]), {"b"})
+
+
+class AdminWriteSerializationTest(unittest.TestCase):
+    """终审 C2：CAS 只序列化 JSON revision；secrets 槽位写/孤儿清理在其后，
+    并发管理写可交错出「两请求均 200、槽位值与已提交 digest 不一致」。
+    确定性交错：A 在首个槽位写处暂停 → B 全程完成 → A 恢复。
+    有锁：B 的整个写序等 A 完成（RED 断言 B 未响应），终态槽位=终态 digest=后提交者。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_concurrent_key_rotation_serialized(self):
+        real_write = config.write_secret
+        entered = threading.Event()
+        resume = threading.Event()
+        state = {"calls": 0}
+
+        def slow_write(root, ref, value):
+            state["calls"] += 1
+            if state["calls"] == 1:
+                entered.set()
+                resume.wait(timeout=5)
+            return real_write(root, ref, value)
+
+        results = {}
+
+        def put(tag, key, expected):
+            results[tag] = call(f"{self.gw.base_url}/admin/keys", method="PUT",
+                                body={"expected_revision": expected,
+                                      "keys": [{"id": "rot", "key": key}]})
+
+        with mock.patch.object(config, "write_secret", slow_write):
+            ta = threading.Thread(target=put, args=("a", "sk-synthetic-rot-a", 0))
+            ta.start()
+            self.assertTrue(entered.wait(timeout=5))  # A 已提交 revision 1，暂停在槽位写
+            tb = threading.Thread(target=put, args=("b", "sk-synthetic-rot-b", 1))
+            tb.start()
+            tb.join(timeout=1.5)  # 无锁：足够 B 全程完成（RED）
+            try:
+                self.assertNotIn("b", results)  # 有锁：B 等 A 的整个写序
+            finally:
+                resume.set()
+                ta.join(timeout=5)
+            tb.join(timeout=5)
+        self.assertEqual(results["a"][0], 200)
+        self.assertEqual(results["b"][0], 200)
+        # 不变量：槽位值与最后成功提交的 key_digest 一致（终态 = 后提交者 B）
+        slot = config.read_secret(self.gw.root, "keys/rot")
+        view = config.read_keys(self.gw.root)
+        self.assertEqual(view["keys"][0]["key_digest"],
+                         hashlib.sha256(slot.encode()).hexdigest()[:16])
+        self.assertEqual(slot, "sk-synthetic-rot-b")
 
 
 class ProfilesKeyChannelTest(unittest.TestCase):

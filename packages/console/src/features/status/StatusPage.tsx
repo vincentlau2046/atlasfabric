@@ -154,7 +154,7 @@ export function StatusPage() {
         {status?.capabilities?.engine_domain === false ? (
           <Card title="引擎生命周期">
             <p className="af-product__muted" data-testid="engine-block-offline">
-              本机未启用——引擎域未启用（engines.json 无实例），引擎面板折叠。
+              本机未启用——非引擎宿主（非 Linux）且无实例在册，引擎面板折叠。
             </p>
           </Card>
         ) : (

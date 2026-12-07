@@ -72,6 +72,75 @@ describe("SettingsPage 配置导入卡（出货路由）", () => {
     });
   });
 
+  it("确认表呈现决策字段（分类/默认开关/anthropic 声明）+ source_host 随 apply 提交（终审 I15）", async () => {
+    const user = userEvent.setup();
+    const applyCalls: Array<Record<string, unknown>> = [];
+    const PREVIEW_DECISION = {
+      ...PREVIEW_OK,
+      upstreams: [
+        { name: "local-engine", base_url: "http://127.0.0.1:10100", models: ["m1"], has_key: false,
+          category: "engine", enabled: false, ingress_anthropic: true,
+          anthropic_mode: "passthrough", anthropic_base_url: "http://127.0.0.1:10100" },
+        { name: "relay-a", base_url: "https://relay-a.example", models: ["model-a"], has_key: true,
+          category: "cloud", enabled: true, ingress_anthropic: true,
+          anthropic_mode: "bridge", anthropic_base_url: null },
+      ],
+    };
+    const f = fetchRouter((path, init) => {
+      if (path === "/admin/keys") return jsonResponse({ revision: 1, keys: [] });
+      if (path === "/admin/import/preview") return jsonResponse(PREVIEW_DECISION);
+      if (path === "/admin/import/apply") {
+        applyCalls.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return jsonResponse({ status: "applied", imported_upstreams: ["local-engine", "relay-a"], skipped: [], fingerprint: "fp-page-1" });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", f);
+    renderPage();
+    await user.type(screen.getByLabelText("IF 配置根路径"), "/tmp/ifroot");
+    await user.click(screen.getByRole("button", { name: "预览" }));
+    await waitFor(() => expect(screen.getByText("local-engine")).toBeTruthy());
+    // 决策字段显式呈现：引擎条目默认停用；anthropic 声明模式 + 端点
+    expect(screen.getByTestId("imp-cat-local-engine")).toHaveTextContent("引擎");
+    expect(screen.getByTestId("imp-cat-local-engine")).toHaveTextContent("停用");
+    expect(screen.getByTestId("imp-cat-relay-a")).toHaveTextContent("云");
+    expect(screen.getByTestId("imp-anth-local-engine")).toHaveTextContent("直通");
+    expect(screen.getByTestId("imp-anth-local-engine")).toHaveTextContent("127.0.0.1:10100");
+    expect(screen.getByTestId("imp-anth-relay-a")).toHaveTextContent("桥接");
+    // 操作者声明来源机器 → 随 apply 提交（引擎条目 note 标注用）
+    await user.type(screen.getByLabelText("来源机器标注（可选）"), "if-source-host");
+    await user.click(screen.getByRole("button", { name: "确认导入" }));
+    await waitFor(() => expect(applyCalls.length).toBe(1));
+    expect(applyCalls[0].source_host).toBe("if-source-host");
+  });
+
+  it("source_host 留空 → apply 不携带该字段（不伪造来源，终审 I15）", async () => {
+    const user = userEvent.setup();
+    const applyCalls: Array<Record<string, unknown>> = [];
+    const f = fetchRouter((path, init) => {
+      if (path === "/admin/keys") return jsonResponse({ revision: 1, keys: [] });
+      if (path === "/admin/import/preview") return jsonResponse(PREVIEW_OK);
+      if (path === "/admin/import/apply") {
+        applyCalls.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return jsonResponse({ status: "applied", imported_upstreams: ["relay-a"], skipped: [], fingerprint: "fp-page-1" });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", f);
+    renderPage();
+    await user.type(screen.getByLabelText("IF 配置根路径"), "/tmp/ifroot");
+    await user.click(screen.getByRole("button", { name: "预览" }));
+    await waitFor(() => expect(screen.getByText("relay-a")).toBeTruthy());
+    await user.click(screen.getByRole("button", { name: "确认导入" }));
+    await waitFor(() => expect(applyCalls.length).toBe(1));
+    expect(applyCalls[0]).toEqual({
+      source_path: "/tmp/ifroot",
+      confirmed: true,
+      overwrite: false,
+      expected_fingerprint: "fp-page-1",
+    });
+  });
+
   it("路径再编辑 → 预览与裁决作废（I7 UI 失效）", async () => {
     const user = userEvent.setup();
     const f = fetchRouter((path) => {
