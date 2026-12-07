@@ -1,0 +1,28 @@
+name: AF mainline
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  af-mainline:
+    name: af-mainline
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # actions/checkout@v5, same pinned revision as ci.yml.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Verify the gate with synthetic branches
+        run: bash scripts/acceptance/mainline-gate.sh
+      - name: Check the actual PR head against origin/main
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/check-mainline.sh "$PR_HEAD_SHA"
