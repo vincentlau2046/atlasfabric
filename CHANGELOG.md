@@ -4,6 +4,13 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.16] - 2026-12-07
+
+- 产品包 0.1.8（④ 数据面收尾）：导入第二批两域 + 升级回滚演练。`/admin/import/preview|apply` 增 `domain` 三路分发（缺省 `config` 向后兼容）：`observability` 将 IF 请求日志/功耗/token 统计转换为聚合元数据台账（metadata-only 不搬原始行；security.db 元数据转换计数、keys 域绝不写入）；`packs` 导入已装包清单 + AF catalog 比对（不搬权重、不写引擎/密钥）；两域同源指纹重复导入 noop，预览指纹绑内容摘要。
+- 启动钩子 fail-closed：旧 schema `requests.db` 打开前整代备份（config 五件 + 库含 `-wal` 成对副本，0700 tmpdir 原子落盘），备份失败即启动失败；未来 schema 不降级；新增 `upgrade` 演练机件（migration_pending/backup/restore）。
+- 控制台导入卡三域分段选择（配置/观测数据/已装能力包），域切换即作废预览；观测域渲染聚合摘要，包域渲染清单 + catalog guidance。
+- 质量：网关 437 全绿（+77）、控制台 settings 37 项 + 构建、产品 e2e 步骤 26–28（观测域/包清单域/升级演练，RED 取证于 0.1.7 制品失败点 26a）。
+
 ## [0.1.15] - 2026-12-05
 
 - 修复路由页样式文件末尾规则缺失的闭合大括号（浏览器 EOF 自动补齐掩盖，视觉零变化）；新增全仓 CSS 括号平衡测试防复发。

@@ -2,6 +2,29 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.8] — 2026-12-07（候选——合入后随发布转正）
+
+### 新增（④ 数据面收尾：导入第二批 + 升级回滚演练）
+
+**观测数据域导入（`domain=observability`）**
+- `/admin/import/preview|apply` 增 `domain` 三路分发（缺省 `config`，0.1.6 载荷与调用原样兼容）：观测域读取 IF 根 `request_log.db`（请求日志 + 设备/GPU 功耗表）与 `token-stats.json`，转换为聚合元数据台账 `data/import_observability.json`——**metadata-only**：只入行数/时间范围/按模型 token 聚合（≤200 模型）/密钥元数据，绝不复制原始行进 AF 根。
+- `security.db` 纳入观测域随转换导入迁移（2026-12-04 用户裁定）：密钥按元数据转换（count/migratable=false），**keys 域绝不写入**不变。
+- 同源指纹重复导入 noop（无副本）；预览指纹绑内容摘要（同 size/mtime 内容替换可检出）；源成员符号链接拒收、8GiB 快照上限 + JSON 成员独立 64MiB 上限、聚合输入界（模型名 ≤256 字符）三重 fail-closed。
+
+**已装能力包清单导入域（`domain=packs`）**
+- 导入 IF 根 `packs/state.json` 已装清单为台账 `data/import_packs.json`：包 id/版本/状态（徽章）/安装时间/失败诊断（≤200 字符）/GPU 归属 + AF catalog 比对 guidance（在册可重复安装对齐 / 不在册仅记录不重复安装）。**不搬权重、不复制 runtime、不写 engines.json/keys**。
+
+**升级/回滚演练机件（`upgrade.py`）**
+- 整代备份：受管存储（config 五件 + `requests.db` 含 `-wal` 成对副本 + `packs-state.json`）镜像到 `data/backups/pre-upgrade-<UTC>-schema<N>`，私有 0700 tmpdir 原子改名落盘，库损坏照常字节级备份；`restore_data_root` 整代回退。
+- 启动钩子 fail-closed：旧 schema `requests.db` 在打开迁移前先整代备份，备份失败即启动失败；库损坏保守视为待迁移；**未来 schema 版本绝不降级、不做迁移动作**。
+- `migration_pending`/`ensure_backup` 供启动器与运维复用；产品 e2e 步骤 28 演练旧库（user_version=0）重启 → 备份一代 → 现库 v4 + 原行保留。
+
+**控制台**
+- 设置页导入卡三域分段选择（配置/观测数据/已装能力包，`aria-pressed` 分段钮）：域切换即作废既有预览与裁决（I7 同型失效）；观测域渲染聚合摘要（行数/时间范围/按模型 token/密钥元数据/partial 提示），包域渲染包清单（状态徽章）+ catalog guidance；确认按钮三域共用，观测/包域无冲突分支（不渲染覆盖导入），verdict 域文案。
+
+### 质量
+- 网关套件 437 项全绿（导入第二批 + 升级 77 项新增，含安全评审 R1–R3 与 JSON 上限/WAL 副本修复回归）；控制台 settings 37 项 vitest + 构建绿；产品 e2e 步骤 26–28 纳入验收链（RED 取证于 0.1.7 制品——失败点 26a；0.1.8 制品 32 步全绿）。
+
 ## [0.1.7] — 2026-12-07（正式发布）
 
 ### 修复（鉴权兼容补丁）

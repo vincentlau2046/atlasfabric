@@ -1,6 +1,7 @@
 # 0.1.6 Task 3：IF → AF 显式导入首批（importer.py）。
 # fixture 全合成凭据；security.db 只有 digest（不可迁移）——预览如实声明。
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -598,3 +599,682 @@ class SourceAccessTest(unittest.TestCase):
         p = importer.preview(self.root, src)
         self.assertNotIn("pass99", json.dumps(p))
         self.assertEqual(p["upstreams"][0]["base_url"], "https://cred.example")
+
+
+# ---------- 0.1.8 Task 1：观测数据域只读预览（metadata-only，合成数据） ----------
+
+# IF request_log.db 真实表形（vince-pc 现网取证；列子集按本域消费面钉契约）
+_IF_REQUEST_LOG_DDL = """
+CREATE TABLE request_log (
+  id INTEGER PRIMARY KEY, req_id TEXT NOT NULL, key_name TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL, status INTEGER NOT NULL, ttft_ms REAL,
+  tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
+  duration_ms REAL NOT NULL DEFAULT 0.0, route TEXT NOT NULL DEFAULT 'local',
+  cloud_provider TEXT, error TEXT, timestamp REAL NOT NULL, ts TEXT NOT NULL DEFAULT '',
+  tokens_in_cached INTEGER NOT NULL DEFAULT 0, agent TEXT NOT NULL DEFAULT '',
+  ua TEXT NOT NULL DEFAULT '', x_app TEXT NOT NULL DEFAULT '',
+  cost TEXT NOT NULL DEFAULT 'local', metadata TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE device_power_samples (
+  ts INTEGER PRIMARY KEY, platform TEXT NOT NULL, accelerator TEXT NOT NULL DEFAULT '',
+  device_id TEXT NOT NULL DEFAULT '', watts REAL NOT NULL, source TEXT NOT NULL
+);
+CREATE TABLE gpu_power_samples (ts INTEGER, watts REAL);
+"""
+
+
+def _make_obs_root(base: Path, *, with_request_log: bool = True,
+                   with_power: bool = True, with_token_stats: bool = True,
+                   corrupt_db: bool = False, wal: bool = False,
+                   security_keys: int = 0) -> Path:
+    src = base / "obsroot"
+    src.mkdir(parents=True, exist_ok=True)
+    if with_request_log:
+        db = src / "request_log.db"
+        if corrupt_db:
+            db.write_bytes(b"truncated-not-sqlite")
+        else:
+            con = sqlite3.connect(db)
+            con.executescript(_IF_REQUEST_LOG_DDL)
+            con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                        " tokens_out, tokens_in_cached, timestamp, ts)"
+                        " VALUES ('r1','if-model-a',200,100,20,50,1.0,'2026-12-01T00:00:01Z')")
+            con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                        " tokens_out, tokens_in_cached, timestamp, ts)"
+                        " VALUES ('r2','if-model-a',200,60,10,30,2.0,'2026-12-01T00:00:02Z')")
+            con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                        " tokens_out, tokens_in_cached, timestamp, ts)"
+                        " VALUES ('r3','if-model-b',200,5,1,0,3.0,'2026-12-02T00:00:03Z')")
+            if with_power:
+                con.execute("INSERT INTO device_power_samples VALUES"
+                            " (1000,'linux','npu','0',55.5,'test')")
+                con.execute("INSERT INTO device_power_samples VALUES"
+                            " (2000,'linux','npu','0',60.0,'test')")
+            con.commit()
+            con.close()
+        if wal:
+            (src / "request_log.db-wal").write_bytes(b"")
+    if security_keys:
+        db = src / "security.db"
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE api_keys (id TEXT, digest TEXT, name TEXT,"
+                    " models TEXT, created_at TEXT, expires_at TEXT, revoked_at TEXT)")
+        for i in range(security_keys):
+            con.execute("INSERT INTO api_keys VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (f"k-{i}", f"digest-{i}", f"key-{i}", None,
+                         "2026-01-01T00:00:00Z", None, None))
+        con.commit()
+        con.close()
+    if with_token_stats:
+        (src / "token-stats.json").write_text(json.dumps({
+            "local": {
+                "2026-11-07": {"if-model-a": {"prompt_tokens": 10, "generation_tokens": 2,
+                                              "requests": 3}},
+                "2026-11-08": {"if-model-a": {"prompt_tokens": 5, "generation_tokens": 1,
+                                              "requests": 1}},
+            },
+            "cloud": {
+                "2026-11-07": {"if-model-b": {"prompt_tokens": 0, "generation_tokens": 0,
+                                              "requests": 2}},
+            },
+        }), encoding="utf-8")
+    return src
+
+
+class ObservabilityPreviewTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_preview_readonly_with_wal_leaves_source_untouched(self):
+        # Review 1：IF 网关可能带 -wal 在跑 —— 只读打开，源文件 mtime 不得变化
+        src = _make_obs_root(self.base, wal=True)
+        before = {p.name: p.stat().st_mtime_ns
+                  for p in src.iterdir() if p.is_file()}
+        out = importer.preview_observability(self.root, src)
+        self.assertEqual(out["domain"], "observability")
+        self.assertEqual(out["request_log"]["rows"], 3)
+        after = {p.name: p.stat().st_mtime_ns
+                 for p in src.iterdir() if p.is_file()}
+        self.assertEqual(before, after)
+
+    def test_preview_metadata_shape(self):
+        src = _make_obs_root(self.base)
+        out = importer.preview_observability(self.root, src)
+        self.assertEqual(out["request_log"]["rows"], 3)
+        self.assertEqual(out["request_log"]["first_ts"], "2026-12-01T00:00:01Z")
+        self.assertEqual(out["request_log"]["last_ts"], "2026-12-02T00:00:03Z")
+        top = out["request_log"]["models"][0]           # 按 requests 降序
+        self.assertEqual(top["model"], "if-model-a")
+        self.assertEqual(top["requests"], 2)
+        self.assertEqual(top["tokens_in"], 160)
+        self.assertEqual(top["tokens_in_cached"], 80)
+        self.assertEqual(top["tokens_out"], 30)
+        self.assertFalse(out["request_log"]["truncated"])
+        self.assertEqual(out["power"]["device_rows"], 2)
+        self.assertEqual(out["power"]["gpu_rows"], 0)
+        self.assertEqual(sorted(out["token_stats"]["sources"]), ["cloud", "local"])
+        self.assertEqual(out["token_stats"]["days"], 2)
+        self.assertEqual(out["partial"], [])
+        self.assertIsNone(out["previous"])
+        # metadata-only：无密钥值、无原始行字段
+        blob = json.dumps(out)
+        self.assertNotIn("api_key", blob)
+        self.assertNotIn("req_id", blob)
+
+    def test_preview_models_truncated_at_200(self):
+        # Review 3：40 万行级 —— models 封顶 200，SQL 聚合不在 Python 逐行装载
+        src = _make_obs_root(self.base)
+        con = sqlite3.connect(src / "request_log.db")
+        for i in range(210):
+            con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                        " tokens_out, tokens_in_cached, timestamp, ts)"
+                        " VALUES (?, ?, 200, 1, 1, 0, ?, ?)",
+                        (f"rx{i}", f"if-model-{i:03d}", float(i),
+                         f"2026-12-03T00:00:{i:02d}Z"))
+        con.commit()
+        con.close()
+        out = importer.preview_observability(self.root, src)
+        self.assertTrue(out["request_log"]["truncated"])
+        self.assertEqual(len(out["request_log"]["models"]), 200)
+
+    def test_preview_missing_sources(self):
+        both = _make_obs_root(self.base, with_request_log=False,
+                              with_token_stats=False)
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_observability(self.root, both)
+        part = _make_obs_root(self.base / "p2", with_token_stats=False)
+        out = importer.preview_observability(self.root, part)
+        self.assertTrue(out["partial"])
+        self.assertIn("token-stats.json", out["partial"][0])
+
+    def test_preview_corrupt_db(self):
+        src = _make_obs_root(self.base, corrupt_db=True)
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_observability(self.root, src)
+
+    def test_preview_fingerprint_content_bound(self):
+        # 指纹 = 源内容摘要（安全评审）：纯 mtime/size 触碰不改指纹；
+        # 内容变化（追加行）必改指纹
+        src = _make_obs_root(self.base)
+        fp1 = importer.preview_observability(self.root, src)["source_fingerprint"]
+        fp2 = importer.preview_observability(self.root, src)["source_fingerprint"]
+        self.assertEqual(fp1, fp2)
+        os.utime(src / "token-stats.json", ns=(1_000_000_000, 1_000_000_000))
+        os.utime(src / "request_log.db", ns=(1_000_000_000, 1_000_000_000))
+        fp3 = importer.preview_observability(self.root, src)["source_fingerprint"]
+        self.assertEqual(fp1, fp3)
+        con = sqlite3.connect(src / "request_log.db")
+        con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                    " tokens_out, tokens_in_cached, timestamp, ts)"
+                    " VALUES ('r9','if-model-a',200,1,1,0,9.0,'2026-12-05T00:00:00Z')")
+        con.commit()
+        con.close()
+        fp4 = importer.preview_observability(self.root, src)["source_fingerprint"]
+        self.assertNotEqual(fp1, fp4)
+
+    def test_preview_security_metadata(self):
+        # PR-61 评审 #2（2026-12-04 用户裁定）：security.db 随观测数据域转换导入
+        src = _make_obs_root(self.base, security_keys=2)
+        out = importer.preview_observability(self.root, src)
+        self.assertEqual(out["security"]["count"], 2)
+        self.assertFalse(out["security"]["migratable"])
+        bare = _make_obs_root(self.base / "b2", security_keys=0)
+        out2 = importer.preview_observability(self.root, bare)
+        self.assertEqual(out2["security"]["count"], 0)
+
+
+class ObservabilityApplyTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+        self.src = _make_obs_root(self.base)
+        self.fp = importer.preview_observability(self.root, self.src)["source_fingerprint"]
+        self.ledger = self.root / "data" / "import_observability.json"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_apply_unconfirmed_rejected(self):
+        with self.assertRaises(importer.ImportConfirmationRequired):
+            importer.apply_observability(self.root, self.src)
+        self.assertFalse(self.ledger.exists())
+
+    def test_apply_writes_metadata_ledger_only(self):
+        out = importer.apply_observability(self.root, self.src, confirmed=True,
+                                           expected_fingerprint=self.fp)
+        self.assertEqual(out["status"], "applied")
+        self.assertEqual(out["fingerprint"], self.fp)
+        self.assertEqual(out["summary"]["rows"], 3)
+        self.assertEqual(out["summary"]["device_rows"], 2)
+        self.assertEqual(out["summary"]["days"], 2)
+        led = json.loads(self.ledger.read_text(encoding="utf-8"))
+        self.assertEqual(led["status"], "applied")
+        self.assertEqual(led["source_fingerprint"], self.fp)
+        self.assertIn("applied_at", led)
+        # metadata-only 红线：AF 根除台账外无新增文件（无原始行落库、无 .db）
+        data_files = {p.name for p in (self.root / "data").iterdir()}
+        self.assertEqual(data_files, {"import_observability.json"})
+        dbs = [p for p in self.root.rglob("*") if p.suffix in (".db", ".sqlite")]
+        self.assertEqual(dbs, [])
+
+    def test_apply_reruns_after_ledger_deleted(self):
+        # Review 4：台账被手工删除 → 不误报 noop，幂等重写
+        first = importer.apply_observability(self.root, self.src, confirmed=True,
+                                             expected_fingerprint=self.fp)
+        self.ledger.unlink()
+        again = importer.apply_observability(self.root, self.src, confirmed=True)
+        self.assertEqual(again["status"], "applied")
+        self.assertEqual(again["fingerprint"], first["fingerprint"])
+        self.assertEqual(again["summary"], first["summary"])
+
+    def test_apply_same_source_noop(self):
+        first = importer.apply_observability(self.root, self.src, confirmed=True,
+                                             expected_fingerprint=self.fp)
+        out = importer.apply_observability(self.root, self.src, confirmed=True)
+        self.assertEqual(out["status"], "noop")
+        self.assertEqual(out["applied_at"], first["applied_at"])
+        self.assertEqual(out["summary"], first["summary"])
+
+    def test_apply_stale_fingerprint_rejected(self):
+        importer.apply_observability(self.root, self.src, confirmed=True,
+                                     expected_fingerprint=self.fp)
+        con = sqlite3.connect(self.src / "request_log.db")
+        con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                    " tokens_out, tokens_in_cached, timestamp, ts)"
+                    " VALUES ('ra','if-model-a',200,1,1,0,9.5,'2026-12-05T00:00:09Z')")
+        con.commit()
+        con.close()
+        with self.assertRaises(importer.ImportSourceError):
+            importer.apply_observability(self.root, self.src, confirmed=True,
+                                         expected_fingerprint=self.fp)
+
+
+# ---------- 0.1.8 Task 3：已装能力包清单导入域（catalog 比对处置） ----------
+
+def _make_packs_root(base: Path) -> Path:
+    """IF 侧 packs/state.json —— 形态对齐 vince-pc 现网取证（含 failed 条目）。"""
+    src = base / "packsroot"
+    (src / "packs").mkdir(parents=True, exist_ok=True)
+    (src / "packs" / "state.json").write_text(json.dumps({
+        "llm.stub-echo": {
+            "pack_id": "llm.stub-echo", "pack_version": "1.0.0",
+            "status": "installed", "stage": "ready",
+            "installed_at": "2026-11-20T10:00:00Z",
+            "ownership": {"marker_version": 1, "role": "owned",
+                          "gpu_devices": ["0"]},
+        },
+        "vl.demo-pack": {
+            "pack_id": "vl.demo-pack", "pack_version": "0.9.0",
+            "status": "failed", "stage": "isolated_healthcheck",
+            "error": "healthcheck_error: exec format error",
+            "installed_at": None, "ownership": None,
+        },
+    }), encoding="utf-8")
+    return src
+
+
+class PacksImportTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+        self.src = _make_packs_root(self.base)
+        self.fp = importer.preview_packs(self.root, self.src)["source_fingerprint"]
+        self.ledger = self.root / "data" / "import_packs.json"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_preview_lists_entries_with_failed_shape(self):
+        out = importer.preview_packs(self.root, self.src)
+        self.assertEqual(out["domain"], "packs")
+        self.assertEqual(len(out["packs"]), 2)
+        by_id = {p["pack_id"]: p for p in out["packs"]}
+        ok = by_id["llm.stub-echo"]
+        self.assertEqual(ok["status"], "installed")
+        self.assertEqual(ok["gpu_devices"], ["0"])
+        bad = by_id["vl.demo-pack"]
+        self.assertEqual(bad["status"], "failed")
+        self.assertEqual(bad["stage"], "isolated_healthcheck")
+        self.assertIn("exec format error", bad["error"])
+        self.assertIsNone(bad["installed_at"])
+        self.assertIsNone(bad["gpu_devices"])
+
+    def test_preview_failed_entry_recorded_only(self):
+        # Review 2：vince-pc 现网真实形态（failed + null installed_at/ownership）
+        out = importer.preview_packs(self.root, self.src)
+        match = {m["pack_id"]: m for m in out["catalog_match"]}
+        self.assertIn("仅记录", match["vl.demo-pack"]["guidance"])
+
+    def test_preview_catalog_match(self):
+        out = importer.preview_packs(self.root, self.src)
+        match = {m["pack_id"]: m for m in out["catalog_match"]}
+        self.assertTrue(match["llm.stub-echo"]["in_af_catalog"])
+        self.assertIn("已有条目", match["llm.stub-echo"]["guidance"])
+        self.assertFalse(match["vl.demo-pack"]["in_af_catalog"])
+        self.assertIn("无对应条目", match["vl.demo-pack"]["guidance"])
+
+    def test_preview_missing_state(self):
+        empty = self.base / "emptyroot"
+        empty.mkdir()
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_packs(self.root, empty)
+
+    def test_preview_bad_state_json(self):
+        bad = self.base / "badroot"
+        (bad / "packs").mkdir(parents=True)
+        (bad / "packs" / "state.json").write_text("{not json", encoding="utf-8")
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_packs(self.root, bad)
+
+    def test_apply_full_chain(self):
+        with self.assertRaises(importer.ImportConfirmationRequired):
+            importer.apply_packs(self.root, self.src)
+        self.assertFalse(self.ledger.exists())
+        out = importer.apply_packs(self.root, self.src, confirmed=True,
+                                   expected_fingerprint=self.fp)
+        self.assertEqual(out["status"], "applied")
+        self.assertEqual(out["summary"]["packs"], 2)
+        self.assertEqual(out["summary"]["installed"], 1)
+        self.assertEqual(json.loads(self.ledger.read_text(encoding="utf-8"))["status"],
+                         "applied")
+        again = importer.apply_packs(self.root, self.src, confirmed=True)
+        self.assertEqual(again["status"], "noop")
+        self.assertEqual(again["applied_at"], out["applied_at"])
+        self.ledger.unlink()
+        rerun = importer.apply_packs(self.root, self.src, confirmed=True)
+        self.assertEqual(rerun["status"], "applied")
+        self.assertEqual(rerun["fingerprint"], out["fingerprint"])
+
+    def test_packs_fingerprint_content_bound(self):
+        # 同 size + 同 mtime 的内容替换 → 指纹必变（内容摘要，非 stat）
+        fp1 = importer.preview_packs(self.root, self.src)["source_fingerprint"]
+        sp = self.src / "packs" / "state.json"
+        doc = json.loads(sp.read_text(encoding="utf-8"))
+        before = sp.read_bytes()
+        # 字节级等长替换（"ready"→"read0"）：size 不变，纯内容变化
+        assert b'"stage": "ready"' in before
+        after = before.replace(b'"stage": "ready"', b'"stage": "read0"', 1)
+        assert len(after) == len(before)
+        sp.write_bytes(after)
+        os.utime(sp, ns=(1_000_000_000, 1_000_000_000))
+        st = sp.stat()
+        assert (st.st_size, st.st_mtime_ns) == (
+            len(after), 1_000_000_000)
+        fp2 = importer.preview_packs(self.root, self.src)["source_fingerprint"]
+        self.assertNotEqual(fp1, fp2)
+
+    def test_pack_error_bounded(self):
+        sp = self.src / "packs" / "state.json"
+        doc = json.loads(sp.read_text(encoding="utf-8"))
+        doc["vl.demo-pack"]["error"] = "E" * 500
+        sp.write_text(json.dumps(doc), encoding="utf-8")
+        out = importer.preview_packs(self.root, self.src)
+        bad = next(p for p in out["packs"] if p["pack_id"] == "vl.demo-pack")
+        self.assertLessEqual(len(bad["error"]), 200)
+
+    def test_ledger_permissions_0600(self):
+        importer.apply_packs(self.root, self.src, confirmed=True,
+                             expected_fingerprint=self.fp)
+        mode = (self.root / "data" / "import_packs.json").stat().st_mode & 0o777
+        self.assertEqual(mode, 0o600)
+        obs_src = _make_obs_root(self.base / "obs")
+        obs_fp = importer.preview_observability(self.root, obs_src)["source_fingerprint"]
+        importer.apply_observability(self.root, obs_src, confirmed=True,
+                                     expected_fingerprint=obs_fp)
+        mode2 = (self.root / "data" / "import_observability.json").stat().st_mode & 0o777
+        self.assertEqual(mode2, 0o600)
+
+    def test_apply_never_touches_engines(self):
+        # 包清单红线：不写 engines.json / 不碰权重与 runtime
+        before = sorted(str(p.relative_to(self.root))
+                        for p in self.root.rglob("*") if p.is_file())
+        importer.apply_packs(self.root, self.src, confirmed=True,
+                             expected_fingerprint=self.fp)
+        after = sorted(str(p.relative_to(self.root))
+                       for p in self.root.rglob("*") if p.is_file())
+        self.assertEqual(after, before + ["data/import_packs.json"])
+        self.assertFalse((self.root / "config" / "engines.json").exists())
+
+
+class ObservabilityHardeningTest(unittest.TestCase):
+    """0.1.8 安全评审修复：symlink 拒绝 / URI 无歧义 / 聚合输入界。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_symlinked_db_rejected(self):
+        # 评审 1：源成员是符号链接 → fail-closed（不追随到源目录之外）
+        src = _make_obs_root(self.base / "s1")
+        outside = self.base / "outside.db"
+        (src / "request_log.db").rename(outside)   # 真库挪到源目录之外
+        (src / "request_log.db").symlink_to(outside)  # 源内留符号链接
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_observability(self.root, src)
+
+    def test_symlinked_packs_state_rejected(self):
+        src = _make_packs_root(self.base / "s2")
+        real = src / "packs" / "state.json"
+        (src / "packs" / "state.real.json").write_text(
+            real.read_text(encoding="utf-8"), encoding="utf-8")
+        real.unlink()
+        (src / "packs" / "state.json").symlink_to(src / "packs" / "state.real.json")
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_packs(self.root, src)
+
+    def test_oversized_model_name_rejected(self):
+        # 评审 6：模型名超长 → fail-closed（GROUP BY 键不受输入界约束则临时存储无界）
+        src = _make_obs_root(self.base / "s3")
+        con = sqlite3.connect(src / "request_log.db")
+        con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                    " tokens_out, tokens_in_cached, timestamp, ts)"
+                    " VALUES ('rz', ?, 200, 1, 1, 0, 9.0, '2026-12-04T00:00:00Z')",
+                    ("m" * 300,))
+        con.commit()
+        con.close()
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_observability(self.root, src)
+
+    def test_uri_special_chars_in_source_path(self):
+        # 评审 2：路径含 ? # 空格 与非 ASCII → URI 序列化无歧义，预览可用
+        src = _make_obs_root(self.base / "od d?x#y 统")
+        out = importer.preview_observability(self.root, src)
+        self.assertEqual(out["request_log"]["rows"], 3)
+        fp1 = out["source_fingerprint"]
+        fp2 = importer.preview_observability(self.root, src)["source_fingerprint"]
+        self.assertEqual(fp1, fp2)
+
+
+class ObservabilitySnapshotIntegrityTest(unittest.TestCase):
+    """安全评审 R3：WAL 帧入快照与指纹 / 成员上限 / 暂存失败清理。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_wal_frames_included_in_snapshot(self):
+        # 未 checkpoint 的已提交行只存在于 -wal —— 快照必须包含（此前漏写 staged wal）
+        src = _make_obs_root(self.base / "w1")
+        con = sqlite3.connect(src / "request_log.db")
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                    " tokens_out, tokens_in_cached, timestamp, ts)"
+                    " VALUES ('rw','if-model-a',200,1,1,0,9.9,'2026-12-06T00:00:00Z')")
+        con.commit()
+        try:
+            out = importer.preview_observability(self.root, src)
+            self.assertEqual(out["request_log"]["rows"], 4)
+        finally:
+            con.close()
+
+    def test_security_wal_in_fingerprint_and_count(self):
+        src = _make_obs_root(self.base, security_keys=1)
+        con = sqlite3.connect(src / "security.db")
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("INSERT INTO api_keys VALUES"
+                    " ('kx','dx','key-x',NULL,'2026-01-01T00:00:00Z',NULL,NULL)")
+        con.commit()
+        try:
+            out1 = importer.preview_observability(self.root, src)
+            self.assertEqual(out1["security"]["count"], 2)
+            self.assertTrue((src / "security.db-wal").stat().st_size > 0)
+            (src / "security.db-wal").write_bytes(b"")   # 仅 -wal 内容变化
+            out2 = importer.preview_observability(self.root, src)
+            self.assertEqual(out2["security"]["count"], 1)
+            self.assertNotEqual(out1["source_fingerprint"],
+                                out2["source_fingerprint"])
+        finally:
+            con.close()
+
+    def test_stage_member_cap(self):
+        src = _make_obs_root(self.base / "cap")
+        (src / "token-stats.json").write_bytes(b"x" * 4096)
+        with unittest.mock.patch.object(importer, "_OBS_MEMBER_MAX", 1024):
+            with self.assertRaises(importer.ImportSourceError):
+                importer.preview_observability(self.root, src)
+
+    def test_stage_cleanup_on_failure(self):
+        import glob
+        src = _make_obs_root(self.base / "cl")
+        pattern = str(Path(tempfile.gettempdir()) / "af-import-obs-*")
+        before = set(glob.glob(pattern))
+        with unittest.mock.patch.object(importer.hashlib, "sha256",
+                                        side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                importer.preview_observability(self.root, src)
+        self.assertEqual(set(glob.glob(pattern)), before)  # 无新增残留
+
+    def test_oversized_json_member_rejected(self):
+        # 安全复审⑤：JSON 成员（token-stats / packs-state）按台账级文件设独立
+        # 上限（_OBS_JSON_MAX），8GiB 快照上限不得成为 JSON 解析的峰值内存口子
+        root = _make_obs_root(self.base / "js")
+        (root / "token-stats.json").write_bytes(b'{"x": "' + b"a" * 4096 + b'"}')
+        with unittest.mock.patch.object(importer, "_OBS_JSON_MAX", 1024):
+            with self.assertRaises(importer.ImportSourceError):
+                importer.preview_observability(self.root, root)
+
+    def test_oversized_packs_json_rejected(self):
+        root = _make_packs_root(self.base / "pjs")
+        (root / "packs" / "state.json").write_bytes(b'{"p": "' + b"a" * 4096 + b'"}')
+        with unittest.mock.patch.object(importer, "_OBS_JSON_MAX", 1024):
+            with self.assertRaises(importer.ImportSourceError):
+                importer.preview_packs(self.root, root)
+
+
+class FinalReviewFixTest(unittest.TestCase):
+    """终审修复通道：快照一致性/台账完整性/security 界与翻译/源成员拒绝/
+    包记录校验/账本临时件。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_snapshot_coherence_verified(self):
+        # 终审 I2：main/wal 独立读取窗口内源 checkpoint → 摘要复核不一致拒收
+        src = self.base / "src"
+        src.mkdir()
+        dbp = src / "request_log.db"
+        con = sqlite3.connect(dbp)
+        con.execute("PRAGMA journal_mode=wal")
+        con.execute("CREATE TABLE request_log (ts TEXT, model TEXT, tokens_in INTEGER,"
+                    " tokens_in_cached INTEGER, tokens_out INTEGER, status INTEGER)")
+        con.execute("INSERT INTO request_log VALUES ('2026-12-01T00:00:00Z','m',1,0,1,200)")
+        con.commit()  # 连接保持打开：wal 存活（close 会 checkpoint 掉 wal）
+        try:
+            real_copy = importer._copy_member
+            state = {"n": 0}
+
+            def copying_then_checkpoint(src_path, dst_path):
+                out = real_copy(src_path, dst_path)
+                state["n"] += 1
+                if state["n"] == 1:  # main 已暂存 → 源 checkpoint（wal 归并+截断）
+                    c2 = sqlite3.connect(dbp)
+                    c2.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    c2.close()
+                return out
+
+            with unittest.mock.patch.object(importer, "_copy_member",
+                                            side_effect=copying_then_checkpoint):
+                with self.assertRaises(importer.ImportSourceError):
+                    importer.preview_observability(self.root, src)
+        finally:
+            con.close()
+
+    def test_ledger_persists_full_aggregates(self):
+        # 终审 I3：台账保全部转换元数据（时间范围/模型聚合/token 源/migratable）
+        root = _make_obs_root(self.base / "obs")
+        importer.apply_observability(self.root, root, confirmed=True)
+        ledger = json.loads((self.root / "data" / "import_observability.json")
+                            .read_text(encoding="utf-8"))
+        rl = ledger["request_log"]
+        self.assertEqual(rl["rows"], 3)
+        self.assertTrue(rl["first_ts"])
+        m0 = rl["models"][0]
+        self.assertIn("tokens_in", m0)
+        self.assertGreater(m0["tokens_in"], 0)
+        self.assertIn("migratable", ledger["security"])
+        self.assertFalse(ledger["security"]["migratable"])
+        self.assertIn("sources", ledger["token_stats"])
+
+    def test_security_oversized_rejected(self):
+        # 终审 I5a：security.db 主/wal 用台账级上限（8GiB 不得成内存口子）
+        root = _make_obs_root(self.base / "obs")
+        (root / "security.db").write_bytes(b"x" * 4096)
+        with unittest.mock.patch.object(importer, "_OBS_JSON_MAX", 1024):
+            with self.assertRaises(importer.ImportSourceError):
+                importer.preview_observability(self.root, root)
+
+    def test_security_corrupt_translated_to_400(self):
+        # 终审 I5b：security.db 损坏 → ImportSourceError（端点 400），不炸处理器
+        root = _make_obs_root(self.base / "obs")
+        (root / "security.db").write_bytes(b"truncated-not-sqlite")
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_observability(self.root, root)
+
+    def test_symlinked_wal_rejected(self):
+        # 终审 I6：sidecar 符号链接必须拒收（当缺席 = 静默缺行）
+        src = _make_obs_root(self.base / "obs")
+        real = tempfile.mkdtemp(prefix="af-wal-target-")
+        target = Path(real) / "elsewhere.db-wal"
+        target.write_bytes(b"x" * 32)
+        wal = src / "request_log.db-wal"
+        wal.unlink(missing_ok=True)
+        wal.symlink_to(target)
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_observability(self.root, src)
+
+    def test_symlinked_packs_dir_rejected(self):
+        # 终审 I6：O_NOFOLLOW 只护末段 —— packs/ 目录本身为链接须拒收
+        src = _make_packs_root(self.base / "psrc")
+        outside = tempfile.mkdtemp(prefix="af-packs-target-")
+        (Path(outside) / "state.json").write_text("{}", encoding="utf-8")
+        real_dir = src / "packs-real"
+        src.joinpath("packs").rename(real_dir)
+        (src / "packs").symlink_to(outside)
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_packs(self.root, src)
+
+    def test_pack_records_validated(self):
+        # 终审 I7：非对象记录 / 非字符串 pack_id → 400（不得空导入或排序炸）
+        for bad in ('{"x": "not-a-dict"}',
+                    '{"x": {"pack_id": 123, "status": "installed"}}'):
+            root = _make_packs_root(self.base / "pk")
+            (root / "packs" / "state.json").write_text(bad, encoding="utf-8")
+            with self.subTest(bad=bad):
+                with self.assertRaises(importer.ImportSourceError):
+                    importer.preview_packs(self.root, root)
+
+    def test_pack_gpu_devices_normalized(self):
+        # 终审 I7（顺带）：gpu_devices 元素规范化为字符串列表（线格式稳定）
+        root = _make_packs_root(self.base / "pk")
+        state = json.loads((root / "packs" / "state.json").read_text(encoding="utf-8"))
+        first = next(iter(state.values()))
+        first["ownership"] = {"gpu_devices": [0, 1]}
+        (root / "packs" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        out = importer.preview_packs(self.root, root)
+        row = next(p for p in out["packs"] if p["gpu_devices"] is not None)
+        self.assertEqual(row["gpu_devices"], ["0", "1"])
+
+    def test_state_write_survives_orphan_tmp(self):
+        # 终审 I8：遗留 .tmp 孤儿（旧固定命名）不得挡后续写入；replace 失败即清理
+        obs = _make_obs_root(self.base / "obs")
+        (self.root / "data").mkdir(parents=True, exist_ok=True)
+        (self.root / "data" / "import_observability.json.tmp").write_text("orphan")
+        importer.apply_observability(self.root, obs, confirmed=True)  # 成功即过
+        ledger = self.root / "data" / "import_observability.json"
+        self.assertTrue(ledger.exists())
+        real_replace = os.replace
+        with unittest.mock.patch.object(importer.os, "replace",
+                                        side_effect=[OSError("boom"), real_replace]):
+            with self.assertRaises(OSError):
+                importer.apply_packs(self.root, _make_packs_root(self.base / "pk"),
+                                     confirmed=True)
+        leftovers = list((self.root / "data").glob("import_packs.json.tmp*"))
+        self.assertEqual(leftovers, [])
+        importer.apply_packs(self.root, _make_packs_root(self.base / "pk2"),
+                             confirmed=True)  # 重试成功
