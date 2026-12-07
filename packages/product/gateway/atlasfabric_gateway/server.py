@@ -105,8 +105,14 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             s: set = set()
             try:
                 s |= {k.get("key") for k in config.read_keys(root).get("keys", []) if k.get("key")}
-                s |= {u.get("api_key") for u in config.read_effective_upstreams(root).get("upstreams", {}).values()
-                      if u.get("api_key")}
+                # 凭据集与可路由性解耦（安全评审）：disabled/unbound 上游的 secrets
+                # 同样可能被误填进 model 字段——按 profiles 全集取值。
+                for _prof in config.read_profiles(root).get("profiles", {}).values():
+                    _ref = _prof.get("credential_ref")
+                    if isinstance(_ref, str):
+                        _v = config.read_secret(root, _ref)
+                        if _v:
+                            s.add(_v)
                 s |= {e.get("api_key") for e in config.read_engines(root).get("engines", {}).values()
                       if e.get("api_key")}
                 s |= {v for v in cloud_mod.secrets_all(root).values() if v}  # 云端块 secrets
@@ -388,6 +394,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "issues": ["expected_revision must be an integer"]})
                 return
             issues = _validate_profiles(payload.get("profiles"))
+            if not issues:
+                # 大小写歧义 id fail-closed（安全评审）：不区分大小写文件系统上
+                # 会共写同一 secrets 槽位，静默交叉覆写凭据。
+                amb = config.case_collisions(payload.get("profiles") or {})
+                if amb:
+                    issues = [f"id 大小写歧义（secrets 槽位互撞风险）：{amb}"]
             if not issues:
                 # 模型冲突双向 fail-closed（计划 R1）：profile 不得与自有引擎声明同一模型。
                 issues = _engine_upstream_model_conflicts(

@@ -129,6 +129,25 @@ class PreviewTest(unittest.TestCase):
         self.assertEqual([c["name"] for c in p["conflicts"]], ["relay-a"])
         # AF 独有 relay-b 之外还声明了别的 → 不受影响（不在预览里）
 
+    def test_unsafe_source_name_conflict_via_derived_pid(self):
+        # 安全评审：冲突判定按派生 pid 对账——源名不安全（含 /）时原名查不到
+        # pid 键控视图，overwrite 门会漏判直接覆盖既有配置（预览/apply 同口径）。
+        pid = config.derive_profile_id("a/b")
+        seed_upstreams(self.root, {pid: {"base_url": "https://other.example",
+                                         "api_key": "x", "models": ["m"]}})
+        yaml_unsafe = """\
+# IF 导出快照（合成数据）
+providers:
+  a/b:
+    openai_base: https://unsafe.example/v1
+    api_key: sk-if-synthetic-9999
+    enabled_models:
+      - m
+"""
+        src = _make_if_root(self.base, yaml_text=yaml_unsafe)
+        p = importer.preview(self.root, src)
+        self.assertEqual([c["name"] for c in p["conflicts"]], ["a/b"])
+
     def test_preview_engine_model_conflict_fail_closed(self):
         src = _make_if_root(self.base)
         config.write_engines(self.root, {

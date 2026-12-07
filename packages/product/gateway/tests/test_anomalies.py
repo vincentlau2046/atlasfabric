@@ -181,6 +181,22 @@ class AnomalyHttpTest(unittest.TestCase):
             prom = r.read().decode()
         self.assertNotIn(KEY, prom)
 
+    def test_disabled_profile_secret_also_redacted(self):
+        # 安全评审：脱敏集不得只覆盖"有效路由"——disabled/unbound 上游的 secrets
+        # 同样会被误填进 model 字段，需一并遮蔽（凭据集与可路由性解耦）。
+        config.write_profiles(self.gw.root, {
+            "u-dis": {"kind": "cloud", "models": ["m-dis"],
+                      "credential_ref": "upstreams/u-dis",
+                      "ingress": {"openai": True, "anthropic": True},
+                      "enabled": False, "source": "user", "note": ""},
+        }, config.read_profiles(self.gw.root)["revision"])
+        config.write_secret(self.gw.root, "upstreams/u-dis", "sk-disabled-secret-9")
+        self._post(model="sk-disabled-secret-9")  # 404 no_route（disabled 不参与路由）
+        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=10", timeout=5) as r:
+            reqs = json.loads(r.read())
+        row = next(x for x in reqs["requests"] if x["status"] == 404)
+        self.assertEqual(row["model"], "[redacted]")
+
 
 if __name__ == "__main__":
     unittest.main()

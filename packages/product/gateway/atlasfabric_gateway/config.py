@@ -168,6 +168,21 @@ def profile_id_valid(pid: str) -> bool:
     return isinstance(pid, str) and bool(_SAFE_SEGMENT.match(pid))
 
 
+def case_collisions(ids) -> list[str]:
+    """大小写歧义 id 列表：lower 后互撞的 id（不区分大小写文件系统上会共写
+    同一 secrets 槽位，静默交叉覆写凭据）——写路径一律 fail-closed 拒收。"""
+    seen: dict[str, str] = {}
+    dups: list[str] = []
+    for i in ids:
+        if not isinstance(i, str):
+            continue
+        k = i.lower()
+        if k in seen and seen[k] != i and i not in dups:
+            dups.append(i)
+        seen.setdefault(k, i)
+    return dups
+
+
 def write_secret(root: Path, ref: str, value: str) -> None:
     if not secret_ref_valid(ref):
         raise ConfigError(f"secrets 相对名非法：{ref!r}")
@@ -279,6 +294,9 @@ def migrate_legacy_upstreams(root: Path) -> bool:
         raise ConfigError(f"旧 upstreams.json 形态非法（应含 upstreams 对象）：{old.name}")
     profiles: dict[str, Any] = {}
     bindings: dict[str, Any] = {}
+    amb = case_collisions(legacy)
+    if amb:
+        raise ConfigError(f"旧 upstreams.json id 大小写歧义（secrets 槽位互撞风险）：{amb}")
     for uid, spec in legacy.items():
         if not isinstance(spec, dict):
             raise ConfigError(f"旧 upstreams.json 条目形态非法：{uid}")

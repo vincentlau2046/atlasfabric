@@ -464,7 +464,9 @@ def _analyze_views(af, engines, records):
         base = _af_base_url(rec["openai_base"])
         rows.append({"name": rec["name"], "base_url": _redact_base(base),
                      "models": rec["models"], "has_key": bool(rec["api_key"])})
-        existing = af.get(rec["name"])
+        # 冲突按派生 pid 对账（安全评审）：写落点是 derive_profile_id(name)，
+        # 预览/apply 若按原名查 pid 键控视图，不安全源名会漏判直接覆盖。
+        existing = af.get(config.derive_profile_id(rec["name"]))
         if existing is not None and not _record_equal(existing, base, rec["api_key"],
                                                       rec["models"]):
             # 同名才是冲突；AF 尚不存在的新上游不是冲突
@@ -499,6 +501,9 @@ def _write_af_upstreams(root, cur, profs_expected, bnds_expected):
     新条目按导入默认：kind=cloud / enabled=true / source=if-import /
     ingress={openai:true, anthropic:true}（保持 0.1.7 普通 upstream 行为）。
     任一 revision 冲突 → RevisionConflict（调用方重试整循环）。"""
+    amb = config.case_collisions(cur)
+    if amb:
+        raise ImportSourceError(f"导入结果 id 大小写歧义（secrets 槽位互撞风险）：{amb}")
     profs, bnds = {}, {}
     for pid, e in cur.items():
         api_key = e.get("api_key") or ""

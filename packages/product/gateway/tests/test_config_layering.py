@@ -208,6 +208,18 @@ class MigrationTest(unittest.TestCase):
         with self.assertRaises(config.ConfigError):
             config.load_root(self.root)
 
+    def test_case_ambiguous_legacy_ids_fail_closed(self):
+        """安全评审：大小写歧义 id（Foo/foo）在不区分大小写文件系统上会互撞
+        secrets 槽位——迁移 fail-closed 拒收，绝不静默共槽。"""
+        legacy = {"Foo": dict(LEGACY["upstreams"]["prov-a"]),
+                  "foo": dict(LEGACY["upstreams"]["prov-b"])}
+        write_legacy(self.root, legacy)
+        with self.assertRaises(config.ConfigError):
+            config.migrate_legacy_upstreams(self.root)
+        # 拒收后无半写：profiles/bindings 均不存在
+        self.assertFalse(config.profiles_path(self.root).exists())
+        self.assertFalse(config.bindings_path(self.root).exists())
+
     def test_incomplete_state_restarts_migration(self):
         """崩溃恢复：迁移中 profiles 已写、bindings 未写且旧文件未改名 → 重拆收敛。
 
@@ -330,6 +342,19 @@ class AdminApiTest(unittest.TestCase):
                              {"expected_revision": 0, "profiles": profs})
             self.assertEqual(code, 400, profs)
             self.assertEqual(out["error"], "invalid_config")
+
+    def test_profiles_case_ambiguous_ids_rejected(self):
+        # 安全评审：同 map 内大小写歧义 id（Foo/foo）fail-closed 拒收——
+        # 不区分大小写文件系统上两者共写同一 secrets 槽位。
+        prof = {"kind": "cloud", "models": ["m"], "credential_ref": None,
+                "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+                "source": "user", "note": ""}
+        code, out = call(f"{self.gw.base_url}/admin/profiles", "PUT",
+                         {"expected_revision": 0,
+                          "profiles": {"Foo": dict(prof), "foo": dict(prof)}})
+        self.assertEqual(code, 400)
+        self.assertEqual(out["error"], "invalid_config")
+        self.assertTrue(any("大小写歧义" in i for i in out["issues"]), out["issues"])
 
     def test_bindings_get_put(self):
         body = {"expected_revision": 0, "bindings": {"p1": {
