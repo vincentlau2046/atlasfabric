@@ -576,4 +576,54 @@ N25="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/import/apply" \
 expect_eq "$N25" "noop" "同指纹重复导入应 noop"
 pass "25 显式导入首批（预览 /v1 剥离/确认门/冲突 409 零写入/overwrite 写入/noop 幂等）"
 
+# 26. 容器引擎全生命周期（0.1.10）：docker/daemon 可用才跑，缺失 SKIP 如实标注（不伪造 PASS）
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  ENG3_PORT=9189
+  DREV="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/engines" | json_field revision)"
+  DSPEC="$(node -e '
+const code = [
+  "import sys",
+  "from http.server import BaseHTTPRequestHandler, HTTPServer",
+  "class H(BaseHTTPRequestHandler):",
+  "    def _ok(self):",
+  "        n = int(self.headers.get(\"Content-Length\") or 0)",
+  "        if n: self.rfile.read(n)",
+  "        self.send_response(200)",
+  "        self.send_header(\"Content-Length\", \"2\")",
+  "        self.end_headers()",
+  "        self.wfile.write(b\"{}\")",
+  "    do_GET = _ok",
+  "    do_POST = _ok",
+  "    def log_message(self, *a): pass",
+  "HTTPServer((\"0.0.0.0\", 8080), H).serve_forever()",
+].join("\n");
+const spec = {type: "docker-e2e", models: ["docker-e2e-model"], port: parseInt(process.argv[1]),
+  gpu_role: "none", ready_timeout: 120,
+  launch: {runtime: "docker", image: "python:3-alpine", container_port: 8080,
+           args: ["python3", "-c", code], docker_args: ["--rm"]}};
+console.log(JSON.stringify({expected_revision: parseInt(process.argv[2]),
+  engines: {d1: spec}}));
+' "$ENG3_PORT" "$DREV")"
+  curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/engines" \
+    -H 'Content-Type: application/json' -d "$DSPEC" >/dev/null \
+    || fail_exit "26 docker spec PUT 被拒"
+  curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/d1/start" \
+    | grep -q '"status": "started"\|"status":"started"' || fail_exit "26 d1 start 异常"
+  DOWN="$(curl -sf "http://127.0.0.1:$GW_PORT/api/engines" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).engines.d1.ownership))")"
+  expect_eq "$DOWN" "owned" "26 容器启动后归属"
+  DCODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+    -H "$AUTH" -H 'Content-Type: application/json' \
+    -d '{"model":"docker-e2e-model","messages":[{"role":"user","content":"hi"}]}')"
+  expect_eq "$DCODE" "200" "26 容器引擎路由"
+  curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/d1/stop" \
+    | grep -q '"status": "stopped"\|"status":"stopped"' || fail_exit "26 d1 stop 异常"
+  DSTopped="$(curl -sf "http://127.0.0.1:$GW_PORT/api/engines" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).engines.d1.ownership))")"
+  expect_eq "$DSTopped" "stopped" "26 容器停止后归属"
+  docker ps -a --format '{{.Names}}' | grep -qx 'af-d1' \
+    && fail_exit "26 容器 af-d1 未移除"
+  pass "26 容器引擎全生命周期（start→owned→路由 200→stop→容器移除）"
+else
+  pass "26 容器引擎步骤 SKIP（docker 不可用——如实标注，未执行）"
+fi
+
 echo "PRODUCT-E2E PASS"

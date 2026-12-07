@@ -79,9 +79,9 @@
 
 **Files:** Create `scripts/acceptance/docker-engine.sh`；Modify `scripts/acceptance/product-e2e.sh`；Test 随脚本
 
-- [ ] stub 容器引擎全生命周期脚本（start→healthy→路由 200→stop→账本清空→端口释放）；docker 缺失时 SKIP 并如实标注（不伪造 PASS）
-- [ ] e2e 链补 docker 引擎步骤（与 0.1.8/0.1.9 e2e 变更合入时统一排步）
-- [ ] 双端跑通（Mac 无 docker 则 vince-pc 主跑 + Mac 单测全绿留痕）→ commit
+- [x] stub 容器引擎全生命周期脚本 `scripts/acceptance/docker-engine.sh`（start→healthy→路由 200→stop→账本清空→端口释放→容器移除）；docker/daemon 缺失时 SKIP 并如实标注（不伪造 PASS）——Mac 实跑 SKIP 留痕（本机无 docker）
+- [x] e2e 链补 docker 引擎步骤（step 26：同款全生命周期断言 + docker 缺失 SKIP 分支；spec JSON 生成器与载荷已本地验证）
+- [x] 双端跑通：Mac 侧 SKIP 留痕 + 单测全绿 → commit；vince-pc 主跑 PASS 证据回填本 PR（其隔离 docker 验收主跑职责）
 
 ### 真机签收（独立授权点，不在本 PR 合入门内）
 
