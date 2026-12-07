@@ -3,6 +3,7 @@
 # usage 记账吃上游原始数据（OpenAI 形），客户端拿 Anthropic 形。
 import json
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -555,6 +556,110 @@ class BridgeFixPassTest(unittest.TestCase):
                                  "source": "https://x.example/y.png"}]}]})
         self.assertEqual(status, 400)
         self.assertEqual(out["error"]["type"], "invalid_request_error")
+
+
+# ---------- 0.1.7 鉴权兼容：x-api-key 入站端到端 ----------
+
+XBRIDGE_KEY = "gw-x-bridge-key"   # 客户入站合成 key（≠ 上游 sk-upstream-0001）
+
+
+class XApiKeyBridgeTest(unittest.TestCase):
+    """x-api-key 单头打两条推理 POST：旧版 401 → 0.1.7 完整信封 200；
+
+    出站仍用上游自己的 key，客户 key 绝不外发（双合成 key 隔离断言）。
+    """
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        self.stub = BodyStub()
+        self.stub.start()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY},
+                                 {"id": "x", "key": XBRIDGE_KEY}]})
+        self.assertEqual(code, 200)
+
+    def tearDown(self):
+        self.stub.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _post_apikey(self, path, body):
+        req = urllib.request.Request(
+            f"{self.gw.base_url}{path}", data=json.dumps(body).encode(),
+            method="POST",
+            headers={"Content-Type": "application/json",
+                     "x-api-key": XBRIDGE_KEY})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def _put_upstream(self):
+        code, _ = call(f"{self.gw.base_url}/admin/upstreams", "PUT",
+                       {"expected_revision": 0,
+                        "upstreams": {"u1": {"base_url": self.stub.base_url,
+                                             "api_key": "sk-upstream-0001",
+                                             "models": ["conv-model"]}}})
+        self.assertEqual(code, 200)
+
+    def _latest_row(self):
+        # 评审 Important：成功路径响应可先于审计落库可见——轮询等行，禁裸读 [0]
+        deadline = time.monotonic() + 5
+        while True:
+            with urllib.request.urlopen(
+                    f"{self.gw.base_url}/api/requests?limit=1", timeout=5) as r:
+                rows = json.loads(r.read())["requests"]
+            if rows:
+                return rows[0]
+            if time.monotonic() > deadline:
+                self.fail("审计行 5s 内未可见")
+            time.sleep(0.05)
+
+    def test_x_api_key_messages_full_anthropic_envelope(self):
+        self.stub.behavior = {CHAT: ("json", (200, _OPENAI_OK))}
+        self._put_upstream()
+        status, out = self._post_apikey(
+            MSG, {"model": "conv-model", "max_tokens": 50, "stream": False,
+                  "system": "你是助手",
+                  "messages": [{"role": "user", "content": "你好"}]})
+        self.assertEqual(status, 200)  # 旧版此处 401 invalid_api_key
+        self.assertEqual(out["type"], "message")
+        self.assertEqual(out["role"], "assistant")
+        self.assertEqual(out["content"][0], {"type": "text", "text": "bridge-ok"})
+        self.assertEqual(out["stop_reason"], "end_turn")
+        self.assertEqual(out["usage"]["input_tokens"], 7)
+        self.assertEqual(out["usage"]["output_tokens"], 2)
+        # 出站隔离：上游只见自己的 Bearer；客户 x-api-key 绝不出现
+        rec = self.stub.received[0]
+        self.assertEqual(rec["path"], CHAT)  # 桥转换照常
+        self.assertEqual(rec["headers"].get("authorization"),
+                         "Bearer sk-upstream-0001")
+        self.assertNotIn("x-api-key", rec["headers"])
+        self.assertNotIn(XBRIDGE_KEY, json.dumps(rec["headers"]))
+        # 记账与审计：route=客户端路径，key_name 来自 x-api-key 命中
+        row = self._latest_row()
+        self.assertEqual(row["route"], MSG)
+        self.assertEqual(row["model"], "conv-model")
+        self.assertEqual(row["tokens_in"], 7)
+        self.assertEqual(row["tokens_out"], 2)
+        self.assertEqual(row["key_name"], "x")
+
+    def test_x_api_key_chat_completions_shape_unchanged(self):
+        self.stub.behavior = {CHAT: ("json", (200, _OPENAI_OK))}
+        self._put_upstream()
+        status, out = self._post_apikey(
+            CHAT, {"model": "conv-model", "max_tokens": 50,
+                   "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 200)
+        self.assertEqual(out["choices"][0]["message"]["content"], "bridge-ok")
+        rec = self.stub.received[0]
+        self.assertEqual(rec["path"], CHAT)
+        self.assertEqual(rec["headers"].get("authorization"),
+                         "Bearer sk-upstream-0001")
+        self.assertNotIn(XBRIDGE_KEY, json.dumps(rec["headers"]))
+        self.assertEqual(self._latest_row()["key_name"], "x")
 
 
 if __name__ == "__main__":
