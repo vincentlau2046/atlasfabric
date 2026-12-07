@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -59,6 +60,7 @@ def load_root(root: Path) -> None:
     secrets = root / "secrets"
     secrets.mkdir(mode=0o700, exist_ok=True)
     migrate_legacy_upstreams(root)
+    migrate_legacy_keys(root)
     for name in ("upstreams.json", "profiles.json", "bindings.json",
                  "keys.json", "engines.json", "cloud.json", "security.json"):
         path = root / "config" / name
@@ -331,6 +333,76 @@ def migrate_legacy_upstreams(root: Path) -> bool:
     _atomic_write(prof_p, {"revision": 1, "profiles": profiles}, mode=0o600)
     _atomic_write(bnd_p, {"revision": 1, "bindings": bindings}, mode=0o600)
     _bak_legacy_upstreams(old)
+    return True
+
+
+def key_digest(value: str) -> str:
+    """识别用摘要（sha256 前 16 位）——展示/对账用，非明文（A2）。"""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+
+
+def key_value(root: Path, entry: Any) -> str | None:
+    """key 条目的明文值：ref → secrets 解析；旧形（未迁移）回落内联 key 字段。
+
+    鉴权与脱敏集共用此解析（A2 后条目无 key 字段，明文只在 secrets/keys/<id>）。"""
+    if not isinstance(entry, dict):
+        return None
+    ref = entry.get("ref")
+    if isinstance(ref, str) and ref:
+        return read_secret(root, ref)
+    v = entry.get("key")
+    return v if isinstance(v, str) and v else None
+
+
+def migrate_legacy_keys(root: Path) -> bool:
+    """0.1.9 A2：keys.json 明文值外移 secrets/keys/<id>（0600）。
+
+    - 无 keys.json / 条目已全为 ref 形 → no-op（返回 False）；
+    - 字段映射：key → secrets/keys/<id>，条目改 {ref, key_digest}（识别摘要），
+      其余字段原样，revision 保留；混合形态（部分已外移）逐条收敛；
+    - 原文件字节复制 keys.json.bak（0.1.7 回滚材料，与 upstreams 同则）；
+      .bak 已存在不覆盖（首代明文即回滚材料）；
+    - 损坏/字段非法 → ConfigError fail-closed。
+
+    写序：secrets → 复制 .bak → 原子改写 keys.json。中断恢复：secrets 已写而
+    改写未及 → 重跑幂等收敛（write_secret 同值覆盖、.bak 不重复）；改写已及 →
+    条目全 ref 形，重跑 no-op。"""
+    path = keys_path(root)
+    if not path.exists():
+        return False
+    data = _read_json(path)  # 损坏 → ConfigError（fail-closed）
+    keys = data.get("keys")
+    if not isinstance(keys, list):
+        raise ConfigError(f"keys.json 形态非法（应含 keys 数组）：{path.name}")
+    if not any(isinstance(e, dict) and "key" in e for e in keys):
+        return False  # 已外移（或空表）
+    out: list[dict[str, Any]] = []
+    for e in keys:
+        if not isinstance(e, dict):
+            raise ConfigError(f"keys.json 条目形态非法：{e!r}")
+        eid = e.get("id")
+        if not isinstance(eid, str) or not eid:
+            raise ConfigError(f"keys.json 条目 id 非法：{eid!r}")
+        if "key" in e:
+            value = e["key"]
+            if not (isinstance(value, str) and value):
+                raise ConfigError(f"keys.json 条目 key 值非法：{eid!r}")
+            ref = f"keys/{eid}"
+            if not secret_ref_valid(ref):
+                raise ConfigError(f"keys.json 条目 id 不可作 secrets 槽位：{eid!r}")
+            write_secret(root, ref, value)
+            stored = {k: v for k, v in e.items()
+                      if k not in ("key", "ref", "key_digest")}
+            stored["ref"] = ref
+            stored["key_digest"] = key_digest(value)
+        else:
+            stored = dict(e)  # 已外移条目（ref 形）原样保留
+        out.append(stored)
+    bak = path.with_name(path.name + ".bak")
+    if not bak.exists():
+        shutil.copy2(path, bak)  # 字节保留；不覆盖已有 .bak
+    _atomic_write(path, {"revision": int(data.get("revision", 0)), "keys": out},
+                  mode=0o600)
     return True
 
 

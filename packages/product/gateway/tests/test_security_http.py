@@ -223,6 +223,74 @@ class SecurityHttpTest(unittest.TestCase):
         self.assertIsNone(rows[0]["key_name"])
 
 
+    # ---------- A2 凭据外移 ----------
+
+    def test_put_keys_externalized_and_get_strips_plaintext(self):
+        import hashlib
+        code, body, _ = call(f"{self.base}/admin/keys", "PUT",
+                             {"expected_revision": 1,
+                              "keys": [{"id": "k1", "key": "sk-plain-aaa"},
+                                       {"id": "k2", "key": "sk-plain-bbb", "name": "n2"}]})
+        self.assertEqual(code, 200)
+        # GET：条目只留 ref + 识别摘要，零明文
+        code, view, _ = call(f"{self.base}/admin/keys")
+        self.assertEqual(code, 200)
+        self.assertNotIn("sk-plain", json.dumps(view))
+        byid = {e["id"]: e for e in view["keys"]}
+        self.assertEqual(byid["k1"]["ref"], "keys/k1")
+        self.assertNotIn("key", byid["k1"])
+        self.assertEqual(byid["k1"]["key_digest"],
+                         hashlib.sha256(b"sk-plain-aaa").hexdigest()[:16])
+        # 磁盘：活动配置零明文；secrets 0600
+        live = (self.f.root / "config" / "keys.json").read_text(encoding="utf-8")
+        self.assertNotIn("sk-plain", live)
+        sec = self.f.root / "secrets" / "keys" / "k1"
+        self.assertEqual(sec.read_text(encoding="utf-8"), "sk-plain-aaa")
+        import stat as _stat
+        self.assertEqual(_stat.S_IMODE(sec.stat().st_mode), 0o600)
+        # 数据面：明文 key 照常过闸（鉴权走 secrets 解析）
+        code, _, _ = call(f"{self.base}/v1/chat/completions", "POST",
+                          {"model": "nope", "messages": []},
+                          headers={"Authorization": "Bearer sk-plain-aaa"})
+        self.assertEqual(code, 404)  # 过闸后 no_route（非 401）
+
+    def test_put_keys_case_ambiguous_ids_rejected(self):
+        # 安全评审 #8 同则（keys 写路径）：A/a 在不区分大小写文件系统上
+        # 互撞 secrets 槽位 → fail-closed 拒收。
+        code, body, _ = call(f"{self.base}/admin/keys", "PUT",
+                             {"expected_revision": 1,
+                              "keys": [{"id": "A", "key": "x1"},
+                                       {"id": "a", "key": "x2"}]})
+        self.assertEqual(code, 400)
+        self.assertEqual(body["error"], "invalid_config")
+        self.assertTrue(any("大小写歧义" in i for i in body["issues"]), body)
+
+    def test_security_issued_key_externalized(self):
+        code, body, hdrs = call(f"{self.base}/admin/security/keys", "POST",
+                                {"name": "ops"})
+        self.assertEqual(code, 200)
+        issued = body["key"]
+        self.assertTrue(issued.startswith("sk-af-"))
+        self.assertEqual(hdrs.get("Cache-Control"), "no-store")
+        # 磁盘零明文（交付只在响应体一次）
+        live = (self.f.root / "config" / "keys.json").read_text(encoding="utf-8")
+        self.assertNotIn(issued, live)
+        # secrets 在位，鉴权可解析
+        code, _, _ = call(f"{self.base}/v1/chat/completions", "POST",
+                          {"model": "nope", "messages": []},
+                          headers={"Authorization": f"Bearer {issued}"})
+        self.assertEqual(code, 404)  # 过闸后 no_route（非 401）
+
+    def test_stale_key_secret_removed_on_replace(self):
+        call(f"{self.base}/admin/keys", "PUT",
+             {"expected_revision": 1, "keys": [{"id": "k1", "key": "sk-gone-1"}]})
+        self.assertTrue((self.f.root / "secrets" / "keys" / "k1").is_file())
+        call(f"{self.base}/admin/keys", "PUT",
+             {"expected_revision": 2, "keys": [{"id": "k2", "key": "sk-here-2"}]})
+        self.assertFalse((self.f.root / "secrets" / "keys" / "k1").exists())
+        self.assertTrue((self.f.root / "secrets" / "keys" / "k2").is_file())
+
+
 # ---------- 0.1.7 鉴权兼容：x-api-key 入站 ----------
 
 XKEY = "gw-x-key"

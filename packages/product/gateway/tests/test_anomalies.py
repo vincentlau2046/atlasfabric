@@ -197,6 +197,25 @@ class AnomalyHttpTest(unittest.TestCase):
         row = next(x for x in reqs["requests"] if x["status"] == 404)
         self.assertEqual(row["model"], "[redacted]")
 
+    def test_key_value_also_redacted(self):
+        # A2 保钉：keys 值外移 secrets/keys/<id> 后，脱敏集按解析值取全集——
+        # 管理面 PUT 外移的明文误填进 model 字段同样遮蔽（A2 重构不得丢失）。
+        req = urllib.request.Request(
+            f"{self.gw.base_url}/admin/keys", method="PUT",
+            data=json.dumps({
+                "expected_revision": config.read_keys(self.gw.root)["revision"],
+                "keys": [{"id": "k1", "key": KEY},
+                         {"id": "kan", "key": "sk-keys-secret-9"}]}).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            self.assertEqual(r.status, 200)
+        self._post(model="sk-keys-secret-9")  # 404 no_route（模型未声明）
+        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=10",
+                                    timeout=5) as r:
+            reqs = json.loads(r.read())
+        row = next(x for x in reqs["requests"] if x["status"] == 404)
+        self.assertEqual(row["model"], "[redacted]")
+
 
 if __name__ == "__main__":
     unittest.main()

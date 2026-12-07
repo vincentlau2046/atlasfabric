@@ -167,6 +167,28 @@ class UpgradeUnitTest(unittest.TestCase):
         self.assertTrue(dbp.with_name("requests.db-wal").exists())
         keeper.close()
 
+    def test_backup_covers_secrets_generation(self):
+        # A2（安全评审 #10 收编）：secrets 域入整代快照；restore 混代对账——
+        # 快照后新增的 secrets 文件不属于该代，restore 时移除。
+        config.write_secret(self.root, "keys/k-a", "sk-snap-value-a")
+        config.write_secret(self.root, "upstreams/u1", "sk-snap-value-b")
+        backup = upgrade.backup_data_root(self.root)
+        self.assertTrue((backup / "secrets" / "keys" / "k-a").is_file())
+        self.assertTrue((backup / "secrets" / "upstreams" / "u1").is_file())
+        config.write_secret(self.root, "keys/k-late", "sk-late-value")
+        upgrade.restore_data_root(self.root, backup)
+        self.assertEqual((self.root / "secrets" / "keys" / "k-a").read_text(),
+                         "sk-snap-value-a")
+        self.assertFalse((self.root / "secrets" / "keys" / "k-late").exists())
+
+    def test_backup_includes_keys_bak(self):
+        # A2：keys.json.bak（0.1.7 回滚材料）与 upstreams.json.bak 同则入册
+        (self.root / "config" / "keys.json.bak").write_text("{}", encoding="utf-8")
+        backup = upgrade.backup_data_root(self.root)
+        self.assertTrue((backup / "config" / "keys.json.bak").is_file())
+        upgrade.restore_data_root(self.root, backup)
+        self.assertTrue((self.root / "config" / "keys.json.bak").is_file())
+
     def test_probe_opens_readonly_uri(self):
         # 终审 I9（契约钉）：探测必须以 mode=ro 打开——独占场景下 rw close
         # 会 checkpoint/回收 wal，先于备份改变源库

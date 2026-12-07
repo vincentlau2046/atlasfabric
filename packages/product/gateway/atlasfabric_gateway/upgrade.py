@@ -20,12 +20,14 @@ from atlasfabric_gateway.requestlog import RequestLog
 # keys.json 属敏感文件，仅本地整代副本，不脱敏；备份目录 0700。
 # 0.1.9 A1：profiles/bindings 入册；upstreams.json.bak（0.1.7 回滚材料）一并保留
 # （.bak-N 历史副本不在册，主副本 .bak 已覆盖回滚路径）。
+# 0.1.9 A2：keys.json.bak 同则入册；secrets/ 域逐文件动态入代（见 backup/restore）。
 MANAGED_STORES = (
     "config/upstreams.json",
     "config/upstreams.json.bak",
     "config/profiles.json",
     "config/bindings.json",
     "config/keys.json",
+    "config/keys.json.bak",
     "config/engines.json",
     "config/cloud.json",
     "config/security.json",
@@ -123,6 +125,17 @@ def backup_data_root(root: Path) -> Path:
                     shutil.copy2(wal, tmp / (rel + "-wal"))
             else:
                 members[rel] = False
+        # A2（安全评审 #10 收编）：secrets 域逐文件动态入代——
+        # 槽位名（upstreams/<id>、keys/<id>）随实例而变，静态表不可枚举
+        sec = root / "secrets"
+        if sec.is_dir():
+            for p in sorted(sec.rglob("*")):
+                if p.is_file():
+                    rel = p.relative_to(root).as_posix()
+                    dst = tmp / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(p, dst)
+                    members[rel] = True
         manifest = tmp / "manifest.json"
         with open(manifest, "w", encoding="utf-8") as f:
             json.dump({"members": members,
@@ -163,9 +176,17 @@ def restore_data_root(root: Path, backup: Path) -> None:
     if mpath.is_file():
         raw = json.loads(mpath.read_text(encoding="utf-8")).get("members", {})
         manifest = {rel: bool(raw.get(rel)) for rel in MANAGED_STORES}
+        # A2：secrets 成员（动态文件名）从 manifest 逐条对账
+        manifest.update({rel: bool(raw.get(rel)) for rel in raw
+                         if rel.startswith("secrets/")})
     else:
         # 旧格式备份（无 manifest）：按备份内实际文件对账
         manifest = {rel: (backup / rel).is_file() for rel in MANAGED_STORES}
+        sec_b = backup / "secrets"
+        if sec_b.is_dir():
+            for p in sec_b.rglob("*"):
+                if p.is_file():
+                    manifest[p.relative_to(backup).as_posix()] = True
     for rel in MANAGED_STORES:
         dst = root / rel
         _drop_sidecars(dst)
@@ -183,7 +204,23 @@ def restore_data_root(root: Path, backup: Path) -> None:
                 raise
         else:
             dst.unlink(missing_ok=True)
-    for sub in ("data", "config"):
+    # A2：secrets 世代对账——备份在册的回填；目标有而备份无的（快照后新增槽位）
+    # ＝混代残留，移除（旧代明文在 keys.json/upstreams.json 内，与 secrets 无关）
+    backup_secrets = {rel for rel, ok in manifest.items()
+                      if ok and rel.startswith("secrets/")}
+    sec = root / "secrets"
+    if sec.is_dir():
+        for p in sorted(sec.rglob("*")):
+            if p.is_file() and p.relative_to(root).as_posix() not in backup_secrets:
+                p.unlink()
+    for rel in sorted(backup_secrets):
+        src = backup / rel
+        dst = root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        rtmp = dst.with_name(f"{dst.name}.restore-{os.getpid()}")
+        shutil.copy2(src, rtmp)
+        os.replace(rtmp, dst)
+    for sub in ("data", "config", "secrets"):
         d = root / sub
         if d.is_dir():
             _fsync_path(d)

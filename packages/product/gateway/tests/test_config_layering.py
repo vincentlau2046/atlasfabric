@@ -1,9 +1,12 @@
 # A1 schema 分层（0.1.9 Task 1）：profiles+bindings 双文件、ingress 接入声明、
 # 自动迁移（.bak、旧字段映射、回滚闭环）、装载 unbound 语义、admin GET/PUT 改造。
 # fixture 一律合成占位（脱敏红线）。
+import hashlib
 import json
 import os
 import shutil
+import stat
+import tempfile
 import unittest
 import urllib.error
 import urllib.request
@@ -451,6 +454,79 @@ class MigrationHttpTest(unittest.TestCase):
     def test_status_after_migration(self):
         _code, status = call(f"{self.base_url}/api/status")
         self.assertEqual(status["upstreams"], 2)  # 两条全部有效（都有 binding）
+
+
+KEYS_LEGACY = {"revision": 4, "keys": [
+    {"id": "kid-1", "key": "sk-legacy-key-one", "name": "ops",
+     "created_at": "2026-12-01T00:00:00Z"},
+    {"id": "kid-2", "key": "sk-legacy-key-two", "enabled": False},
+]}
+
+
+def _write_legacy_keys(root: Path, data) -> Path:
+    p = config.keys_path(root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.chmod(p, 0o600)
+    return p
+
+
+class KeysExternalizationTest(unittest.TestCase):
+    """A2：keys.json 值外移 secrets/keys/<id>（0600），条目只留 ref + 识别摘要。
+
+    活动配置零明文；keys.json.bak 字节保留（0.1.7 回滚材料，与 upstreams 同则）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "afroot"
+        (self.root / "config").mkdir(parents=True)
+        _write_legacy_keys(self.root, KEYS_LEGACY)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_migration_moves_values_to_secrets(self):
+        self.assertTrue(config.migrate_legacy_keys(self.root))
+        view = config.read_keys(self.root)
+        self.assertEqual(view["revision"], 4)  # revision 保留
+        e1 = view["keys"][0]
+        self.assertEqual(e1["ref"], "keys/kid-1")
+        self.assertNotIn("key", e1)
+        self.assertEqual(e1["key_digest"],
+                         hashlib.sha256(b"sk-legacy-key-one").hexdigest()[:16])
+        self.assertEqual(e1["name"], "ops")  # 其余字段原样保留
+        # 值入 secrets（0600）
+        sec = self.root / "secrets" / "keys" / "kid-1"
+        self.assertTrue(sec.is_file())
+        self.assertEqual(stat.S_IMODE(sec.stat().st_mode), 0o600)
+        self.assertEqual(sec.read_text(encoding="utf-8"), "sk-legacy-key-one")
+        # 活动配置零明文；.bak 字节保留（回滚材料）
+        live = config.keys_path(self.root).read_text(encoding="utf-8")
+        self.assertNotIn("sk-legacy-key", live)
+        bak = self.root / "config" / "keys.json.bak"
+        self.assertTrue(bak.is_file())
+        self.assertIn("sk-legacy-key-one", bak.read_text(encoding="utf-8"))
+
+    def test_migration_idempotent_and_value_resolved(self):
+        self.assertTrue(config.migrate_legacy_keys(self.root))
+        self.assertFalse(config.migrate_legacy_keys(self.root))  # 二次 no-op
+        self.assertEqual(config.key_value(
+            self.root, config.read_keys(self.root)["keys"][0]), "sk-legacy-key-one")
+        # .bak 不因二次运行翻倍
+        self.assertFalse((self.root / "config" / "keys.json.bak-1").exists())
+
+    def test_migration_keeps_disabled_flag(self):
+        self.assertTrue(config.migrate_legacy_keys(self.root))
+        e2 = config.read_keys(self.root)["keys"][1]
+        self.assertEqual(e2["ref"], "keys/kid-2")
+        self.assertIs(e2["enabled"], False)
+
+    def test_load_root_runs_keys_migration(self):
+        config.load_root(self.root)
+        self.assertNotIn("sk-legacy-key",
+                         config.keys_path(self.root).read_text(encoding="utf-8"))
+        self.assertEqual(config.key_value(
+            self.root, config.read_keys(self.root)["keys"][0]), "sk-legacy-key-one")
 
 
 if __name__ == "__main__":

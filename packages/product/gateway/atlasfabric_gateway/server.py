@@ -104,7 +104,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
         if now - _secrets_cache[0] > 1.0:
             s: set = set()
             try:
-                s |= {k.get("key") for k in config.read_keys(root).get("keys", []) if k.get("key")}
+                # A2：keys 值外移 secrets/keys/<id>——脱敏集按解析值取全集
+                for _k in config.read_keys(root).get("keys", []):
+                    _kv = config.key_value(root, _k)
+                    if _kv:
+                        s.add(_kv)
                 # 凭据集与可路由性解耦（安全评审）：disabled/unbound 上游的 secrets
                 # 同样可能被误填进 model 字段——按 profiles 全集取值。
                 for _prof in config.read_profiles(root).get("profiles", {}).values():
@@ -216,8 +220,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(200, {"presets": [dict(p, id=pid, model_count=len(p.get("models") or {}))
                                              for pid, p in presets.items()]})
             elif path == "/admin/keys":
-                # 终审 I-D：密钥清单（含明文域）不进任何缓存
-                self._json(200, config.read_keys(root),
+                # 终审 I-D：密钥清单（含明文域）不进任何缓存。
+                # A2：读侧零明文——条目只出 ref + 识别摘要（值在 secrets/keys/<id>）
+                view = config.read_keys(root)
+                safe = [{k: v for k, v in e.items() if k != "key"}
+                        for e in view.get("keys", [])]
+                self._json(200, {"revision": view["revision"], "keys": safe},
                            headers={"Cache-Control": "no-store"})
             elif path == "/admin/security/status":
                 self._handle_security_status()
@@ -453,8 +461,34 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
+            keys_in = payload["keys"]
+            # A2：id 大小写歧义 → secrets/keys 槽位互撞风险，fail-closed
+            #（与 profiles/导入写路径同则，安全评审 #8）
+            amb = config.case_collisions([e.get("id") for e in keys_in])
+            if amb:
+                self._json(400, {"error": "invalid_config",
+                                 "issues": [f"id 大小写歧义（secrets 槽位互撞风险）：{amb}"]})
+                return
+            # A2：管理面写路径 =「写 secrets + 存引用」——输入契约不变
+            #（条目仍带明文 key），落盘条目只存 ref + 识别摘要
+            entries = []
+            for e in keys_in:
+                stored = {k: v for k, v in e.items()
+                          if k not in ("key", "ref", "key_digest")}
+                ref = f"keys/{e['id']}"
+                config.write_secret(root, ref, e["key"])
+                stored["ref"] = ref
+                stored["key_digest"] = config.key_digest(e["key"])
+                entries.append(stored)
+            # 全量替换：清掉不再在册的 secrets 槽位（防孤儿明文累积）
+            keep = {e["ref"] for e in entries}
+            kdir = root / "secrets" / "keys"
+            if kdir.is_dir():
+                for p in kdir.iterdir():
+                    if p.is_file() and f"keys/{p.name}" not in keep:
+                        p.unlink()
             try:
-                revision = config.write_keys(root, payload["keys"], expected)
+                revision = config.write_keys(root, entries, expected)
             except config.RevisionConflict as exc:
                 self._json(409, {"error": "revision_conflict",
                                  "current_revision": exc.current_revision})
@@ -463,12 +497,19 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
         # ---------- P2 安全深化：/admin/security/*（console schema.ts 契约） ----------
 
-        def _security_append_key(self, entry: dict) -> None:
+        def _security_append_key(self, entry: dict, value: str) -> None:
+            # A2：值外移 secrets/keys/<id>（0600），条目只存 ref + 识别摘要；
             # keys.json CAS 读-追加-写（进程锁内三着重试；单写者回环，冲突即退避）
+            ref = f"keys/{entry['id']}"
+            config.write_secret(root, ref, value)
+            stored = {k: v for k, v in entry.items()
+                      if k not in ("key", "ref", "key_digest")}
+            stored["ref"] = ref
+            stored["key_digest"] = config.key_digest(value)
             for _ in range(3):
                 view = config.read_keys(root)
                 try:
-                    config.write_keys(root, list(view["keys"]) + [entry], view["revision"])
+                    config.write_keys(root, list(view["keys"]) + [stored], view["revision"])
                     return
                 except config.RevisionConflict:
                     continue
@@ -517,9 +558,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if enforce:
                 if not config.read_keys(root).get("keys"):
                     issued = "sk-af-" + secrets.token_urlsafe(32)
-                    self._security_append_key({"id": secrets.token_hex(16), "key": issued,
+                    self._security_append_key({"id": secrets.token_hex(16),
                                                "name": key_name or "default",
-                                               "created_at": config.now_iso()})
+                                               "created_at": config.now_iso()},
+                                              issued)
                 self._security_write_policy("all")
             else:
                 self._security_write_policy("off")
@@ -540,8 +582,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(400, {"error": "key name already exists"})
                 return
             key = "sk-af-" + secrets.token_urlsafe(32)
-            self._security_append_key({"id": secrets.token_hex(16), "key": key,
-                                       "name": name, "created_at": config.now_iso()})
+            self._security_append_key({"id": secrets.token_hex(16), "name": name,
+                                       "created_at": config.now_iso()}, key)
             self._json(200, {"status": "ok", "key": key, "name": name},
                        headers={"Cache-Control": "no-store"})
 
@@ -1446,7 +1488,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # 对外 401 契约不变（invalid_api_key），原因入异常账。
             sec_policy = (config.read_security(root)["security"] or {}).get("policy")
             kentries = config.read_keys(root).get("keys", [])
-            kmatch = next((e for e in kentries if key and e.get("key") == key), None)
+            # A2：命中比对走 secrets 解析（条目无内联明文；旧形回落 key 字段）
+            kmatch = next((e for e in kentries
+                           if key and config.key_value(root, e) == key), None)
             # D5：本请求命中的 key 标识（审计列；name 优先、缺省回落 id——旧条目无 name；
             # 401 无身份行为 NULL，路由后续行沿用）
             self._req_key_name = (kmatch.get("name") or kmatch.get("id")) if kmatch else None
