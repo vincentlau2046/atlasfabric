@@ -216,3 +216,13 @@ Task 8: complete (commits 3a82f38..4a1787a；tests: python -m pytest tests/ -q �
 - Sec#12: Ruling: #2 [MEDIUM] 首启建目录 symlink 穿越 — no-change：即 #9 #2 裁决的同一威胁模型原样重述（O_NOFOLLOW 类加固针对不受信导入输入类；数据根为操作员显式输入，父目录写权限 = 整体已失守）— 若误：同上。
 - 残留（评审范围外，后续处理）：data/requests.db 文件本体由 sqlite 以 umask 建权（0644&~umask），与目录同隐私类；本批次不扩面，记后续裁决。
 - 门禁：test_scaffold/config_layering/config_cli/upgrade 69 passed；全量套件 python -m pytest tests/ -q → 578 passed, 2 subtests（577+1 新测试）。
+
+### Mac 端第二回执（af9bddb，darwin-arm）— 条件通过（P1 阻塞项），三 findings 与首轮同源、均已修；小观察 lockfile 已就地收编
+
+- Mac 第二轮验收（head af9bddb——早于 F1/F2/F3 修复提交 f2ad78a）：结论「条件通过，1 阻塞项」；抽验面全过（engine_domain=false、init exit 0/二次 exit 5、config diff drift=[]、loopback-anthropic→engine I15 实证、source_host note 落盘、secrets 0600）。
+- F-1（= 首轮 F1，同根因同修法）fresh-root serve 崩溃：`__main__.py` acquire 先于 load_root、locking.py:54 os.open 父目录缺失；Mac 亦建议「serve 路径 acquire 前补 root.mkdir」——与已提交 f2ad78a 修复一致，Linux 侧 RED→GREEN 已记账（MacF1 条目）。
+- F-2（= 首轮 F2）spawn 测试 vendor 假绿：与已提交 f2ad78a devEnv 全量 pin 一致。
+- F-3（= 首轮 F3）darwin listener flake：Mac 深挖根因 ECONNRESET 54——listen(1) 下首条未 accept 连接被客户端关闭后的第二个 SYN 触发内核 RST，50/50 churn 复现；与已提交 f2ad78a 测试侧修（backlog 8 + daemon accept 线程）机制对齐；darwin 全绿复跑 574 passed（passive-connect 插件轮）。
+- 小观察（非阻塞）：package-lock.json packages/product 版本位 0.1.3 vs package.json 0.1.9（I17 bump 未同步 lockfile）；Mac 建议「发布链宜随 bump 重生成」— **就地收编**：`npm install --package-lock-only --ignore-scripts` 重生成，diff 仅该 workspace 版本行（无依赖变动），提交 c472450；遗留备份 /tmp/af-lockfile-pre-regen-20261208.bak — 若误：lockfile 重生成面扩大，diff 已逐行核验为单行。
+- Mac 报告原文按其授权（「本条消息可直接交 vince-pc 转贴」）由 vince-pc 转贴 PR #62 并附处置对照。
+- 门禁：lockfile 收编不触碰代码与测试面（vitest/tsc/eslint/pytest 不受 lockfile 版本位影响），沿用本窗既有证据（gateway 578、console 566+tsc 0+eslint 0、bin 12/12）；darwin 终验申请已发（head c472450）。
