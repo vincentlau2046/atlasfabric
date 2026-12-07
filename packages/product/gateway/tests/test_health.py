@@ -27,8 +27,24 @@ class ProbeTcpTest(unittest.TestCase):
     def test_listening_socket_ok(self):
         srv = socket.socket()
         srv.bind(("127.0.0.1", 0))
-        srv.listen(1)
+        srv.listen(8)
         port = srv.getsockname()[1]
+        # Mac 验收 F3（darwin 时序敏感）：accept 由后台线程消化——backlog=1
+        # 且从不 accept 时，第二次连接在 macOS 可被拒（accept 队列行为差异）；
+        # 探活语义是「端口在听」，与是否有人 accept 无关（产品无恙，测试侧修）。
+        accepting = threading.Event()
+
+        def _accept_loop():
+            accepting.set()
+            try:
+                while True:
+                    conn, _ = srv.accept()
+                    conn.close()
+            except OSError:
+                pass  # srv.close() 后 accept 抛错即退出（daemon）
+
+        threading.Thread(target=_accept_loop, daemon=True).start()
+        accepting.wait(2.0)
         try:
             self.assertTrue(probe_tcp(f"http://127.0.0.1:{port}", timeout=2.0))
             # TCP 探活不区分 scheme（https 默认端口规则不影响显式端口）

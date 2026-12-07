@@ -21,6 +21,14 @@ function resolveDevPython() {
   return null;
 }
 
+// 安全评审 #11（Mac 验收 F2）：start 类测试全量 pin 网关源码目录——
+// gatewaySourceDir vendor 先行，树内旧 vendor 快照会让 start 路径跑旧代码
+//（vince-pc 12/12 假绿的根因）；dev 门禁必须对准本分支源码。
+function devEnv() {
+  return { ATLASFABRIC_PYTHON: resolveDevPython(),
+           ATLASFABRIC_GATEWAY_DIR: path.join(__dirname, '..', 'gateway') };
+}
+
 function runCli(args, extraEnv = {}) {
   return spawnSync(process.execPath, [CLI, ...args], {
     encoding: 'utf8',
@@ -35,7 +43,7 @@ test('test_port_conflict_exit_3', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-port-'));
   try {
     const r = runCli(['start', '--port', '9187', '--root', tmp],
-                     { ATLASFABRIC_PYTHON: resolveDevPython() });
+                     devEnv());
     assert.equal(r.status, 3, `stderr=${r.stderr}`);
     assert.match((r.stderr || '') + (r.stdout || ''), /address already in use/i);
     assert.doesNotMatch(r.stdout || '', /console_url/);  // 不改用其他端口
@@ -51,13 +59,13 @@ test('test_start_same_root_busy_exit_4_and_other_root_port_conflict_exit_3', asy
   const root2 = path.join(tmp, 'r2');
   const py = resolveDevPython();
   try {
-    const s1 = runCli(['start', '--port', '9189', '--root', root1], { ATLASFABRIC_PYTHON: py });
+    const s1 = runCli(['start', '--port', '9189', '--root', root1], { ...devEnv() });
     assert.equal(s1.status, 0, `stderr=${s1.stderr}`);
     // 同 root 重入：锁被活实例持有 → exit 4（healthz 由原实例应答，不得误判成功）
-    const s2 = runCli(['start', '--port', '9189', '--root', root1], { ATLASFABRIC_PYTHON: py });
+    const s2 = runCli(['start', '--port', '9189', '--root', root1], { ...devEnv() });
     assert.equal(s2.status, 4, `同 root 重入期望 4：stdout=${s2.stdout} stderr=${s2.stderr}`);
     // 异 root 同口：端口被外部监听占用 → exit 3
-    const s3 = runCli(['start', '--port', '9189', '--root', root2], { ATLASFABRIC_PYTHON: py });
+    const s3 = runCli(['start', '--port', '9189', '--root', root2], { ...devEnv() });
     assert.equal(s3.status, 3, `异 root 同口期望 3：stdout=${s3.stdout} stderr=${s3.stderr}`);
   } finally {
     runCli(['stop', '--root', root1]);
@@ -72,7 +80,7 @@ test('test_start_status_stop_roundtrip', async () => {
   const py = resolveDevPython();
   assert.ok(py, 'dev python not found (ATLASFABRIC_PYTHON or uv 3.11)');
   try {
-    const started = runCli(['start', '--port', '9188', '--root', root], { ATLASFABRIC_PYTHON: py });
+    const started = runCli(['start', '--port', '9188', '--root', root], { ...devEnv() });
     assert.equal(started.status, 0, `stderr=${started.stderr}`);
     const j = JSON.parse(started.stdout);
     assert.equal(j.port, 9188);

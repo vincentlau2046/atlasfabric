@@ -229,6 +229,10 @@ def main(argv=None) -> int:
 
     root = config.resolve_root(args.root, os.environ)
 
+    # Mac 验收 F1（0.1.6 隐式建根语义）：锁文件父目录必须先在——init 路径同序
+    # （_ensure_layout 先于 acquire）；迁移仍归持锁 load_root（评审 #10 TOCTOU
+    # 理由不变，锁外只建空骨架不触碰 config 域文件）。
+    config._ensure_layout(root)
     try:
         lock = locking.acquire(root, args.port)
     except locking.LockBusy as exc:
