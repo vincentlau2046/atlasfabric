@@ -577,18 +577,24 @@ def _analyze_views(af, engines, records):
     for rec in records:
         base = _af_base_url(rec["openai_base"])
         anth = rec.get("anthropic_base") or ""
+        # 冲突按派生 pid 对账（安全评审）：写落点是 derive_profile_id(name)，
+        # 预览/apply 若按原名查 pid 键控视图，不安全源名会漏判直接覆盖。
+        existing = af.get(config.derive_profile_id(rec["name"]))
+        # 自动评审 #9：enabled 报告落盘后状态——既有档案（overwrite/no-op 均
+        # 保留管理员态，I8）以其 enabled 为准；新条目才按分类给默认。
+        keep_enabled = (existing["_prof"].get("enabled")
+                        if isinstance(existing, dict)
+                        and isinstance(existing.get("_prof"), dict) else None)
         rows.append({"name": rec["name"], "base_url": _redact_base(base),
                      "models": rec["models"], "has_key": bool(rec["api_key"]),
                      # B 导入分类：逐条展示分类/默认开关/anthropic 接入声明
                      # （ingress.anthropic 是声明非派生，恒 true，与 0.1.7 一致）
                      "category": rec.get("category", "cloud"),
-                     "enabled": rec.get("category", "cloud") != "engine",
+                     "enabled": keep_enabled if isinstance(keep_enabled, bool)
+                                else rec.get("category", "cloud") != "engine",
                      "ingress_anthropic": True,
                      "anthropic_mode": "passthrough" if anth else "bridge",
                      "anthropic_base_url": _redact_base(anth) or None})
-        # 冲突按派生 pid 对账（安全评审）：写落点是 derive_profile_id(name)，
-        # 预览/apply 若按原名查 pid 键控视图，不安全源名会漏判直接覆盖。
-        existing = af.get(config.derive_profile_id(rec["name"]))
         if existing is not None and not _record_equal(existing, base, rec["api_key"],
                                                       rec["models"],
                                                       _af_base_url(anth)):

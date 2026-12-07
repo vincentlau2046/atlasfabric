@@ -148,3 +148,33 @@ class ConfigDiffTest(unittest.TestCase):
         code, out = self._cli("diff", "--against", str(expfile))
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out)["differences"], [])
+
+
+class ConfigExportFileSafetyTest(unittest.TestCase):
+    """自动评审（终审修复批次后）#8：--out 跟随符号链接会写穿目标文件；
+    O_CREAT|O_TRUNC 对已存在文件不收敛权限。O_NOFOLLOW 拒链接（fail-closed
+    干净报错）；fchmod 恒定 0600。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_export_out_rejects_symlink_and_pins_0600(self):
+        target = self.root / "target.txt"
+        target.write_text("keep-me", encoding="utf-8")
+        link = self.root / "out.json"
+        link.symlink_to(target)
+        code, out = _run_cli(["export", "--out", str(link)], self.root)
+        self.assertEqual(code, 2)
+        self.assertIn("out_unwritable", out)
+        self.assertEqual(target.read_text(), "keep-me")  # 未写穿
+        plain = self.root / "plain.json"
+        plain.write_text("{}", encoding="utf-8")
+        plain.chmod(0o644)
+        code, out = _run_cli(["export", "--out", str(plain)], self.root)
+        self.assertEqual(code, 0)
+        self.assertEqual(plain.stat().st_mode & 0o777, 0o600)

@@ -164,7 +164,16 @@ def _cmd_config(argv: list[str], root: Path) -> int:
         text = json.dumps(config_diff.redacted_export(root),
                           ensure_ascii=False, indent=2)
         if a.out:
-            fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            # 自动评审 #8：O_NOFOLLOW 拒绝符号链接（写穿目标 = 破坏无关文件）；
+            # fchmod 恒定 0600（O_CREAT 权限位只作用新建，已存在文件不收敛）。
+            try:
+                fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                             | os.O_NOFOLLOW, 0o600)
+                os.fchmod(fd, 0o600)
+            except OSError as exc:
+                print(json.dumps({"error": "out_unwritable", "detail": str(exc)}),
+                      flush=True)
+                return 2
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(text + "\n")
             print(json.dumps({"ok": True, "out": str(a.out)}), flush=True)

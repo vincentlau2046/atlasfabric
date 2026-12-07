@@ -84,6 +84,11 @@ describe("SettingsPage 配置导入卡（出货路由）", () => {
         { name: "relay-a", base_url: "https://relay-a.example", models: ["model-a"], has_key: true,
           category: "cloud", enabled: true, ingress_anthropic: true,
           anthropic_mode: "bridge", anthropic_base_url: null },
+        // 自动评审 #9：overwrite 保留管理员态（I8）——预览行如实报告落盘后
+        // 状态，既有停用云条目不得显示「启用」
+        { name: "relay-disabled", base_url: "https://relay-b.example", models: ["model-b"], has_key: true,
+          category: "cloud", enabled: false, ingress_anthropic: true,
+          anthropic_mode: "bridge", anthropic_base_url: null },
       ],
     };
     const f = fetchRouter((path, init) => {
@@ -104,6 +109,9 @@ describe("SettingsPage 配置导入卡（出货路由）", () => {
     expect(screen.getByTestId("imp-cat-local-engine")).toHaveTextContent("引擎");
     expect(screen.getByTestId("imp-cat-local-engine")).toHaveTextContent("停用");
     expect(screen.getByTestId("imp-cat-relay-a")).toHaveTextContent("云");
+    // 自动评审 #9：停用云条目（overwrite 保留）如实呈现「停用」，不得按分类硬编码「启用」
+    expect(screen.getByTestId("imp-cat-relay-disabled")).toHaveTextContent("云");
+    expect(screen.getByTestId("imp-cat-relay-disabled")).toHaveTextContent("停用");
     expect(screen.getByTestId("imp-anth-local-engine")).toHaveTextContent("直通");
     expect(screen.getByTestId("imp-anth-local-engine")).toHaveTextContent("127.0.0.1:10100");
     expect(screen.getByTestId("imp-anth-relay-a")).toHaveTextContent("桥接");

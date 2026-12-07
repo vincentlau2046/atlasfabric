@@ -191,10 +191,16 @@ export function ImportCard() {
                   <td>{u.has_key
                     ? <span className="af-badge af-badge--ok">有密钥</span>
                     : <span className="af-badge">无密钥</span>}</td>
-                  {/* 终审 I15：导入决策字段显式呈现（分类/默认开关/anthropic 声明） */}
-                  <td data-testid={`imp-cat-${u.name}`}>{u.category === "engine"
-                    ? <span className="af-badge">引擎 · 导入后停用</span>
-                    : <span className="af-badge af-badge--ok">云 · 启用</span>}</td>
+                  {/* 终审 I15：导入决策字段显式呈现（分类/默认开关/anthropic 声明）；
+                      自动评审 #9：开关如实报告落盘后状态（预览行 enabled，overwrite
+                      保留管理员态时非分类默认），缺省回退分类默认（旧预览载荷兼容） */}
+                  <td data-testid={`imp-cat-${u.name}`}>{(() => {
+                    const postEnabled = typeof u.enabled === "boolean"
+                      ? u.enabled : u.category !== "engine";
+                    return u.category === "engine"
+                      ? <span className="af-badge">引擎 · 导入后{postEnabled ? "启用" : "停用"}</span>
+                      : <span className={postEnabled ? "af-badge af-badge--ok" : "af-badge"}>云 · 导入后{postEnabled ? "启用" : "停用"}</span>;
+                  })()}</td>
                   <td data-testid={`imp-anth-${u.name}`}>{u.ingress_anthropic === false
                     ? <span className="af-badge">anthropic 关闭</span>
                     : <span className="af-badge">{u.anthropic_mode === "passthrough"

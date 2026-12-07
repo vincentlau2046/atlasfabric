@@ -1704,6 +1704,25 @@ class FinalReviewImportTest(unittest.TestCase):
         self.assertEqual(prof["source"], "user")
         self.assertEqual(prof["note"], "运维停用")
 
+    def test_preview_reports_post_apply_enabled_for_overwrite(self):
+        # 自动评审 #9：overwrite 保留管理员态（I8），但预览行 enabled 按分类给
+        # 新条目默认——既有停用云条目被预览成「云 · 启用」，确认表失真。
+        # 预览必须如实报告落盘后状态（既有档案 enabled 为 bool 时以其为准）。
+        seed_upstreams(self.root, {
+            "relay-a": {"base_url": "https://relay-a.example",
+                        "api_key": "sk-if-synthetic-0001", "models": ["model-a"]},
+        })
+        cur = config.read_profiles(self.root)
+        profs = dict(cur["profiles"])
+        profs["relay-a"]["enabled"] = False
+        config.write_profiles(self.root, profs, cur["revision"])
+        self.src.joinpath("cloud_provider.yaml").write_text(
+            IF_YAML.replace("sk-if-synthetic-0001", "sk-if-synthetic-rot"),
+            encoding="utf-8")
+        p = importer.preview(self.root, self.src)
+        rows = {r["name"]: r for r in p["upstreams"]}
+        self.assertFalse(rows["relay-a"]["enabled"])
+
     def test_loopback_anthropic_endpoint_classified_engine(self):
         # 终审 I15：分类判据含 anthropic 端点——公网 openai_base + 回环
         # anthropic_base 同样是源机引擎适配（落点机无此回环，启用即黑洞），

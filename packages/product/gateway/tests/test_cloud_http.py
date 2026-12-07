@@ -837,3 +837,49 @@ class BridgedErrorScrubTest(unittest.TestCase):
         self.assertIn("event-stream", ctype)
         self.assertNotIn("sk-upstream-credential-9", text)
         self.assertIn("[redacted]", text)
+
+
+class DuplicateModelKeyTest(unittest.TestCase):
+    """自动评审（终审修复批次后）#3：路由按 json.loads（重复成员后者胜）取 model，
+    直通路径转发原始字节——上游解析器可能取前者，路由判定与上游实际执行的模型
+    可差分化绕过 per-profile 模型约束。重复成员名一律 400 duplicate_json：
+    不路由、不转发（保真直通只在无歧义模型选择子上进行）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_duplicate_model_member_rejected_before_routing(self):
+        call(f"{self.gw.base_url}/admin/keys", "PUT",
+             {"expected_revision": 0, "keys": [{"id": "t", "key": "gw-test-key"}]})
+        stub = BodyStub({"/v1/chat/completions":
+                         ("json", (200, {"id": "x", "choices": []}))})
+        stub.start()
+        try:
+            call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+                 {"name": "relay-dup", "api_key": "sk-upstream-dup",
+                  "openai_base": stub.base_url + "/v1"})
+            call(f"{self.gw.base_url}/admin/cloud/provider-models", "POST",
+                 {"provider": "relay-dup", "action": "enable",
+                  "model": "cloud-model-1"})
+            # 字节级重复成员名（dumps 会去重，必须手拼）：路由解析取后者可路由，
+            # 直通转发原文时上游解析器可取前者——差分面。
+            raw = (b'{"model":"no-such-model","model":"cloud-model-1",'
+                   b'"messages":[{"role":"user","content":"hi"}]}')
+            req = urllib.request.Request(
+                f"{self.gw.base_url}/v1/chat/completions", data=raw,
+                headers={"Content-Type": "application/json",
+                         "Authorization": "Bearer gw-test-key"})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    status, out = r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                status, out = e.code, json.loads(e.read())
+            self.assertEqual(status, 400)
+            self.assertEqual(out["error"], "duplicate_json")
+            self.assertEqual(stub.received, [])
+        finally:
+            stub.stop()

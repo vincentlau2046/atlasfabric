@@ -56,6 +56,24 @@ class GatewayServer(ThreadingHTTPServer):
         super().server_close()
 
 
+def _json_pairs_no_dupes(pairs):
+    """数据面路由解析用：拒绝重复成员名（RFC 8259 SHOULD unique）。
+
+    自动评审 #3：路由按 json.loads（重复成员后者胜）取 model，直通转发原始
+    字节时上游解析器可能取前者——重复成员名让「路由判定」与「上游实际执行
+    的模型」可差分化绕过 per-profile 模型约束。路由决策只允许无歧义模型
+    选择子；重复成员名一律 ValueError → 400 duplicate_json，不路由不转发。
+    """
+    seen = set()
+    out = {}
+    for k, v in pairs:
+        if k in seen:
+            raise ValueError(f"duplicate JSON member: {k}")
+        seen.add(k)
+        out[k] = v
+    return out
+
+
 class _CloudHttpError(Exception):
     """云端管理面处理器内短路错误（http 状态 + 响应载荷）。"""
 
@@ -1611,7 +1629,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             self._req_key_name = None
             body = self._read_body()
             try:
-                payload = json.loads(body)
+                payload = json.loads(body, object_pairs_hook=_json_pairs_no_dupes)
                 model = payload.get("model") if isinstance(payload, dict) else None
             except json.JSONDecodeError:
                 # 记账先于响应：HTTP/1.1 + Content-Length 下客户端收到体即继续，
@@ -1620,6 +1638,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._emit("config", "info", None, 400, "invalid_json",
                            "请求体不是合法 JSON（客户端序列化问题）")
                 self._json(400, {"error": "invalid_json"})
+                return
+
+            except ValueError:
+                # 自动评审 #3：重复成员名（object_pairs_hook raise；JSONDecodeError
+                # 先于本分支捕获，此处只剩 hook 的普通 ValueError）——与 invalid_json
+                # 同一记账形态，独立原因留审计痕。
+                self._record(path, None, None, 400, _ms(t0), len(body), 0,
+                             "duplicate_json")
+                self._emit("config", "info", None, 400, "duplicate_json",
+                           "请求体含重复 JSON 成员名（拒绝歧义模型选择子）")
+                self._json(400, {"error": "duplicate_json"})
                 return
 
             key = ""
