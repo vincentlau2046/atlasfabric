@@ -91,3 +91,10 @@ Task 5: complete (commits 95cf362..9d0f8ed, tests: bash -c 'cd packages/product/
 - 修 #1：空白/控制字符在解析前拒收（_http_url_problem 首查）——urlsplit 会静默剥 tab/换行（清洗后入库的 differential），原始串带垃圾该 invalid 让操作者改源；测试注：mini-parser 不处理 YAML 转义，fixture 用字面 TAB。
 - Ruling（#2 不改）：路径内嵌凭据不特判——path 是上游端点事实的一部分（与 host 同级），预览展示与落盘内容一致（无 differential，操作者确认前看得到全部落点）；IF 约定凭据走 api_key/secrets（已映射 secrets/<ref>），path 认证形态不做检测/重组（启发式不可靠，模板重组是新特性非本版范围）；bindings.json 0600 在用户自有数据根。
 Security-triage #5: complete (tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 534 passed, 2 subtests passed in 184.96s (0:03:04))
+
+## 2026-12-08 安全评审 triage #6（Task 5 提交的自动评审，4 项）
+- 修 #2：单探墙钟上限——socket timeout 不约束 getaddrinfo 与多地址尝试（解析无超时参数），探测改工作线程 + join(timeout+2s) 封顶，超时判 down；迟到结果只留在弃线程内不发布（一个慢端点不拖住整个探测拍；弃线程 daemon 自灭）。
+- 修 #3：健康结果归属被探端点——state 带 base；binding 换端点 → snapshot 立即呈现 down/last_checked=None（unverified，快照比对当前配置零窗口），且即刻到期重探（不等退避/间隔）。发布侧残余竞态（probe_once 读配置后配置被改）由下一拍自愈（base 失配 → unverified → 重探）。
+- Ruling（#1 不改）：探测不设目的地策略——探测目标与转发目标严格同源（同一 bindings），探测不创造新可达面；引擎特性要求回环探测（127.x 引擎端口即特性本身）；「公网 binding 解析后拒私网」反而会把合法私网/本机上游误伤，且与 host_scope 语义重复。可达性判定与转发共享同一事实源，无 differential。
+- Ruling（#4 不改）：per-profile 健康不迁出 /api/status——0.1.x 管理面回环无鉴权是既定裁定（server 注释在案；/admin/profiles 等全量管理 CRUD 同面同权），健康行信息量不超出既有 admin 面；网关绑定 127.0.0.1，远程暴露非 0.1.x 姿态（双机验收经 ssh）。若未来引入远程管理鉴权，本面随全量 admin 一起迁移。
+Security-triage #6: complete (tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 536 passed, 2 subtests passed in 186.93s (0:03:06))

@@ -188,3 +188,61 @@ class HealthConfigTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProbeBoundTest(unittest.TestCase):
+    """安全评审 #6：单探墙钟上限 + 绑定身份归属。
+
+    - socket timeout 不约束 getaddrinfo 与多地址尝试——慢端点不得拖住整个
+      探测拍（超时判 down，迟到结果不发布）。
+    - 健康结果归属于被探的端点：binding 变更后旧结果不得记在新端点头上看。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    @staticmethod
+    def _prof():
+        return {"kind": "cloud", "models": ["demo-model"], "credential_ref": None,
+                "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+                "source": "user", "note": ""}
+
+    def test_slow_probe_bounded_wall_clock(self):
+        config.write_profiles(self.root, {"slow": self._prof()},
+                              config.read_profiles(self.root)["revision"])
+        config.write_bindings(self.root, {"slow": {"host_scope": "this-host",
+                                                   "openai_base_url": "http://h:9"}},
+                              config.read_bindings(self.root)["revision"])
+        mon = UpstreamHealthMonitor(self.root, interval_s=60, timeout_s=0.5,
+                                    clock=lambda: 0,
+                                    prober=lambda u, t: time.sleep(10) or True)
+        t0 = time.monotonic()
+        mon.probe_once()
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 5.0, f"probe_once blocked {elapsed:.1f}s")
+        self.assertEqual(mon.snapshot()[0]["state"], "down")
+
+    def test_binding_change_invalidates_stale_result(self):
+        config.write_profiles(self.root, {"u": self._prof()},
+                              config.read_profiles(self.root)["revision"])
+        bnd = {"host_scope": "this-host", "openai_base_url": "http://old:1"}
+        config.write_bindings(self.root, {"u": bnd},
+                              config.read_bindings(self.root)["revision"])
+        mon = UpstreamHealthMonitor(self.root, interval_s=60,
+                                    clock=lambda: 1000.0,
+                                    prober=lambda u, t: u.endswith("old:1"))
+        mon.probe_once()
+        self.assertEqual(mon.snapshot()[0]["state"], "ok")
+        # binding 换端点：旧 ok 不得记在新端点头上（unverified → down，即刻重探）
+        config.write_bindings(self.root, {"u": {"host_scope": "this-host",
+                                                "openai_base_url": "http://new:2"}},
+                              config.read_bindings(self.root)["revision"])
+        rows = mon.snapshot()
+        self.assertEqual(rows[0]["state"], "down")
+        self.assertIsNone(rows[0]["last_checked"])
+        mon.probe_once()  # 新端点即刻到期重探（不等退避/间隔）
+        self.assertEqual([r for r in mon.snapshot()][0]["state"], "down")  # new:2 探活失败

@@ -69,10 +69,35 @@ class UpstreamHealthMonitor:
                         state, checked = "unbound", None
                     else:
                         st = self._state.get(pid)
-                        state = st["state"] if st else "down"
-                        checked = st.get("last_checked") if st else None
+                        if st is None:
+                            state, checked = "down", None
+                        elif st.get("base") != base:
+                            # 评审 #6：结果归属被探端点——binding 换端点后旧结果
+                            # 不得记在新端点头上（unverified → down，待重探）
+                            state, checked = "down", None
+                        else:
+                            state, checked = st["state"], st.get("last_checked")
                 rows.append({"id": pid, "state": state, "last_checked": checked})
         return rows
+
+    def _probe_bounded(self, base):
+        """单探墙钟上限：socket timeout 不约束 getaddrinfo 与多地址尝试
+        （无解析级超时参数）——工作线程 + join 上限，超时即判 down；迟到结果
+        只留在弃线程内不发布，一个慢端点不拖住整个探测拍。"""
+        holder = {}
+
+        def work():
+            try:
+                holder["ok"] = self._prober(base, self.timeout_s)
+            except Exception:  # noqa: BLE001 — 单探异常即 down
+                holder["ok"] = False
+
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+        t.join(self.timeout_s + 2.0)  # 解析+多地址尝试的墙钟上限
+        if t.is_alive():
+            return False  # 弃线程的迟到结果永不发布
+        return holder.get("ok", False)
 
     def probe_once(self) -> None:
         try:
@@ -81,21 +106,26 @@ class UpstreamHealthMonitor:
             return  # 配置损坏不炸探测线程
         now = self._clock()
         with self._lock:
-            due = {pid: e["openai_base_url"] for pid, e in effective.items()
-                   if pid not in self._state or self._state[pid]["next_due"] <= now}
+            due = {}
+            for pid, e in effective.items():
+                base = e["openai_base_url"]
+                st = self._state.get(pid)
+                # binding 变更即刻到期（不等退避/间隔）；正常到期按 next_due
+                if st is None or st.get("base") != base or st["next_due"] <= now:
+                    due[pid] = base
         for pid, base in due.items():
-            ok = self._prober(base, self.timeout_s)
+            ok = self._probe_bounded(base)
             with self._lock:
                 prev = self._state.get(pid, {})
                 if ok:
-                    self._state[pid] = {"state": "ok", "fails": 0,
+                    self._state[pid] = {"state": "ok", "fails": 0, "base": base,
                                         "next_due": now + self.interval_s,
                                         "last_checked": config.now_iso()}
                 else:
                     fails = prev.get("fails", 0) + 1
                     delay = min(self.interval_s * (2 ** min(fails, 4)),
                                 self.interval_s * 16)
-                    self._state[pid] = {"state": "down", "fails": fails,
+                    self._state[pid] = {"state": "down", "fails": fails, "base": base,
                                         "next_due": now + delay,
                                         "last_checked": config.now_iso()}
         with self._lock:  # 摘除已不在路由视图的陈旧探测态
