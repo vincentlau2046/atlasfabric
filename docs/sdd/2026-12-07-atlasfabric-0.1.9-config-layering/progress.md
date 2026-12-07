@@ -1,0 +1,25 @@
+# SDD ledger — plan: docs/superpowers/plans/2026-12-07-atlasfabric-0.1.9-config-layering.md
+
+- 执行端：vince-pc（用户 2026-12-07 晚裁决：0.1.10 引擎交付退场、主线由 vince-pc 接手；Mac 配合经 ssh homemac + claude -p 直连）
+- BASE：3180a71（main，#66 合入后）；分支 docs/018-config-layering 已 rebase 至该基点，4 个 docs 提交重写为 9074c84/14a808d/8fe1375 + 勘误 d5e2948（文件名/标题 0.1.8→0.1.9 + 编号来龙去脉注记）
+- Ruling（编号）：本块发布号 = npm 0.1.9（合入序定版本；0.1.8=数据面收尾已发布；引擎交付块经用户裁决退场，#64 v2 编号映射作废）——成本：若引擎交付后续复活须重排号，以合入序为准再裁。
+- Ruling（评审路径）：计划作者=Mac（设计权威端），三批用户裁决逐字在案且 Mac 交出评论明示「用户已裁决…实施」；按用户「接手即推进」指示不再等额外 fabric-reviewer 轮次，终审 fresh-context 全分支评审照旧（0.1.8 先例）——成本：计划级缺陷若漏网将由终审兜底，届时修复成本高于事前评审。
+- Ruling（发布授权）：按计划全局约束「发布无需当次授权（授权边界修正 2026-12-07）：npm publish 按发布链纪律自动执行；升级两端生产实例须审批」执行——取代早前「发布须用户批准」红线（用户自订修正）。
+- Pre-flight 接口盘点：Task 1 产出 schema（profiles/bindings/ingress + 迁移 + unbound 装载）被 Task 2（判定序消费 binding/ingress）、Task 3（credential_ref 写 secrets）、Task 4（导入产 profile+binding+ingress）、Task 5（health 按上游 id）、Task 8（模板同 schema）消费——单一生产者多消费者，冲突面 = schema 字段定稿一次性锁定；Task 2 依赖 Task 1 的 anthropic_base_url/ingress 字段名；Task 8 显式依赖 Task 1 定稿（计划已注明顺序）。无交叉冲突。
+- Task 1 Ruling: 迁移即写 secrets（secrets/upstreams/<id> 0600），Task 3 范围收缩为 keys.json 值外移 + admin 写路径 + 导出无明文断言——迁移若不落 secrets，明文仍留旧文件，迁移不完整——错则旧明文残留、回滚/前滚语义含混。
+- Task 1 Ruling: 回滚 = .bak 改名字节保真恢复，不做明文镜像；.bak 改名后旧数据不参与（迁移后删 bindings 不复活），防旧数据覆盖新 profiles——错则用户改配置后被静默回滚。
+- Task 1 Ruling: profile id 须单段安全字符（config.profile_id_valid）；迁移对不安全旧 id 派生 u-<sha256[:16]> 并在 note 留痕原 id——错则 admin/导入/记账按 id 对账断链。
+- Task 1 Ruling: /admin/upstreams 退役（404）；控制台调用方本分支内暂坏，Task 6 收敛（单 PR 分期边界，vitest mock 不受影响）——错则 PR 期间控制台路由页不可用（已知接受）。
+- Task 1 Ruling: 崩溃窗口语义：旧 upstreams.json 在且 (profiles,bindings) 不全在 → 重切分；.bak 改名后旧文件不参与——错则半写状态卡死或重复迁移。
+- Task 1 Ruling: profiles/bindings 未知字段 fail-closed 拒收（400 invalid_config）——分层 schema 是契约，静默丢弃造成配置漂移错觉——错则拼错字段静默失效。
+- Task 1 Ruling: secrets 缺失时路由继续（api_key=""），不因凭据缺失拒路由——与 0.1.7 空串行为一致——错则凭据文件丢失引发全量 no_route。
+- Task 1 Ruling: e2e 明文密钥不经 HTTP——product-e2e.sh 直接写 secrets/upstreams/<id>（0600），与迁移/导入写路径同语义；9 处 /admin/upstreams 全改 profiles+bindings 端点对——错则 e2e 与真实写路径脱节。
+- Task 1 Ruling: 记账行 read-after-write 时序——成功路径 _record 在响应 flush 之后（既有产品语义，与 0.1.7 相同；e2e 33/33 从未触雷），满载下测试可抢先于 sqlite commit；三处 _latest_row 改有界轮询（2s，行真缺失仍 fail），产品序不动（test_bridge_http 第三类本有同款先例注释）——错则 2s 窗口内仍不出现即为真回归，轮询不吞。
+Task 1: complete (commits ef816f4..9076592, tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 472 passed, 2 subtests passed in 167.34s (0:02:47))
+- Task 1 Ruling（安全评审 triage，后台自动评审 10 项裁决）：#6 脱敏集与可路由性解耦（修）、#1 导入冲突按派生 pid 对账（修）、#8 大小写歧义 id 三写路径拒收（修）；#2/#6-atomic 导入双 CAS 非原子接受——写序 secrets→profiles→bindings 已 fail-safe（secret 失败先于引用，binding 失败留 unbound 不路由），世代staging 架构变更不入本版——错则短暂空键窗口，健康面可见、重试自愈；#3 静默重启用不成立——既有条目 _prof 原样回写（enabled/ingress 保留），新条目无可"重启用"之物；#7 secrets 路径遍历不可达——ref 逐段正则（.. 与绝对路径无法成段、≤3 段、≤200 字符），no-follow/不透明句柄超出本地威胁模型（能种 symlink 者已拥有数据目录）；#9 迁移不取锁接受——锁在读路径会阻断运行中网关的只读 CLI，迁移幂等原子且崩溃窗口有测试钉住；#10 回滚快照不含 secrets 世代——顺延 Task 3（A2 凭据外移）整体收编 secrets 域入 manifest；#4/#5（双端点直通/ingress 门）= Task 2 本体，随后实施。
+2026-12-08 机制 v2 生效首动作（Mac fabric-main 通知 C4 执行；WIP 推送 + ledger 入仓 + 认领块更新）：
+- 分支 docs/018-config-layering 推送 origin：顶点 **385cea5**（`--force-with-lease`，1da5915 → 385cea5）。origin 旧链 64f6afc/8772d82/5c169c1/1da5915 为 2026-12-07 接手时 rebase 前的 docs 提交（重写为 821cd96/9074c84/14a808d/8fe1375 + 勘误 d5e2948），本次推送前已核验内容无损（旧链仅触计划文档一文件，其内容完整在位）；rebase 记录按 v2 §1 落 PR #62 评论。基点 3180a71 = main 顶点（#66 合入后）。
+- ledger 入仓（v2 §3）：本文件正典位置 = `docs/sdd/2026-12-07-atlasfabric-0.1.9-config-layering/progress.md`，随分支走；`.superpowers/` 原副本移除（scratch 易失，跨机交接只认仓内）。
+- PR #62 认领块更新为 v2 格式：`owner: vince-pc | block: config-layering | base: 3180a71`；旧「协作字段」块整块收编进正文（版本策略 0.1.8→0.1.9 按编号勘误；发布授权约束按上方 Ruling（发布授权）同步）；PR 转 draft（Task 2 起续办；draft 计入单线，§1）。
+- 状态：Task 1 complete（上行，472 passed + 安全评审三修 385cea5）；下一 Task 2（A1b 统一 anthropic 接入语义：三分支同判定序、ingress=false 显式 404、双端点直通、OpenAI-only 桥接）。
+- 24h 失联出口（v2 §4）对齐确认（第二轮 C3，无异议）：机器只做单线判定、绝不超时接管（§1/§7）；§4 出口为接手方 PR 评论公开宣告的人工/agent 动作，可审计，受 §1 用户裁决最高位随时推翻，守方恢复活动后争议交用户裁决。
