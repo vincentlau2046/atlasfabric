@@ -1,6 +1,7 @@
 # 0.1.6 Task 3：IF → AF 显式导入首批（importer.py）。
 # fixture 全合成凭据；security.db 只有 digest（不可迁移）——预览如实声明。
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -598,3 +599,158 @@ class SourceAccessTest(unittest.TestCase):
         p = importer.preview(self.root, src)
         self.assertNotIn("pass99", json.dumps(p))
         self.assertEqual(p["upstreams"][0]["base_url"], "https://cred.example")
+
+
+# ---------- 0.1.8 Task 1：观测数据域只读预览（metadata-only，合成数据） ----------
+
+# IF request_log.db 真实表形（vince-pc 现网取证；列子集按本域消费面钉契约）
+_IF_REQUEST_LOG_DDL = """
+CREATE TABLE request_log (
+  id INTEGER PRIMARY KEY, req_id TEXT NOT NULL, key_name TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL, status INTEGER NOT NULL, ttft_ms REAL,
+  tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
+  duration_ms REAL NOT NULL DEFAULT 0.0, route TEXT NOT NULL DEFAULT 'local',
+  cloud_provider TEXT, error TEXT, timestamp REAL NOT NULL, ts TEXT NOT NULL DEFAULT '',
+  tokens_in_cached INTEGER NOT NULL DEFAULT 0, agent TEXT NOT NULL DEFAULT '',
+  ua TEXT NOT NULL DEFAULT '', x_app TEXT NOT NULL DEFAULT '',
+  cost TEXT NOT NULL DEFAULT 'local', metadata TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE device_power_samples (
+  ts INTEGER PRIMARY KEY, platform TEXT NOT NULL, accelerator TEXT NOT NULL DEFAULT '',
+  device_id TEXT NOT NULL DEFAULT '', watts REAL NOT NULL, source TEXT NOT NULL
+);
+CREATE TABLE gpu_power_samples (ts INTEGER, watts REAL);
+"""
+
+
+def _make_obs_root(base: Path, *, with_request_log: bool = True,
+                   with_power: bool = True, with_token_stats: bool = True,
+                   corrupt_db: bool = False, wal: bool = False) -> Path:
+    src = base / "obsroot"
+    src.mkdir(parents=True, exist_ok=True)
+    if with_request_log:
+        db = src / "request_log.db"
+        if corrupt_db:
+            db.write_bytes(b"truncated-not-sqlite")
+        else:
+            con = sqlite3.connect(db)
+            con.executescript(_IF_REQUEST_LOG_DDL)
+            con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                        " tokens_out, tokens_in_cached, timestamp, ts)"
+                        " VALUES ('r1','if-model-a',200,100,20,50,1.0,'2026-12-01T00:00:01Z')")
+            con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                        " tokens_out, tokens_in_cached, timestamp, ts)"
+                        " VALUES ('r2','if-model-a',200,60,10,30,2.0,'2026-12-01T00:00:02Z')")
+            con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                        " tokens_out, tokens_in_cached, timestamp, ts)"
+                        " VALUES ('r3','if-model-b',200,5,1,0,3.0,'2026-12-02T00:00:03Z')")
+            if with_power:
+                con.execute("INSERT INTO device_power_samples VALUES"
+                            " (1000,'linux','npu','0',55.5,'test')")
+                con.execute("INSERT INTO device_power_samples VALUES"
+                            " (2000,'linux','npu','0',60.0,'test')")
+            con.commit()
+            con.close()
+        if wal:
+            (src / "request_log.db-wal").write_bytes(b"")
+    if with_token_stats:
+        (src / "token-stats.json").write_text(json.dumps({
+            "local": {
+                "2026-11-07": {"if-model-a": {"prompt_tokens": 10, "generation_tokens": 2,
+                                              "requests": 3}},
+                "2026-11-08": {"if-model-a": {"prompt_tokens": 5, "generation_tokens": 1,
+                                              "requests": 1}},
+            },
+            "cloud": {
+                "2026-11-07": {"if-model-b": {"prompt_tokens": 0, "generation_tokens": 0,
+                                              "requests": 2}},
+            },
+        }), encoding="utf-8")
+    return src
+
+
+class ObservabilityPreviewTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_preview_readonly_with_wal_leaves_source_untouched(self):
+        # Review 1：IF 网关可能带 -wal 在跑 —— 只读打开，源文件 mtime 不得变化
+        src = _make_obs_root(self.base, wal=True)
+        before = {p.name: p.stat().st_mtime_ns
+                  for p in src.iterdir() if p.is_file()}
+        out = importer.preview_observability(self.root, src)
+        self.assertEqual(out["domain"], "observability")
+        self.assertEqual(out["request_log"]["rows"], 3)
+        after = {p.name: p.stat().st_mtime_ns
+                 for p in src.iterdir() if p.is_file()}
+        self.assertEqual(before, after)
+
+    def test_preview_metadata_shape(self):
+        src = _make_obs_root(self.base)
+        out = importer.preview_observability(self.root, src)
+        self.assertEqual(out["request_log"]["rows"], 3)
+        self.assertEqual(out["request_log"]["first_ts"], "2026-12-01T00:00:01Z")
+        self.assertEqual(out["request_log"]["last_ts"], "2026-12-02T00:00:03Z")
+        top = out["request_log"]["models"][0]           # 按 requests 降序
+        self.assertEqual(top["model"], "if-model-a")
+        self.assertEqual(top["requests"], 2)
+        self.assertEqual(top["tokens_in"], 160)
+        self.assertEqual(top["tokens_in_cached"], 80)
+        self.assertEqual(top["tokens_out"], 30)
+        self.assertFalse(out["request_log"]["truncated"])
+        self.assertEqual(out["power"]["device_rows"], 2)
+        self.assertEqual(out["power"]["gpu_rows"], 0)
+        self.assertEqual(sorted(out["token_stats"]["sources"]), ["cloud", "local"])
+        self.assertEqual(out["token_stats"]["days"], 2)
+        self.assertEqual(out["partial"], [])
+        self.assertIsNone(out["previous"])
+        # metadata-only：无密钥值、无原始行字段
+        blob = json.dumps(out)
+        self.assertNotIn("api_key", blob)
+        self.assertNotIn("req_id", blob)
+
+    def test_preview_models_truncated_at_200(self):
+        # Review 3：40 万行级 —— models 封顶 200，SQL 聚合不在 Python 逐行装载
+        src = _make_obs_root(self.base)
+        con = sqlite3.connect(src / "request_log.db")
+        for i in range(210):
+            con.execute("INSERT INTO request_log (req_id, model, status, tokens_in,"
+                        " tokens_out, tokens_in_cached, timestamp, ts)"
+                        " VALUES (?, ?, 200, 1, 1, 0, ?, ?)",
+                        (f"rx{i}", f"if-model-{i:03d}", float(i),
+                         f"2026-12-03T00:00:{i:02d}Z"))
+        con.commit()
+        con.close()
+        out = importer.preview_observability(self.root, src)
+        self.assertTrue(out["request_log"]["truncated"])
+        self.assertEqual(len(out["request_log"]["models"]), 200)
+
+    def test_preview_missing_sources(self):
+        both = _make_obs_root(self.base, with_request_log=False,
+                              with_token_stats=False)
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_observability(self.root, both)
+        part = _make_obs_root(self.base / "p2", with_token_stats=False)
+        out = importer.preview_observability(self.root, part)
+        self.assertTrue(out["partial"])
+        self.assertIn("token-stats.json", out["partial"][0])
+
+    def test_preview_corrupt_db(self):
+        src = _make_obs_root(self.base, corrupt_db=True)
+        with self.assertRaises(importer.ImportSourceError):
+            importer.preview_observability(self.root, src)
+
+    def test_preview_fingerprint_stability(self):
+        src = _make_obs_root(self.base)
+        fp1 = importer.preview_observability(self.root, src)["source_fingerprint"]
+        fp2 = importer.preview_observability(self.root, src)["source_fingerprint"]
+        self.assertEqual(fp1, fp2)
+        os.utime(src / "token-stats.json", ns=(1_000_000_000, 1_000_000_000))
+        fp3 = importer.preview_observability(self.root, src)["source_fingerprint"]
+        self.assertNotEqual(fp1, fp3)

@@ -571,3 +571,143 @@ def apply(root, source, confirmed=False, overwrite=False, expected_fingerprint=N
     return {"status": "applied", "imported_upstreams": imported,
             "skipped": skipped, "fingerprint": fp, "applied_at": applied_at,
             "keys": keys}
+
+
+# ---------- 0.1.8 ④：导入第二批 —— 观测数据域 / 已装能力包清单域 ----------
+# 语义（delivery §2/0.1.8）：metadata-only 转换导入 —— 只读预览（无密钥值、无原始行）
+# → 显式确认 → 写 AF 台账；绝不把 IF 原始行写进 AF 根，keys 域绝不写入。
+
+IMPORT_DOMAINS: tuple[str, ...] = ("config", "observability", "packs")
+
+# 指纹参与文件：-shm 是瞬态共享内存（只读连接也可能触碰），不计入源现状。
+_OBS_FP_FILES = ("request_log.db", "request_log.db-wal", "token-stats.json")
+_OBS_MODELS_CAP = 200
+
+
+def _stat_fingerprint(source, names) -> str:
+    """源现状指纹：names 中实际存在的文件按 (name, size, mtime_ns) 排序后 sha256。
+
+    stat 级指纹（免整库读取，40 万行级库零拷贝）；一个参与文件都不存在 →
+    ImportSourceError（端点 400）。"""
+    source = Path(source)
+    blobs = []
+    for name in names:
+        p = source / name
+        if p.is_file():
+            st = p.stat()
+            blobs.append([name, st.st_size, st.st_mtime_ns])
+    if not blobs:
+        raise ImportSourceError("源目录缺少本域所需文件")
+    blobs.sort()
+    payload = json.dumps(blobs, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _ro_connect(db_path: Path):
+    """sqlite 只读连接（绝不写源文件）；-shm 不可写等场景退 immutable 快照。
+
+    immutable 语义 = 忽略 journal/-wal 的独立快照读，仅在源静止时使用（导入
+    演练属迁移停机窗口），partial/注释如实声明。"""
+    uri = f"file:{urllib.parse.quote(str(db_path))}?mode=ro"
+    try:
+        con = sqlite3.connect(uri, uri=True)
+        con.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        return con
+    except sqlite3.OperationalError:
+        con = sqlite3.connect(uri + "&immutable=1", uri=True)
+        con.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        return con
+
+
+def _load_observability(source) -> dict:
+    """观测源读取：聚合 metadata（SQL GROUP BY，Python 不逐行装载）。
+
+    返回 {request_log, power, token_stats, partial, fingerprint, files}；
+    源不可解析/库损坏 → ImportSourceError。"""
+    source = Path(source)
+    if not source.is_dir():
+        raise ImportSourceError(f"源目录不存在: {source}")
+    fp = _stat_fingerprint(source, _OBS_FP_FILES)
+    files = [n for n in _OBS_FP_FILES if (source / n).is_file()]
+    partial: list[str] = []
+    request_log = None
+    power = None
+    token_stats = None
+
+    db_path = source / "request_log.db"
+    if db_path.is_file():
+        con = None
+        try:
+            con = _ro_connect(db_path)
+            tables = {r[0] for r in
+                      con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "request_log" not in tables:
+                raise ImportSourceError("request_log.db 缺少 request_log 表")
+            rows, first_ts, last_ts = con.execute(
+                "SELECT COUNT(*), MIN(ts), MAX(ts) FROM request_log").fetchone()
+            model_rows = con.execute(
+                "SELECT model, COUNT(*), COALESCE(SUM(tokens_in),0),"
+                " COALESCE(SUM(tokens_in_cached),0), COALESCE(SUM(tokens_out),0)"
+                " FROM request_log GROUP BY model ORDER BY 2 DESC, 1 LIMIT ?",
+                (_OBS_MODELS_CAP + 1,)).fetchall()
+            if "device_power_samples" in tables or "gpu_power_samples" in tables:
+                bounds = []
+                counts = []
+                for table in ("device_power_samples", "gpu_power_samples"):
+                    if table not in tables:
+                        counts.append(0)
+                        continue
+                    n, lo, hi = con.execute(
+                        f"SELECT COUNT(*), MIN(ts), MAX(ts) FROM {table}").fetchone()
+                    counts.append(n)
+                    bounds += [v for v in (lo, hi) if v is not None]
+                power = {"device_rows": counts[0], "gpu_rows": counts[1],
+                         "first_ts": min(bounds) if bounds else None,
+                         "last_ts": max(bounds) if bounds else None}
+        except sqlite3.Error as exc:
+            raise ImportSourceError(f"源观测库不可读: {exc}") from exc
+        finally:
+            if con is not None:
+                con.close()  # 网关长驻：预览反复执行不得泄漏只读句柄
+        models = [{"model": m, "requests": c, "tokens_in": ti,
+                   "tokens_in_cached": tic, "tokens_out": to}
+                  for m, c, ti, tic, to in model_rows]
+        truncated = len(models) > _OBS_MODELS_CAP
+        request_log = {"rows": rows, "first_ts": first_ts, "last_ts": last_ts,
+                       "truncated": truncated, "models": models[:_OBS_MODELS_CAP]}
+
+    ts_path = source / "token-stats.json"
+    if ts_path.is_file():
+        try:
+            doc = json.loads(ts_path.read_text(encoding="utf-8"))
+        except (ValueError, OSError) as exc:
+            raise ImportSourceError(f"token-stats.json 不可解析: {exc}") from exc
+        if not isinstance(doc, dict):
+            raise ImportSourceError("token-stats.json 形态非法（顶层须为对象）")
+        days: set = set()
+        for by_date in doc.values():
+            if isinstance(by_date, dict):
+                days.update(by_date.keys())
+        token_stats = {"sources": sorted(str(k) for k in doc), "days": len(days)}
+
+    if request_log is None and token_stats is None:
+        raise ImportSourceError(
+            "源缺少观测数据（request_log.db 与 token-stats.json 均缺席）")
+    if request_log is None:
+        partial.append("request_log.db 缺席（无请求历史可聚合）")
+    elif power is None:
+        partial.append("功耗时序缺席（device_power_samples/gpu_power_samples 无数据）")
+    if token_stats is None:
+        partial.append("token-stats.json 缺席")
+    return {"request_log": request_log, "power": power, "token_stats": token_stats,
+            "partial": partial, "fingerprint": fp, "files": files}
+
+
+def preview_observability(root, source) -> dict:
+    """观测域只读预览：聚合 metadata + 既有台账（previous），无密钥值、无原始行。"""
+    obs = _load_observability(source)
+    previous = _state_load(Path(root) / "data" / "import_observability.json")
+    return {"domain": "observability", "source_fingerprint": obs["fingerprint"],
+            "request_log": obs["request_log"], "power": obs["power"],
+            "token_stats": obs["token_stats"], "partial": obs["partial"],
+            "previous": previous.get("status") == "applied" and previous or None}
