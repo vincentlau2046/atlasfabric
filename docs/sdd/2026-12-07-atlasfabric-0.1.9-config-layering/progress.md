@@ -69,3 +69,11 @@ Task 4: complete (commits 335e817..a9c8978, tests: bash -c 'cd packages/product/
 - Ruling（#2 不改，设计已覆盖）：双端点激活的显式批准 = preview（逐条展示 openai/anthropic 两落点脱敏值 + 直通/桥接模式）→ expected_fingerprint 绑定快照 → confirmed=true apply；再要求独立批准记录是同一确认的双门票。连接时本地目的地策略不引入：目标机回环上游是引擎特性的正身（管理员显式启用即 opt-in，note 已标注源机回环），一刀切阻断即毁掉引擎导入。
 - 验证：test_reimport_detects_changed_anthropic_destination 首版测试前提双错（src1 用无 anthropic 的默认 fixture）——修正测试后以 git stash 复验「无修复必红、有修复必绿」（RED=ImportConflict 未抛出）。
 Security-triage #3: complete (tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 516 passed, 2 subtests passed in 181.78s (0:03:01))
+
+## 2026-12-08 安全评审 triage #4（triage #3 提交的自动评审，4 项）
+- 修 #2：anthropic 落点比对改 stored 原样 vs 源单次剥离——二次剥 /v1 会把「带 /v1 的 binding」与「AF 形源声明」判等（逐字直通落点不同，判等吞掉归一机会；userinfo 残留同理）。判不等 → 冲突 → overwrite 归一为 AF 形（即评审建议的显式授权重写路径）。
+- 修 #3：_af_base_url 统一重建——userinfo/query/fragment 一律不落 bindings.json、不进预览（原先仅 userinfo 分支重建，无 userinfo 时 query/fragment 原样穿透）。
+- 修 #4：_http_url_problem 校验 scheme/主机名/端口（端口越界在 .port 取值才抛 ValueError，urlsplit 试解析拦不住，原实现 500 炸预览/apply）——问题进 invalid 清单 fail-closed；_af_base_url 端口取值护栏（不炸，原样返回交校验层拒收）。
+- Ruling（#1 不改，重申 triage #3 #2 裁决）：连接时本地目的地策略不引入——目标机回环上游是引擎特性正身（管理员显式启用即 opt-in）；DNS 解析可在转发前变化使任何导入时判定失真，故分类仅定默认态+标注（安全方向：可证回环才禁用），死端点可见性由 Task 5 健康徽标承担；域名类端点在导入时解析会引入网络依赖且 DNS rebinding 下无静态答案。
+- 验证注：test_stored_v1_form 首版又犯「前提双触发」（seed api_key 与源不同，冲突来自密钥差异）——对齐密钥后以 assertRaises 处 RED 复验（ImportConflict not raised）。
+Security-triage #4: complete (tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q --ignore=tests/test_health.py' → 519 passed, 2 subtests passed in 181.41s (0:03:01)；test_health.py 为 Task 5 RED 在制，缺 health.py 收集错误属预期)

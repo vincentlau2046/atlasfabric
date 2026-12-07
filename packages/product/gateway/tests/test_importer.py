@@ -1548,3 +1548,65 @@ class ImportClassificationSecurityTest(unittest.TestCase):
         for bad in ("bad\nhost", "x" * 101, "", 123):
             with self.assertRaises(importer.ImportSourceError, msg=repr(bad)):
                 importer.apply(self.root, src, confirmed=True, source_host=bad)
+
+
+class ImportUrlHardeningTest(unittest.TestCase):
+    """Task 4 安全评审 #4：URL 硬化——/v1 双剥不等价、query/fragment 不落盘、
+    端口/主机名校验 fail-closed（不 500）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_stored_v1_form_is_not_equivalent_to_af_form(self):
+        # 既有 binding 的 anthropic 端点带 /v1（非 AF 约定形）≠ 源声明（剥离形）：
+        # 逐字直通落点不同 → 冲突，overwrite 时归一为 AF 形；不得二次剥离后判等
+        seed_upstreams(self.root, {
+            "relay-a": {"base_url": "https://relay-a.example",
+                        "api_key": "sk-if-synthetic-0001", "models": ["model-a"],
+                        "anthropic_base_url": "https://relay-a.example/anthropic/v1"}})
+        src = _make_if_root(self.base / "ifv1", yaml_text=IF_YAML_CLASSIFIED)
+        with self.assertRaises(importer.ImportConflict):
+            importer.apply(self.root, src, confirmed=True)
+        importer.apply(self.root, src, confirmed=True, overwrite=True)
+        bnd = config.read_bindings(self.root)["bindings"][
+            config.derive_profile_id("relay-a")]
+        self.assertEqual(bnd["anthropic_base_url"],
+                         "https://relay-a.example/anthropic")  # 归一为 AF 形
+
+    def test_query_and_fragment_dropped_from_binding(self):
+        yaml_q = IF_YAML.replace(
+            "openai_base: https://relay-a.example/v1",
+            "openai_base: https://relay-a.example/v1?api_token=sk-query-secret#frag")
+        src = _make_if_root(self.base / "ifq", yaml_text=yaml_q)
+        p = importer.preview(self.root, src)
+        self.assertNotIn("sk-query-secret", json.dumps(p))
+        importer.apply(self.root, src, confirmed=True)
+        bnd = config.read_bindings(self.root)["bindings"][
+            config.derive_profile_id("relay-a")]
+        self.assertEqual(bnd["openai_base_url"], "https://relay-a.example")
+
+    def test_port_and_hostname_problems_fail_closed_as_invalid(self):
+        yaml_bad = """\
+providers:
+  bad-port:
+    openai_base: http://relay-bad.example:99999/v1
+    enabled_models:
+      - model-bp
+  no-host:
+    openai_base: http:///v1
+    enabled_models:
+      - model-nh
+"""
+        src = _make_if_root(self.base / "ifbad", yaml_text=yaml_bad)
+        p = importer.preview(self.root, src)  # 预览不炸（原实现端口取值抛 ValueError）
+        reasons = {i["name"]: i["reason"] for i in p["invalid"]}
+        self.assertIn("端口", reasons["bad-port"])
+        self.assertIn("主机名", reasons["no-host"])
+        with self.assertRaises(importer.ImportSourceError):  # apply 拒写
+            importer.apply(self.root, src, confirmed=True)

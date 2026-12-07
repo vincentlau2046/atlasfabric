@@ -315,24 +315,46 @@ def _scan_keys(main_blob, wal_blob=None):
 
 
 def _af_base_url(openai_base):
-    """IF openai_base 含 /v1（转发自拼），AF base_url 不带 /v1（网关自拼）——剥离。
+    """IF 端点 → AF base_url：剥 /v1（网关自拼版本段）、剥 userinfo、丢 query/fragment。
 
-    安全评审 #3：userinfo（user:pass@）绝不落 bindings.json（凭据明文不进配置
-    文件）——鉴权值走 secrets/<credential_ref>，URL 一律重建为无 userinfo 形态。"""
-    b = (openai_base or "").strip().rstrip("/")
-    if b.endswith("/v1"):
-        b = b[:-3]
+    安全评审 #3/#4：鉴权值唯一归 secrets/<ref>——URL 一律重建为
+    scheme://host[:port]/path 形态（userinfo/query/fragment 不落 bindings.json，
+    预览也零外泄）；端口越界等取值错误不炸（原样返回，由校验层拒收）。"""
+    b = (openai_base or "").strip()
     try:
         parts = urllib.parse.urlsplit(b)
     except ValueError:
-        return b
-    if parts.username is None and parts.password is None:
-        return b
+        return b.rstrip("/")
     host = parts.hostname or ""
     if ":" in host and not host.startswith("["):
         host = "[%s]" % host
-    netloc = host + (":%d" % parts.port if parts.port else "")
-    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    netloc = host + (":%d" % port if port else "")
+    path = (parts.path or "").rstrip("/")
+    if path.endswith("/v1"):
+        path = path[:-3]
+    return urllib.parse.urlunsplit((parts.scheme, netloc, path, "", ""))
+
+
+def _http_url_problem(u):
+    """http(s) 端点校验：返回问题描述或 None（可收）。
+
+    安全评审 #4：scheme/主机名/端口一并验——端口越界在 .port 取值时才抛
+    ValueError，只 urlsplit 试解析拦不住（原实现会以 500 炸预览/apply）。"""
+    try:
+        parts = urllib.parse.urlsplit(u)
+    except ValueError:
+        return "无法解析"
+    if not parts.hostname:
+        return "缺主机名"
+    try:
+        parts.port
+    except ValueError:
+        return "端口越界"
+    return None
 
 
 def _is_loopback_url(url):
@@ -427,17 +449,17 @@ def _provider_records(doc, secrets_map):
             invalid.append({"name": name,
                             "reason": "anthropic_base 非 http(s) URL"})
             continue
-        # 安全评审 #3：畸形 URL（urlsplit 解析失败）先拒后写——不可解析的
-        # 端点进 invalid 清单，绝不带着无法消毒的原文落 binding/预览
+        # 安全评审 #4：scheme 之外再验主机名/端口/可解析性——问题进 invalid
+        # 清单 fail-closed，绝不以 500 炸预览/apply
         malformed = False
         for label, u in (("openai_base", base), ("anthropic_base", anth)):
-            if u:
-                try:
-                    urllib.parse.urlsplit(u)
-                except ValueError:
-                    invalid.append({"name": name, "reason": f"{label} 无法解析"})
-                    malformed = True
-                    break
+            if not u:
+                continue
+            problem = _http_url_problem(u)
+            if problem is None:
+                continue
+            invalid.append({"name": name, "reason": f"{label} {problem}"})
+            malformed = True
         if malformed:
             continue
         enabled = rec.get("enabled_models")
@@ -504,8 +526,11 @@ def _record_equal(existing, base, api_key, models, anth_base=None):
             and list(existing.get("models") or []) == models):
         return False
     if anth_base:
+        # 评审 #4：stored 值原样比对（不得二次剥 /v1 判等——/v1 形 binding 与
+        # AF 形源声明的逐字直通落点不同，判等会吞掉归一机会；userinfo 残留
+        # 同理判不等，经冲突 overwrite 消毒）
         cur = (existing.get("_bnd") or {}).get("anthropic_base_url") or ""
-        if _af_base_url(cur) != anth_base:
+        if cur != anth_base:
             return False
     return True
 
