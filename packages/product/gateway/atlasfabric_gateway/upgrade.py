@@ -88,6 +88,11 @@ def backup_data_root(root: Path) -> Path:
                 dst = tmp / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
+                # SQLite -wal 成对副本：未 checkpoint 的已提交帧随快照保留
+                # （安全复审⑤；-shm 不拷，打开时由 SQLite 自行重建）
+                wal = src.with_name(src.name + "-wal")
+                if wal.is_file():
+                    shutil.copy2(wal, tmp / (rel + "-wal"))
         os.replace(tmp, final)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)

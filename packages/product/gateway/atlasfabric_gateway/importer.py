@@ -600,11 +600,15 @@ _OBS_MODEL_NAME_MAX = 256
 
 
 _OBS_MEMBER_MAX = 8 << 30  # 单成员快照上限（现网 40 万行级 ≈ 百 MB，上限留量）
+# JSON 成员（token-stats.json / packs/state.json）是台账级小文件：独立收紧上限，
+# 避免 8GiB 快照上限成为 json.loads 峰值内存口子（安全复审⑤）。
+_OBS_JSON_MAX = 64 << 20
 
 
-def _read_bound(path: Path) -> bytes:
+def _read_bound(path: Path, *, max_bytes: int | None = None) -> bytes:
     """单次 O_NOFOLLOW 打开读全部字节（TOCTOU 收口）；仅常规文件；读中持续
-    计数超限即拒（文件增长不可绕过）。"""
+    计数超限即拒（文件增长不可绕过）。max_bytes 缺省用 _OBS_MEMBER_MAX。"""
+    cap = _OBS_MEMBER_MAX if max_bytes is None else max_bytes
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -616,9 +620,9 @@ def _read_bound(path: Path) -> bytes:
             if not chunk:
                 return b"".join(chunks)
             total += len(chunk)
-            if total > _OBS_MEMBER_MAX:
+            if total > cap:
                 raise ImportSourceError(
-                    f"源成员超过快照上限（{_OBS_MEMBER_MAX} 字节）")
+                    f"源成员超过快照上限（{cap} 字节）")
             chunks.append(chunk)
     finally:
         os.close(fd)
@@ -749,7 +753,7 @@ def _load_observability(source) -> dict:
         if ts_path.is_symlink():
             raise ImportSourceError("源成员为符号链接（fail-closed）: token-stats.json")
         try:
-            blob = _read_bound(ts_path)
+            blob = _read_bound(ts_path, max_bytes=_OBS_JSON_MAX)
         except OSError as exc:
             raise ImportSourceError(f"token-stats.json 不可读: {exc}") from exc
         digests["token-stats.json"] = hashlib.sha256(blob).hexdigest()
@@ -916,7 +920,7 @@ def _load_packs_state(source) -> tuple:
     if state_path.is_symlink():
         raise ImportSourceError("源成员为符号链接（fail-closed）: packs/state.json")
     try:
-        blob = _read_bound(state_path)
+        blob = _read_bound(state_path, max_bytes=_OBS_JSON_MAX)
     except OSError as exc:
         raise ImportSourceError(f"packs/state.json 不可读: {exc}") from exc
     try:

@@ -94,6 +94,26 @@ class UpgradeUnitTest(unittest.TestCase):
         out = upgrade.backup_data_root(self.root)
         self.assertTrue((out / "data" / "requests.db").is_file())
 
+    def test_backup_includes_wal_sidecar(self):
+        # 安全复审⑤（与导入 R3 同类）：WAL 模式库未 checkpoint 的已提交行
+        # 必须随 db + -wal 成对副本保留，纯 db 字节拷贝会丢已提交数据
+        dbp = self.root / "data" / "requests.db"
+        dbp.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(dbp)
+        con.execute("PRAGMA journal_mode=wal")
+        con.execute("CREATE TABLE requests (ts TEXT)")
+        con.execute("INSERT INTO requests VALUES ('2026-12-01T00:00:00Z')")
+        con.commit()  # 不 close、不 checkpoint → 行仍在 -wal
+        try:
+            out = upgrade.backup_data_root(self.root)
+            self.assertTrue((out / "data" / "requests.db-wal").is_file())
+            bcon = sqlite3.connect(out / "data" / "requests.db")
+            rows = bcon.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
+            bcon.close()
+            self.assertEqual(rows, 1)
+        finally:
+            con.close()
+
 
 class UpgradeStartupHookTest(unittest.TestCase):
     """测试 F：启动钩子 HTTP 级——旧 schema 起网关 → 备份生成 + 库已迁移 + 原行还在。"""

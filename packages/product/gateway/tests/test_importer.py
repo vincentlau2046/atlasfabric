@@ -1123,3 +1123,19 @@ class ObservabilitySnapshotIntegrityTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 importer.preview_observability(self.root, src)
         self.assertEqual(set(glob.glob(pattern)), before)  # 无新增残留
+
+    def test_oversized_json_member_rejected(self):
+        # 安全复审⑤：JSON 成员（token-stats / packs-state）按台账级文件设独立
+        # 上限（_OBS_JSON_MAX），8GiB 快照上限不得成为 JSON 解析的峰值内存口子
+        root = _make_obs_root(self.base / "js")
+        (root / "token-stats.json").write_bytes(b'{"x": "' + b"a" * 4096 + b'"}')
+        with unittest.mock.patch.object(importer, "_OBS_JSON_MAX", 1024):
+            with self.assertRaises(importer.ImportSourceError):
+                importer.preview_observability(self.root, root)
+
+    def test_oversized_packs_json_rejected(self):
+        root = _make_packs_root(self.base / "pjs")
+        (root / "packs" / "state.json").write_bytes(b'{"p": "' + b"a" * 4096 + b'"}')
+        with unittest.mock.patch.object(importer, "_OBS_JSON_MAX", 1024):
+            with self.assertRaises(importer.ImportSourceError):
+                importer.preview_packs(self.root, root)
