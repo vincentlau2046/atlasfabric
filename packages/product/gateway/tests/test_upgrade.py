@@ -114,6 +114,79 @@ class UpgradeUnitTest(unittest.TestCase):
         finally:
             con.close()
 
+    def test_backup_writes_manifest_with_absentees(self):
+        # 终审 C1：备份代须显式记录在册/缺席成员（含台账域），restore 据此对账
+        _old_schema_db(self.root)
+        out = upgrade.backup_data_root(self.root)
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        members = manifest["members"]
+        self.assertTrue(members["data/requests.db"])
+        self.assertFalse(members["data/packs-state.json"])
+        self.assertFalse(members["data/import_observability.json"])
+        self.assertFalse(members["data/import_state.json"])
+
+    def test_restore_full_generation_reconciles(self):
+        # 终审 C1：回退=整代对账——在册成员回填；缺席成员（含后写的台账）移除；
+        # 陈旧 sqlite sidecar 摘除（旧库配新 wal = 腐蚀）
+        _old_schema_db(self.root)
+        backup = upgrade.backup_data_root(self.root)
+        # 现场漂移：新 wal、新台账、新 packs-state
+        (self.root / "data" / "requests.db").write_bytes(b"newer-db")
+        (self.root / "data" / "requests.db-wal").write_bytes(b"stale-wal")
+        (self.root / "data" / "import_observability.json").write_text("{}")
+        (self.root / "data" / "packs-state.json").write_text("{}")
+        upgrade.restore_data_root(self.root, backup)
+        self.assertEqual((self.root / "data" / "requests.db").read_bytes(),
+                         backup.joinpath("data", "requests.db").read_bytes())
+        self.assertFalse((self.root / "data" / "requests.db-wal").exists())
+        self.assertFalse((self.root / "data" / "import_observability.json").exists())
+        self.assertFalse((self.root / "data" / "packs-state.json").exists())
+        # 幂等：重复 restore 收敛
+        upgrade.restore_data_root(self.root, backup)
+        self.assertEqual((self.root / "data" / "requests.db").read_bytes(),
+                         backup.joinpath("data", "requests.db").read_bytes())
+
+    def test_probe_readonly_leaves_wal_untouched(self):
+        # 终审 I9：schema 探测只读——rw 打开在 close 时会 checkpoint 掉 wal，
+        # 先于备份改变源库（备份不再是"上一代形态"）
+        dbp = self.root / "data" / "requests.db"
+        dbp.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(dbp)
+        con.execute("PRAGMA journal_mode=wal")
+        con.execute("CREATE TABLE requests (ts TEXT)")
+        con.execute("INSERT INTO requests VALUES ('2026-12-01T00:00:00Z')")
+        con.commit()
+        con.close()
+        # 用只读连接留出未 checkpoint 的 wal（ro close 不回收）
+        keeper = sqlite3.connect(f"file:{dbp}?mode=ro", uri=True)
+        keeper.execute("SELECT COUNT(*) FROM requests").fetchone()
+        self.assertTrue(dbp.with_name("requests.db-wal").exists())
+        before = dbp.read_bytes()
+        self.assertTrue(upgrade.migration_pending(self.root))
+        self.assertEqual(dbp.read_bytes(), before)
+        self.assertTrue(dbp.with_name("requests.db-wal").exists())
+        keeper.close()
+
+    def test_probe_opens_readonly_uri(self):
+        # 终审 I9（契约钉）：探测必须以 mode=ro 打开——独占场景下 rw close
+        # 会 checkpoint/回收 wal，先于备份改变源库
+        dbp = _old_schema_db(self.root)
+        calls = []
+        real_connect = sqlite3.connect
+
+        def spying_connect(target, *a, **kw):
+            calls.append((target, kw))
+            return real_connect(target, *a, **kw)
+
+        with unittest.mock.patch.object(upgrade.sqlite3, "connect",
+                                        side_effect=spying_connect):
+            upgrade.migration_pending(self.root)
+        probe_calls = [c for c in calls if "requests.db" in str(c[0])]
+        self.assertTrue(probe_calls)
+        self.assertTrue(all(c[1].get("uri") and "mode=ro" in str(c[0])
+                            for c in probe_calls),
+                        f"探测应为只读 URI 打开: {probe_calls}")
+
 
 class UpgradeStartupHookTest(unittest.TestCase):
     """测试 F：启动钩子 HTTP 级——旧 schema 起网关 → 备份生成 + 库已迁移 + 原行还在。"""

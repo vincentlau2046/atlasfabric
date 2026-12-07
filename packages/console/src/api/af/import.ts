@@ -53,7 +53,8 @@ export type ApplyVerdict =
 export type ImportDomain = "config" | "observability" | "packs";
 
 /** 观测数据域预览：聚合摘要 + 密钥元数据（security.count/migratable）；
- * partial 列出网关读取时降级的源成员。对齐 importer.preview_observability。 */
+ * partial 列出网关读取时降级的源成员。对齐 importer.preview_observability。
+ * request_log 可空（token-stats-only 源合法；网关 partial 会注明缺席）。 */
 export interface ImportObservabilityPreview {
   source_fingerprint: string;
   request_log: {
@@ -62,7 +63,7 @@ export interface ImportObservabilityPreview {
     last_ts: string | null;
     truncated: boolean;
     models: Array<{ model: string; requests: number; tokens_in: number; tokens_in_cached: number; tokens_out: number }>;
-  };
+  } | null;
   power: { device_rows: number; gpu_rows: number; first_ts: string | null; last_ts: string | null } | null;
   token_stats: { sources: string[]; days: number } | null;
   security: { count: number; migratable: boolean; note: string; present: boolean };

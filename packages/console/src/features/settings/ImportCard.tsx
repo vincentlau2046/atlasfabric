@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@atlaswork/ui-kit";
 import {
   applyImport,
@@ -83,38 +83,47 @@ export function ImportCard() {
   const [importPreviewErr, setImportPreviewErr] = useState<string | null>(null);
   const [importBusy, setImportBusy] = useState<"" | "preview" | "apply">("");
   const [importVerdict, setImportVerdict] = useState<ApplyVerdict | null>(null);
+  // 终审 I4：在途请求序号——路径/域切换即作废，迟到的 preview/apply 响应不得回填
+  const seqRef = useRef(0);
 
   async function runImportPreview() {
     if (!importPath.trim() || importBusy) return;
+    const seq = ++seqRef.current;
     setImportBusy("preview");
     setImportVerdict(null);
     setImportPreviewErr(null);
     try {
-      setImportPreview(await previewImport(importPath.trim(), importDomain));
+      const out = await previewImport(importPath.trim(), importDomain);
+      if (seq !== seqRef.current) return;   // 竞态：响应落在失效之后
+      setImportPreview(out);
     } catch (err) {
+      if (seq !== seqRef.current) return;
       setImportPreview(null);   // 失败不留旧预览
       setImportPreviewErr(errMessage(err));
     } finally {
-      setImportBusy("");
+      if (seq === seqRef.current) setImportBusy("");
     }
   }
 
   async function runImportApply(overwrite: boolean) {
     if (importBusy) return;
+    const seq = ++seqRef.current;
     setImportBusy("apply");
     try {
       const v = await applyImport(importPath.trim(), overwrite, importPreview?.source_fingerprint, importDomain);
+      if (seq !== seqRef.current) return;   // 竞态：裁决落在失效之后
       setImportVerdict(v);
       if (v.ok && importDomain === "config") {
         await qc.invalidateQueries({ queryKey: ["af-upstreams"] });
       }
     } finally {
-      setImportBusy("");
+      if (seq === seqRef.current) setImportBusy("");
     }
   }
 
   function invalidatePreview() {
-    // 路径再编辑 / 域切换 = 预览与裁决全部作废（I7 UI 侧失效）
+    // 路径再编辑 / 域切换 = 预览与裁决全部作废（I7 UI 侧失效 + 终审 I4 竞态守卫）
+    seqRef.current += 1;
     if (importPreview || importVerdict || importPreviewErr) {
       setImportPreview(null);
       setImportVerdict(null);
@@ -201,27 +210,31 @@ export function ImportCard() {
       )}
       {p && !isConfigPreview(p) && !isPacksPreview(p) && (() => {
         const o = p as ImportObservabilityPreview;
+        const rl = o.request_log;
         return (
           <>
             <p className="af-packs__hint">
-              请求 {o.request_log.rows} 条 · {o.request_log.first_ts ?? "—"} → {o.request_log.last_ts ?? "—"}
-              {o.request_log.truncated ? " · 模型聚合已截断" : ""}
+              {rl
+                ? <>请求 {rl.rows} 条 · {rl.first_ts ?? "—"} → {rl.last_ts ?? "—"}{rl.truncated ? " · 模型聚合已截断" : ""}</>
+                : "请求日志源缺席（无请求历史可聚合）"}
               {o.power ? ` · 功耗样本 设备 ${o.power.device_rows} / GPU ${o.power.gpu_rows}` : ""}
               {o.token_stats ? ` · token 统计 ${o.token_stats.sources.length} 源 ${o.token_stats.days} 天` : ""}
               · 密钥 {o.security.count} 把（不可迁移）
             </p>
-            <table className="af-set__import">
-              <tbody>
-                {o.request_log.models.map((m) => (
-                  <tr key={m.model}>
-                    <td>{m.model}</td>
-                    <td>{m.requests} 请求</td>
-                    <td>入 {m.tokens_in}（缓存 {m.tokens_in_cached}）</td>
-                    <td>出 {m.tokens_out}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            {rl && (
+              <table className="af-set__import">
+                <tbody>
+                  {rl.models.map((m) => (
+                    <tr key={m.model}>
+                      <td>{m.model}</td>
+                      <td>{m.requests} 请求</td>
+                      <td>入 {m.tokens_in}（缓存 {m.tokens_in_cached}）</td>
+                      <td>出 {m.tokens_out}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
             {o.partial.length > 0 && (
               <p className="af-packs__note" role="status">
                 部分源成员读取降级：{o.partial.join("；")}

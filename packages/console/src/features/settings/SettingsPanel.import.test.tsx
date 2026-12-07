@@ -311,3 +311,57 @@ describe("SettingsPanel 导入卡三域选择", () => {
     expect(applyCalls[0]).toEqual({ source_path: "/tmp/ifroot", confirmed: true, overwrite: false, expected_fingerprint: "fp-obs-1", domain: "observability" });
   });
 });
+
+describe("终审 I4：合法部分源渲染 + 域切换竞态", () => {
+  it("token-stats-only 源（request_log=null）渲染摘要不崩", async () => {
+    const user = userEvent.setup();
+    const f = fetchRouter((path) => {
+      if (path === "/admin/security/status") return jsonResponse({ active: false, policy: "off", enforced: false, key_count: 0, keys: [], password_set: false });
+      if (path === "/admin/import/preview") return jsonResponse({
+        domain: "observability",
+        source_fingerprint: "fp-tokenonly",
+        request_log: null,
+        power: null,
+        token_stats: { sources: ["src-a"], days: 2 },
+        security: { count: 1, migratable: false, note: "IF security.db 仅存 digest", present: true },
+        partial: ["request_log.db 缺席（无请求历史可聚合）"],
+        previous: null,
+      });
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", f);
+    renderPanel();
+    await user.click(screen.getByRole("button", { name: "观测数据" }));
+    await typePath(user, "/tmp/ifroot");
+    await user.click(screen.getByRole("button", { name: "预览" }));
+    await waitFor(() => expect(screen.getByText(/token 统计 1 源 2 天/)).toBeTruthy());
+    expect(screen.getByText(/request_log.db 缺席/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "确认导入" })).toBeTruthy();
+  });
+
+  it("域切换后迟到的预览响应不得回填（竞态失效）", async () => {
+    const user = userEvent.setup();
+    let resolveObs: ((r: Response) => void) | null = null;
+    const f = fetchRouter((path, init) => {
+      if (path === "/admin/security/status") return jsonResponse({ active: false, policy: "off", enforced: false, key_count: 0, keys: [], password_set: false });
+      if (path === "/admin/import/preview") {
+        const body = JSON.parse(String(init?.body)) as { domain?: string };
+        if (body.domain === "observability") {
+          return new Promise<Response>((r) => { resolveObs = r; });
+        }
+        return new Response(null, { status: 404 });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", f);
+    renderPanel();
+    await user.click(screen.getByRole("button", { name: "观测数据" }));
+    await typePath(user, "/tmp/ifroot");
+    await user.click(screen.getByRole("button", { name: "预览" }));
+    // 预览在途 → 切域（失效语义应使在途响应作废）
+    await user.click(screen.getByRole("button", { name: "已装能力包" }));
+    resolveObs?.(jsonResponse(OBS_PREVIEW));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText(/请求 3 条/)).toBeNull();
+  });
+});

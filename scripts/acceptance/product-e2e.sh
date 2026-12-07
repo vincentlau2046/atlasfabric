@@ -698,4 +698,62 @@ PY
 expect_eq "$S28" "1 4 1" "28 备份保留旧形态（1 行）/ 现库迁移 v4 / 原行保留"
 pass "28 升级演练（启动钩子整代备份 + schema 迁移 + 原行保留）"
 
+# 28b 回滚演练（终审 C1）：打包态 vendored python + vendored gateway 调
+# upgrade.restore_data_root 整代回退 → 重启 → 再备份一代 + 再迁移。
+GW_PY="$GW_ROOT/runtime/atlasfabric-runtime-linux-x64/python/bin/python3.11"
+[ -x "$GW_PY" ] || fail_exit "28b 打包运行时 python 缺失"
+GW_PKG_DIR="$(dirname "$(dirname "$(readlink -f "$T/prefix/bin/atlasfabric")")")"
+GW_GATEWAY="$GW_PKG_DIR/vendor/atlasfabric-runtime-linux-x64/gateway"
+[ -d "$GW_GATEWAY/atlasfabric_gateway" ] || fail_exit "28b 打包 gateway 包缺失"
+BK28B="$(ls -d "$GW_ROOT"/data/backups/* | head -1)"
+
+"$T/prefix/bin/atlasfabric" stop --root "$GW_ROOT" >/dev/null
+# 漂移注入：备份代缺席的成员（packs-state）后写出来 + 陈旧 sidecar——restore 必须清除
+printf '{"packs":{}}' > "$GW_ROOT/data/packs-state.json"
+printf 'stale' > "$GW_ROOT/data/requests.db-wal"
+R28B="$("$GW_PY" - "$GW_ROOT" "$BK28B" "$GW_GATEWAY" <<'PY'
+import hashlib, json, sqlite3, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[3])
+from atlasfabric_gateway import upgrade
+
+root, backup = Path(sys.argv[1]), Path(sys.argv[2])
+upgrade.restore_data_root(root, backup)
+
+h = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+db = root / "data" / "requests.db"
+assert not Path(str(db) + "-wal").exists(), "restore 后残留 -wal"
+assert not Path(str(db) + "-shm").exists(), "restore 后残留 -shm"
+manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))["members"]
+for rel, present in manifest.items():
+    if present:
+        assert (root / rel).is_file(), f"在册成员缺失: {rel}"
+        assert h(root / rel) == h(backup / rel), f"回填字节不符: {rel}"
+    else:
+        assert not (root / rel).exists(), f"缺席成员未被清除: {rel}"
+con = sqlite3.connect(db)
+v = con.execute("PRAGMA user_version").fetchone()[0]
+n = con.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
+con.close()
+assert (v, n) == (0, 1), f"回退库形态不符: user_version={v} rows={n}"
+print("restore-ok")
+PY
+)" || true
+[ "$R28B" = "restore-ok" ] || fail_exit "28b restore 整代回退不符（见上方 traceback）"
+
+"$T/prefix/bin/atlasfabric" start --port $GW_PORT --root "$GW_ROOT" >/dev/null
+curl -sf "http://127.0.0.1:$GW_PORT/healthz" | grep -q '"ok": true' || fail_exit "28b 回退后重启健康检查失败"
+[ "$(ls "$GW_ROOT/data/backups" | wc -l)" = "2" ] || fail_exit "28b 回退后应再备份一代（共 2 代）"
+S28B="$(python3 - "$GW_ROOT" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1] + "/data/requests.db")
+v = con.execute("PRAGMA user_version").fetchone()[0]
+n = con.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
+con.close()
+print(v, n)
+PY
+)"
+expect_eq "$S28B" "4 1" "28b 回退后重启应再迁移 v4 且原行保留"
+pass "28b 回滚演练（打包态 restore_data_root 整代对账 + 重启再迁移）"
+
 echo "PRODUCT-E2E PASS"

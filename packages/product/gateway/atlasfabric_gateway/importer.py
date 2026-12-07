@@ -36,6 +36,7 @@ import shutil
 import sqlite3
 import stat
 import tempfile
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -485,17 +486,24 @@ def _state_load(state_path):
 
 
 def _state_write(state_path, payload):
-    """状态账本原子替换（终审 I9：不做截断式写入）。"""
+    """状态账本原子替换（终审 I9：不做截断式写入）。
+
+    终审修复：临时件按 pid+时间唯一命名（旧固定 .tmp 的孤儿——replace 失败/
+    进程被杀——会把后续写入永久挡在 O_EXCL 上）；失败即清理临时件。"""
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = state_path.with_name(state_path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    tmp = state_path.with_name(f"{state_path.name}.tmp-{os.getpid()}-{time.time_ns()}")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(payload, ensure_ascii=False, indent=1))
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(payload, ensure_ascii=False, indent=1))
+        except BaseException:
+            tmp.unlink(missing_ok=True)  # 失败不留半写临时件
+            raise
+        os.replace(tmp, state_path)
     except BaseException:
-        tmp.unlink(missing_ok=True)  # 失败不留半写临时件
+        tmp.unlink(missing_ok=True)
         raise
-    os.replace(tmp, state_path)
 
 
 def _content_current(root, records):
@@ -607,9 +615,13 @@ _OBS_JSON_MAX = 64 << 20
 
 def _read_bound(path: Path, *, max_bytes: int | None = None) -> bytes:
     """单次 O_NOFOLLOW 打开读全部字节（TOCTOU 收口）；仅常规文件；读中持续
-    计数超限即拒（文件增长不可绕过）。max_bytes 缺省用 _OBS_MEMBER_MAX。"""
+    计数超限即拒（文件增长不可绕过）。max_bytes 缺省用 _OBS_MEMBER_MAX。
+
+    O_NONBLOCK（终审 I6）：成员在校验与打开之间被换成 FIFO 时不阻塞——
+    常规文件不受影响，FIFO/非常规文件由 fstat 校验拒收。"""
     cap = _OBS_MEMBER_MAX if max_bytes is None else max_bytes
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_NONBLOCK", 0))
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ImportSourceError(f"源成员非常规文件: {path.name}")
@@ -633,7 +645,8 @@ def _copy_member(src: Path, dst: Path) -> str:
     hasher = hashlib.sha256()
     total = 0
     with open(src, "rb",
-              opener=lambda p, f: os.open(p, f | getattr(os, "O_NOFOLLOW", 0))) as fin, \
+              opener=lambda p, f: os.open(p, f | getattr(os, "O_NOFOLLOW", 0)
+                                          | getattr(os, "O_NONBLOCK", 0))) as fin, \
             open(dst, "wb") as fout:
         if not stat.S_ISREG(os.fstat(fin.fileno()).st_mode):
             raise ImportSourceError(f"源成员非常规文件: {src.name}")
@@ -663,12 +676,30 @@ def _stage_sqlite(db_path: Path):
         staged = tmpdir / "snapshot.db"
         digests[db_path.name] = _copy_member(db_path, staged)
         wal = db_path.with_name(db_path.name + "-wal")
-        if wal.is_file() and not wal.is_symlink():
+        if wal.is_symlink():
+            # 终审 I6：sidecar 符号链接必须拒收——当缺席处理 = 静默缺行
+            raise ImportSourceError(f"源成员为符号链接（fail-closed）: {wal.name}")
+        if wal.is_file():
             digests[wal.name] = _copy_member(wal, tmpdir / "snapshot.db-wal")
         return tmpdir, staged, digests
     except BaseException:
         shutil.rmtree(tmpdir, ignore_errors=True)
         raise
+
+
+def _verify_snapshot(db_path: Path, digests: dict) -> None:
+    """快照一致性复核（终审 I2）：暂存完成后重读源成员比对摘要。
+
+    main/wal 独立读取窗口内源 checkpoint/轮转会让配对副本各自成立却合不成
+    同一时刻的库——复核不一致即拒收（宁可让操作者重试，不静默缺行）。"""
+    for name, want in digests.items():
+        member = db_path.with_name(name)
+        try:
+            blob = _read_bound(member)
+        except OSError as exc:
+            raise ImportSourceError(f"源成员复核不可读: {name}: {exc}") from exc
+        if hashlib.sha256(blob).hexdigest() != want:
+            raise ImportSourceError("源在读取期间变化（快照不一致，请重新预览）")
 
 
 def _content_fingerprint(parts: dict) -> str:
@@ -697,6 +728,7 @@ def _load_observability(source) -> dict:
         try:
             tmpdir, staged, mem_digests = _stage_sqlite(db_path)
             digests.update(mem_digests)
+            _verify_snapshot(db_path, mem_digests)
             con = sqlite3.connect(str(staged))
             try:
                 if hasattr(con, "setlimit"):
@@ -778,16 +810,31 @@ def _load_observability(source) -> dict:
     if sec_main.is_file():
         if sec_main.is_symlink():
             raise ImportSourceError("源成员为符号链接（fail-closed）: security.db")
+        if sec_wal.is_symlink():
+            # 终审 I6：sidecar 符号链接拒收（不当缺席）
+            raise ImportSourceError("源成员为符号链接（fail-closed）: security.db-wal")
         try:
-            main_blob = _read_bound(sec_main)
-            if sec_wal.is_file() and not sec_wal.is_symlink():
-                wal_blob = _read_bound(sec_wal)
+            # 终审 I5a：密钥库是台账级小文件——用 _OBS_JSON_MAX 收紧，
+            # 8GiB 快照上限不构成其在内存装配的口子
+            main_blob = _read_bound(sec_main, max_bytes=_OBS_JSON_MAX)
+            if sec_wal.is_file():
+                wal_blob = _read_bound(sec_wal, max_bytes=_OBS_JSON_MAX)
         except OSError as exc:
             raise ImportSourceError(f"security.db 不可读: {exc}") from exc
         digests["security.db"] = hashlib.sha256(main_blob).hexdigest()
         if wal_blob is not None:
             digests["security.db-wal"] = hashlib.sha256(wal_blob).hexdigest()
-    security = _scan_keys(main_blob, wal_blob)
+        # 终审 I2/I5b：main/wal 独立读取的窗口复核 + 损坏库翻译为 400
+        try:
+            main_again = _read_bound(sec_main, max_bytes=_OBS_JSON_MAX)
+        except OSError as exc:
+            raise ImportSourceError(f"security.db 不可读: {exc}") from exc
+        if hashlib.sha256(main_again).hexdigest() != digests["security.db"]:
+            raise ImportSourceError("源在读取期间变化（快照不一致，请重新预览）")
+    try:
+        security = _scan_keys(main_blob, wal_blob)
+    except (sqlite3.Error, ValueError) as exc:
+        raise ImportSourceError(f"security.db 不可解析: {exc}") from exc
     security["present"] = main_blob is not None
 
     if request_log is None and token_stats is None:
@@ -850,12 +897,14 @@ def apply_observability(root, source, confirmed=False, expected_fingerprint=None
                     "summary": prev.get("summary", summary)}
 
     applied_at = config.now_iso()
+    # 终审 I3：台账保全部转换元数据（时间范围/模型聚合/token 源/migratable 声明）
+    # ——源不可用后操作者仍持有确认过的聚合。规模有界（模型 ≤200、名 ≤256）。
     _state_write(state_path, {
         "domain": "observability", "source_fingerprint": fp,
         "status": "applied", "applied_at": applied_at,
         "summary": summary, "partial": obs["partial"],
-        "security": {"count": obs["security"].get("count", 0),
-                     "present": obs["security"].get("present", False)}})
+        "request_log": obs["request_log"], "power": obs["power"],
+        "token_stats": obs["token_stats"], "security": obs["security"]})
     return {"status": "applied", "fingerprint": fp, "applied_at": applied_at,
             "summary": summary}
 
@@ -877,31 +926,50 @@ def _af_catalog_ids() -> set:
 
 
 def _pack_rows(state: dict) -> tuple:
-    """state.json → (packs 预览行, catalog_match 处置行)。诊断串有界（≤200 字符）。"""
+    """state.json → (packs 预览行, catalog_match 处置行)。诊断串有界（≤200 字符）。
+
+    终审 I7：记录先校验再投影——非对象条目/非法 pack_id/标量字段类型不符
+    一律 400 拒收（不得静默跳成空导入，不得在排序/比对处炸出 500）。"""
     packs = []
     matches = []
     catalog_ids = _af_catalog_ids()
     for pid, rec in state.items():
         if not isinstance(rec, dict):
-            continue
+            raise ImportSourceError(f"packs/state.json 记录形态非法（{pid}）")
+        pack_id = rec.get("pack_id", pid)
+        if not isinstance(pack_id, str) or not pack_id:
+            raise ImportSourceError(f"packs/state.json pack_id 非法（{pid}）")
+        for field in ("pack_version", "status", "stage", "installed_at"):
+            val = rec.get(field)
+            if val is not None and not isinstance(val, str):
+                raise ImportSourceError(
+                    f"packs/state.json 字段 {field} 类型非法（{pack_id}）")
         ownership = rec.get("ownership")
         err = rec.get("error")
+        if err is not None and not isinstance(err, str):
+            raise ImportSourceError(f"packs/state.json error 字段类型非法（{pack_id}）")
+        gpu_devices = None
+        if isinstance(ownership, dict) and ownership.get("gpu_devices") is not None:
+            devices = ownership["gpu_devices"]
+            if not isinstance(devices, list):
+                raise ImportSourceError(
+                    f"packs/state.json ownership.gpu_devices 类型非法（{pack_id}）")
+            gpu_devices = [str(d) for d in devices]  # 线格式稳定（终审 I7 顺带）
         packs.append({
-            "pack_id": rec.get("pack_id", pid),
+            "pack_id": pack_id,
             "pack_version": rec.get("pack_version"),
             "status": rec.get("status"),
             "stage": rec.get("stage"),
             "installed_at": rec.get("installed_at"),
-            "gpu_devices": (ownership or {}).get("gpu_devices")
-                           if isinstance(ownership, dict) else None,
+            "gpu_devices": gpu_devices,
             "error": str(err)[:200] if err else None,
         })
         installed = rec.get("status") == "installed"
-        in_catalog = rec.get("pack_id", pid) in catalog_ids
+        in_catalog = pack_id in catalog_ids
         guidance = _GUIDE_IN_CATALOG if in_catalog else _GUIDE_NOT_IN_CATALOG
         if not installed:
             guidance += _GUIDE_RECORDED_ONLY
-        matches.append({"pack_id": rec.get("pack_id", pid),
+        matches.append({"pack_id": pack_id,
                         "in_af_catalog": in_catalog, "guidance": guidance})
     packs.sort(key=lambda r: r["pack_id"])
     matches.sort(key=lambda r: r["pack_id"])
@@ -917,6 +985,9 @@ def _load_packs_state(source) -> tuple:
     if not state_path.is_file():
         raise ImportSourceError(
             f"源缺少已装包清单: {state_path.name}（packs/state.json）")
+    if state_path.parent.is_symlink():
+        # 终审 I6：O_NOFOLLOW 只护末段——packs/ 目录本身为链接时越界读源外文件
+        raise ImportSourceError("源成员为符号链接（fail-closed）: packs/")
     if state_path.is_symlink():
         raise ImportSourceError("源成员为符号链接（fail-closed）: packs/state.json")
     try:
