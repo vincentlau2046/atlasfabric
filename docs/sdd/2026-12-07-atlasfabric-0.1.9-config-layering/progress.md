@@ -208,3 +208,11 @@ Task 8: complete (commits 3a82f38..4a1787a；tests: python -m pytest tests/ -q �
 - MacF2: fixed [门禁完整性] vince-pc bin 12/12 假绿 — gatewaySourceDir vendor 先行、start 类测试未 pin ATLASFABRIC_GATEWAY_DIR → start 路径实际跑树内旧 vendor 快照，本 PR start 段从未被覆盖 — spawn 测试全量 pin（devEnv 助手，5 处对准源码；与 init/config 测试同规）— pin 后立即 RED（暴露 F1）→ F1 修复后 GREEN；vendor 快照重建仍归发布链（本分支不混入）。
 - MacF3: fixed [低/darwin] test_listening_socket_ok 时序敏感 — listen(1) 从不 accept + 立即二次连接，macOS accept 队列行为差异致全量套件偶发失败（单文件跑绿）— 测试侧修：backlog 8 + 后台 daemon accept 线程消化连接（探活语义=端口在听，产品 probe_tcp 无恙）— Linux 16/16；darwin 复跑由 Mac 端验收确认。
 - 门禁（F1/F2/F3 修复后）：gateway 577 passed, 2 subtests；console 566 + tsc 0 + eslint 0（console 未触碰，沿用本窗证据）；bin 12/12（真覆盖源码）。
+
+### 自动安全评审 #12（f2ad78a MacF1 修复批次的提交后自动评审）— 2 findings：1 fixed / 1 ruled（半修半裁）
+
+- Sec#12: fixed #1 [MEDIUM] 首启骨架目录权限随 umask 松动 — MacF1 修复把 _ensure_layout 提到 acquire 前（建根时机前置，函数本身语义未变），评审指出 config/data/logs 建 0775（umask 0002 下）——请求日志属隐私面 — 全骨架 mode=0o700 显式化（mkdir mode 与 ~umask 相交，0002/0022 下恒 0700）；存量目录不回溯收紧（exist_ok 不 chmod，与 0.1.8 语义一致）— test_ensure_layout_owner_only_under_lax_umask（test_scaffold.py，umask 0002 夹具）RED（0o775≠0o700）→ GREEN。
+- Sec#12: Ruling: #1 半（属主/可写性检查 + 「锁先于其余骨架」）— no-change：操作员自有数据根威胁模型（安全评审 #9 #2 / Task 6 triage #4 既裁）——能向父目录植 symlink/换属主者已具等价写权限；「锁先于骨架」会重引 F1（锁文件父目录必须先在），锁外只建空骨架不触碰 config 域文件即 F1 修复的原有边界 — 若误：多用户共享组可写父目录场景，与 #9 #2 接受面一致。
+- Sec#12: Ruling: #2 [MEDIUM] 首启建目录 symlink 穿越 — no-change：即 #9 #2 裁决的同一威胁模型原样重述（O_NOFOLLOW 类加固针对不受信导入输入类；数据根为操作员显式输入，父目录写权限 = 整体已失守）— 若误：同上。
+- 残留（评审范围外，后续处理）：data/requests.db 文件本体由 sqlite 以 umask 建权（0644&~umask），与目录同隐私类；本批次不扩面，记后续裁决。
+- 门禁：test_scaffold/config_layering/config_cli/upgrade 69 passed；全量套件 python -m pytest tests/ -q → 578 passed, 2 subtests（577+1 新测试）。
