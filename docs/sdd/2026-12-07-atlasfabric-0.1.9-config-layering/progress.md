@@ -200,3 +200,11 @@ Task 8: complete (commits 3a82f38..4a1787a；tests: python -m pytest tests/ -q �
 - Sec#10: Ruling: #11 [MEDIUM] 「枚举过 secrets 域但为空」的备份回退不清理现场新增凭据 — no-change（I3 裁决的既定保守方向）：假保留成本 = 孤儿文件（无害可清），假清理成本 = 凭据不可再生——不对称成立；manifest 加版本/捕获标志属格式变更，收益不抵兼容负担。
 - Sec#10: Ruling: #12 [MEDIUM] 健康探测线程扇出无上界 — no-change（已核）：probe 循环串行（health.py:157-159 while wait(1.0) 同步调 probe_once，拍与拍不重叠），线程数上界 = 操作员配置的启用+绑定上游数；固定 worker 池属重构，当前上界（单操作员桌面网关量级）不构成风险。
 - 门禁：gateway python -m pytest tests/ -q → 577 passed, 2 subtests（574+3 新测试）；console vitest 58 files / 566 passed + tsc 0 + eslint 0；bin 12/12。
+
+### Mac 端双机验收（af9bddb，darwin-arm）— 不通过：F1 阻塞 + F2 假绿 + F3 darwin flake → 三项全修
+
+- Mac 验收（head af9bddb）：console 566/0/0 一致 ✓；抽验 ①engine_domain=false（I12 darwin 语义）②init+config diff ③导入决策字段+source_host 落盘 note 全过 ✓；gateway 573+1 failed、bin 10/12。验收评论由 Mac 以消息回执、vince-pc 转贴 PR。
+- MacF1: fixed [HIGH/阻塞] 裸 serve 全新 root 崩溃 — 评审重排把 serve 路径 locking.acquire 提到 load_root 之前，0.1.6 隐式建根语义丢失（锁文件父目录不存在 FileNotFoundError @ locking.py:54；init 路径因 _ensure_layout 先于 acquire 而幸免）— serve 路径 acquire 前补 config._ensure_layout(root)（锁外只建空骨架，迁移仍归持锁 load_root，TOCTOU 理由不变）— RED 经 F2 去假绿后的 bin spawn 测试（test_start_status_stop_roundtrip 等 2 例跑源码即 FileNotFoundError）→ GREEN 12/12 + 手工复现 `python -m atlasfabric_gateway --root <fresh>` healthz OK、目录骨架齐全。
+- MacF2: fixed [门禁完整性] vince-pc bin 12/12 假绿 — gatewaySourceDir vendor 先行、start 类测试未 pin ATLASFABRIC_GATEWAY_DIR → start 路径实际跑树内旧 vendor 快照，本 PR start 段从未被覆盖 — spawn 测试全量 pin（devEnv 助手，5 处对准源码；与 init/config 测试同规）— pin 后立即 RED（暴露 F1）→ F1 修复后 GREEN；vendor 快照重建仍归发布链（本分支不混入）。
+- MacF3: fixed [低/darwin] test_listening_socket_ok 时序敏感 — listen(1) 从不 accept + 立即二次连接，macOS accept 队列行为差异致全量套件偶发失败（单文件跑绿）— 测试侧修：backlog 8 + 后台 daemon accept 线程消化连接（探活语义=端口在听，产品 probe_tcp 无恙）— Linux 16/16；darwin 复跑由 Mac 端验收确认。
+- 门禁（F1/F2/F3 修复后）：gateway 577 passed, 2 subtests；console 566 + tsc 0 + eslint 0（console 未触碰，沿用本窗证据）；bin 12/12（真覆盖源码）。
