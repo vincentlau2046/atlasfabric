@@ -2,7 +2,7 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## [0.1.7] — 2026-12-06（待发布）
+## [0.1.7] — 2026-12-07（正式发布）
 
 ### 修复（鉴权兼容补丁）
 
