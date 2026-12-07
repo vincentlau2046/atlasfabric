@@ -446,6 +446,32 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(400, {"error": "invalid_config",
                                  "issues": ["expected_revision must be an integer"]})
                 return
+            # Task 6 前置（评审裁决）：write-only key 通道（A2 同则，与
+            # /admin/keys 一致）——旧形输入契约携带明文 key，落盘只存 ref，
+            # 明文进 secrets/upstreams/<pid>；CAS 先行、落盘在后，409 零副作用。
+            specs = payload.get("profiles")
+            keys_in: dict[str, str] = {}
+            issues: list[str] = []
+            if isinstance(specs, dict):
+                stripped = {}
+                for pid, spec in specs.items():
+                    if isinstance(spec, dict) and "key" in spec:
+                        k = spec.pop("key")
+                        if not isinstance(k, str) or not k:
+                            issues.append(f"{pid}: key 必须为非空字符串（write-only 通道）")
+                            continue
+                        ref = spec.get("credential_ref")
+                        if ref is not None and ref != f"upstreams/{pid}":
+                            # key 通道只写本条目派生槽位；显式他指 ref 并存 → fail-closed
+                            issues.append(f"{pid}: key 与他指 credential_ref 不得并存")
+                            continue
+                        keys_in[pid] = k
+                        spec["credential_ref"] = f"upstreams/{pid}"
+                    stripped[pid] = spec
+                payload["profiles"] = stripped
+            if issues:
+                self._json(400, {"error": "invalid_config", "issues": issues})
+                return
             issues = _validate_profiles(payload.get("profiles"))
             if not issues:
                 # 大小写歧义 id fail-closed（安全评审）：不区分大小写文件系统上
@@ -466,6 +492,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(409, {"error": "revision_conflict",
                                  "current_revision": exc.current_revision})
                 return
+            # A2 时序：CAS 成功后写槽位；中断 → 新值缺失/旧值仍在
+            #（fail-closed，重试即收敛）。全量替换清孤儿槽位（防明文累积）。
+            for pid, k in keys_in.items():
+                config.write_secret(root, f"upstreams/{pid}", k)
+            udir = root / "secrets" / "upstreams"
+            if udir.is_dir():
+                keep = set(payload.get("profiles") or {})
+                for p in udir.iterdir():
+                    if p.is_file() and p.name not in keep:
+                        p.unlink()
             self._json(200, {"revision": revision})
 
         def _handle_put_bindings(self, body: bytes) -> None:

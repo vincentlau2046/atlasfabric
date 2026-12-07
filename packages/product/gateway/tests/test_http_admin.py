@@ -128,5 +128,94 @@ class AdminApiTest(unittest.TestCase):
         self.assertEqual(set(view["profiles"]), {"b"})
 
 
+class ProfilesKeyChannelTest(unittest.TestCase):
+    """Task 6 前置（评审裁决）：PUT /admin/profiles 增加 write-only key 字段。
+
+    A2 同则（与 /admin/keys 一致）：输入契约维持旧形明文 key；CAS 先行提交，
+    secrets 落盘在后——409 路径零副作用；落盘条目只存 ref，明文只进
+    secrets/upstreams/<id>（0600）；全量替换清孤儿槽位（防明文累积）。"""
+
+    KEY_A = "af-synthetic-key-alpha-0199"
+    KEY_B = "af-synthetic-key-beta-0199"
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        self.prof = {"kind": "cloud", "models": ["demo-model"],
+                     "credential_ref": None,
+                     "ingress": {"openai": True, "anthropic": True},
+                     "enabled": True, "source": "user", "note": ""}
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _put(self, profiles, expected):
+        return call(f"{self.gw.base_url}/admin/profiles", "PUT",
+                    {"expected_revision": expected, "profiles": profiles})
+
+    def test_key_writes_secret_and_sets_ref(self):
+        code, out = self._put(
+            {"u1": dict(self.prof, key=self.KEY_A)}, 0)
+        self.assertEqual(code, 200)
+        # 落盘条目无明文、只存 ref
+        _, view = call(f"{self.gw.base_url}/admin/profiles")
+        entry = view["profiles"]["u1"]
+        self.assertNotIn("key", entry)
+        self.assertEqual(entry["credential_ref"], "upstreams/u1")
+        # 明文只进 secrets 槽位（0600），profiles.json 无明文
+        slot = self.gw.root / "secrets" / "upstreams" / "u1"
+        self.assertEqual(slot.read_text(encoding="utf-8"), self.KEY_A)
+        self.assertEqual(slot.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(self.KEY_A,
+                         (self.gw.root / "config" / "profiles.json").read_text(encoding="utf-8"))
+
+    def test_key_rotation_and_untouched_ref(self):
+        code, _ = self._put({"u1": dict(self.prof, key=self.KEY_A)}, 0)
+        self.assertEqual(code, 200)
+        # 不带 key 的后续编辑：ref 保持，槽位值不变
+        _, view = call(f"{self.gw.base_url}/admin/profiles")
+        code, _ = self._put({"u1": view["profiles"]["u1"]}, 1)
+        self.assertEqual(code, 200)
+        slot = self.gw.root / "secrets" / "upstreams" / "u1"
+        self.assertEqual(slot.read_text(encoding="utf-8"), self.KEY_A)
+        # 带 key 的再次提交：轮换槽位值
+        code, _ = self._put({"u1": dict(self.prof, key=self.KEY_B)}, 2)
+        self.assertEqual(code, 200)
+        self.assertEqual(slot.read_text(encoding="utf-8"), self.KEY_B)
+
+    def test_conflict_writes_no_secret(self):
+        code, _ = self._put({"u1": self.prof}, 0)
+        self.assertEqual(code, 200)
+        code, out = self._put({"u1": dict(self.prof, key=self.KEY_A)}, 0)
+        self.assertEqual(code, 409)
+        self.assertEqual(out["error"], "revision_conflict")
+        self.assertFalse((self.gw.root / "secrets" / "upstreams" / "u1").exists())
+
+    def test_key_invalid_shapes_rejected(self):
+        for bad in ("", 123, None):
+            code, out = self._put({"u1": dict(self.prof, key=bad)}, 0)
+            self.assertEqual(code, 400)
+            self.assertEqual(out["error"], "invalid_config")
+        # None 等价缺省？否——write-only 通道显式拒收非字符串，缺省用不传字段
+        self.assertFalse((self.gw.root / "secrets" / "upstreams" / "u1").exists())
+
+    def test_orphan_slot_cleanup_on_full_replace(self):
+        code, _ = self._put({"u1": dict(self.prof, key=self.KEY_A),
+                             "u2": dict(self.prof, key=self.KEY_B)}, 0)
+        self.assertEqual(code, 200)
+        udir = self.gw.root / "secrets" / "upstreams"
+        self.assertEqual({p.name for p in udir.iterdir()}, {"u1", "u2"})
+        code, _ = self._put({"u1": dict(self.prof, key=self.KEY_A)}, 1)
+        self.assertEqual(code, 200)
+        self.assertEqual({p.name for p in udir.iterdir()}, {"u1"})
+
+    def test_key_with_foreign_ref_rejected(self):
+        # key 通道只写本条目派生槽位；显式他指 ref 与 key 并存 → fail-closed
+        code, out = self._put(
+            {"u1": dict(self.prof, credential_ref="upstreams/other", key=self.KEY_A)}, 0)
+        self.assertEqual(code, 400)
+        self.assertEqual(out["error"], "invalid_config")
+
+
 if __name__ == "__main__":
     unittest.main()

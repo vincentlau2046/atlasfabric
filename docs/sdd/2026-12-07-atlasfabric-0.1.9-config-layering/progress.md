@@ -98,3 +98,7 @@ Security-triage #5: complete (tests: bash -c 'cd packages/product/gateway && pyt
 - Ruling（#1 不改）：探测不设目的地策略——探测目标与转发目标严格同源（同一 bindings），探测不创造新可达面；引擎特性要求回环探测（127.x 引擎端口即特性本身）；「公网 binding 解析后拒私网」反而会把合法私网/本机上游误伤，且与 host_scope 语义重复。可达性判定与转发共享同一事实源，无 differential。
 - Ruling（#4 不改）：per-profile 健康不迁出 /api/status——0.1.x 管理面回环无鉴权是既定裁定（server 注释在案；/admin/profiles 等全量管理 CRUD 同面同权），健康行信息量不超出既有 admin 面；网关绑定 127.0.0.1，远程暴露非 0.1.x 姿态（双机验收经 ssh）。若未来引入远程管理鉴权，本面随全量 admin 一起迁移。
 Security-triage #6: complete (tests: bash -c 'cd packages/product/gateway && python -m pytest tests/ -q' → 536 passed, 2 subtests passed in 186.93s (0:03:06))
+
+## Task 6: C 前端门控渲染
+
+Task 6: Ruling: PUT /admin/profiles 增加 write-only `key` 通道 — 探索发现 /admin/upstreams 移除后，管理面没有任何上游凭据写路径（profiles 只收 credential_ref，无 secrets 端点）；A2 自身规则「输入契约不变（条目仍带明文 key）」对上游域的忠实完成 = profiles PUT 收 write-only key，与 /admin/keys 同则：CAS 先行、secrets 落盘在后（409 零副作用）、明文只进 secrets/upstreams/<pid>（0600）、全量替换清孤儿槽位、key 与他指 credential_ref 并存 fail-closed。否则控制台无法写入上游凭据，「控制台管理云上游」产品承诺断链 — 若误：凭据写路径与 CAS 语义不一致；已按 A2 时序实现，test_http_admin.py::ProfilesKeyChannelTest 6 例（4 RED（400 未知字段=能力缺失）→ GREEN，admin 契约 11 passed）。
