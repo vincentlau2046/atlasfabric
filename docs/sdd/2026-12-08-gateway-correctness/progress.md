@@ -56,3 +56,22 @@
   python 批量编辑必须 assert 锚文本存在（本轮三次静默 no-op 均被 assert/测试拦下）。
 - **PR #78 ready**：CI 三查绿后按用户既定授权合入发版（与块2 同流程）。
 - 待办交接：Mac 支援评审 + 独立复核（e2e 现已 Mac 可跑——N1 修复后可直接复验）。
+
+## Mac 独立评审处置（2026-12-08，PR #78 head `11e5ff8`）
+
+[Mac 完整评审结论（权威版）](https://github.com/vincentlau2046/atlasfabric/pull/78#issuecomment-7522946549)；[主写端收件代贴摘要](https://github.com/vincentlau2046/atlasfabric/pull/78#issuecomment-7522361750)。
+Mac 独立评审与 Mac 主会话交叉核对一致：无 Critical。网关 621 passed + 2 subtests；
+console Vitest 595 passed、TypeScript 和 ESLint 均通过；Mac 自建制品以原版 e2e 脚本
+跑得 37 PASS（验证 N1，不是发版制品的同哈希验收）；CI run `48082942509` 网关步骤
+通过（M-4 闭环）。首帧、无重放和别名规范通过；账本与客户端终态一致性仍有两类过报，
+保留 `v0.1.13`，分流下一 patch。
+
+| 项 | 处置 |
+|---|---|
+| I-1 | 0.1.14 首批：OpenAI 兼容直通流有有效 `finish_reason`、无 `[DONE]` 时不误记 `premature_eof`；补无 `[DONE]` 的 RED→GREEN 用例，同时保留真正提前 EOF 与已有错误优先级。 |
+| I-2 | 0.1.14 首批：回归测试须分片喂入合法大行；评审建议直通扫描上限对齐 bridge 的 1 MiB，保留超限显式降级，不能因后来看到完成标记就抹去 overflow。 |
+| M-1 | 随下一修复批更正 `RoutingPage.tsx` 的旧灰置注释。 |
+| M-2 | 随下一修复批核对并统一 `cloud_path`，不改变布局。 |
+| M-3 | 保留 28b 的单平台运行时假设；若安装器开始保留多平台运行时，按平台显式选择，不取首行。 |
+| M-4 | CI 实证闭环：同 SHA run `48082942509` 网关 pytest 步骤 success（评审门 4）。 |
+| M-5 | 记账：provider 配置指纹不覆盖独立的密钥轮换，旧徽标可能残留；后续设计轮换失效令牌，不暴露密钥材料。 |
