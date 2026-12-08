@@ -7,7 +7,9 @@
 
 ## 任务
 
-- [ ] T1 密钥页契约（先修）: SettingsPage 用真实脱敏 GET 形状渲染（`{id, ref}`，无 `key`/`key_digest`），不崩溃、只显示安全元数据；新增/吊销/轮换按意图写；既有秘密不回显、不占位回写；设置保存不再把脱敏列表重组为全量 PUT。
+- [x] T1 密钥页契约（先修）: SettingsPage 用真实脱敏 GET 形状渲染（`{id, ref, name?, created_at?}`，无 `key`/`key_digest`），不崩溃、只显示安全元数据；新增/吊销/轮换按意图写；既有秘密不回显、不占位回写；设置保存不再把脱敏列表重组为全量 PUT。
+  - RED 证据: 6 用例失败于 `TypeError: Cannot read properties of undefined (reading 'length')`（keys.ts:58 maskKey ← SettingsPage.tsx:84），即审计 B5 渲染崩溃在真实形状下的复现（/tmp/af-011-red1.log）；类型层 RED = `tsc --noEmit` 报 `Property 'ref' does not exist on type 'KeyEntry'`（keys.test.ts:30）等 3 错。
+  - GREEN 证据: `npx vitest run`（keys + SettingsPage）10/10；全套 console 门禁 58 文件 562 测试全绿、`tsc --noEmit` 0 错、`eslint .` 0 错（/tmp/af-011-green1.log, /tmp/af-011-console-full.log）。
 - [ ] T2 多域同代提交: 路由 profile + binding + 凭据一次受校验提交；保留各域 CAS；第二域校验失败或中断 → 零部分写入（无半代），重试不产生重复 ID；旧 API 兼容（单域 PUT 语义不变）。
 - [ ] T3 旧草稿不覆盖新端点: 两个编辑者基于同一代竞争，仅一位成功；只改 binding 的后来提交不得用旧草稿 URL 覆盖较新端点（用两个合成端点核对实际收端 stub，不只看 GET JSON）。
 - [ ] T4 有效代一致: 管理读与新请求看到同一有效代；保存后首个新请求命中新 stub；旧在途请求不换目标；不透明版本令牌（实例标识 + 变更域，不含秘密）。
@@ -31,4 +33,6 @@
 
 ## Rulings
 
-（暂无；随实现逐条追加）
+- Ruling T1-a（列表源与类型）: 密钥列表源 = GET /admin/keys 脱敏读（路线图锚定端点），`KeysView` 类型修正为 `{id, ref, name?, created_at?}`；`putKeys`/`maskKey`/`PutVerdict` 从浏览器数据层删除——脱敏列表无法重建原秘密，全量替换 PUT 仍由服务端保留给 CLI/导入等持明文方（旧 API 兼容不受影响）。代价：依赖全量 PUT 的前端定制流程失去入口（本就不可用）。
+- Ruling T1-b（意图写端点）: 新增 = POST /admin/security/keys（服务端生成、响应一次性回显 `sk-af-…`）；吊销 = POST /admin/security/keys/revoke（按 id）。前端 dup-id 判断删除（id 服务端生成，重名由服务端 400 透出）；「轮换」= 生成新 + 吊销旧（服务端无独立 rotate 端点；路由凭据与 profile/binding 的同代轮换由 T2 的多域提交承担）。代价：UI 不再支持自选明文值新增（安全换取；持明文方仍可走服务端旧 PUT）。
+- Ruling T1-c（试验台）: TryCard 密钥值由使用者显式填入（列表脱敏后无从反取明文；不新增服务端试验端点）。空值提交给行内提示，不发起 /v1 请求。
