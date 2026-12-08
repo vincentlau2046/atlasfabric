@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.18] - 2026-12-08
+
+- 产品包 0.1.10（安全加固批次）：启动器全新 root 解包链 0700（`ensureRuntime` 独创 root/runtime/<rt>，存量 root 不回溯）；`requests.db` 文件本体 0600（既有库二次打开自愈、写入后不回退）+ `RequestLog` 自建父目录兜底 0700；网关运行环境声明 `pyproject.toml`（requires-python ≥3.11、pytest dev 组 ≥9,<10、testpaths）。
+
 ## [0.1.17] - 2026-12-08
 
 - 产品包 0.1.9（A3 配置分层）：0.1.7 单文件 upstreams.json 首启持锁自动拆分为 profiles+bindings+secrets（原文件改 .bak 保留，回滚即恢复 .bak）；keys 值外移 `secrets/keys/<id>`（存储形 digest，写路径仍收 payload 形）。

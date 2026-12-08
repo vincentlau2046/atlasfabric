@@ -2,6 +2,20 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.10] — 2026-12-08（候选——合入后随发布转正）
+
+### 安全加固（发布门禁与终审遗留三件）
+
+**启动器与数据面权限收紧**
+- 启动器全新 root 解包链 0700：`ensureRuntime` 独创 `root/runtime/<rt>` 时落 0700（此前 umask 下 0755；既有 root 存量不回溯，与 0.1.9 发布门禁根权限裁定一致）。
+- `requests.db` 文件本体 0600：sqlite 以 umask 落 0644，现 `RequestLog` 打开后即收紧（幂等，既有库二次打开自愈，写入后不回退）；`RequestLog` 自建父目录兜底 0700。`data/` 目录层 0.1.8 已 0700，此为纵深防御。
+
+**工程**
+- 网关运行环境声明 `pyproject.toml`：`requires-python >=3.11`、dev 组 `pytest>=9,<10`、`testpaths`——双机 pytest runner 的单一声明点（Mac 侧不再借 InferFabric/.venv）。
+
+### 质量
+- bin 测试 8/8（新增 fresh-root 0700 链断言）；网关新增 `RequestLogPermsTest` 2 项（0600 落盘 + 存量自愈）。
+
 ## [0.1.9] — 2026-12-08（正式发布）
 
 ### 新增（A3 配置分层：存储三域拆分 + 管理面分层 CAS + 零起点脚手架 + 配置对比 CLI）
