@@ -25,6 +25,7 @@
 - [x] T4 M-2 cloud_path 单点化（config 正典，cloud 导入复用）
 - [x] T5 版本位 0.1.14 三镜像 + 双 CHANGELOG（test_version_mirror 钉住）
 - [x] T6 安全评审补强：多 choice 终态捷径须全部 observed choice 已 finish（自动安全评审 MEDIUM 采纳；scanner + 透传 e2e 各一条 RED→GREEN）
+- [x] T7 安全评审二轮补强：完成态即时计算不落闩 + 形状含糊/超限禁用捷径 + tracked 上限 256（自动安全评审 3×MEDIUM 采纳；5 用例 RED→GREEN）
 
 ## Rulings
 
@@ -32,9 +33,12 @@
 - Ruling F1-2（I-2 边界更新）: cap 上调使两条存量用例载荷越过新边界（`test_unfinished_overlimit_line_fail_closed` 200KB→2MiB、`test_long_line_capped_and_recovers` 300KB→2MiB）——用例意图（未完成行超限 fail-closed / 无界累积防线）不变，仅边界随裁决移动；1MiB 以下未完成行现在合法缓存（与 bridge 同规格的内存界）。
 - Ruling F1-3（M-2 方向）: config 保留正典定义（与 keys_path/security_path 同处、config 自用两处零改动）；cloud.py 导入复用（既有模块级 config 依赖，无新环）；`cloud.cloud_path` 测试引用面不变。
 - Ruling F1-4（I-1 多 choice 补强，自动安全评审 MEDIUM 采纳）: finish_reason 终态捷径对多 choice 流收紧——按 choice index 逐个跟踪 observed/finished 集合，全部 observed choice 已 finish 才置 completed；仅部分 choice finish 即 EOF 仍记 premature_eof（终态捷径不得掩盖其余 choice 的截断，与「空 data 行不得置完成态」同一防线）。单 choice 流与 bridge `_finish_seen` 同判据；bridge 侧行为不在本批范围（其 finish 语义仅产事件，账本不经 premature_eof），记账后续块对齐。缺 index 的帧按单隐式 choice 归并（无法区分时从宽，不虚构截断）。
+- Ruling F1-5（I-1 二轮补强，自动安全评审 3×MEDIUM 采纳）: ①完成态不落粘性闩——`completed` 改为哨兵（粘性）∨ 捷径（按当前 observed/finished 集合即时计算），后到新 choice 未完成时完成态回落 False（闩锁漂移防线：choice 0 先 finish 落闩、随后新 choice 截断不得被掩盖）；②流形状含糊（同帧多 choice 缺 index、显隐 index 混用）、非法 index 类型或 distinct index 超 `_MAX_TRACKED_CHOICES=256` 即永久禁用捷径、回落仅认哨兵（含糊流账本方向为过报而非漏报）；③非法 index 类型不再归并为合法 choice 0。备选「按请求 n 传入期望 choice 集合」不采纳：扫描器为请求无关旁路，256 上限 + fail-closed 已覆盖内存界与语义界；bridge 侧对齐仍归后续块（F1-4 同）。F1-4 中「缺 index 归单隐式 choice」收窄为「仅单 choice 帧的隐式 choice 归并 index 0」。
+- Ruling F1-6（评审作业 a1 作废）: 自动安全评审二轮使目标 head 移动（80190ff → 二轮顶点），a1 评审锚定的 SHA 不再是合入对象——按 §8.5「确需重跑才分配新尝试编号」杀停 a1（作业目录留 SUPERSEDED 注记），以 a2 重派至最终 head；a1 无结论产出，不算评审交付。
 
 ## 证据
 
 - RED：`/tmp/af-014-red.log`（3 failed, 11 passed——恰为 T1×2 + T2×1，失败理由与预期一致）
 - RED（安全评审轮）：`/tmp/af-014-red2.log`（2 failed, 14 passed——恰为 T6×2）
-- GREEN 全量：网关 pytest **627 passed + 2 subtests**（GW_EXIT=0，/tmp/af-014-full2.log）；console vitest 595 + tsc 0 错 + eslint 0 错（/tmp/af-014-vitest2.log 等，npm ci 后正规入口）；制品 build EXIT=0 + product-e2e 37 步 PASS（9ae3fed 初版制品，最终 head 复跑见收工回执）
+- RED（安全评审二轮）：`/tmp/af-014-red3.log`（5 failed, 16 passed——恰为 T7×5）
+- GREEN 全量：网关 pytest **632 passed + 2 subtests**（GW_EXIT=0，/tmp/af-014-full3.log）；console vitest 595 + tsc 0 错 + eslint 0 错（/tmp/af-014-vitest2.log 等，npm ci 后正规入口）；制品 build EXIT=0 + product-e2e 37 步 PASS（80190ff 制品；二轮顶点复跑见收工回执）
