@@ -162,6 +162,25 @@ class StreamAccountingTest(unittest.TestCase):
         row = self._latest_row()
         self.assertEqual(row["error"], "premature_eof")
 
+    def test_passthrough_late_choice_unfinished_still_premature(self):
+        """安全评审二轮 e2e：choice 0 先 finish、随后新 choice 1 出现且未完成
+        即 EOF——账本仍记 premature_eof（完成态不得被闩锁掩盖）。"""
+        stream = _sse_frame({"id": "c1", "choices": [
+            {"index": 0, "delta": {"content": "a"}, "finish_reason": "stop"}]})
+        stream += _sse_frame({"id": "c1", "choices": [
+            {"index": 1, "delta": {"content": "b"}}]})
+        # choice 1 无 finish_reason、无 [DONE] —— 截断
+        self.stub.behavior = {CHAT: ("sse", stream)}
+        self._put_upstream("u1", "conv-model")
+        out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                   {"model": "conv-model", "stream": True,
+                    "messages": [{"role": "user", "content": "hi"}]})
+        status, text = out[0], out[1]
+        self.assertEqual(status, 200)
+        self.assertIn('"a"', text)
+        row = self._latest_row()
+        self.assertEqual(row["error"], "premature_eof")
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -227,6 +246,49 @@ class ScannerHardeningTest(unittest.TestCase):
         s.feed(b'data: {"choices": ['
                 b'{"index": 1, "delta": {}, "finish_reason": "length"}]}\n\n')
         self.assertTrue(s.completed, "全部 choice 已 finish 即协议终态")
+
+    def test_finish_shortcut_recomputed_when_new_choice_appears(self):
+        """安全评审二轮：choice 0 先 finish、其后新 choice 1 未完成——完成态
+        不得被既有闩锁掩盖（捷径按当前集合即时计算，不落粘性闩）。"""
+        s = self._scanner()
+        s.feed(b'data: {"choices": [{"index": 0, "finish_reason": "stop"}]}\n\n')
+        self.assertTrue(s.completed)
+        s.feed(b'data: {"choices": [{"index": 1, "delta": {"content": "x"}}]}\n\n')
+        self.assertFalse(s.completed, "新 choice 未 finish 不得沿用既有完成态")
+        s.feed(b'data: {"choices": [{"index": 1, "finish_reason": "length"}]}\n\n')
+        self.assertTrue(s.completed)
+
+    def test_finish_shortcut_disabled_on_ambiguous_shape(self):
+        """安全评审二轮：形状含糊（显隐 index 混用）→ 捷径永久禁用，回落仅认
+        哨兵；非法 index 类型同理。哨兵（[DONE]）始终有效。"""
+        s = self._scanner()
+        s.feed(b'data: {"choices": [{"index": 0, "finish_reason": "stop"}]}\n\n')
+        s.feed(b'data: {"choices": [{"delta": {"content": "x"}}]}\n\n')  # 显隐混用
+        self.assertFalse(s.completed, "混用后捷径禁用")
+        s.feed(b'data: {"choices": ['
+                b'{"index": 0, "delta": {}, "finish_reason": "stop"}]}\n\n')
+        self.assertFalse(s.completed, "捷径禁用后 finish_reason 不再置终态")
+        s.feed(b"data: [DONE]\n\n")
+        self.assertTrue(s.completed, "哨兵始终有效")
+
+    def test_finish_shortcut_disabled_on_multi_implicit(self):
+        """安全评审二轮：同帧多 choice 缺 index（无法归并为单义流）→ 禁捷径，
+        不得凭其中一个的 finish_reason 假完成。"""
+        s = self._scanner()
+        s.feed(b'data: {"choices": [{"delta": {"content": "a"}},'
+               b'{"delta": {"content": "b"}, "finish_reason": "stop"}]}\n\n')
+        self.assertFalse(s.completed, "同帧多 choice 缺 index：含糊，禁捷径")
+
+    def test_finish_shortcut_capped_at_max_tracked_choices(self):
+        """安全评审二轮：distinct index 超 tracked 上限（256）→ 停止增长并
+        禁用捷径（无界集合防线，恶意 index 面不放大内存）。"""
+        s = self._scanner()
+        frames = b"".join(
+            b'data: {"choices": [{"index": %d, "finish_reason": "stop"}]}\n\n' % i
+            for i in range(300))
+        s.feed(frames)
+        self.assertFalse(s.completed, "超上限流不得经捷径置终态")
+        self.assertLessEqual(len(s._choices_seen), 256)
 
 
 class ScannerOverflowTest(unittest.TestCase):
