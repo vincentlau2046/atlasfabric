@@ -257,6 +257,9 @@ export interface ProviderTestEntry {
   warn: boolean;
   ts: number;
   msg: string;
+  /** 块3 T6a（S3）：测试发起时的 provider 配置指纹——渲染时与当前指纹不符
+   * 即失效（改配置后旧「通过」不沿用）。升级前存量条目无此字段 → fail-closed。 */
+  fingerprint?: string;
 }
 
 export async function providerTest(provider: string): Promise<ProviderTestResponse> {
