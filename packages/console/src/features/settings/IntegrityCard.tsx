@@ -13,6 +13,7 @@ const DOMAIN_LABEL: Record<string, string> = {
   bindings: "端点绑定（bindings）",
   keys: "访问密钥（keys）",
   engines: "引擎声明（engines）",
+  cloud: "云端 Provider（cloud）",
 };
 
 const STATE_LABEL: Record<string, string> = {

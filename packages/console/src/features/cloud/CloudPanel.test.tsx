@@ -708,7 +708,8 @@ describe("删除 Provider 与测试列状态", () => {
   it("测试列：sessionStorage 通过态渲染 通过 + 时间；无记录显示 未测试", async () => {
     sessionStorage.setItem(
       "iff.cloud.teststatus",
-      JSON.stringify({ "prov-a": { pass: true, warn: false, ts: Date.now(), msg: "" } }),
+      // 块3 T6a（S3）：徽标绑配置指纹——种子条目须携当前指纹才有效
+      JSON.stringify({ "prov-a": { pass: true, warn: false, ts: Date.now(), msg: "", fingerprint: "fp-a" } }),
     );
     const log: Array<{ path: string; body: unknown; method: string }> = [];
     vi.stubGlobal("fetch", makeRouter(log));
@@ -723,6 +724,7 @@ describe("删除 Provider 与测试列状态", () => {
     expect(await screen.findByText("Provider prov-a 测试通过")).toBeInTheDocument();
     const saved = JSON.parse(sessionStorage.getItem("iff.cloud.teststatus")!);
     expect(saved["prov-a"].pass).toBe(true);
+    expect(saved["prov-a"].fingerprint).toBe("fp-a"); // 重写回执携当前指纹
   });
 });
 

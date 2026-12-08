@@ -175,6 +175,9 @@ def read_integrity(root: Path) -> dict[str, str]:
         "bindings": (bindings_path(root), read_bindings),
         "keys": (keys_path(root), read_keys),
         "engines": (engines_path(root), read_engines),
+        # 块3 T6b（0.1.13 批 S4）：云域诊断——云写经 _cas_write 侧车基线已
+        # 自动记录；云提交自有指纹 CAS（写门禁不扩展，Ruling B3-2）。
+        "cloud": (cloud_path(root), _read_cloud_view),
     }
     for domain, (path, read) in domains.items():
         if not path.exists():
@@ -197,6 +200,15 @@ def read_integrity(root: Path) -> dict[str, str]:
         else:
             out[domain] = "ok"
     return out
+
+
+def _read_cloud_view(root: Path) -> dict[str, Any]:
+    """cloud 域视图（integrity 诊断用；与 cloud.read_cloud 同形，避免环导入）。"""
+    path = cloud_path(root)
+    if not path.exists():
+        return {"revision": 0, "cloud": {}}
+    data = _read_json(path)
+    return {"revision": int(data.get("revision", 0)), "cloud": data.get("cloud", {})}
 
 
 def upstreams_path(root: Path) -> Path:
@@ -569,6 +581,10 @@ def write_keys(root: Path, keys: list[dict[str, Any]], expected_revision: int) -
 
 
 # ---------- security 域（P2 安全深化：policy 两态 all|off；null ≡ all 数据面 fail-closed） ----------
+
+def cloud_path(root: Path) -> Path:
+    return root / "config" / "cloud.json"
+
 
 def security_path(root: Path) -> Path:
     return root / "config" / "security.json"
