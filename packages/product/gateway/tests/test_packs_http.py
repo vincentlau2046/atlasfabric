@@ -17,7 +17,9 @@ def call(url: str, method: str = "GET", body: dict | None = None):
     if data:
         req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        # 引擎 start/stop/uninstall 走此 helper：服务端含 stop 宽限 + ready 预算
+        #（默认 60s，S-2 Mac 评审：客户端超时须 ≥ 就绪预算，防慢机假失败）
+        with urllib.request.urlopen(req, timeout=90) as r:
             return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read())

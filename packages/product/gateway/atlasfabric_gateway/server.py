@@ -925,8 +925,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             for p in udir.iterdir():
                                 if p.is_file() and p.name not in keep:
                                     p.unlink()
-            with _ADMIN_WRITE_LOCK:
-                meta = _generation_meta_locked()
+                    # 回执快照与写入同锁（S-3，Mac 评审）：主锁释放后再取锁会让
+                    # 并发管理写楔入两锁之间——回执显示「本提交+他人」叠加代，
+                    # 极端边（楔入者致域损坏）甚至对已成功的提交回 500。
+                    meta = _generation_meta_locked()
             self._json(200, {"revisions": meta["revisions"],
                              "instance": meta["instance"],
                              "config_version": meta["config_version"]})

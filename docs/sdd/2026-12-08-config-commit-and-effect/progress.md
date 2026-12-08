@@ -120,3 +120,35 @@
   按该次明确授权执行）；③ 合入后发版按授权触发 publish.yml，首发前
   `npm publish --dry-run`，双端对同一 SHA256 验收后 tag。
 - 本端无受阻项；worktree /tmp/af-011-config 保持（PR 评审迭代用）。
+
+## Mac 端 fresh-context 评审处置（2026-12-08，评审者 + fabric-main 双路 CONFIRMED）
+
+- **评审结果**：Spec 轴零 findings（T1–T8 与 ledger 相符、Rulings 抽查未发现
+  rubber-stamp、脱敏红线干净）；四门 Mac 独立复跑全绿（网关首跑 1 failed =
+  t7a 时序抖动 → 复跑 600+2 全绿、vitest 568、tsc/eslint 0 错）；六项自陈
+  未覆盖面全部核查，无推翻 Rulings 的新事实。报告副本：Mac /tmp/af-pr73-review-report.md（经 vince-pc 回收存档）。
+- **[S-1] Important，已修（RED→GREEN）**：网关版本位漏 bump——`__init__.py`
+  与 `pyproject.toml` 仍 0.1.10 而产品包已 0.1.11，制品自报（Server 头/
+  /api/status/config export/gateway.lock）追溯失真。新增 tests/test_version_mirror.py
+  钉三处一致（__init__ == pyproject == package.json），先红（「网关自报版本与
+  产品包版本位脱节」）后绿。
+- **[S-2] Minor，已修（测试预算）**：t7a 客户端 urlopen timeout=10 < 服务端
+  ready 预算 60s + stop 宽限——Mac 慢机首跑真实复现超时假失败。test_packs_http.py
+  的 call()（承载引擎生命周期管理调用）提至 90s；数据面 chat 快路径三处维持 10s
+  fail-fast。测试侧预算修正，非实现缺陷；无法确定性演示 flake（非 TDD 可钉），
+  以「Mac 首跑 traceback + 预算错配对码」为据。
+- **[S-3] Minor，已修（评审者给定修法）**：组合提交回执在主锁释放后二次取锁
+  快照——并发管理写楔入两锁间 → 回执为「本提交+他人」叠加代；极端边（楔入者
+  致域损坏）对已成功提交回 500。meta 捕获移入主 with 块（写入+清理+快照同锁），
+  响应发出在锁外不变。
+- **[S-4] Minor，缓议（块2）**：console `upstreams.ts` 非 409/400 分支丢
+  服务端 `message/failed_rollback/current` 回执——503 partial_commit_rollback_failed
+  的处置指引到不了 UI。纯呈现面、触发极窄；console 契约改动宜与块2 版本轮询
+  消费端一并做。
+- **[S-5] Minor，缓议（格式批）**：`_handle_put_config` 主 with 块 20 空格
+  缩进（历史块提升产物，合法）——纯格式，本 PR 内归一会显著膨胀已评审 diff，
+  留下次触碰该函数时顺手归一。
+- **残余边界记账**（评审 §3-1）：外部 CAS 写者楔入「回滚写回该域」亚毫秒窗 →
+  lost update 静默（仅外部工具可触）——已补矩阵文档「外部直改」节。
+- 评审环境回执：Mac 端 worktree /tmp/af-pr73-review，共享树零改动、未推任何
+  分支（支援角色纪律遵守）。
