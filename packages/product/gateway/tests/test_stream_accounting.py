@@ -123,3 +123,40 @@ class StreamAccountingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScannerHardeningTest(unittest.TestCase):
+    """块3 T2 安全评审处置：完成态/错误侦测的 fail-open 与审计逃逸面。"""
+
+    def _scanner(self):
+        from atlasfabric_gateway.observability import SseUsageScanner
+        return SseUsageScanner()
+
+    def test_empty_data_event_does_not_complete(self):
+        s = self._scanner()
+        s.feed(b'data:\n\n')  # 空 data 事件：非终态
+        s.feed(b'data: {"choices": [{"delta": {}}]}\n\n')  # 随后干净 EOF
+        self.assertFalse(s.completed,
+                         "空 data 行不得置完成态（上游可借此掩盖截断）")
+
+    def test_overlimit_error_frame_still_accounted(self):
+        s = self._scanner()
+        big = b'data: {"error": {"message": "' + b"x" * 200_000 + b'"}}\n\n'
+        s.feed(big)  # 超长错误帧：采集缓冲丢弃，但错误必须入账
+        s.feed(b"data: [DONE]\n\n")
+        self.assertTrue(s.error_seen, "超长错误帧不得逃过记账（fail-closed）")
+        self.assertTrue(s.completed)
+
+    def test_event_error_with_message_only_data(self):
+        s = self._scanner()
+        s.feed(b"event: error\n")
+        s.feed(b"data: gateway exploded\n\n")  # 非 JSON data（仅消息）
+        s.feed(b"data: [DONE]\n\n")
+        self.assertTrue(s.error_seen)
+
+    def test_done_only_completes(self):
+        s = self._scanner()
+        s.feed(b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\n')
+        s.feed(b"data: [DONE]\n\n")
+        self.assertTrue(s.completed)
+        self.assertFalse(s.error_seen)

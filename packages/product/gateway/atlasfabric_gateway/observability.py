@@ -335,9 +335,16 @@ class SseUsageScanner:
         try:
             self._buffer += chunk
             if len(self._buffer) > self._MAX_LINE_BYTES:
-                # 单行超限：丢弃采集缓冲直到最后一个换行（其后可能是未消费的完整行，保留）
+                # 单行超限：丢弃采集缓冲直到最后一个换行（其后可能是未消费的完整行，保留）。
+                # 安全评审：丢弃区可能含错误帧/终态哨兵——先对丢弃段做哨兵子串
+                # 扫描并 fail-closed（error_seen 置位），防超长错误帧逃过记账。
                 nl = self._buffer.rfind(b"\n")
+                dropped = self._buffer if nl < 0 else self._buffer[:nl + 1]
                 self._buffer = b"" if nl < 0 else self._buffer[nl + 1:]
+                if any(m in dropped for m in (
+                        b'"error"', b'event: error', b'event:error',
+                        b'"type":"error"', b'"type": "error"')):
+                    self._error_seen = True
             while b"\n" in self._buffer:
                 line, self._buffer = self._buffer.split(b"\n", 1)
                 self._consume_line(line)
@@ -346,10 +353,15 @@ class SseUsageScanner:
 
     def _consume_line(self, raw: bytes) -> None:
         line = raw.decode("utf-8", errors="replace").strip()
+        if line.startswith("event:") and line[6:].strip().lower() == "error":
+            self._error_seen = True
+            return
         if not line.startswith("data:"):
             return
         payload_text = line[len("data:"):].strip()
-        if not payload_text or payload_text == "[DONE]":
+        if not payload_text:
+            return  # 空 data 事件非终态（安全评审：不得据此置完成态）
+        if payload_text == "[DONE]":
             self._completed = True
             return
         try:
