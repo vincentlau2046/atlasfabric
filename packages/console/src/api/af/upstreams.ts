@@ -39,8 +39,10 @@ export interface BindingsView {
   bindings: Record<string, BindingSpec>;
 }
 
-/** /api/status upstreams_health 行（探测态，Task 5 语义） */
-export type UpstreamHealthState = "ok" | "down" | "unbound" | "disabled";
+/** /api/status upstreams_health 行（块1 T5 语义）：ok=已验证；down=已探测
+ * 失败；pending=启用+绑定但尚未探测（区别于 down——未测不冒充已测失败）；
+ * unbound/disabled = 配置派生 */
+export type UpstreamHealthState = "ok" | "down" | "pending" | "unbound" | "disabled";
 
 /** 页面上游表一行：profiles ∘ bindings 合并投影（凭据只显有无） */
 export interface UpstreamRow {
@@ -108,6 +110,67 @@ export async function putProfiles(profiles: Record<string, ProfileSpec>, expecte
 /** bindings 全集 CAS 写入 */
 export async function putBindings(bindings: Record<string, BindingSpec>, expectedRevision: number): Promise<PutVerdict> {
   return putCas("/admin/bindings", bindings, expectedRevision);
+}
+
+export interface ConfigCommitPayload {
+  /** 各提交域的期望代（expected 只覆盖本请求携带的域——子集提交语义） */
+  expected: { profiles?: number; bindings?: number; keys?: number };
+  profiles?: Record<string, ProfileSpec>;
+  bindings?: Record<string, BindingSpec>;
+}
+
+export type ConfigCommitVerdict =
+  | { ok: true; revisions: { profiles: number; bindings: number; keys: number }; config_version: string }
+  | {
+      ok: false;
+      kind: "conflict";
+      current: { profiles: number | null; bindings: number | null; keys: number | null };
+    }
+  | { ok: false; kind: "invalid"; issues: string[] }
+  | { ok: false; kind: "failed"; status: number; message: string };
+
+/** 组合提交（块1 T2）：多域携带同一 expected 原子生效——校验阶段零写入，
+ * per-domain CAS 任一 stale → 409（携各域当前代）零写入；成功返回各域新代
+ * 与代令牌 config_version。路由页编辑既有条目用 profiles+bindings 子集
+ * 提交，替代拆分双 PUT（第二域失败不再留下半代）。 */
+export async function putConfigCommit(payload: ConfigCommitPayload): Promise<ConfigCommitVerdict> {
+  let res: Response;
+  try {
+    res = await fetch("/admin/config", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch (e) {
+    return { ok: false, kind: "failed", status: 0, message: e instanceof Error ? e.message : String(e) };
+  }
+  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (res.status === 409) {
+    const cur = (body?.current ?? {}) as Record<string, unknown>;
+    const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
+    return {
+      ok: false,
+      kind: "conflict",
+      current: { profiles: num(cur.profiles), bindings: num(cur.bindings), keys: num(cur.keys) },
+    };
+  }
+  if (res.status === 400) {
+    const issues = Array.isArray(body?.issues) ? body.issues.map(String) : [];
+    return { ok: false, kind: "invalid", issues };
+  }
+  if (!res.ok) {
+    return { ok: false, kind: "failed", status: res.status, message: res.statusText || `HTTP ${res.status}` };
+  }
+  const rev = (body?.revisions ?? {}) as Record<string, unknown>;
+  const revisions = {
+    profiles: typeof rev.profiles === "number" ? rev.profiles : -1,
+    bindings: typeof rev.bindings === "number" ? rev.bindings : -1,
+    keys: typeof rev.keys === "number" ? rev.keys : -1,
+  };
+  const cv = typeof body?.config_version === "string" ? body.config_version : "";
+  return cv && revisions.profiles >= 0
+    ? { ok: true, revisions, config_version: cv }
+    : { ok: false, kind: "failed", status: res.status, message: "响应缺 revisions/config_version" };
 }
 
 function asRecord(v: unknown): Record<string, Record<string, unknown>> {

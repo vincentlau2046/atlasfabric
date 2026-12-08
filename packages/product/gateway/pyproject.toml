@@ -4,7 +4,7 @@
 # Mac 侧 runner 不再借 InferFabric/.venv。version 镜像 atlasfabric_gateway/__init__.py，随版本位同 bump。
 [project]
 name = "atlasfabric-gateway"
-version = "0.1.10"
+version = "0.1.11"
 description = "AtlasFabric stateful gateway (vendored runtime; stdlib-only)"
 requires-python = ">=3.11"
 dependencies = []

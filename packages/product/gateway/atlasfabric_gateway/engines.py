@@ -279,11 +279,15 @@ class EngineManager:
                                   owner_pid=owner)
             entry = self.store.read()["engines"].get(engine_id)
             pid = entry.get("pid") if entry else None
-            if kind == "stopped" or not pid:
+            if not pid or not pid_alive(pid):
+                # 账本无在跑进程 → 已停（含声明被改后端口失配但进程已死的形态）
                 self.store.set_engine(engine_id, None)
                 if self.store.get_sleeping() == engine_id:
                     self.store.set_sleeping(None)
                 return {"status": "already_stopped"}
+            # 账本 pid 仍活着 = 我们 start/adopt 的进程，归我们停（T7 裁决，
+            # E7 语义）：声明被改（端口失配 → classify 按声明端口判 stopped）
+            # 不得使运行进程失控——只清账本不杀进程会孤儿化引擎。
             self._kill_process_group(pid, grace=10)
             self.store.set_engine(engine_id, None)
             if self.store.get_sleeping() == engine_id:

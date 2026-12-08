@@ -310,8 +310,11 @@ class AdminApiTest(unittest.TestCase):
         self.gw.cleanup()
 
     def test_profiles_get_put(self):
-        self.assertEqual(call(f"{self.gw.base_url}/admin/profiles"),
-                         (200, {"revision": 0, "profiles": {}}))
+        # 块1 T4：域 GET 折入 instance + config_version（代令牌），其余形状不变
+        code, out = call(f"{self.gw.base_url}/admin/profiles")
+        self.assertEqual((code, out["revision"], out["profiles"]), (200, 0, {}))
+        self.assertIn("instance", out)
+        self.assertIn("config_version", out)
         body = {"expected_revision": 0, "profiles": {"p1": {
             "kind": "cloud", "models": ["demo-model-a"], "credential_ref": None,
             "ingress": {"openai": True, "anthropic": True}, "enabled": True,

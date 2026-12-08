@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card } from "@atlaswork/ui-kit";
 import {
   fetchUpstreamsLayered,
-  putBindings,
+  putConfigCommit,
   putProfiles,
   type BindingSpec,
   type ProfileSpec,
@@ -13,10 +13,11 @@ import {
 } from "../../api/af/upstreams";
 import { fetchGatewayStatus } from "../../api/af/status";
 
-/** 健康徽标（Task 5/6）：ok/down/unbound/disabled → 中文徽标；
- * down/unbound 条目操作置灰（计划 §C）。 */
+/** 健康徽标（块1 T5）：ok=已验证 / down=已探测失败 / pending=待探测（未测
+ * 不冒充已测失败）/ unbound / disabled；非 ok 态操作置灰（计划 §C fail-closed）。 */
 const HEALTH_LABEL: Record<UpstreamHealthState, string> = {
   ok: "正常",
+  pending: "待探测",
   down: "不可达",
   unbound: "未绑定",
   disabled: "已停用",
@@ -60,8 +61,10 @@ export function RoutingPage() {
   const [saving, setSaving] = useState(false);
   // 编辑快照（安全评审 #8-2）：表单打开时的 profile 原文——保存时与最新值
   // 比对，条目已被他人修改（如 ingress 收紧）即拒绝写入（fail-closed），
-  // 防 stale 编辑静默回滚他人变更。
+  // 防 stale 编辑静默回滚他人变更。binding 同测（块1 T3）：防旧草稿 URL
+  // 覆盖另一页刚写入的较新端点。
   const [editSnap, setEditSnap] = useState<string | null>(null);
+  const [bindSnap, setBindSnap] = useState<string | null>(null);
 
   const anthMode = anthropicMode(anthEnabled, anthBase);
   const parsedModels = () =>
@@ -71,6 +74,8 @@ export function RoutingPage() {
     setEditingId(row.id);
     const spec = view?.profilesView.profiles?.[row.id];
     setEditSnap(spec ? JSON.stringify(spec) : null);
+    const bnd = view?.bindingsView.bindings?.[row.id];
+    setBindSnap(JSON.stringify(bnd ?? null));
     setBaseUrl(row.base_url ?? "");
     setApiKey("");
     setModels(row.models.join(", "));
@@ -82,6 +87,7 @@ export function RoutingPage() {
   function resetForm() {
     setEditingId(null);
     setEditSnap(null);
+    setBindSnap(null);
     setBaseUrl("");
     setApiKey("");
     setModels("");
@@ -118,6 +124,13 @@ export function RoutingPage() {
           setVerdict({ ok: false, kind: "conflict", current_revision: latest.profilesView.revision });
           return;
         }
+        // 块1 T3：binding 纳入同一快照防御——表单打开后 binding 被他人改动
+        //（典型：另一页只改端点）→ 拒绝，防旧草稿 URL 覆盖较新端点（B5 丢写）。
+        const freshBinding = existingBindings[id] ?? null;
+        if (JSON.stringify(freshBinding) !== bindSnap) {
+          setVerdict({ ok: false, kind: "conflict", current_revision: latest.bindingsView.revision });
+          return;
+        }
       }
       const spec: ProfileSpec = {
         kind: prior?.kind ?? "cloud",
@@ -132,14 +145,6 @@ export function RoutingPage() {
         note: prior?.note ?? "",
         ...(apiKey ? { key: apiKey } : {}), // write-only：留空=保持原值
       };
-      const pv = await putProfiles(
-        { ...existingProfiles, [id]: spec },
-        latest.profilesView.revision,
-      );
-      if (!pv.ok) {
-        setVerdict(pv);
-        return;
-      }
       const priorBinding: BindingSpec | undefined = existingBindings[id];
       const binding: BindingSpec = {
         ...priorBinding,
@@ -150,12 +155,22 @@ export function RoutingPage() {
           : { anthropic_base_url: undefined }),
       };
       if (!binding.anthropic_base_url) delete binding.anthropic_base_url;
-      const bv = await putBindings(
-        { ...existingBindings, [id]: binding },
-        latest.bindingsView.revision,
+      // 块1 T2/T3：profiles+bindings 一次组合提交（同 expected 同代生效）——
+      // 第二域失败零部分写入，失败重试不产生重复 ID，拆分双 PUT 的部分成功
+      // 面移除。toggle（单域声明）仍走 putProfiles。
+      const cv = await putConfigCommit({
+        expected: { profiles: latest.profilesView.revision, bindings: latest.bindingsView.revision },
+        profiles: { ...existingProfiles, [id]: spec },
+        bindings: { ...existingBindings, [id]: binding },
+      });
+      setVerdict(
+        cv.ok
+          ? { ok: true, revision: cv.revisions.profiles }
+          : cv.kind === "conflict"
+            ? { ok: false, kind: "conflict", current_revision: cv.current.bindings ?? cv.current.profiles }
+            : cv,
       );
-      setVerdict(bv);
-      if (bv.ok) {
+      if (cv.ok) {
         resetForm();
         await qc.invalidateQueries({ queryKey: ["af-upstreams"] });
         await qc.invalidateQueries({ queryKey: ["af-status"] });
@@ -203,9 +218,10 @@ export function RoutingPage() {
 
   const rows = view?.rows ?? [];
   // 行状态单源：/api/status 在册值优先；status 缺失时客户端降级派生
-  //（enabled→down fail-closed，disabled→disabled 不置灰可再启用）。
+  //（enabled→pending fail-closed（未探测不冒充已测失败），disabled→disabled
+  // 不置灰可再启用）。
   const rowState = (row: UpstreamRow): UpstreamHealthState =>
-    health.get(row.id) ?? (row.enabled ? "down" : "disabled");
+    health.get(row.id) ?? (row.enabled ? "pending" : "disabled");
 
   return (
     <div className="af-product">
@@ -224,7 +240,7 @@ export function RoutingPage() {
             <tbody>
               {rows.map((row) => {
                 const state = rowState(row);
-                const greyed = state === "down" || state === "unbound";
+                const greyed = state !== "ok" && state !== "disabled";
                 return (
                   <tr key={row.id}>
                     <td>{row.id}</td>
@@ -262,6 +278,12 @@ export function RoutingPage() {
         <p className="af-product__muted">
           当前 revision：profiles {view?.profilesView.revision ?? "—"} / bindings {view?.bindingsView.revision ?? "—"}
         </p>
+        {status?.health_probe && (
+          <p className="af-product__muted" data-testid="route-health-beat">
+            健康节拍：每 {status.health_probe.interval_s}s 探测一次
+            （{status.health_probe.note}）
+          </p>
+        )}
       </Card>
 
       <Card title={editingId ? `编辑上游 ${editingId}` : "添加上游"}>

@@ -85,10 +85,26 @@ class MonitorTest(unittest.TestCase):
               {"ok": dict(BND)})
         mon = UpstreamHealthMonitor(self.root, interval_s=60)
         rows = {r["id"]: r for r in mon.snapshot()}
-        self.assertEqual(rows["ok"]["state"], "down")  # 未探测 fail-closed 呈现
+        # 块1 T5：未测 = 待探测（不冒充已测失败）
+        self.assertEqual(rows["ok"]["state"], "pending")
         self.assertIsNone(rows["ok"]["last_checked"])
         self.assertEqual(rows["off"]["state"], "disabled")
         self.assertEqual(rows["loose"]["state"], "unbound")  # 无 binding 占名不路由
+
+    def test_pending_distinguished_from_probe_failed(self):
+        # 块1 T5（审计 health 行）：「down 且无检查时间不等于已测失败」——
+        # 待探测（pending，未测）与探测失败（down，已测）必须可区分。
+        _seed(self.root, {"u": self._prof()},
+              {"u": {"host_scope": "this-host", "openai_base_url": "http://h:9"}})
+        mon = UpstreamHealthMonitor(self.root, interval_s=60,
+                                    clock=lambda: 0, prober=lambda u, t: False)
+        rows = {r["id"]: r for r in mon.snapshot()}
+        self.assertEqual(rows["u"]["state"], "pending")   # 未测：待探测
+        self.assertIsNone(rows["u"]["last_checked"])
+        mon.probe_once()
+        rows = {r["id"]: r for r in mon.snapshot()}
+        self.assertEqual(rows["u"]["state"], "down")      # 已测失败
+        self.assertIsNotNone(rows["u"]["last_checked"])
 
     def test_probe_once_ok_down_and_backoff(self):
         _seed(self.root,
@@ -280,12 +296,12 @@ class ProbeBoundTest(unittest.TestCase):
                                     prober=lambda u, t: u.endswith("old:1"))
         mon.probe_once()
         self.assertEqual(mon.snapshot()[0]["state"], "ok")
-        # binding 换端点：旧 ok 不得记在新端点头上（unverified → down，即刻重探）
+        # binding 换端点：旧 ok 不得记在新端点头上（unverified → pending，即刻重探）
         config.write_bindings(self.root, {"u": {"host_scope": "this-host",
                                                 "openai_base_url": "http://new:2"}},
                               config.read_bindings(self.root)["revision"])
         rows = mon.snapshot()
-        self.assertEqual(rows[0]["state"], "down")
+        self.assertEqual(rows[0]["state"], "pending")
         self.assertIsNone(rows[0]["last_checked"])
         mon.probe_once()  # 新端点即刻到期重探（不等退避/间隔）
         self.assertEqual([r for r in mon.snapshot()][0]["state"], "down")  # new:2 探活失败
