@@ -16,6 +16,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import { CloudPanel } from "./CloudPanel";
 
 function jsonResponse(body: unknown, status = 200) {
@@ -722,5 +723,64 @@ describe("删除 Provider 与测试列状态", () => {
     expect(await screen.findByText("Provider prov-a 测试通过")).toBeInTheDocument();
     const saved = JSON.parse(sessionStorage.getItem("iff.cloud.teststatus")!);
     expect(saved["prov-a"].pass).toBe(true);
+  });
+});
+
+/* ── 块2 T5：云端页过期修复（§1.2 审视：保存成功即重取；迟到测试不放行新输入） ── */
+describe("T5 云端页过期修复", () => {
+  it("RED: 别名保存成功 → 立即失效重取 providers（不离页即见新值）", async () => {
+    const log: Array<{ path: string; body: unknown; method: string }> = [];
+    vi.stubGlobal("fetch", makeRouter(log));
+    const qc = makeqc();
+    renderPanel(qc);
+    await openCurationPanel();
+    await userEvent.click(screen.getAllByTitle("设置/修改/移除调用别名")[0]);
+    const input = await screen.findByLabelText("别名");
+    await userEvent.clear(input);
+    await userEvent.type(input, "m-alias-new");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByText(/已保存/)).not.toBeNull());
+    // 保存 POST 之后必须跟随一次 providers GET（失效重取）
+    const postIdx = log.findIndex((l) => l.path === "/admin/cloud/provider-alias" && l.method === "POST");
+    const refetch = log.findIndex(
+      (l, i) => i > postIdx && l.path === "/admin/cloud/providers" && l.method === "GET",
+    );
+    expect(postIdx).toBeGreaterThanOrEqual(0);
+    expect(refetch).toBeGreaterThan(postIdx);
+  });
+
+  it("RED: 连接测试在途改输入 → 迟到通过不放行（结果条作废提示，门禁保持关闭）", async () => {
+    const log: Array<{ path: string; body: unknown; method: string }> = [];
+    let releaseTest: (v: unknown) => void = () => {};
+    const gate = new Promise((resolve) => { releaseTest = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const path = typeof url === "string" ? url : url.pathname + url.search;
+      const method = init?.method ?? "GET";
+      log.push({ path, body: null, method });
+      if (path === "/admin/cloud/presets") return jsonResponse({ presets: PRESETS });
+      if (path === "/admin/cloud/providers" && method === "GET") {
+        return jsonResponse({ providers: [providerState], models: REGISTRY_MODELS,
+                              total_cloud_models: REGISTRY_MODELS.length });
+      }
+      if (path === "/admin/cloud/test") {
+        await gate;
+        return jsonResponse({ status: "ok", pass: true, message: "连接正常" });
+      }
+      return new Response(null, { status: 404 });
+    }));
+    const qc = makeqc();
+    renderPanel(qc);
+    // 手动卡：填名称 + URL
+    await userEvent.type(await screen.findByLabelText("Provider 名称"), "prov-x");
+    const urlInputs = screen.getAllByLabelText(/OpenAI Base URL/);
+    await userEvent.type(urlInputs[urlInputs.length - 1], "https://ok.example");
+    await userEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    // 在途：改 URL（测试快照失效）
+    await userEvent.type(urlInputs[urlInputs.length - 1], "/v2");
+    releaseTest(undefined);
+    await waitFor(() => expect(screen.getByText(/输入已变更/)).toBeInTheDocument());
+    // 门禁未放行：添加按钮仍 disabled
+    const addBtn = btnIn("cpManualCard", "添加 Provider");
+    expect(addBtn).toHaveAttribute("disabled");
   });
 });
