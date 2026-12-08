@@ -12,6 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
+import { ustarSplit } from "./ustar-split.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CACHE = path.join(ROOT, ".product-cache");
@@ -146,14 +147,12 @@ function deterministicRepack(tgzIn) {
   function ustarHeader(rel, isDir, mode, size) {
     const buf = Buffer.alloc(512);
     // ustar name/prefix 拆分：name ≤100、prefix ≤155（总 ≤256）
-    let name = rel;
-    let prefix = "";
-    if (rel.length > 100) {
-      const cut = rel.lastIndexOf("/", rel.length - 100);
-      if (cut <= 0 || rel.length - cut - 1 > 100 || cut > 155) fail(`路径过长无法 ustar 编码：${rel}`);
-      prefix = rel.slice(0, cut);
-      name = rel.slice(cut + 1);
-    }
+    // 纯函数见 ./ustar-split.mjs（0.1.9 修复：旧窗口式查找会漏掉窗口外唯一
+    // 合法切点——vendor 内嵌网关源新增 config_templates/ 即触发，回归测试
+    // scripts/ustar-split.test.mjs 钉住）。
+    const split = ustarSplit(rel);
+    if (!split) fail(`路径过长无法 ustar 编码：${rel}`);
+    const { prefix, name } = split;
     buf.write(name, 0, 100, "utf8");
     buf.write(mode.toString(8).padStart(6, "0") + " ", 100, 8, "utf8"); // mode（八进制——十进制写入会被读方按 8 进制误读）
     buf.write("0000000 ", 108, 8, "utf8"); // uid = 0
