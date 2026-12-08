@@ -6,7 +6,7 @@
 
 ## [0.1.22] - 2026-12-09
 
-- 产品包 0.1.14（块3 评审修复批）：SSE 扫描器完成判定读 OpenAI finish_reason（与桥接同判据，合规上游无 [DONE] 不再误记提前 EOF）；采集行上限对齐桥接 1MiB（read1 分片常态下不再误报超限、usage 不丢，真超限仍 fail-closed）；cloud_path 单点定义；路由页健康徽标注释与交付行为对齐。
+- 产品包 0.1.14（块3 评审修复批）：SSE 扫描器完成判定读 OpenAI finish_reason（与桥接同判据，合规上游无 [DONE] 不再误记提前 EOF；多 choice 流须全部 choice 已 finish 方记终态，捷径不掩盖截断）；采集行上限对齐桥接 1MiB（read1 分片常态下不再误报超限、usage 不丢，真超限仍 fail-closed）；cloud_path 单点定义；路由页健康徽标注释与交付行为对齐。
 
 ## [0.1.21] - 2026-12-08
 
