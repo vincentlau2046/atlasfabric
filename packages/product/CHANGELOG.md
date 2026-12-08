@@ -2,6 +2,27 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.11] — 2026-12-08
+
+### 配置提交及生效（完成路线图块1）
+
+**组合提交与有效代一致性**
+- 新增 `PUT /admin/config` 组合提交：路由 profile + binding + 凭据一次受校验提交（出现的域全量替换，`expected` 按域 CAS、子集语义）；校验阶段零写入——第二域校验失败或提交中断不留半代，重试不产生重复 ID；写序 profiles→bindings→keys（凭据发布域最后落笔），keys 冲突回滚已写域（回滚再被外部抢先 → 503 显性半代回执）。旧单域 PUT 语义不变；profiles 删除须先摘 binding（或改组合提交同代完成）。
+- 有效代一致性：数据面鉴权与路由、管理读均与提交互斥同锁——保存后首个新请求即命中新端点/新凭据，旧在途请求不换目标；实例标识每进程唯一，重启/回滚后按「实例 + 版本」重取基线，不比较单调数字；版本令牌 `cfg-<inst>-p<rev>-b<rev>-k<rev>`（不含秘密）+ `GET /admin/config/version` 轻量轮询端点。
+- 外部直改识别：每次 CAS 写落 `config/.integrity.json` 写基线；版本端点增 `integrity` 逐域诊断（ok/unknown/external_versioned/external_unversioned/corrupted）——带版本外部改动可识别不阻断；坏候选（内容变、revision 未变）的组合提交被拒并指名修复路径（同代提交该域重建基线）；损坏域诊断面不 500（revisions 该域 null + degraded 令牌）。
+
+**控制台**
+- 设置页密钥契约修复（真实脱敏 GET 形状）：列表只显示 `{id, ref, name, created_at}`，不崩溃、不回显既有秘密；新增密钥改为服务端生成意图写（`POST /admin/security/keys`，明文仅响应一次性回显），吊销走 `POST /admin/security/keys/revoke`；设置保存不再把脱敏列表重组为全量 PUT。
+- 路由页编辑快照扩展到 binding：旧草稿不再覆盖他人较新提交（保存走组合提交，409 冲突与 400 问题直出）。
+- 健康三态区分：未探测 = 「待探测」徽标（不再冒充已测失败）；`/api/status` 增 `health_probe` 节拍回执（间隔与热改限制标明）。
+
+**引擎与文档**
+- 引擎声明语义：运行中只改声明不改变运行进程——数据面新请求按新声明寻址（声明端口无人持有 → 503 engine_unavailable），显式重部署后应用；stop 按账本归属杀进程（声明被改后不再孤儿化运行引擎）；卸载窗内声明被并发改动 → 409 + 保留新声明可重试。
+- 七域（profiles/bindings/keys/security/health/engines/cloud）读写者与生效矩阵文档：`docs/architecture/config-domain-effect-matrix.md`。
+
+### 质量
+- 网关 600 全绿（新增组合提交/同代竞争/外部变更/引擎声明等）；控制台 vitest 568 全绿 + `tsc --noEmit`/`eslint` 0 错。
+
 ## [0.1.10] — 2026-12-08（正式发布）
 
 ### 安全加固（发布门禁与终审遗留三件）

@@ -26,8 +26,8 @@
   - 实现: health.py snapshot 未探测（含 binding 换端点失效）→ `pending`（不再冒充已测失败 down；审计「down 且无检查时间不等于已测失败」）；`/api/status` 增 `health_probe` 回执 `{interval_s, hot_reload: false, note 需重启}`；console `pending` 徽标「待探测」+ 非 ok 态置灰 + status 缺失降级派生 pending + 节拍回执行（route-health-beat）。
   - 证据: 旧契约测试先红（test_snapshot_states_before_probe / test_binding_change_invalidates_stale_result 断言未探测=down，2 failed）→ 更新 + 新增 test_pending_distinguished_from_probe_failed（未测 pending 无 last_checked；已测失败 down 有）+ test_status_health_probe_receipt（interval_s=60、hot_reload false、note 含「重启」）→ test_health+test_http_admin 34 passed（/tmp/af-011-green6.log）；console RED 3 failed（/tmp/af-011-red5.log）→ GREEN 19/19；console 全套 568 + tsc/lint 0 错（/tmp/af-011-console-full.log）；网关全量 590 passed（/tmp/af-011-gw-full4.log, GW_EXIT=0）。
 - [x] T6 域矩阵文档: docs/architecture/config-domain-effect-matrix.md——七域（profiles/bindings/keys/security/health/engines/cloud）读写者与热生效/按周期/需重启矩阵 + 有效代/组合提交语义 + 外部直改边界（T8 承接项标明）。
-- [ ] T7 引擎声明语义: 声明-only 变更不成为运行值（需显式重新部署）；stub 期间改声明的卸包冲突语义。
-- [ ] T8 外部变更识别: 合法原子替换 + revision 变化可识别；坏候选（内容变 revision 不变/损坏）不发布半代，可诊断。
+- [x] T7 引擎声明语义: 声明-only 变更不成为运行值（需显式重新部署）；stub 期间改声明的卸包冲突语义。（完成记录与裁决见下文「T7 引擎声明语义」节；全量 596 passed GW_EXIT=0，/tmp/af-011-gw-full7.log）
+- [x] T8 外部变更识别: 合法原子替换 + revision 变化可识别；坏候选（内容变 revision 不变/损坏）不发布半代，可诊断。（完成记录与裁决见下文「T8 外部变更识别」节；全量 600 passed GW_EXIT=0，/tmp/af-011-gw-full8.log）
 
 ## 放行证据（未执行的新门禁，全部须在隔离根以合成配置跑通）
 
