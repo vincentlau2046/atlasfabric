@@ -142,6 +142,26 @@ class StreamAccountingTest(unittest.TestCase):
         self.assertEqual(row["status"], 200)
         self.assertIsNone(row["error"])
 
+    def test_passthrough_multi_choice_partial_finish_still_premature(self):
+        """安全评审（0.1.14 补强）e2e：多 choice 流仅部分 choice finish 即
+        干净 EOF——账本仍记 premature_eof（终态捷径不得掩盖其余 choice 截断）。"""
+        stream = _sse_frame({"id": "c1", "choices": [
+            {"index": 0, "delta": {"content": "par"}, "finish_reason": None},
+            {"index": 1, "delta": {"content": "alt"}, "finish_reason": None}]})
+        stream += _sse_frame({"id": "c1", "choices": [
+            {"index": 0, "delta": {}, "finish_reason": "stop"}]})
+        # choice 1 无 finish_reason、无 [DONE] —— 截断
+        self.stub.behavior = {CHAT: ("sse", stream)}
+        self._put_upstream("u1", "conv-model")
+        out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                   {"model": "conv-model", "stream": True,
+                    "messages": [{"role": "user", "content": "hi"}]})
+        status, text = out[0], out[1]
+        self.assertEqual(status, 200)
+        self.assertIn('"par"', text)
+        row = self._latest_row()
+        self.assertEqual(row["error"], "premature_eof")
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -194,6 +214,19 @@ class ScannerHardeningTest(unittest.TestCase):
         s2.feed(b'data: {"choices": ['
                 b'{"delta": {"content": "x"}, "finish_reason": None}]}\n\n')
         self.assertFalse(s2.completed, "finish_reason=null 不得置完成态")
+
+    def test_multi_choice_partial_finish_does_not_complete(self):
+        """安全评审（0.1.14 补强）：多 choice 流须全部 observed choice 均已
+        finish 才置完成态——终态捷径不得掩盖其余 choice 的截断。"""
+        s = self._scanner()
+        s.feed(b'data: {"choices": [{"index": 0, "delta": {"content": "a"}}]}\n\n')
+        s.feed(b'data: {"choices": [{"index": 1, "delta": {"content": "b"}}]}\n\n')
+        s.feed(b'data: {"choices": ['
+                b'{"index": 0, "delta": {}, "finish_reason": "stop"}]}\n\n')
+        self.assertFalse(s.completed, "choice 1 未 finish 不得置完成态")
+        s.feed(b'data: {"choices": ['
+                b'{"index": 1, "delta": {}, "finish_reason": "length"}]}\n\n')
+        self.assertTrue(s.completed, "全部 choice 已 finish 即协议终态")
 
 
 class ScannerOverflowTest(unittest.TestCase):
