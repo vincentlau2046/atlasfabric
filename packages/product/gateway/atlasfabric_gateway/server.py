@@ -821,9 +821,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         # 全集——提交了 bindings 用 candidate，未提交则 current
                         # bindings 原样保留也须核对（profiles-only 删除同样不得
                         # 留悬挂 binding）；提交 profiles 即以 candidate 为准
-                        # （全量替换：candidate 无 = 删除）。锁内读取 + 全体管理
-                        # 写方持锁 → 校验到写入无进程内楔入窗口（外部直改盘上
-                        # 文件见 T8 外部变更识别）。
+                        # （全量替换：candidate 无 = 删除）。锁内读取 + 三域
+                        # 组合提交写方持锁；其余管理写方（单域 bindings PUT、
+                        # security/engines/packs/importer）不持锁、靠域文件 CAS
+                        # 串行——楔入提交窗只会令后续域 CAS 失败走下方 F2 回滚
+                        # （外部直改盘上文件见 T8 外部变更识别）。
                         if stripped_profiles is not None:
                             known = set(stripped_profiles or {})
                         else:

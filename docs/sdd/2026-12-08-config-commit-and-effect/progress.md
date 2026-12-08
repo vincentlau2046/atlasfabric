@@ -152,3 +152,20 @@
   lost update 静默（仅外部工具可触）——已补矩阵文档「外部直改」节。
 - 评审环境回执：Mac 端 worktree /tmp/af-pr73-review，共享树零改动、未推任何
   分支（支援角色纪律遵守）。
+
+## S-6 处置（2026-12-08，Mac fabric-main 交叉核验补遗，owner vince-pc）
+
+- **[S-6] Important，已修（纯 docs/注释，无行为变更）**：域矩阵
+  `config-domain-effect-matrix.md` 与 F2 后实现矛盾——:27 写序仍为
+  keys→profiles→bindings 旧序（实际 profiles→bindings→keys，server.py
+  write_profiles/write_bindings/write_keys 落笔序）；:33「全体管理写方持锁」
+  论据不实（持锁者仅组合提交 + 单域 profiles/keys PUT；单域 bindings PUT、
+  security 密钥意图写、engines/packs、importer 不持锁，靠域文件 CAS 串行；
+  不变量仍成立但论据修正为「三域组合提交写方持锁 + 其余写方靠文件 CAS 串行」）；
+  :37 缺 F2 回滚/503 partial_commit_rollback_failed 路径（补两阶段竞争语义：
+  预检期被抢 409 零写入；写入窗被抢 → 已写域按磁盘现 revision 回滚，干净
+  409 / 回滚被抢 503 显性半代回执）；server.py:824 注释同「全体持锁」表述
+  同步修正。验证中另发现同类第五处：test_f2 RED 叙述「现行写序 keys→…」
+  改「F2 前写序」。ledger 既有裁决条目（T2-b/S1/S3 含旧序与「全体持锁」
+  表述）为裁决时点史实、F2 条目已按时间序记录取代关系，不回改历史。
+

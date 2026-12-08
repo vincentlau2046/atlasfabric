@@ -24,18 +24,27 @@ health、engines/packs）+ 块1 实现与裁决（SDD ledger
 - **`PUT /admin/config`**：`{expected: {域: revision}, profiles?, bindings?, keys?}`
   ——出现的域全量替换（与单域 PUT 同形同校验），`expected` 只须覆盖提交域
   （子集语义，T2-a）；校验阶段零写入；CAS 预检任一 stale → 409 回执三域
-  current、零写入；跨域校验锁内终审（S1）；写序 keys→profiles→bindings
-  JSON 先行、明文与孤儿清理后置（S3）。
+  current、零写入；跨域校验锁内终审（S1）；写序 profiles→bindings→keys
+  JSON 先行（F2 重排：凭据发布域 keys 最后落笔——前两域被外部直改抢先冲突
+  时零写入、不落已发布凭据；keys 冲突则回滚已写域，见「外部直改」节）、
+  明文与孤儿清理后置（S3）。
 - **代令牌**：`cfg-<inst8hex>-p<rev>-b<rev>-k<rev>` + 三域 GET/版本端点
   （`GET /admin/config/version`，no-store）。实例标识每进程唯一——重启/回滚
   后客户端按实例+版本重取基线，不得跨实例比较单调数字（T4-a）。
 - **快照一致性**：管理读（三域 GET + 版本端点）与数据面（鉴权+路由）均持
-  `_ADMIN_WRITE_LOCK` 读全；全体管理写方持锁——进程内无半代可见。
+  `_ADMIN_WRITE_LOCK` 读全；三域写方中组合提交与单域 profiles/keys PUT 持锁，
+  其余管理写方（单域 bindings PUT、security 密钥意图写、engines/packs、
+  importer）不持进程锁、靠域文件 CAS 串行——楔入组合提交窗只会令后续域 CAS
+  失败（→409/F2 回滚），进程内无组合提交半代可见；未持锁写方自身的跨域偏斜
+  属单域旧 API 语义（见「外部直改」节末），不属本不变量。
 
 ## 外部直改（T8，已实现）
 
-不持进程锁的盘上手改：CAS 预检与写入间被抢先 → 整笔 409 作废（进程锁不覆盖
-外部写）。识别与诊断（T8）：
+不持进程锁的盘上手改（进程锁不覆盖外部写，预检与写入两阶段皆然）：预检期被
+抢先 → 任一 stale 整笔 409、零写入；写入窗被抢先 → 已写域按磁盘现 revision
+CAS 回滚（F2：内容还原、revision 合法前进不复位）——干净回滚回执 409 与磁盘
+一致，回滚再被抢先 → 503 `partial_commit_rollback_failed` 显性半代回执（以
+`GET /admin/config/version` 核对后处置）。识别与诊断（T8）：
 
 - **写基线**：每次 CAS 写成功落 `config/.integrity.json` 侧车
   `{域: {revision, digest}}`（digest = 域体规范 JSON 的 sha256）。基线只服务

@@ -342,7 +342,8 @@ class SecurityReviewFollowupsTest(CommitTestBase):
         """F2：三域提交中途被外部直改抢先（bindings 合法外部改动令处理器
         CAS 冲突）→ 整笔作废且已写域回滚，零半代痕迹：profiles/keys 回到
         提交前 revision，外部 bindings 改动保留，路由与凭据不变。
-        （现行写序 keys→profiles→bindings 下 keys/profiles 已落盘 → RED。）"""
+        （F2 前写序 keys→profiles→bindings 下 keys/profiles 已落盘且无回滚
+        → RED。）"""
         self._add_u2()
         pre = _revisions(self.gw.base_url)
         _c, pre_prof = http_call(self.gw.base_url, "GET", "/admin/profiles")
