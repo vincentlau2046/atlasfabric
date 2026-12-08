@@ -263,6 +263,11 @@ def parse_usage(body: bytes, content_type: str) -> tuple[int, int, int]:
             return (0, 0, 0)
         usage = payload.get("usage")
         if not isinstance(usage, dict):
+            # 块3 T3：包装响应（{"data":{…}} 信封）——与 translate.openai_to_
+            # anthropic 的客户端解包同规则，token 口径一致（顶层优先）。
+            data = payload.get("data")
+            usage = data.get("usage") if isinstance(data, dict) else None
+        if not isinstance(usage, dict):
             return (0, 0, 0)
         tokens_in = _as_int(usage.get("prompt_tokens", usage.get("input_tokens")))
         tokens_out = _as_int(usage.get("completion_tokens", usage.get("output_tokens")))
