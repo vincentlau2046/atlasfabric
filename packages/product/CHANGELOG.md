@@ -2,7 +2,7 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## [0.1.14] — 2026-12-09
+## [0.1.14] — 2026-12-09（正式发布）
 
 ### 块3 评审修复批（Mac 独立评审 I-1/I-2 + Minor 处置）
 
