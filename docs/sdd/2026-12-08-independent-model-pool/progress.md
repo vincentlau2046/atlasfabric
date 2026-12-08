@@ -159,3 +159,24 @@
 - Ruling B4-4（dry-run/status 端点顺延）: dry-run 与 status 的数据源 = 选择器/运行态视图（cooldown、
   就绪标注）——R2「dry-run/status 与真实选择共用同一函数」约束下不得先于 T3/T4 落端点壳（防桩语义）；
   随 T3 选择器内核 + T4 CooldownStore 一并交付，e2e 决策表断言（评审增补）随 T8。
+
+- [x] T3 选择器（R3）：`pools.py` 移植 IF selector.py @35aeb10（确定性排序
+  (priority,id) / first_only 截断 / cross_location home 规则 / 错误分级
+  pool_disabled·fallback_disabled·no_ready_target·no_compatible_target 可区分 /
+  决策表全量返回）；N4 简化（五态证据 → 配置面可服务性，no_evidence=协议不可服务；
+  accept_declared:false 显式 400）；dry-run（管理面未知名 404）与 status（双协议
+  决策表）随内核落地（R2 同一函数）；16 用例 RED→GREEN → 全量 678+10 绿。
+
+### Rulings（T3 期）
+
+- Ruling B4-5（位置模型二值）: allowed_locations 取值限 {local, cloud}（IF
+  config.py VALID_LOCATIONS 同则），cross_location=true 须双位置齐备（替换 T1 的
+  泛化「双位置」规则）；T1 测试助手杜撰位置 "home" 一并修正——吸收源语义优先于
+  实现期发明。
+- Ruling B4-6（运行态接线分期）: build_runtime_view 的 engine_states 由 server
+  传入（T5 数据面接 mgr 快照 classify/switching/sleeping/removing）；T3 期
+  dry-run/status 以全停机处理（未启动引擎 → local_not_ready 如实呈现）——
+  T8 e2e dry-run==实发断言时以真实运行态验收。
+- Ruling B4-7（no_evidence AF 语义）: IF 五态证据不移植（N4），`no_evidence`
+  排除码保留并重定义为「协议不可服务（配置面无可用 base）」；anthropic 对
+  openai-only 云候选经桥可服务（N1），不设「声明=原生端点」限定。
