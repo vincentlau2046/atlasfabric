@@ -7,8 +7,10 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from tests._harness import GatewayFixture, engine_spec, fresh_port
-from tests.test_importer import _make_if_root
+from atlasfabric_gateway import config
+from tests._harness import GatewayFixture, engine_spec, fresh_port, seed_upstreams
+from tests.test_importer import (_make_if_root, _make_obs_root,
+                                _make_packs_root, IF_YAML_CLASSIFIED)
 
 ADMIN_PREVIEW = "/admin/import/preview"
 ADMIN_APPLY = "/admin/import/apply"
@@ -71,22 +73,40 @@ class ImportEndpointTest(unittest.TestCase):
         code, out = self._post(ADMIN_APPLY, {"source_path": str(self.src)})
         self.assertEqual(code, 400)
         self.assertEqual(out["error"], "confirmation_required")
-        code, view = call(f"{self.gw.base_url}/admin/upstreams", "GET")
-        self.assertEqual(view["upstreams"], {})  # 零写入
+        _c, pv = call(f"{self.gw.base_url}/admin/profiles", "GET")
+        _c, bv = call(f"{self.gw.base_url}/admin/bindings", "GET")
+        self.assertEqual((pv["profiles"], bv["bindings"]), ({}, {}))  # 零写入
 
     def test_apply_writes_and_state(self):
         code, out = self._post(ADMIN_APPLY,
                                {"source_path": str(self.src), "confirmed": True})
         self.assertEqual(code, 200)
         self.assertEqual(out["status"], "applied")
-        code, view = call(f"{self.gw.base_url}/admin/upstreams", "GET")
-        self.assertEqual(view["upstreams"]["relay-a"]["base_url"],
+        _c, bv = call(f"{self.gw.base_url}/admin/bindings", "GET")
+        self.assertEqual(bv["bindings"]["relay-a"]["openai_base_url"],
                          "https://relay-a.example")
-        self.assertEqual(view["upstreams"]["relay-a"]["api_key"],
+        self.assertEqual(config.read_secret(self.gw.root, "upstreams/relay-a"),
                          "sk-if-synthetic-0001")
         state = json.loads(
             (Path(self.gw.root) / "data" / "import_state.json").read_text())
         self.assertEqual(state["status"], "applied")
+
+    def test_apply_source_host_validation_and_note(self):
+        # B 导入分类：source_host 落 engine 条目 note（来源机标注）；非法类型 400
+        src = _make_if_root(self.base / "ifsrc2",
+                            yaml_text=IF_YAML_CLASSIFIED)
+        code, _ = self._post(ADMIN_APPLY,
+                             {"source_path": str(src), "confirmed": True,
+                              "source_host": 123})
+        self.assertEqual(code, 400)
+        code, _ = self._post(ADMIN_APPLY,
+                             {"source_path": str(src), "confirmed": True,
+                              "source_host": "mac-a"})
+        self.assertEqual(code, 200)
+        _c, pv = call(f"{self.gw.base_url}/admin/profiles", "GET")
+        eng = pv["profiles"]["local-engine"]
+        self.assertIs(eng["enabled"], False)
+        self.assertIn("mac-a", eng["note"])
 
     def test_apply_same_fingerprint_noop(self):
         self._post(ADMIN_APPLY, {"source_path": str(self.src), "confirmed": True})
@@ -96,10 +116,9 @@ class ImportEndpointTest(unittest.TestCase):
         self.assertEqual(out["status"], "noop")
 
     def test_apply_conflict_409_then_overwrite(self):
-        call(f"{self.gw.base_url}/admin/upstreams", "PUT",
-             {"expected_revision": 0,
-              "upstreams": {"relay-a": {"base_url": "https://other.example",
-                                        "api_key": "x", "models": ["m"]}}})
+        seed_upstreams(self.gw.root,
+                       {"relay-a": {"base_url": "https://other.example",
+                                    "api_key": "x", "models": ["m"]}})
         code, out = self._post(ADMIN_APPLY,
                                {"source_path": str(self.src), "confirmed": True})
         self.assertEqual(code, 409)
@@ -122,9 +141,85 @@ class ImportEndpointTest(unittest.TestCase):
         self.assertEqual(code, 409)
         self.assertEqual(out["error"], "import_conflict")
         self.assertTrue(all(c["kind"] == "engine" for c in out["conflicts"]), out)
-        code, view = call(f"{self.gw.base_url}/admin/upstreams", "GET")
-        self.assertEqual(view["upstreams"], {})  # 零写入（overwrite 不可旁路）
+        _c, pv = call(f"{self.gw.base_url}/admin/profiles", "GET")
+        self.assertEqual(pv["profiles"], {})  # 零写入（overwrite 不可旁路）
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ImportDomainDispatchTest(unittest.TestCase):
+    """0.1.8 ④：/admin/import/* 增 domain 三路分发（缺省 config 向后兼容）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.obs_src = _make_obs_root(self.base)
+        self.packs_src = _make_packs_root(self.base / "pk")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _post(self, path, body):
+        return call(f"{self.gw.base_url}{path}", "POST", body)
+
+    def test_preview_observability_domain(self):
+        code, out = self._post(ADMIN_PREVIEW, {
+            "source_path": str(self.obs_src), "domain": "observability"})
+        self.assertEqual(code, 200)
+        self.assertEqual(out["domain"], "observability")
+        self.assertEqual(out["request_log"]["rows"], 3)
+        self.assertIn("security", out)
+        self.assertNotIn("api_key", json.dumps(out))
+
+    def test_preview_packs_domain(self):
+        code, out = self._post(ADMIN_PREVIEW, {
+            "source_path": str(self.packs_src), "domain": "packs"})
+        self.assertEqual(code, 200)
+        self.assertEqual(out["domain"], "packs")
+        self.assertEqual(len(out["catalog_match"]), 2)
+        self.assertIn("in_af_catalog", json.dumps(out))
+
+    def test_preview_unknown_domain_400(self):
+        code, out = self._post(ADMIN_PREVIEW, {
+            "source_path": str(self.obs_src), "domain": "nonexistent"})
+        self.assertEqual(code, 400)
+        self.assertEqual(out["error"], "invalid_import_domain")
+
+    def test_preview_default_domain_compat(self):
+        src = _make_if_root(self.base)
+        code, out = self._post(ADMIN_PREVIEW, {"source_path": str(src)})
+        self.assertEqual(code, 200)
+        self.assertIn("upstreams", out)
+
+    def test_observability_apply_chain(self):
+        code, out = self._post(ADMIN_APPLY, {
+            "source_path": str(self.obs_src), "domain": "observability"})
+        self.assertEqual(code, 400)
+        self.assertEqual(out["error"], "confirmation_required")
+        code, out = self._post(ADMIN_APPLY, {
+            "source_path": str(self.obs_src), "domain": "observability",
+            "confirmed": True})
+        self.assertEqual(code, 200)
+        self.assertEqual(out["status"], "applied")
+        ledger = (Path(self.gw.root) / "data" / "import_observability.json")
+        self.assertTrue(ledger.exists())
+        code, out = self._post(ADMIN_APPLY, {
+            "source_path": str(self.obs_src), "domain": "observability",
+            "confirmed": True})
+        self.assertEqual(code, 200)
+        self.assertEqual(out["status"], "noop")
+
+    def test_packs_apply_writes_ledger(self):
+        code, out = self._post(ADMIN_APPLY, {
+            "source_path": str(self.packs_src), "domain": "packs",
+            "confirmed": True})
+        self.assertEqual(code, 200)
+        self.assertEqual(out["status"], "applied")
+        ledger = Path(self.gw.root) / "data" / "import_packs.json"
+        self.assertTrue(ledger.exists())
+        self.assertEqual(json.loads(ledger.read_text())["domain"], "packs")

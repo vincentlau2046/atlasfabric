@@ -1,4 +1,5 @@
 import type { JSX } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useHashRoute, DEFAULT_ROUTE } from "./HashRouter";
 import { StatusPage } from "../features/status/StatusPage";
 import { ModelsPage } from "../features/models/ModelsPage";
@@ -11,6 +12,7 @@ import { AnomalyPanel } from "../features/anomaly/AnomalyPanel";
 import { SecurityPanel } from "../features/security/SecurityPanel";
 import { PacksPanel } from "../features/packs/PacksPanel";
 import { WizardPanel } from "../features/wizard/WizardPanel";
+import { fetchGatewayStatus } from "../api/af/status";
 import "./shell.css";
 
 /** 六区 IA（③-1 裁决）：标签对齐 .47 dashboard 能力对照基准
@@ -46,6 +48,19 @@ const PAGES: Record<string, () => JSX.Element> = {
   wizard: () => <WizardPage />,
 };
 
+/** 能力门控（0.1.9 C）：engine_domain=false → 能力包/装机向导折叠为
+ * 「本机未启用」，不挂面板不渲染空壳；capabilities 缺失（旧网关形）维持现状。
+ * 与状态页共享 ["af-status"] 查询缓存。 */
+function useEngineDomain(): boolean | null {
+  const { data: status } = useQuery({
+    queryKey: ["af-status"],
+    queryFn: fetchGatewayStatus,
+    refetchInterval: 5000,
+  });
+  const caps = status?.capabilities;
+  return caps ? caps.engine_domain : null;
+}
+
 /** AF 壳挂载适配：壳按路由按需渲染（挂载即活动）；activeSeq 恒 0（重挂载即重取）。 */
 function CloudPage() {
   return <CloudPanel active activeSeq={0} />;
@@ -53,13 +68,33 @@ function CloudPage() {
 
 /** 能力包同款适配；onOpenWizard → 向导路由（深链闭环 packs→wizard→packs，W4）。 */
 function PacksPage() {
+  const engineDomain = useEngineDomain();
   const [, navigate] = useHashRoute();
+  if (engineDomain === false) {
+    return (
+      <div className="af-product">
+        <p className="af-product__muted" data-testid="packs-offline">
+          本机未启用——引擎域未启用，能力包面板折叠。
+        </p>
+      </div>
+    );
+  }
   return <PacksPanel active activeSeq={0} onOpenWizard={() => navigate("wizard")} />;
 }
 
 /** 向导路由页：Card 自带「关闭」钮 + Esc → 回能力包（相关面延续，W4）。 */
 function WizardPage() {
+  const engineDomain = useEngineDomain();
   const [, navigate] = useHashRoute();
+  if (engineDomain === false) {
+    return (
+      <div className="af-product">
+        <p className="af-product__muted" data-testid="wizard-offline">
+          本机未启用——引擎域未启用，装机向导折叠。
+        </p>
+      </div>
+    );
+  }
   return <WizardPanel onClose={() => navigate("packs")}
     onGoCatalog={() => navigate("packs")} />;
 }

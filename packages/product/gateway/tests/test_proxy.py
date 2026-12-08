@@ -6,7 +6,7 @@ import unittest
 
 from atlasfabric_gateway import config
 
-from tests._harness import GatewayFixture
+from tests._harness import GatewayFixture, seed_upstreams
 from tests._stub import StubUpstream
 
 CHAT = "/v1/chat/completions"
@@ -20,9 +20,9 @@ class ProxyTestBase(unittest.TestCase):
         self.stub = StubUpstream()
         self.stub.start()
         config.write_keys(self.gw.root, [{"id": "k1", "key": KEY}], 0)
-        config.write_upstreams(self.gw.root, {
+        seed_upstreams(self.gw.root, {
             "u1": {"base_url": self.stub.base_url, "api_key": "sk-upstream", "models": ["demo-model"]},
-        }, 0)
+        })
 
     def tearDown(self):
         self.gw.stop()
@@ -80,10 +80,10 @@ class ProxyPassthroughTest(ProxyTestBase):
     def test_anthropic_headers(self):
         # 0.1.6 桥后 /v1/messages 默认转换（Bearer → /v1/chat/completions）；
         # anthropic 原生头契约由 anthropic_native: true 声明的 verbatim 路径钉住
-        config.write_upstreams(self.gw.root, {
+        seed_upstreams(self.gw.root, {
             "u1": {"base_url": self.stub.base_url, "api_key": "sk-upstream",
                    "models": ["demo-model"], "anthropic_native": True},
-        }, 1)
+        })
         self.stub.behavior = {MESSAGES: ("json", (200, {"id": "msg-1"}))}
         status, _, body = self.post(MESSAGES, {"model": "demo-model", "messages": []})
         self.assertEqual(status, 200)
@@ -106,9 +106,9 @@ class ProxyPassthroughTest(ProxyTestBase):
         self.assertEqual(json.loads(body), {"error": "upstream boom"})
 
     def test_upstream_unreachable_502(self):
-        config.write_upstreams(self.gw.root, {
+        seed_upstreams(self.gw.root, {
             "u1": {"base_url": "http://127.0.0.1:9", "api_key": "sk-upstream", "models": ["demo-model"]},
-        }, 1)
+        })
         status, _, body = self.post(CHAT, {"model": "demo-model"})
         self.assertEqual(status, 502)
         self.assertEqual(json.loads(body)["error"], "upstream_unreachable")

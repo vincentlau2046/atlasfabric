@@ -7,6 +7,32 @@ on:
   pull_request:
 
 jobs:
+  # 单活跃实现线硬门禁（docs/dual-machine-collaboration.md §1/§7）：
+  # 当前 PR 为实现 PR（按 diff 路径判定，含 draft）且存在编号更小的其他 open
+  # 实现 PR → fail。release 位 / 门禁基建 PR 豁免。自测无网络；判定需 gh 查 open PR。
+  impl-line-gate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      # actions/checkout@v5, same pinned revision as test-build.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Self-test the gate with synthetic PR lists
+        run: bash scripts/acceptance/impl-lines-gate.sh
+      - name: Check open implementation lines against this PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr list --state open --limit 200 \
+            --json number,isDraft,files > "$RUNNER_TEMP/open-prs.json"
+          bash scripts/check-impl-lines.sh "$PR_NUMBER" < "$RUNNER_TEMP/open-prs.json"
+
   test-build:
     runs-on: ubuntu-latest
     steps:

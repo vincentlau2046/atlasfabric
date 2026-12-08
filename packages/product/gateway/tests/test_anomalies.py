@@ -7,7 +7,7 @@ import urllib.request
 from atlasfabric_gateway import config
 from atlasfabric_gateway.observability import AnomalyCollector
 
-from tests._harness import GatewayFixture, engine_spec, fresh_port
+from tests._harness import GatewayFixture, seed_upstreams, engine_spec, fresh_port
 from tests._stub import StubUpstream
 
 CHAT = "/v1/chat/completions"
@@ -68,9 +68,9 @@ class AnomalyHttpTest(unittest.TestCase):
             CHAT: ("json", (200, {"ok": True})),
         })
         config.write_keys(self.gw.root, [{"id": "k1", "key": KEY}], 0)
-        config.write_upstreams(self.gw.root, {
+        seed_upstreams(self.gw.root, {
             "u1": {"base_url": self.stub.base_url, "api_key": "sk-upstream", "models": ["demo-model"]},
-        }, 0)
+        })
 
     def tearDown(self):
         self.gw.stop()
@@ -180,6 +180,91 @@ class AnomalyHttpTest(unittest.TestCase):
         with urllib.request.urlopen(f"{self.gw.base_url}/metrics", timeout=5) as r:
             prom = r.read().decode()
         self.assertNotIn(KEY, prom)
+
+    def test_disabled_profile_secret_also_redacted(self):
+        # 安全评审：脱敏集不得只覆盖"有效路由"——disabled/unbound 上游的 secrets
+        # 同样会被误填进 model 字段，需一并遮蔽（凭据集与可路由性解耦）。
+        config.write_profiles(self.gw.root, {
+            "u-dis": {"kind": "cloud", "models": ["m-dis"],
+                      "credential_ref": "upstreams/u-dis",
+                      "ingress": {"openai": True, "anthropic": True},
+                      "enabled": False, "source": "user", "note": ""},
+        }, config.read_profiles(self.gw.root)["revision"])
+        config.write_secret(self.gw.root, "upstreams/u-dis", "sk-disabled-secret-9")
+        self._post(model="sk-disabled-secret-9")  # 404 no_route（disabled 不参与路由）
+        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=10", timeout=5) as r:
+            reqs = json.loads(r.read())
+        row = next(x for x in reqs["requests"] if x["status"] == 404)
+        self.assertEqual(row["model"], "[redacted]")
+
+    def test_profile_key_value_also_redacted(self):
+        # 安全评审 #7-3 回归钉：write-only key 通道写入的上游凭据同样进脱敏集
+        #（_profiles() 按 credential_ref 解析全集；1s TTL 内首查即含新值）。
+        req = urllib.request.Request(
+            f"{self.gw.base_url}/admin/profiles", method="PUT",
+            data=json.dumps({
+                "expected_revision": config.read_profiles(self.gw.root)["revision"],
+                "profiles": {"u-sec": {"kind": "cloud", "models": ["m-sec"],
+                                       "credential_ref": None,
+                                       "ingress": {"openai": True, "anthropic": True},
+                                       "enabled": True, "source": "user", "note": "",
+                                       "key": "sk-profile-secret-9"}}}).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            self.assertEqual(r.status, 200)
+        self._post(model="sk-profile-secret-9")  # 404 no_route（模型未声明）
+        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=10",
+                                    timeout=5) as r:
+            reqs = json.loads(r.read())
+        row = next(x for x in reqs["requests"] if x["status"] == 404)
+        self.assertEqual(row["model"], "[redacted]")
+
+    def test_key_value_also_redacted(self):
+        # A2 保钉：keys 值外移 secrets/keys/<id> 后，脱敏集按解析值取全集——
+        # 管理面 PUT 外移的明文误填进 model 字段同样遮蔽（A2 重构不得丢失）。
+        req = urllib.request.Request(
+            f"{self.gw.base_url}/admin/keys", method="PUT",
+            data=json.dumps({
+                "expected_revision": config.read_keys(self.gw.root)["revision"],
+                "keys": [{"id": "k1", "key": KEY},
+                         {"id": "kan", "key": "sk-keys-secret-9"}]}).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            self.assertEqual(r.status, 200)
+        self._post(model="sk-keys-secret-9")  # 404 no_route（模型未声明）
+        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=10",
+                                    timeout=5) as r:
+            reqs = json.loads(r.read())
+        row = next(x for x in reqs["requests"] if x["status"] == 404)
+        self.assertEqual(row["model"], "[redacted]")
+
+    def test_redaction_set_survives_config_read_failure(self):
+        # 安全评审 #2：脱敏集重建遇单一配置源失败，不得用部分集整替换上一全量集。
+        # 场景：云端块 secrets 源（源序第 4，请求路径不读它）不可读——keys/
+        # profiles/engines 源照常贡献，cloud 贡献不得丢失（密钥样 model 不漏进审计行）。
+        import time as _time
+        from atlasfabric_gateway import cloud as cloud_mod
+        cloud_mod.secrets_set(self.gw.root, "CLOUD_KEY", "sk-cloud-secret-8")
+        self._post(model="sk-cloud-secret-8")  # 404 no_route——首轮健康集建成
+        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=1",
+                                    timeout=5) as r:
+            first = json.loads(r.read())["requests"][0]
+        self.assertEqual(first["model"], "[redacted]")
+        # cloud secrets 文件 → 同名目录（读取必炸）：源失败但请求路径无感
+        env = cloud_mod.secrets_path(self.gw.root)
+        env.unlink()
+        env.mkdir()
+        _time.sleep(1.1)
+        self._post(model="sk-cloud-secret-8")
+        deadline = _time.monotonic() + 2.0
+        while True:
+            with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=1",
+                                        timeout=5) as r:
+                row = json.loads(r.read())["requests"][0]
+            if row["ts"] > first["ts"]:  # 记账行无 id，以 ts 区分第二笔
+                break
+            self.assertLess(_time.monotonic(), deadline, "第二笔请求行未落库")
+        self.assertEqual(row["model"], "[redacted]")
 
 
 if __name__ == "__main__":

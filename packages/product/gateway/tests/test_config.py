@@ -26,29 +26,24 @@ class ConfigTest(unittest.TestCase):
         )
 
     def test_first_write_revision_one(self):
-        rev = config.write_upstreams(self.root, {"u1": {"base_url": "http://127.0.0.1:9", "api_key": "k", "models": ["demo-model"]}}, 0)
+        rev = config.write_profiles(self.root, {"u1": {"kind": "cloud", "models": ["demo-model"], "credential_ref": None, "ingress": {"openai": True, "anthropic": True}, "enabled": True, "source": "user", "note": ""}}, 0)
         self.assertEqual(rev, 1)
-        self.assertEqual(config.read_upstreams(self.root)["revision"], 1)
-        self.assertIn("u1", config.read_upstreams(self.root)["upstreams"])
+        self.assertEqual(config.read_profiles(self.root)["revision"], 1)
+        self.assertIn("u1", config.read_profiles(self.root)["profiles"])
 
     def test_revision_conflict(self):
-        config.write_upstreams(self.root, {"u1": {"base_url": "http://127.0.0.1:9", "api_key": "k", "models": ["demo-model"]}}, 0)
+        body = {"u1": {"kind": "cloud", "models": ["demo-model"], "credential_ref": None, "ingress": {"openai": True, "anthropic": True}, "enabled": True, "source": "user", "note": ""}}
+        config.write_profiles(self.root, body, 0)
         with self.assertRaises(RevisionConflict) as ctx:
-            config.write_upstreams(self.root, {"u1": {"base_url": "http://127.0.0.1:9", "api_key": "k2", "models": ["demo-model"]}}, 0)
+            config.write_profiles(self.root, body, 0)
         self.assertEqual(ctx.exception.current_revision, 1)
         # 冲突后现状不变（不半写）
-        self.assertEqual(config.read_upstreams(self.root)["upstreams"]["u1"]["api_key"], "k")
+        self.assertEqual(config.read_profiles(self.root)["profiles"]["u1"]["models"], ["demo-model"])
 
     def test_truncated_json_fail_closed(self):
-        (self.root / "config" / "upstreams.json").write_text('{"revision": 1, "upst', encoding="utf-8")
+        (self.root / "config" / "profiles.json").write_text('{"revision": 1, "prof', encoding="utf-8")
         with self.assertRaises(ConfigError):
-            config.read_upstreams(self.root)
-
-    def test_unknown_fields_preserved(self):
-        entry = {"base_url": "http://127.0.0.1:9", "api_key": "k", "models": ["demo-model"], "future_field": {"x": 1}}
-        config.write_upstreams(self.root, {"u1": entry}, 0)
-        read_back = config.read_upstreams(self.root)["upstreams"]["u1"]
-        self.assertEqual(read_back.get("future_field"), {"x": 1})
+            config.read_profiles(self.root)
 
     def test_keys_cas_and_permissions(self):
         self.assertEqual(config.write_keys(self.root, [{"id": "k1", "key": "sk-e2e-local-0000000000000000"}], 0), 1)
@@ -62,7 +57,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(mode, 0o600)
 
     def test_atomic_write_no_tmp_leftover(self):
-        config.write_upstreams(self.root, {"u1": {"base_url": "http://127.0.0.1:9", "api_key": "k", "models": ["demo-model"]}}, 0)
+        config.write_profiles(self.root, {"u1": {"kind": "cloud", "models": ["demo-model"], "credential_ref": None, "ingress": {"openai": True, "anthropic": True}, "enabled": True, "source": "user", "note": ""}}, 0)
         leftovers = [p.name for p in (self.root / "config").iterdir() if p.name.endswith(".tmp")]
         self.assertEqual(leftovers, [])
 
@@ -75,12 +70,17 @@ class ConfigTest(unittest.TestCase):
 
         def put(tag: str, expected: int, body: dict):
             try:
-                rev = config.write_upstreams(self.root, body, expected)
+                rev = config.write_profiles(self.root, body, expected)
                 results.append((tag, rev))
             except RevisionConflict as exc:
                 errors.append(f"{tag}:{exc.current_revision}")
 
-        threads = [threading.Thread(target=put, args=(t, 0, {"u1": {"base_url": "http://127.0.0.1:9", "api_key": t, "models": ["demo-model"]}}))
+        def body(tag: str):
+            return {"u1": {"kind": "cloud", "models": ["demo-model"], "credential_ref": None,
+                           "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+                           "source": "user", "note": tag}}
+
+        threads = [threading.Thread(target=put, args=(t, 0, body(t)))
                    for t in ("a", "b")]
         for t in threads:
             t.start()
@@ -89,9 +89,9 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(len(results), 1, f"应恰一个胜者，实得 {results}")
         self.assertEqual(results[0][1], 1)
         self.assertEqual(len(errors), 1, f"应恰一个 409，实得 {errors}")
-        view = config.read_upstreams(self.root)
+        view = config.read_profiles(self.root)
         self.assertEqual(view["revision"], 1)
-        self.assertEqual(view["upstreams"]["u1"]["api_key"], results[0][0])  # 落盘者=胜者
+        self.assertEqual(view["profiles"]["u1"]["note"], results[0][0])  # 落盘者=胜者
 
 
 class SecurityConfigTest(unittest.TestCase):

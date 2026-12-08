@@ -5,7 +5,7 @@ import urllib.error
 import urllib.request
 import unittest
 
-from tests._harness import GatewayFixture
+from tests._harness import GatewayFixture, seed_upstreams
 from atlasfabric_gateway import config
 
 
@@ -88,10 +88,9 @@ class EnginesConfigTest(unittest.TestCase):
         self.assertIn("model_conflict", " ".join(out["issues"]))
 
     def test_engine_model_conflicts_upstream(self):
-        call(f"{self.gw.base_url}/admin/upstreams", "PUT",
-             {"expected_revision": 0,
-              "upstreams": {"u1": {"base_url": "http://127.0.0.1:9", "api_key": "k",
-                                   "models": ["demo-model"]}}})
+        seed_upstreams(self.gw.root,
+                       {"u1": {"base_url": "http://127.0.0.1:9", "api_key": "k",
+                               "models": ["demo-model"]}})
         code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",
                          {"expected_revision": 0, "engines": {"e1": eng(models=("demo-model",))}})
         self.assertEqual(code, 400)
@@ -100,10 +99,14 @@ class EnginesConfigTest(unittest.TestCase):
     def test_upstream_model_conflicts_engine(self):
         call(f"{self.gw.base_url}/admin/engines", "PUT",
              {"expected_revision": 0, "engines": {"e1": eng(models=("demo-model",))}})
-        code, out = call(f"{self.gw.base_url}/admin/upstreams", "PUT",
+        # A1 分层：冲突检查在 PUT /admin/profiles 上（profile 不得与引擎争模型）
+        code, out = call(f"{self.gw.base_url}/admin/profiles", "PUT",
                          {"expected_revision": 0,
-                          "upstreams": {"u1": {"base_url": "http://127.0.0.1:9", "api_key": "k",
-                                               "models": ["demo-model"]}}})
+                          "profiles": {"u1": {"kind": "cloud", "models": ["demo-model"],
+                                              "credential_ref": None,
+                                              "ingress": {"openai": True, "anthropic": True},
+                                              "enabled": True, "source": "user",
+                                              "note": ""}}})
         self.assertEqual(code, 400)
         self.assertIn("model_conflict", " ".join(out["issues"]))
 

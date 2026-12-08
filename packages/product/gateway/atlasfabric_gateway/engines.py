@@ -588,8 +588,11 @@ class EngineManager:
         return view
 
 
-def read_nvidia_smi() -> dict:
-    """nvidia-smi 尽力读取；不可用 → source=unavailable，数值 null（不伪造）。"""
+def read_nvidia_smi(timeout: float = 5.0) -> dict:
+    """nvidia-smi 尽力读取；不可用 → source=unavailable，数值 null（不伪造）。
+
+    timeout 可调（终审 I13）：观测热路径（/api/status 能力门控）用短预算，
+    引擎域面板（/api/gpu）保留全预算。"""
     import shutil
     binary = shutil.which("nvidia-smi")
     if not binary:
@@ -598,7 +601,7 @@ def read_nvidia_smi() -> dict:
         out = subprocess.run(
             [binary, "--query-gpu=memory.used,memory.total,utilization.gpu",
              "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=5)
+            capture_output=True, text=True, timeout=timeout)
     except subprocess.SubprocessError:
         return {"source": "unavailable"}
     if out.returncode != 0 or not out.stdout.strip():

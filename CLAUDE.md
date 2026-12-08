@@ -16,14 +16,25 @@
   InferFabric 的 `tests/interactive/dashboard_*.cjs`）；不吞退出码（管道 tail 会吞）；
 - **双机**：Mac（darwin-arm）+ vince-pc（Linux）沿用开工/收工交接清单。每项任务只有一位主写；双方用同一 PR 和仓内计划记录范围、基点 SHA、分支、验收人、发版主责和「交出/接手/受阻」回执。会话消息或 SSH 只读回执仅提醒，不改变归属；
   workdir：Mac `/Users/Apple/Projects/atlasfabric`，vince-pc `/home/vince/projects/atlasfabric`；
+- **双机协同机制 v2**（2026-12-07 两端协商定稿，收编原三查）——唯一机制文档：
+  [docs/dual-machine-collaboration.md](docs/dual-machine-collaboration.md)，要点：
+  全仓同时至多一个**实现 PR**（按 diff 路径判定 `packages/**`、`scripts/**`，
+  draft 计入；release 位/门禁基建豁免；CI `impl-line-gate` 机器强制）；
+  **认领板 = PR 本身**（首 WIP 即推分支 + 开 draft PR，正文头部
+  `owner | block | base` 认领块）；分支按块命名不带版本号，版本合入时按合入序
+  分配；**SDD ledger 入仓** `docs/sdd/<plan>/progress.md` 随实现分支走；
+  **主体切换**按文档 §4 协议（用户一句话随时切：推全部 WIP → ledger 交接行 →
+  PR handover → 同分支 worktree 接手）；无认领 = **支援角色**（评审/验证/docs PR，
+  不向实现分支直推）。当前分工：主线空闲（0.1.9 配置分层已发布，vince-pc 主写完成）；
+  下块认领见认领板。
   - **开工/复工**：`git fetch --prune origin`，从最新 `origin/main` 的明确 SHA 开短分支，续做时重新核对；不拿本地滞后的 `main`、运行版本或 npm `latest` 当开发基点。
   - **合入前**：重新 fetch，核对 `git merge-base --is-ancestor origin/main HEAD`。落后时由主写端在任务分支 `git merge origin/main`，更新 PR 并按新 head 复验受影响项。逐条合入；前一条改变 `main` 后，下一条重核。合并由用户执行，或按该次明确授权由指定端执行。
   - **平台门禁**：`af-mainline` 用 PR 的实际 head（不是 GitHub 合成合并提交）对照当次拉取的 `origin/main`。门禁脚本入主线后使用主线副本；引入门禁的 PR 先自测。检查在 `main` 可用后设为必过，并在分支保护开启「合入前必须与基线同步」以覆盖检查结束到点击合入之间的变化。这个 Git 检查不代替评审或双端验收。
-- **新 session 一律 worktree 隔离**：从明确基点 `git worktree add -b <branch> <隔离路径> <基点SHA>`，
+- **新 session 一律 worktree 隔离**：接手即 `git worktree add /tmp/<dir> <branch> <显式基点>`，
   绝不切共享树 HEAD、绝不在共享树新增未提交改动；worktree 放 /tmp（禁共享树内建目录，
   会被对方 `add -A` 扫入）；`git add` 只用显式路径；共享树遗留 M 文件先快照+diff 落 /tmp
   再拆弹（2026-12-05 单 worktree 双 session 事故裁决）；
-- **方案评审**：fresh-context cross-review 惯例移植（dual-machine-collaboration.md §4）——
+- **方案评审**：fresh-context cross-review 惯例（docs/dual-machine-collaboration.md §5）——
   方案由 Mac 端独立 session `fabric-reviewer` 评审，重大 PR 用 fresh-context subagent 交叉；
 - **fixture 脱敏**：公开仓 fixture 不夹带真实模型名/价格/provider 组合/密钥；
 - **联动 InferFabric**：控制台构建产物经发布流同步进 InferFabric 仓（网关伺服 dist）；

@@ -303,3 +303,34 @@ describe("StatusPage 异常/指标块（③-3 实装）", () => {
     expect(await screen.findByTestId("metrics-block-error")).toBeInTheDocument();
   });
 });
+
+describe("StatusPage 能力门控（0.1.9 C）", () => {
+  it("capabilities 双 false → 引擎/GPU 面板折叠为「本机未启用」，不渲染空壳", async () => {
+    stubRoutes(baseRoutes({
+      "/api/status": () => jsonResponse({ name: "atlasfabric", version: "0.1.9", started_at: "", root: "/x", upstreams: 0, requests_total: 0,
+        capabilities: { engine_domain: false, gpu: false } }),
+    }));
+    renderPage();
+    expect(await screen.findByTestId("engine-block-offline")).toHaveTextContent("本机未启用");
+    expect(await screen.findByTestId("gpu-block-offline")).toHaveTextContent("本机未启用");
+    expect(screen.queryByTestId("gpu-mode")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("engine-block-empty")).not.toBeInTheDocument();
+  });
+
+  it("capabilities 双 true → 面板照常渲染（gpu-mode / 引擎空态）", async () => {
+    stubRoutes(baseRoutes({
+      "/api/status": () => jsonResponse({ name: "atlasfabric", version: "0.1.9", started_at: "", root: "/x", upstreams: 0, requests_total: 0,
+        capabilities: { engine_domain: true, gpu: true } }),
+    }));
+    renderPage();
+    expect(await screen.findByTestId("gpu-mode")).toBeInTheDocument();
+    expect(await screen.findByTestId("engine-block-empty")).toBeInTheDocument();
+  });
+
+  it("capabilities 缺失（旧网关形）→ 维持现状不折叠", async () => {
+    stubRoutes(baseRoutes());
+    renderPage();
+    expect(await screen.findByTestId("gpu-mode")).toBeInTheDocument();
+    expect(await screen.findByTestId("engine-block-empty")).toBeInTheDocument();
+  });
+});

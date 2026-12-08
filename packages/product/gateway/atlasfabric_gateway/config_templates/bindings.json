@@ -1,0 +1,10 @@
+{
+  "revision": 0,
+  "bindings": {
+    "example-provider": {
+      "openai_base_url": "https://your-provider.example/openai",
+      "anthropic_base_url": null,
+      "host_scope": "this-host"
+    }
+  }
+}

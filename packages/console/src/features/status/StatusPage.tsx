@@ -148,7 +148,16 @@ export function StatusPage() {
         )}
       </Card>
 
+      {/* 能力门控（0.1.9 C）：无能力折叠不渲染空壳——引擎/GPU 面板按
+          /api/status capabilities 渲染；capabilities 缺失（旧网关形）维持现状。 */}
       <div data-testid="engine-block">
+        {status?.capabilities?.engine_domain === false ? (
+          <Card title="引擎生命周期">
+            <p className="af-product__muted" data-testid="engine-block-offline">
+              本机未启用——非引擎宿主（非 Linux）且无实例在册，引擎面板折叠。
+            </p>
+          </Card>
+        ) : (
         <Card title="引擎生命周期">
         {enginesQ.isError ? (
           <p className="af-product__muted" data-testid="engine-block-error" role="alert">引擎视图读取失败（/api/engines）</p>
@@ -219,9 +228,17 @@ export function StatusPage() {
           </>
         )}
         </Card>
+        )}
       </div>
 
       <div data-testid="gpu-block">
+        {status?.capabilities?.gpu === false ? (
+          <Card title="GPU 状态">
+            <p className="af-product__muted" data-testid="gpu-block-offline">
+              本机未启用——未检出可用 GPU（/api/gpu source 为唯一事实源），GPU 面板折叠。
+            </p>
+          </Card>
+        ) : (
         <Card title="GPU 状态">
         {gpuQ.isError ? (
           <p className="af-product__muted" data-testid="gpu-block-error" role="alert">GPU 视图读取失败（/api/gpu）</p>
@@ -254,6 +271,7 @@ export function StatusPage() {
           </p>
         )}
         </Card>
+        )}
       </div>
 
       <div data-testid="ops-block">

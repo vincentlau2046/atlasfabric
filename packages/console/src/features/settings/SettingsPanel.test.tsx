@@ -361,3 +361,13 @@ describe("SettingsPanel（P2 槽位5 授权设置）", () => {
     expect(await screen.findByText("LRU 缓存 · 开 · 命中 7 次 · 在用 1/500 条")).toBeInTheDocument();
   });
 });
+
+describe("C1 命名清理（0.1.9 Task 7）", () => {
+  it("关于卡产品标签 = AtlasFabric 网关（自命名不残留 IF）", async () => {
+    stubStore();
+    vi.stubGlobal("fetch", fetchRouter(() => jsonResponse(STATUS_ACTIVE_ALL)));
+    renderPanel();
+    expect(await screen.findByText("AtlasFabric 网关")).toBeInTheDocument();
+    expect(screen.queryByText("InferFabric 网关")).not.toBeInTheDocument();
+  });
+});

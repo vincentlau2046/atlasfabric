@@ -10,7 +10,7 @@ import urllib.request
 from atlasfabric_gateway import config
 from atlasfabric_gateway.observability import SseUsageScanner, parse_usage
 
-from tests._harness import GatewayFixture
+from tests._harness import GatewayFixture, seed_upstreams
 from tests._stub import StubUpstream
 
 CHAT = "/v1/chat/completions"
@@ -151,10 +151,10 @@ class UsageCaptureHttpTest(unittest.TestCase):
         })
         config.write_keys(self.gw.root, [{"id": "k1", "key": KEY}], 0)
         # 0.1.6 桥后 /v1/messages 默认转换；本类钉 anthropic SSE 透传采集契约 → 声明 native
-        config.write_upstreams(self.gw.root, {
+        seed_upstreams(self.gw.root, {
             "u1": {"base_url": self.stub.base_url, "api_key": "sk-upstream",
                    "models": ["demo-model"], "anthropic_native": True},
-        }, 0)
+        })
 
     def tearDown(self):
         self.gw.stop()
@@ -210,9 +210,9 @@ class ClientWriteFailureTest(unittest.TestCase):
         big = b'data: {"pad":"' + b"x" * (4 * 1024 * 1024) + b'"}\n\n'
         self.stub.start({CHAT: ("sse", [big] * 8)})  # 32MB：写缓冲必然填满，RST 后必 EPIPE
         config.write_keys(self.gw.root, [{"id": "k1", "key": KEY}], 0)
-        config.write_upstreams(self.gw.root, {
+        seed_upstreams(self.gw.root, {
             "u1": {"base_url": self.stub.base_url, "api_key": "sk-upstream", "models": ["demo-model"]},
-        }, 0)
+        })
 
     def tearDown(self):
         self.gw.stop()

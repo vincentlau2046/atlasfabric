@@ -84,6 +84,11 @@ function describePython({ binDir, env, runtime, root }) {
 
 // 网关包源：打包态在 vendor/<runtime>/gateway，仓库开发态在 ../gateway。
 function gatewaySourceDir({ binDir, runtime }) {
+  // 开发/测试覆盖（终审 I16）：ATLASFABRIC_GATEWAY_DIR 指向网关源码目录时
+  // 优先——出货物解析不变（vendor 优先语义保持）；开发树 vendor 快照滞后于
+  // 源码时，启动器测试与本地直跑用此变量对准当前源码。
+  const fromEnv = process.env.ATLASFABRIC_GATEWAY_DIR;
+  if (fromEnv && fs.existsSync(path.join(fromEnv, 'atlasfabric_gateway'))) return fromEnv;
   if (runtime) {
     const packaged = path.join(binDir, '..', 'vendor', runtime, 'gateway');
     if (fs.existsSync(path.join(packaged, 'atlasfabric_gateway'))) return packaged;

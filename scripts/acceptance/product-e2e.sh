@@ -27,6 +27,16 @@ json_field() { # json_field <field> —— stdin JSON
   node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j[process.argv[1]])})" "$1"
 }
 
+# 0.1.9 配置分层：profiles/bindings 走 admin API（明文密钥不经 HTTP），secrets 由脚本直接落盘
+af_put() { # af_put <profiles|bindings> <bodyfile> —— PUT 配置分片（整份替换）
+  curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/$1" -H 'Content-Type: application/json' -d @"$2" >/dev/null
+}
+seed_secret() { # seed_secret <id> <value> —— secrets/upstreams/<id>（0600，与迁移/导入写路径同语义）
+  mkdir -p "$GW_ROOT/secrets/upstreams"
+  printf '%s' "$2" > "$GW_ROOT/secrets/upstreams/$1"
+  chmod 600 "$GW_ROOT/secrets/upstreams/$1"
+}
+
 [ -f "$TGZ" ] || fail_exit "tarball 不存在: $TGZ"
 
 T="$(mktemp -d)"
@@ -84,18 +94,24 @@ for _ in $(seq 1 50); do
 done
 pass "5 stub upstream :$STUB_PORT"
 
-# 6. 配置：上游 + 访问密钥（全部合成哑值）
-UP_REV="$(curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/upstreams" \
+# 6. 配置：上游（profiles+bindings+secrets 分层）+ 访问密钥（全部合成哑值）
+seed_secret u1 'sk-stub-upstream-key'
+UP_REV="$(curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/profiles" \
   -H 'Content-Type: application/json' \
-  -d '{"expected_revision":0,"upstreams":{"u1":{"base_url":"http://127.0.0.1:'"$STUB_PORT"'","api_key":"sk-stub-upstream-key","models":["demo-model"]}}}' \
+  -d '{"expected_revision":0,"profiles":{"u1":{"kind":"cloud","models":["demo-model"],"credential_ref":"upstreams/u1","ingress":{"openai":true,"anthropic":true},"enabled":true,"source":"user","note":"e2e"}}}' \
+  | json_field revision)"
+BIND_REV="$(curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/bindings" \
+  -H 'Content-Type: application/json' \
+  -d '{"expected_revision":0,"bindings":{"u1":{"openai_base_url":"http://127.0.0.1:'"$STUB_PORT"'","host_scope":"this-host"}}}' \
   | json_field revision)"
 KEY_REV="$(curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/keys" \
   -H 'Content-Type: application/json' \
   -d '{"expected_revision":0,"keys":[{"id":"e2e","key":"sk-e2e-local-0000000000000000"}]}' \
   | json_field revision)"
-expect_eq "$UP_REV" "1" "上游 PUT revision"
+expect_eq "$UP_REV" "1" "profiles PUT revision"
+expect_eq "$BIND_REV" "1" "bindings PUT revision"
 expect_eq "$KEY_REV" "1" "密钥 PUT revision"
-pass "6 admin PUT upstreams/keys"
+pass "6 admin PUT profiles/bindings/keys"
 
 AUTH="Authorization: Bearer sk-e2e-local-0000000000000000"
 
@@ -144,7 +160,7 @@ pass "8 请求日志 rows=$ROWS 无 body"
 STATUS_1="$("$T/prefix/bin/atlasfabric" status --root "$GW_ROOT")"
 expect_eq "$STATUS_1" "stopped" "stop 后 status"
 "$T/prefix/bin/atlasfabric" start --port $GW_PORT --root "$GW_ROOT" >/dev/null
-REV_AFTER="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" | json_field revision)"
+REV_AFTER="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/profiles" | json_field revision)"
 expect_eq "$REV_AFTER" "$UP_REV" "重启后 revision 持久化"
 pass "9 stop/restart 持久化"
 
@@ -325,16 +341,24 @@ grep -q "atlasfabric-e2e-ok" "$T/cloud_body" || fail_exit "云路由响应体异
 REQ_ROW="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=5" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).requests[0];console.log([r.model,r.upstream].join(' '))})")"
 expect_eq "$REQ_ROW" "cloud-model-1 cloud:relay-e2e" "云路由记账行（upstream=cloud:relay-e2e）缺项"
 # upstream 同模型双声明 → upstream 优先
-UPBODY="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);j.upstreams['u-cloud']={base_url:'http://127.0.0.1:$STUB_PORT/v1',api_key:'up-e2e-key',models:['cloud-model-1']};console.log(JSON.stringify({expected_revision:j.revision,upstreams:j.upstreams}))})")"
-curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/upstreams" -H 'Content-Type: application/json' -d "$UPBODY" >/dev/null
+curl -sf "http://127.0.0.1:$GW_PORT/admin/profiles" > "$T/prof19.json"
+curl -sf "http://127.0.0.1:$GW_PORT/admin/bindings" > "$T/bnd19.json"
+node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('$T/prof19.json','utf8'));p.profiles['u-cloud']={kind:'cloud',models:['cloud-model-1'],credential_ref:'upstreams/u-cloud',ingress:{openai:true,anthropic:true},enabled:true,source:'user',note:'e2e'};fs.writeFileSync('$T/prof19put.json',JSON.stringify({expected_revision:p.revision,profiles:p.profiles}));const b=JSON.parse(fs.readFileSync('$T/bnd19.json','utf8'));b.bindings['u-cloud']={openai_base_url:'http://127.0.0.1:$STUB_PORT/v1',host_scope:'this-host'};fs.writeFileSync('$T/bnd19put.json',JSON.stringify({expected_revision:b.revision,bindings:b.bindings}))" || fail_exit "19 上游夹具构造失败"
+af_put profiles "$T/prof19put.json"
+af_put bindings "$T/bnd19put.json"
+seed_secret u-cloud 'up-e2e-key'
 curl -s -o /dev/null -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
   -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
   -d '{"model":"cloud-model-1","messages":[]}'
 REQ_ROW2="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).requests[0].upstream)})")"
 expect_eq "$REQ_ROW2" "u-cloud" "upstream 应优先于云路由"
 # 移除 upstream → 回落云路由
-UPBODY2="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);delete j.upstreams['u-cloud'];console.log(JSON.stringify({expected_revision:j.revision,upstreams:j.upstreams}))})")"
-curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/upstreams" -H 'Content-Type: application/json' -d "$UPBODY2" >/dev/null
+curl -sf "http://127.0.0.1:$GW_PORT/admin/profiles" > "$T/prof19b.json"
+curl -sf "http://127.0.0.1:$GW_PORT/admin/bindings" > "$T/bnd19b.json"
+node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('$T/prof19b.json','utf8'));delete p.profiles['u-cloud'];fs.writeFileSync('$T/prof19bput.json',JSON.stringify({expected_revision:p.revision,profiles:p.profiles}));const b=JSON.parse(fs.readFileSync('$T/bnd19b.json','utf8'));delete b.bindings['u-cloud'];fs.writeFileSync('$T/bnd19bput.json',JSON.stringify({expected_revision:b.revision,bindings:b.bindings}))" || fail_exit "19 上游移除夹具构造失败"
+af_put profiles "$T/prof19bput.json"
+af_put bindings "$T/bnd19bput.json"
+rm -f "$GW_ROOT/secrets/upstreams/u-cloud"
 curl -s -o /dev/null -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
   -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
   -d '{"model":"cloud-model-1","messages":[]}'
@@ -480,12 +504,17 @@ SR2="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GW_PORT/admin/d
 expect_eq "$SR2" "400" "search 路径穿越拒 400"
 pass "23 部署向导（options 平台自适应 / search 错误契约 no-store / 不出网）"
 
-# 24. 协议桥（0.1.6）：/v1/messages 默认桥转换 + anthropic_native 直通
-#     重建 upstreams 全集（PUT 为整份替换；此步含 u1 恢复 + u2 native 声明）
-REV24="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" | json_field revision)"
-curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/upstreams" \
+# 24. 协议桥（0.1.6）：/v1/messages 默认桥转换 + anthropic 双端点直通
+#     重建上游全集（profiles/bindings PUT 均为整份替换；此步含 u1 恢复 + u2 双端点声明）
+PROF_REV24="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/profiles" | json_field revision)"
+BIND_REV24="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/bindings" | json_field revision)"
+curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/profiles" \
   -H 'Content-Type: application/json' \
-  -d '{"expected_revision":'"$REV24"',"upstreams":{"u1":{"base_url":"http://127.0.0.1:'"$STUB_PORT"'","api_key":"sk-stub-upstream-key","models":["demo-model"]},"u2":{"base_url":"http://127.0.0.1:'"$STUB_PORT"'","api_key":"sk-stub-upstream-key","models":["native-model"],"anthropic_native":true}}}' >/dev/null
+  -d '{"expected_revision":'"$PROF_REV24"',"profiles":{"u1":{"kind":"cloud","models":["demo-model"],"credential_ref":"upstreams/u1","ingress":{"openai":true,"anthropic":true},"enabled":true,"source":"user","note":"e2e"},"u2":{"kind":"cloud","models":["native-model"],"credential_ref":"upstreams/u2","ingress":{"openai":true,"anthropic":true},"enabled":true,"source":"user","note":"e2e"}}}' >/dev/null
+curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/bindings" \
+  -H 'Content-Type: application/json' \
+  -d '{"expected_revision":'"$BIND_REV24"',"bindings":{"u1":{"openai_base_url":"http://127.0.0.1:'"$STUB_PORT"'","host_scope":"this-host"},"u2":{"openai_base_url":"http://127.0.0.1:'"$STUB_PORT"'","anthropic_base_url":"http://127.0.0.1:'"$STUB_PORT"'","host_scope":"this-host"}}}' >/dev/null
+seed_secret u2 'sk-stub-upstream-key'
 # 24a 非流式：客户端 Anthropic 形 + usage 三桶恒等（prompt 11 − cached 3 = input 8）
 B24="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/v1/messages" \
   -H "$AUTH" -H 'Content-Type: application/json' \
@@ -554,26 +583,208 @@ C25="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT
   -H 'Content-Type: application/json' -d "{\"source_path\":\"$IFROOT\"}")"
 expect_eq "$C25" "400" "未确认导入应 400"
 # 25c 冲突 fail-closed：预置同名不同值 upstream → 409 且零写入（overwrite 前置门）
-curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" > "$T/up25.json"
-node -e "const fs=require('fs');const j=JSON.parse(fs.readFileSync('$T/up25.json','utf8'));j.upstreams['if-relay-a']={base_url:'https://conflict.example',api_key:'sk-conflict',models:['m-x']};fs.writeFileSync('$T/up25put.json',JSON.stringify({expected_revision:j.revision,upstreams:j.upstreams}))" || fail_exit "25c 冲突夹具构造失败"
-curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/upstreams" \
-  -H 'Content-Type: application/json' -d @"$T/up25put.json" >/dev/null
+curl -sf "http://127.0.0.1:$GW_PORT/admin/profiles" > "$T/prof25.json"
+curl -sf "http://127.0.0.1:$GW_PORT/admin/bindings" > "$T/bnd25.json"
+node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('$T/prof25.json','utf8'));p.profiles['if-relay-a']={kind:'cloud',models:['m-x'],credential_ref:'upstreams/if-relay-a',ingress:{openai:true,anthropic:true},enabled:true,source:'user',note:'e2e'};fs.writeFileSync('$T/prof25put.json',JSON.stringify({expected_revision:p.revision,profiles:p.profiles}));const b=JSON.parse(fs.readFileSync('$T/bnd25.json','utf8'));b.bindings['if-relay-a']={openai_base_url:'https://conflict.example',host_scope:'this-host'};fs.writeFileSync('$T/bnd25put.json',JSON.stringify({expected_revision:b.revision,bindings:b.bindings}))" || fail_exit "25c 冲突夹具构造失败"
+af_put profiles "$T/prof25put.json"
+af_put bindings "$T/bnd25put.json"
+seed_secret if-relay-a 'sk-conflict'
 CODE_409="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/admin/import/apply" \
   -H 'Content-Type: application/json' -d "{\"source_path\":\"$IFROOT\",\"confirmed\":true}")"
 expect_eq "$CODE_409" "409" "存在同名冲突且未 overwrite 应 409"
-KEEP25="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j.upstreams['if-relay-a'].base_url)})")"
+KEEP25="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/bindings" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j.bindings['if-relay-a'].openai_base_url)})")"
 expect_eq "$KEEP25" "https://conflict.example" "冲突期应零写入"
 # 25d 显式 overwrite → applied + upstreams 生效（api_key 迁移，IF 侧 openai_base 明文即密钥）
 A25="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/import/apply" \
   -H 'Content-Type: application/json' -d "{\"source_path\":\"$IFROOT\",\"confirmed\":true,\"overwrite\":true}")"
 A25V="$(printf '%s' "$A25" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.status,j.imported_upstreams.length,j.imported_upstreams.includes('if-relay-a')].join(' '))})")"
 expect_eq "$A25V" "applied 2 true" "25d 导入 applied 缺项"
-IN25="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/upstreams" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const u=j.upstreams['if-relay-a'];console.log([!!u,u.base_url,u.api_key].join(' '))})")"
+IN25="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/bindings" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const u=j.bindings['if-relay-a'];console.log([!!u,u.openai_base_url].join(' '))})") $(cat "$GW_ROOT/secrets/upstreams/if-relay-a")"
 expect_eq "$IN25" "true https://if-relay-a.example sk-if-synthetic-e2e-0001" "导入后 upstream 缺项"
 # 25e 同源重复 → noop（无副本）
 N25="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/import/apply" \
   -H 'Content-Type: application/json' -d "{\"source_path\":\"$IFROOT\",\"confirmed\":true}" | json_field status)"
 expect_eq "$N25" "noop" "同指纹重复导入应 noop"
 pass "25 显式导入首批（预览 /v1 剥离/确认门/冲突 409 零写入/overwrite 写入/noop 幂等）"
+
+# 26. 观测数据域导入（0.1.8 ④）：合成观测源 → 预览聚合 → 确认门 → 台账 → noop
+#     夹具复用 $IFROOT：request_log.db（request_log 2 行 + device_power_samples 1 行）
+#     + token-stats.json（1 源 1 天）——全部合成脱敏（if-model-* 为占位名）。
+python3 - "$IFROOT" <<'PY'
+import json, os, sqlite3, sys
+root = sys.argv[1]
+con = sqlite3.connect(root + "/request_log.db")
+con.execute("CREATE TABLE request_log (id INTEGER PRIMARY KEY, req_id TEXT, key_name TEXT,"
+            " model TEXT, status INTEGER, ttft_ms INTEGER, tokens_in INTEGER, tokens_out INTEGER,"
+            " duration_ms INTEGER, route TEXT, cloud_provider TEXT, error TEXT, timestamp TEXT,"
+            " ts TEXT, tokens_in_cached INTEGER)")
+con.executemany(
+    "INSERT INTO request_log (req_id,model,status,ttft_ms,tokens_in,tokens_out,duration_ms,"
+    "route,timestamp,ts,tokens_in_cached) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+    [("r-1", "if-model-a", 200, 120, 10, 5, 30, "/v1/chat/completions",
+      "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z", 2),
+     ("r-2", "if-model-b", 200, 90, 8, 4, 25, "/v1/chat/completions",
+      "2026-12-02T00:00:00Z", "2026-12-02T00:00:00Z", 0)])
+con.execute("CREATE TABLE device_power_samples (ts TEXT, platform TEXT, accelerator TEXT,"
+            " device_id TEXT, watts REAL, source TEXT)")
+con.execute("INSERT INTO device_power_samples VALUES"
+            " ('2026-12-01T00:00:00Z','e2e-os','gpu','gpu-0',42.5,'synthetic')")
+con.commit()
+con.close()
+with open(os.path.join(root, "token-stats.json"), "w") as f:
+    json.dump({"src-a": {"2026-12-01": {"if-model-a": {
+        "prompt_tokens": 10, "prompt_tokens_cached": 2,
+        "generation_tokens": 5, "requests": 1}}}}, f)
+PY
+# 26a 观测预览：聚合摘要（rows/models/device_rows/token 天数/密钥元数据）
+P26="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/import/preview" \
+  -H 'Content-Type: application/json' -d "{\"source_path\":\"$IFROOT\",\"domain\":\"observability\"}")"
+P26V="$(printf '%s' "$P26" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.request_log.rows,j.request_log.models.length,j.power.device_rows,j.token_stats.days,j.security.count,j.security.migratable].join(' '))})")"
+expect_eq "$P26V" "2 2 1 1 1 false" "26a 观测预览缺项（聚合/密钥元数据不符）"
+# 26b 确认门：未确认 apply → 400
+C26="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/admin/import/apply" \
+  -H 'Content-Type: application/json' -d "{\"source_path\":\"$IFROOT\",\"domain\":\"observability\"}")"
+expect_eq "$C26" "400" "26b 未确认观测导入应 400"
+# 26c confirmed → applied（metadata-only 台账）；重复 → noop
+A26="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/import/apply" \
+  -H 'Content-Type: application/json' -d "{\"source_path\":\"$IFROOT\",\"domain\":\"observability\",\"confirmed\":true}")"
+A26V="$(printf '%s' "$A26" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.status,j.summary.rows,j.summary.device_rows].join(' '))})")"
+expect_eq "$A26V" "applied 2 1" "26c 观测导入 applied 缺项"
+[ -f "$GW_ROOT/data/import_observability.json" ] || fail_exit "26c 观测台账未落盘"
+[ "$(ls "$GW_ROOT/data"/*.db 2>/dev/null | wc -l)" = "1" ] || fail_exit "26c 观测域不得写入原始行库（metadata-only）"
+N26="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/import/apply" \
+  -H 'Content-Type: application/json' -d "{\"source_path\":\"$IFROOT\",\"domain\":\"observability\",\"confirmed\":true}" | json_field status)"
+expect_eq "$N26" "noop" "26d 同指纹重复观测导入应 noop"
+pass "26 观测数据域导入（聚合预览/确认门/applied 台账 metadata-only/noop 幂等）"
+
+# 27. 已装能力包清单导入域（0.1.8 ④）：packs/state.json（installed + failed/null-ownership）
+python3 - "$IFROOT" <<'PY'
+import json, os, sys
+root = sys.argv[1]
+os.makedirs(os.path.join(root, "packs"), exist_ok=True)
+state = {
+    "p-stub": {"pack_id": "llm.stub-echo", "pack_version": "0.1.0", "status": "installed",
+               "stage": "ready", "installed_at": "2026-12-01T00:00:00Z",
+               "ownership": {"gpu_devices": [], "role": "llm"}},
+    "p-demo": {"pack_id": "vl.demo-pack", "pack_version": "0.1.0", "status": "failed",
+               "stage": "failed", "error": "engine spawn failed", "installed_at": None,
+               "ownership": None},
+}
+with open(os.path.join(root, "packs", "state.json"), "w") as f:
+    json.dump(state, f)
+PY
+# 27a 包清单预览：2 包；catalog 比对 stub-echo 在册 / demo-pack 不在册
+P27="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/import/preview" \
+  -H 'Content-Type: application/json' -d "{\"source_path\":\"$IFROOT\",\"domain\":\"packs\"}")"
+P27V="$(printf '%s' "$P27" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const m=Object.fromEntries(j.catalog_match.map(c=>[c.pack_id,c.in_af_catalog]));console.log([j.packs.length,m['llm.stub-echo'],m['vl.demo-pack']].join(' '))})")"
+expect_eq "$P27V" "2 true false" "27a 包清单预览缺项（清单/catalog 比对不符）"
+# 27b confirmed → applied + 台账落盘 + 重复 noop
+A27="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/import/apply" \
+  -H 'Content-Type: application/json' -d "{\"source_path\":\"$IFROOT\",\"domain\":\"packs\",\"confirmed\":true}")"
+A27V="$(printf '%s' "$A27" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.status,j.summary.packs].join(' '))})")"
+expect_eq "$A27V" "applied 2" "27b 包清单导入 applied 缺项"
+[ -f "$GW_ROOT/data/import_packs.json" ] || fail_exit "27b 包清单台账未落盘"
+N27="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/import/apply" \
+  -H 'Content-Type: application/json' -d "{\"source_path\":\"$IFROOT\",\"domain\":\"packs\",\"confirmed\":true}" | json_field status)"
+expect_eq "$N27" "noop" "27c 同指纹重复包清单导入应 noop"
+pass "27 已装能力包清单导入域（预览/catalog 比对/applied 台账/noop 幂等）"
+
+# 28. 升级演练（0.1.8 ③）：旧 schema 库替换现库 → 重启 → 启动钩子整代备份 + 迁移
+"$T/prefix/bin/atlasfabric" stop --root "$GW_ROOT" >/dev/null
+python3 - "$GW_ROOT" <<'PY'
+import os, sqlite3, sys
+db = sys.argv[1] + "/data/requests.db"
+for suffix in ("", "-wal", "-shm"):
+    p = db + suffix
+    if os.path.exists(p):
+        os.remove(p)
+con = sqlite3.connect(db)
+con.execute("CREATE TABLE requests (ts TEXT, route TEXT, model TEXT, upstream TEXT,"
+            " status INTEGER, duration_ms INTEGER, request_bytes INTEGER,"
+            " response_bytes INTEGER, error TEXT)")
+con.execute("INSERT INTO requests VALUES ('2026-12-01T00:00:00Z','/v1/chat',"
+            "'if-model-a','u-a',200,10,10,10,NULL)")
+con.execute("PRAGMA user_version = 0")
+con.commit()
+con.close()
+PY
+"$T/prefix/bin/atlasfabric" start --port $GW_PORT --root "$GW_ROOT" >/dev/null
+curl -sf "http://127.0.0.1:$GW_PORT/healthz" | grep -q '"ok": true' || fail_exit "28 旧库重启健康检查失败"
+[ "$(ls "$GW_ROOT/data/backups" 2>/dev/null | wc -l)" = "1" ] || fail_exit "28 备份应恰好一代"
+S28="$(python3 - "$GW_ROOT" <<'PY'
+import sqlite3, sys
+root = sys.argv[1]
+import glob
+bdir = glob.glob(root + "/data/backups/*")[0]
+con = sqlite3.connect(bdir + "/data/requests.db")
+n = con.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
+con.close()
+con = sqlite3.connect(root + "/data/requests.db")
+v = con.execute("PRAGMA user_version").fetchone()[0]
+rows = con.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
+con.close()
+print(n, v, rows)
+PY
+)"
+expect_eq "$S28" "1 4 1" "28 备份保留旧形态（1 行）/ 现库迁移 v4 / 原行保留"
+pass "28 升级演练（启动钩子整代备份 + schema 迁移 + 原行保留）"
+
+# 28b 回滚演练（终审 C1）：打包态 vendored python + vendored gateway 调
+# upgrade.restore_data_root 整代回退 → 重启 → 再备份一代 + 再迁移。
+GW_PY="$GW_ROOT/runtime/atlasfabric-runtime-linux-x64/python/bin/python3.11"
+[ -x "$GW_PY" ] || fail_exit "28b 打包运行时 python 缺失"
+GW_PKG_DIR="$(dirname "$(dirname "$(readlink -f "$T/prefix/bin/atlasfabric")")")"
+GW_GATEWAY="$GW_PKG_DIR/vendor/atlasfabric-runtime-linux-x64/gateway"
+[ -d "$GW_GATEWAY/atlasfabric_gateway" ] || fail_exit "28b 打包 gateway 包缺失"
+BK28B="$(ls -d "$GW_ROOT"/data/backups/* | head -1)"
+
+"$T/prefix/bin/atlasfabric" stop --root "$GW_ROOT" >/dev/null
+# 漂移注入：备份代缺席的成员（packs-state）后写出来 + 陈旧 sidecar——restore 必须清除
+printf '{"packs":{}}' > "$GW_ROOT/data/packs-state.json"
+printf 'stale' > "$GW_ROOT/data/requests.db-wal"
+R28B="$("$GW_PY" - "$GW_ROOT" "$BK28B" "$GW_GATEWAY" <<'PY'
+import hashlib, json, sqlite3, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[3])
+from atlasfabric_gateway import upgrade
+
+root, backup = Path(sys.argv[1]), Path(sys.argv[2])
+upgrade.restore_data_root(root, backup)
+
+h = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+db = root / "data" / "requests.db"
+assert not Path(str(db) + "-wal").exists(), "restore 后残留 -wal"
+assert not Path(str(db) + "-shm").exists(), "restore 后残留 -shm"
+manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))["members"]
+for rel, present in manifest.items():
+    if present:
+        assert (root / rel).is_file(), f"在册成员缺失: {rel}"
+        assert h(root / rel) == h(backup / rel), f"回填字节不符: {rel}"
+    else:
+        assert not (root / rel).exists(), f"缺席成员未被清除: {rel}"
+con = sqlite3.connect(db)
+v = con.execute("PRAGMA user_version").fetchone()[0]
+n = con.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
+con.close()
+assert (v, n) == (0, 1), f"回退库形态不符: user_version={v} rows={n}"
+print("restore-ok")
+PY
+)" || true
+[ "$R28B" = "restore-ok" ] || fail_exit "28b restore 整代回退不符（见上方 traceback）"
+
+"$T/prefix/bin/atlasfabric" start --port $GW_PORT --root "$GW_ROOT" >/dev/null
+curl -sf "http://127.0.0.1:$GW_PORT/healthz" | grep -q '"ok": true' || fail_exit "28b 回退后重启健康检查失败"
+[ "$(ls "$GW_ROOT/data/backups" | wc -l)" = "2" ] || fail_exit "28b 回退后应再备份一代（共 2 代）"
+S28B="$(python3 - "$GW_ROOT" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1] + "/data/requests.db")
+v = con.execute("PRAGMA user_version").fetchone()[0]
+n = con.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
+con.close()
+print(v, n)
+PY
+)"
+expect_eq "$S28B" "4 1" "28b 回退后重启应再迁移 v4 且原行保留"
+pass "28b 回滚演练（打包态 restore_data_root 整代对账 + 重启再迁移）"
 
 echo "PRODUCT-E2E PASS"

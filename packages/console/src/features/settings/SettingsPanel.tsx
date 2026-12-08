@@ -444,7 +444,7 @@ export function SettingsPanel({ active = true, activeSeq = 0 }: {
         <ImportCard />
       </Card>
 
-      <Card title="关于" actions={<span className="af-packs__count">InferFabric 网关</span>}>
+      <Card title="关于" actions={<span className="af-packs__count">AtlasFabric 网关</span>}>
         {renderAboutCard()}
       </Card>
 

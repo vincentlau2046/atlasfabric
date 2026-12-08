@@ -2,6 +2,57 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.9] — 2026-12-08（正式发布）
+
+### 新增（A3 配置分层：存储三域拆分 + 管理面分层 CAS + 零起点脚手架 + 配置对比 CLI）
+
+**存储拆分（0.1.7 单文件 → 三域分层）**
+- 0.1.7 单文件 `upstreams.json` 首启持锁自动拆分为 `profiles.json` + `bindings.json` + 凭据槽位 `secrets/keys/<id>`（原文件改 `.bak` 保留，回滚即恢复 `.bak`）；keys 值外移槽位文件（存储形 digest，写路径仍收 payload 形，0.1.7 载荷与调用原样兼容）。
+
+**管理面分层 CAS**
+- `/admin/profiles` `/admin/bindings` `/admin/keys` 独立 revision 全量替换（冲突 409）；跨域写串行化 + 凭据槽位写后置（先双 CAS 后落槽，冲突不碰活跃凭据）；导入器 overwrite 保留管理员态（enabled/ingress/source/note）、既有 unbound 档案不拦无关导入。
+
+**零起点脚手架**
+- `atlasfabric init`：包内 config_templates 模板建 profiles/bindings/keys/health.json（已有配置/旧存储/锁占用 fail-closed exit 5/4，文件 0600、目录 0700）；`atlasfabric config --help` 离线配置参考。
+
+**配置对比 CLI（用户第三批裁决 §A3）**
+- `atlasfabric config export`：跨端脱敏导出——profiles 明文可携、bindings 只出形状、keys/secrets 只出 sha256[:16] 指纹；`--out` 落盘 O_NOFOLLOW 拒符号链接 + 恒 0600（不可写 exit 2）。
+- `atlasfabric config diff`：本机 vs 当前 schema/模板升级漂移；`--against` 他端导出对比；exit 0（一致）/1（漂移）。
+
+**桥接与安全加固**
+- 上游回显凭据的错误 message 出站前按已知凭据集 `[redacted]`（JSON 错误信封 + SSE `event:error` 帧）。
+- 数据面拒收含重复 JSON 成员名的请求体（400 `duplicate_json`，堵模型选择子差分绕过）。
+- 引擎域导入回环判定含 anthropic 端点；导入确认表呈现决策字段（分类/导入后开关/anthropic 声明）+ 来源机器标注随 apply 提交；预览 enabled 如实报告落盘后状态。
+
+**观测面**
+- `engine_domain` 能力改宿主语义（Linux 宿主零实例即见装机向导）；`/api/status` GPU 探测 TTL 缓存 + 0.5s 短预算（launcher 1s 窗口内必答）；健康探测一拍内到期条目并行（墙钟 ≈ 最慢单探）。
+
+### 质量
+- 网关套件 578 项全绿（+141：分层 CAS/脚手架/CLI/导入适配/升级回滚，含安全评审 #10/#12 修复回归）；控制台 vitest 566 项 + tsc + eslint 全绿（+21）；bin 门禁 12/12（直通源码姿态）；双机验收 vince-pc（Linux）× Mac（darwin-arm）终验通过，无 finding。
+
+## [0.1.8] — 2026-12-07（正式发布）
+
+### 新增（④ 数据面收尾：导入第二批 + 升级回滚演练）
+
+**观测数据域导入（`domain=observability`）**
+- `/admin/import/preview|apply` 增 `domain` 三路分发（缺省 `config`，0.1.6 载荷与调用原样兼容）：观测域读取 IF 根 `request_log.db`（请求日志 + 设备/GPU 功耗表）与 `token-stats.json`，转换为聚合元数据台账 `data/import_observability.json`——**metadata-only**：只入行数/时间范围/按模型 token 聚合（≤200 模型）/密钥元数据，绝不复制原始行进 AF 根。
+- `security.db` 纳入观测域随转换导入迁移（2026-12-04 用户裁定）：密钥按元数据转换（count/migratable=false），**keys 域绝不写入**不变。
+- 同源指纹重复导入 noop（无副本）；预览指纹绑内容摘要（同 size/mtime 内容替换可检出）；源成员符号链接拒收、8GiB 快照上限 + JSON 成员独立 64MiB 上限、聚合输入界（模型名 ≤256 字符）三重 fail-closed。
+
+**已装能力包清单导入域（`domain=packs`）**
+- 导入 IF 根 `packs/state.json` 已装清单为台账 `data/import_packs.json`：包 id/版本/状态（徽章）/安装时间/失败诊断（≤200 字符）/GPU 归属 + AF catalog 比对 guidance（在册可重复安装对齐 / 不在册仅记录不重复安装）。**不搬权重、不复制 runtime、不写 engines.json/keys**。
+
+**升级/回滚演练机件（`upgrade.py`）**
+- 整代备份：受管存储（config 五件 + `requests.db` 含 `-wal` 成对副本 + `packs-state.json`）镜像到 `data/backups/pre-upgrade-<UTC>-schema<N>`，私有 0700 tmpdir 原子改名落盘，库损坏照常字节级备份；`restore_data_root` 整代回退。
+- 启动钩子 fail-closed：旧 schema `requests.db` 在打开迁移前先整代备份，备份失败即启动失败；库损坏保守视为待迁移；**未来 schema 版本绝不降级、不做迁移动作**。
+- `migration_pending`/`ensure_backup` 供启动器与运维复用；产品 e2e 步骤 28 演练旧库（user_version=0）重启 → 备份一代 → 现库 v4 + 原行保留。
+
+**控制台**
+- 设置页导入卡三域分段选择（配置/观测数据/已装能力包，`aria-pressed` 分段钮）：域切换即作废既有预览与裁决（I7 同型失效）；观测域渲染聚合摘要（行数/时间范围/按模型 token/密钥元数据/partial 提示），包域渲染包清单（状态徽章）+ catalog guidance；确认按钮三域共用，观测/包域无冲突分支（不渲染覆盖导入），verdict 域文案。
+
+### 质量
+- 网关套件 450 项全绿（导入第二批 + 升级机件，含安全评审 R1–R3 与终审修复回归：快照读完重读一致性、symlink 拒收扩展至 `-wal`/packs 父目录、security.db blob 封顶与解析转 400、packs 行校验、状态写孤儿 tmp、只读探针 mode=ro URI、manifest 驱动整代回退含缺席成员清除）；控制台 545 项 vitest + 构建绿（含 `request_log` 可空渲染与域切换竞态守卫）；产品 e2e 33 步全绿（RED 取证于 0.1.7 制品——失败点 26a；含 28b 打包态 `restore_data_root` 回滚演练）。
+
 ## [0.1.7] — 2026-12-07（正式发布）
 
 ### 修复（鉴权兼容补丁）
