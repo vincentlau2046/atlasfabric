@@ -1,0 +1,233 @@
+# 块4 T1 RED：pools 域模型与校验（定稿方案 R1/D3/D5/D6 + 评审 I3/I4）。
+#   - config.py 新 pools 域（CAS/round-trip）+ validate_pools 严格类型纪律；
+#   - 版本令牌追加 -o<rev>（旧形态前缀匹配不变）；
+#   - D6 跨 profile 同名写校验 fail-closed（存量容忍）；I3 fabric- 前缀写禁
+#     （profiles + engines，防物理模型被池分支静默遮蔽）。
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from atlasfabric_gateway import config
+from tests._harness import GatewayFixture, engine_spec, fresh_port
+from tests.test_bridge_http import KEY, call
+
+
+def _pool(**over):
+    body = {
+        "enabled": True,
+        "strategy": "priority_failover",
+        "allowed_locations": ["home"],
+        "allow_cross_location": False,
+        "max_attempts": 3,
+        "deadline_ms": 60000,
+        "candidates": [
+            {"id": "c1", "priority": 1, "kind": "cloud",
+             "provider": "prov", "model_id": "m1"},
+            {"id": "c2", "priority": 2, "kind": "cloud",
+             "provider": "prov", "model_id": "m2"},
+        ],
+    }
+    body.update(over)
+    return body
+
+
+def _profile(models):
+    return {"kind": "cloud", "models": list(models), "credential_ref": None,
+            "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+            "source": "user", "note": ""}
+
+
+class PoolsDomainTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="af-pools-t1-"))
+        (self.root / "config").mkdir()  # init 产物：config/ 由 load_root/init 建
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_read_pools_absent_file(self):
+        self.assertEqual(config.read_pools(self.root),
+                         {"revision": 0, "pools": {}})
+
+    def test_write_read_roundtrip_and_cas_conflict(self):
+        rev = config.write_pools(self.root, {"web": _pool()}, 0)
+        self.assertEqual(rev, 1)
+        view = config.read_pools(self.root)
+        self.assertEqual(view["revision"], 1)
+        self.assertEqual(view["pools"]["web"]["strategy"], "priority_failover")
+        with self.assertRaises(config.RevisionConflict):
+            config.write_pools(self.root, {"web": _pool()}, 0)
+
+    def test_validate_normalizes_legacy_strategy_and_deadline_default(self):
+        pool = _pool(strategy="priority")
+        del pool["deadline_ms"]
+        out = config.validate_pools({"web": pool})
+        self.assertEqual(out["web"]["strategy"], "priority_failover")
+        self.assertEqual(out["web"]["deadline_ms"], 60000)
+
+    def test_validate_rejects_unknown_strategy(self):
+        with self.assertRaises(config.PoolsValidationError) as cm:
+            config.validate_pools({"web": _pool(strategy="round_robin")})
+        self.assertTrue(any("strategy" in i for i in cm.exception.issues))
+
+    def test_validate_rejects_slash_in_name(self):
+        with self.assertRaises(config.PoolsValidationError):
+            config.validate_pools({"a/b": _pool()})
+
+    def test_validate_strict_types_reject_coercion(self):
+        for over in ({"enabled": "true"}, {"max_attempts": "3"},
+                     {"max_attempts": True}, {"deadline_ms": 60.5}):
+            with self.subTest(over=over):
+                with self.assertRaises(config.PoolsValidationError):
+                    config.validate_pools({"web": _pool(**over)})
+
+    def test_validate_max_attempts_range(self):
+        for bad in (0, 11):
+            with self.subTest(max_attempts=bad):
+                with self.assertRaises(config.PoolsValidationError):
+                    config.validate_pools({"web": _pool(max_attempts=bad)})
+
+    def test_validate_deadline_range(self):
+        for bad in (999, 300001):
+            with self.subTest(deadline_ms=bad):
+                with self.assertRaises(config.PoolsValidationError):
+                    config.validate_pools({"web": _pool(deadline_ms=bad)})
+
+    def test_validate_priority_unique_within_pool(self):
+        pool = _pool()
+        pool["candidates"][1]["priority"] = 1
+        with self.assertRaises(config.PoolsValidationError):
+            config.validate_pools({"web": pool})
+
+    def test_validate_candidate_ids_globally_unique_across_pools(self):
+        with self.assertRaises(config.PoolsValidationError):
+            config.validate_pools({"a": _pool(), "b": _pool()})
+
+    def test_validate_candidate_target_fabric_prefix_rejected(self):
+        cpool = _pool()
+        cpool["candidates"][0]["model_id"] = "fabric-x"
+        with self.assertRaises(config.PoolsValidationError):
+            config.validate_pools({"web": cpool})
+        lpool = _pool(candidates=[{"id": "l1", "priority": 1, "kind": "local",
+                                   "model_name": "fabric-y"}])
+        with self.assertRaises(config.PoolsValidationError):
+            config.validate_pools({"web": lpool})
+
+    def test_validate_kind_fields(self):
+        with self.assertRaises(config.PoolsValidationError):
+            config.validate_pools({"web": _pool(candidates=[
+                {"id": "c1", "priority": 1, "kind": "local"}])})
+        with self.assertRaises(config.PoolsValidationError):
+            config.validate_pools({"web": _pool(candidates=[
+                {"id": "c1", "priority": 1, "kind": "cloud", "provider": "p"}])})
+        with self.assertRaises(config.PoolsValidationError):
+            config.validate_pools({"web": _pool(candidates=[
+                {"id": "c1", "priority": 1, "kind": "cloud", "model_id": "m"}])})
+        with self.assertRaises(config.PoolsValidationError):
+            config.validate_pools({"web": _pool(candidates=[
+                {"id": "c1", "priority": 1, "kind": "container"}])})
+
+    def test_validate_empty_candidates_forces_disabled(self):
+        out = config.validate_pools({"web": _pool(enabled=True, candidates=[])})
+        self.assertFalse(out["web"]["enabled"])
+
+    def test_validate_cross_location_requires_two_locations(self):
+        with self.assertRaises(config.PoolsValidationError):
+            config.validate_pools({"web": _pool(allow_cross_location=True,
+                                                allowed_locations=["home"])})
+        out = config.validate_pools({"web": _pool(
+            allow_cross_location=True,
+            allowed_locations=["home", "edge"])})
+        self.assertTrue(out["web"]["allow_cross_location"])
+
+
+class NamespaceGuardHttpTest(unittest.TestCase):
+    """D6 跨 profile 同名 fail-closed（存量容忍）+ I3 fabric- 写禁（profiles/engines）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _put_profiles(self, profiles, expected_revision=0):
+        return call(f"{self.gw.base_url}/admin/profiles", "PUT",
+                    {"expected_revision": expected_revision,
+                     "profiles": profiles})
+
+    def test_profiles_duplicate_model_names_rejected(self):
+        """D6 RED：两个 profile 声明同一模型 → 400（写入时显式消解，不隐式字典序）。"""
+        code, out = self._put_profiles({
+            "p1": _profile(["demo-model-a"]),
+            "p2": _profile(["demo-model-a"])})
+        self.assertEqual(code, 400)
+        self.assertEqual(out["error"], "invalid_config")
+        self.assertTrue(any("demo-model-a" in i for i in out["issues"]))
+
+    def test_profiles_distinct_models_accepted(self):
+        code, out = self._put_profiles({
+            "p1": _profile(["demo-model-a"]),
+            "p2": _profile(["demo-model-b"])})
+        self.assertEqual(code, 200)
+
+    def test_profiles_fabric_prefix_model_rejected(self):
+        """I3 RED：物理模型名占用 fabric- 池名空间 → 400（互斥靠写校验非巧合）。"""
+        code, out = self._put_profiles({"p1": _profile(["fabric-x"])})
+        self.assertEqual(code, 400)
+        self.assertTrue(any("fabric-" in i for i in out["issues"]))
+
+    def test_engines_fabric_prefix_model_rejected(self):
+        spec = engine_spec(fresh_port())
+        spec["models"] = ["fabric-x"]
+        code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",
+                         {"expected_revision": 0, "engines": {"e1": spec}})
+        self.assertEqual(code, 400)
+        self.assertTrue(any("fabric-" in i for i in out["issues"]))
+
+    def test_existing_duplicate_profiles_file_tolerated_on_load(self):
+        """D6 存量容忍：盘上已有同名双 profile（绕过 API 直写）→ 读取/版本面不受阻。"""
+        config.write_profiles(self.gw.root, {
+            "p1": _profile(["legacy-model"]),
+            "p2": _profile(["legacy-model"])}, 0)
+        code, out = call(f"{self.gw.base_url}/admin/config/version")
+        self.assertEqual(code, 200)
+        self.assertIn("config_version", out)
+
+
+class VersionTokenPoolsTest(unittest.TestCase):
+    """I4/D3：版本令牌追加 -o<pools_rev>；旧形态前缀匹配不变（块1 既有断言不动）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_config_version_carries_pools_revision(self):
+        code, out = call(f"{self.gw.base_url}/admin/config/version")
+        cv0 = out["config_version"]
+        self.assertTrue(cv0.endswith("-o0"), "追加式分量：无池域时 revision 0（D3 明文格式变化）")
+        config.write_pools(self.gw.root, {"web": _pool()}, 0)
+        code, out = call(f"{self.gw.base_url}/admin/config/version")
+        cv1 = out["config_version"]
+        self.assertTrue(cv1.startswith(f"cfg-{out['instance']}-"))
+        self.assertTrue(cv1.endswith("-o1"), cv1)
+        config.write_pools(self.gw.root, {"web": _pool()}, 1)
+        _, out = call(f"{self.gw.base_url}/admin/config/version")
+        self.assertTrue(out["config_version"].endswith("-o2"))
+
+
+if __name__ == "__main__":
+    unittest.main()
