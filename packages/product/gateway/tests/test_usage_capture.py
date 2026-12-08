@@ -120,10 +120,11 @@ class SseUsageScannerTest(unittest.TestCase):
 
     def test_long_line_capped_and_recovers(self):
         # 终审 Important：无换行长事件跨 feed 不得无界累积（每次 feed 复制全部字节）；
-        # 超限丢弃采集缓冲、透传不受扰，后续行恢复采集
+        # 超限丢弃采集缓冲、透传不受扰，后续行恢复采集。
+        # 0.1.14 I-2：上限对齐 bridge 1MiB（read1 分片常态下 64KiB 误伤合法大行）
         s = SseUsageScanner()
-        s.feed(b"data: " + b"x" * 300_000)  # 无换行：正是无界累积路径
-        self.assertLessEqual(len(s._buffer), 65536)
+        s.feed(b"data: " + b"x" * (2 << 20))  # 无换行 >1MiB：正是无界累积路径
+        self.assertLessEqual(len(s._buffer), 1 << 20)
         s.feed(b'\ndata: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}\n\n')
         self.assertEqual(s.result, (3, 0, 1))
 

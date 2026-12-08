@@ -120,6 +120,28 @@ class StreamAccountingTest(unittest.TestCase):
         row = self._latest_row()
         self.assertEqual(row["error"], "premature_eof")
 
+    def test_passthrough_finish_reason_without_done_not_premature(self):
+        """0.1.14 I-1 RED：OpenAI 兼容直通流有 finish_reason、无 [DONE]
+        （合规上游发完 finish_reason 即关闭）→ 客户端已收全内容按成功收尾，
+        账本不得误记 premature_eof（旧实现记 premature_eof，与 bridge
+        _finish_seen 判据不一致）。"""
+        stream = _sse_frame({"id": "c1", "choices": [
+            {"delta": {"content": "par"}, "finish_reason": None}]})
+        stream += _sse_frame({"id": "c1", "choices": [
+            {"delta": {}, "finish_reason": "stop"}]})
+        # 无 [DONE] —— 上游在 finish_reason 后干净关闭
+        self.stub.behavior = {CHAT: ("sse", stream)}
+        self._put_upstream("u1", "conv-model")
+        out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                   {"model": "conv-model", "stream": True,
+                    "messages": [{"role": "user", "content": "hi"}]})
+        status, text = out[0], out[1]
+        self.assertEqual(status, 200)
+        self.assertIn('"par"', text)
+        row = self._latest_row()
+        self.assertEqual(row["status"], 200)
+        self.assertIsNone(row["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -161,6 +183,18 @@ class ScannerHardeningTest(unittest.TestCase):
         self.assertTrue(s.completed)
         self.assertFalse(s.error_seen)
 
+    def test_openai_finish_reason_completes_without_done(self):
+        """0.1.14 I-1：OpenAI 兼容流 finish_reason 即协议终态（与 bridge
+        _finish_seen 同判据），无需 [DONE]；finish_reason 缺席/为 null
+        仍不得置完成态。"""
+        s = self._scanner()
+        s.feed(b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\n')
+        self.assertTrue(s.completed)
+        s2 = self._scanner()
+        s2.feed(b'data: {"choices": ['
+                b'{"delta": {"content": "x"}, "finish_reason": None}]}\n\n')
+        self.assertFalse(s2.completed, "finish_reason=null 不得置完成态")
+
 
 class ScannerOverflowTest(unittest.TestCase):
     """块3 T2 安全评审二轮：完整行增量消费 + 未完成行超限 fail-closed。"""
@@ -187,9 +221,33 @@ class ScannerOverflowTest(unittest.TestCase):
         self.assertTrue(s.completed)
         self.assertFalse(s.error_seen)
 
+    def test_fragments_of_legit_large_line_no_overflow(self):
+        """0.1.14 I-2 RED：合法大行（<上限）分片到达（read1 下常态）——跨片
+        缓冲累计不得误报 overflow，完整行仍按完整文法采集 usage。"""
+        s = self._scanner()
+        line = (b'data: {"choices": [{"delta": {"content": "'
+                + b"x" * 200_000 + b'"}}], "usage": '
+                + json.dumps(OPENAI_USAGE).encode() + b'}\n\n')
+        for i in range(0, len(line), 16_000):
+            s.feed(line[i:i + 16_000])
+        s.feed(b"data: [DONE]\n\n")
+        self.assertFalse(s.overflow_seen, "分片大行不得误报 sse_line_overflow")
+        self.assertTrue(s.completed)
+        self.assertEqual(s.result, (11, 0, 3), "分片大行 usage 不得丢失")
+
+    def test_fragments_over_cap_still_fail_closed(self):
+        """未完成行跨片累计超上限（1MiB 对齐 bridge I17）仍 fail-closed：
+        整行放弃 + overflow 置位，不以完成态压制。"""
+        s = self._scanner()
+        blob = b'data: {"x": "' + b"y" * (2 << 20)
+        for i in range(0, len(blob), 64_000):
+            s.feed(blob[i:i + 64_000])
+        self.assertTrue(s.overflow_seen)
+        self.assertFalse(s.completed)
+
     def test_unfinished_overlimit_line_fail_closed(self):
         """无换行超限（未完成行）：整行放弃 + overflow 置位（不子串猜测）。"""
         s = self._scanner()
-        s.feed(b'data: {"x": "' + b"y" * 200_000)
+        s.feed(b'data: {"x": "' + b"y" * (2 << 20))
         self.assertTrue(s.overflow_seen)
         self.assertFalse(s.completed)
