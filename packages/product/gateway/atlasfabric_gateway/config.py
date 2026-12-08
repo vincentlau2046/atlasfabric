@@ -178,6 +178,8 @@ def read_integrity(root: Path) -> dict[str, str]:
         # 块3 T6b（0.1.13 批 S4）：云域诊断——云写经 _cas_write 侧车基线已
         # 自动记录；云提交自有指纹 CAS（写门禁不扩展，Ruling B3-2）。
         "cloud": (cloud_path(root), _read_cloud_view),
+        # 块4 T2：pools 域诊断（CAS 写入侧车自动记录，同三域机制）。
+        "pools": (pools_path(root), read_pools),
     }
     for domain, (path, read) in domains.items():
         if not path.exists():

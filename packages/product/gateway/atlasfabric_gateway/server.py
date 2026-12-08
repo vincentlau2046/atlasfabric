@@ -366,7 +366,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     except Exception:  # noqa: BLE001 — 诊断面永不 500（T8）
                         meta = {"instance": _instance_id,
                                 "revisions": {"profiles": None, "bindings": None,
-                                              "keys": None},
+                                              "keys": None, "pools": None},
                                 "config_version": f"cfg-{_instance_id}-degraded"}
                     integrity = config.read_integrity(root)
                 self._json(200, {**meta, "integrity": integrity},
@@ -402,9 +402,43 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 elif not any(p["pack_id"] == pack_id for p in packs_mod.load_catalog()):
                     self._json(404, {"error": "unknown_pack_id"})
                 else:
-                    self._json(200, {"affected_pools": []})  # AF 无路由池，诚实零（E4）
+                    # 块4 E4 兑现：真实披露将被池引用的引擎模型
+                    models = ((config.read_engines(root)["engines"].get(pack_id)
+                               or {}).get("models")) or []
+                    self._json(200, {"affected_pools":
+                                     _affected_pools_for_models(root, models)})
             elif path == "/admin/engines":
                 self._json(200, config.read_engines(root))
+            elif path == "/admin/pools":
+                # 块4 T2：池域管理读（全保真 + revision + 版本代，与三域 GET 同形）
+                with _ADMIN_WRITE_LOCK:
+                    meta = _generation_meta_locked()
+                view = config.read_pools(root)
+                self._json(200, {**meta, "revision": view["revision"],
+                                 "pools": view["pools"]},
+                           headers={"Cache-Control": "no-store"})
+            elif path == "/admin/pools/catalog":
+                # 块4 R8 候选选择源：engines 声明 + cloud 启用模型（结构面，
+                # 无 base/凭据字段；就绪标注随 T3 runtime_view 收口）
+                engines = config.read_engines(root)["engines"]
+                eng = sorted(
+                    ({"id": eid,
+                      "models": sorted(m for m in (spec.get("models") or [])
+                                       if isinstance(m, str))}
+                     for eid, spec in engines.items() if isinstance(spec, dict)),
+                    key=lambda e: e["id"])
+                providers = cloud_mod.read_cloud(root)["providers"]
+                cld = sorted(
+                    ({"name": name, "enabled": bool(rec.get("enabled", True)),
+                      "models": sorted(str(m) for m in (rec.get("enabled_models") or [])
+                                       if m),
+                      "model_spec_ids": sorted(
+                          str(spec.get("model_id") or short)
+                          for short, spec in (rec.get("model_specs") or {}).items()
+                          if isinstance(spec, dict))}
+                     for name, rec in providers.items() if isinstance(rec, dict)),
+                    key=lambda c: c["name"])
+                self._json(200, {"engines": eng, "cloud": cld})
             elif path == "/admin/deploy/options":
                 # P4 向导（W2）：available 由 engines.json 声明派生；探测有界
                 self._json(200, deploy_wizard_mod.deploy_options(
@@ -464,6 +498,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._handle_put_keys(body)
             elif path == "/admin/config":
                 self._handle_put_config(body)
+            elif path == "/admin/pools":
+                # 块4 T2：池域 CAS 全量替换（唯一池写者 = 管理API，R2）
+                self._handle_put_pools(body)
             elif path == "/admin/engines":
                 self._handle_put_engines(body)
             else:
@@ -489,6 +526,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._handle_security_revoke(self._read_body())
             elif path == "/admin/packs/policy":
                 self._handle_packs_policy(self._read_body())
+            elif path == "/admin/pools/validate":
+                # 块4 T2：只验不写（与 PUT 同一校验器、同一错误形状）
+                self._handle_validate_pools(self._read_body())
             elif path == "/admin/packs/install":
                 self._handle_packs_install(self._read_body())
             elif path == "/admin/packs/uninstall":
@@ -1169,7 +1209,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
         def _handle_packs_status(self) -> None:
             state = packs_mod.read_state(root)["packs"]
-            self._json(200, {"packs": [_packs_status_record(pid, rec)
+            self._json(200, {"packs": [_packs_status_record(pid, rec, root)
                                        for pid, rec in state.items()]})
 
         def _handle_packs_policy(self, body: bytes) -> None:
@@ -1257,12 +1297,19 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             if payload.get("confirmed") is not True:
                 # E4 安全默认（比 IF「无候选即执行」保守，记账）：未显式确认一律 409
-                self._json(409, {"affected_pools": []})
+                # 块4 E4 兑现：真实披露将被池引用的引擎模型
+                models = ((config.read_engines(root)["engines"].get(pid)
+                           or {}).get("models")) or []
+                self._json(409, {"affected_pools":
+                                 _affected_pools_for_models(root, models)})
                 return
             # 终审 C2 所有权核验：只删自己写入的 spec。engines 声明在安装后被
             # 外部改动（或包从未写入该声明）→ 拒卸并保留现场
             engines_view = config.read_engines(root)
             es = engines_view["engines"].get(pid)
+            # 块4 E4：spec 移除前计算受影响池（终态响应披露）
+            affected_pools = _affected_pools_for_models(
+                root, ((es or {}).get("models")) or [])
             snap = rec.get("engine_spec")
             if es is not None and (snap is None or es != snap):
                 self._json(409, {"error": "engine_modified_since_install", "pack_id": pid,
@@ -1320,9 +1367,52 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             state = packs_mod.read_state(root)["packs"]
             state[pid].update({"stage": "removed", "status": "removed"})
             packs_mod.write_state(root, state)
-            self._json(200, {"pack_id": pid, "status": "removed", "affected_pools": []})
+            self._json(200, {"pack_id": pid, "status": "removed",
+                             "affected_pools": affected_pools})
 
         # ---------- 引擎配置域（③-2 Task 1） ----------
+        def _handle_put_pools(self, body: bytes) -> None:
+            """块4 T2：池域 CAS 全量替换——validate_pools 同一校验器（fail-closed
+            400 issues）、stale 409 零写入、成功侧车自动记录（integrity）。"""
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid_json"})
+                return
+            expected = payload.get("expected_revision")
+            if not isinstance(expected, int) or isinstance(expected, bool):
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["expected_revision must be an integer"]})
+                return
+            try:
+                normalized = config.validate_pools(payload.get("pools"))
+            except config.PoolsValidationError as exc:
+                self._json(400, {"error": "invalid_config", "issues": exc.issues})
+                return
+            try:
+                revision = config.write_pools(root, normalized, expected)
+            except config.RevisionConflict as exc:
+                self._json(409, {"error": "revision_conflict",
+                                 "current_revision": exc.current_revision})
+                return
+            with _ADMIN_WRITE_LOCK:
+                meta = _generation_meta_locked()
+            self._json(200, {**meta, "revision": revision, "pools": normalized})
+
+        def _handle_validate_pools(self, body: bytes) -> None:
+            """块4 T2：只验不写（validate 永不动 revision）。"""
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid_json"})
+                return
+            try:
+                normalized = config.validate_pools(payload.get("pools"))
+            except config.PoolsValidationError as exc:
+                self._json(400, {"error": "invalid_config", "issues": exc.issues})
+                return
+            self._json(200, {"valid": True, "pools": normalized})
+
         def _handle_put_engines(self, body: bytes) -> None:
             try:
                 payload = json.loads(body)
@@ -2556,7 +2646,32 @@ def _disk_free_mb(root) -> int:
     return shutil.disk_usage(root).free // (1024 * 1024)
 
 
-def _packs_status_record(pid: str, rec: dict) -> dict:
+def _affected_pools_for_models(root, model_names) -> list[str]:
+    """块4 E4 兑现：pools 域 local 候选引用给定引擎模型名的池名列表（packs
+    卸载链四处 affected_pools 的真实来源；pools 域损坏时诚实空列表——诊断面
+    不炸；advisory 语义见方案 R6，运行时排除是正确性保证）。"""
+    if not model_names:
+        return []
+    try:
+        pools = config.read_pools(root)["pools"]
+    except Exception:  # noqa: BLE001 — E4 是卸载披露面，损坏不阻塞卸载主流程
+        return []
+    names = {m for m in model_names if isinstance(m, str)}
+    if not names:
+        return []
+    out: list[str] = []
+    for pname, pool in pools.items():
+        if not isinstance(pool, dict):
+            continue
+        for cand in pool.get("candidates") or []:
+            if (isinstance(cand, dict) and cand.get("kind") == "local"
+                    and cand.get("model_name") in names):
+                out.append(pname)
+                break
+    return sorted(out)
+
+
+def _packs_status_record(pid: str, rec: dict, root=None) -> dict:
     out = {
         "pack_id": pid,
         "pack_version": rec.get("pack_version", ""),
@@ -2566,7 +2681,9 @@ def _packs_status_record(pid: str, rec: dict) -> dict:
         "sandbox_degraded": False,  # E5：沙箱维裁（SBPL macOS 特有）
         "install_path": None,
         "installed_at": rec.get("installed_at"),
-        "affected_pools": [],
+        "affected_pools": (_affected_pools_for_models(
+            root, (((rec.get("engine_spec") or {}).get("models")) or []))
+            if root is not None else []),
     }
     for k in ("reason", "kind", "message", "action"):
         if rec.get(k) is not None:
