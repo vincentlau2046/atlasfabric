@@ -256,6 +256,42 @@ class CommitRouteAndRotateTest(CommitTestBase):
         self.assertEqual(body["id"], "from-b")
         self.assertEqual(self.stub_b.header_of(CHAT, "authorization"), "Bearer sk-test-upstream-a")
 
+    def test_r7_deleted_profile_rejects_dangling_binding(self):
+        """评审收紧（T2-c 终审）：profiles 全量替换语义下 candidate 里没有的
+        id = 删除——bindings 不得再引用被删 profile（current∪candidate 并集
+        语义会放过此形态并留下悬挂 binding）。整笔 400 零写入；同时摘除
+        binding 的合法形态照常 200。"""
+        # 先同代提交加入 u2（profiles+bindings）
+        exp = _revisions(self.gw.base_url)
+        status, _o = _commit(
+            self.gw.base_url, exp,
+            profiles={"u1": _profile_candidate(), "u2": _profile_candidate()},
+            bindings={"u1": _binding_candidate(self.stub_a.base_url),
+                      "u2": _binding_candidate(self.stub_b.base_url)},
+        )
+        self.assertEqual(status, 200)
+        # 删除 u2（profiles 不含 u2）而 bindings 仍引用 → 400 零写入
+        exp2 = _revisions(self.gw.base_url)
+        status, out = _commit(
+            self.gw.base_url, exp2,
+            profiles={"u1": _profile_candidate()},
+            bindings={"u1": _binding_candidate(self.stub_a.base_url),
+                      "u2": _binding_candidate(self.stub_b.base_url)},
+        )
+        self.assertEqual(status, 400)
+        self.assertTrue(any("u2" in i for i in out["issues"]))
+        self.assertEqual(_revisions(self.gw.base_url), exp2)  # 零写入
+        # 合法对照：删除 u2 且同代摘除其 binding → 200
+        exp3 = _revisions(self.gw.base_url)
+        status, _o = _commit(
+            self.gw.base_url, exp3,
+            profiles={"u1": _profile_candidate()},
+            bindings={"u1": _binding_candidate(self.stub_a.base_url)},
+        )
+        self.assertEqual(status, 200)
+        _c, bview = http_call(self.gw.base_url, "GET", "/admin/bindings")
+        self.assertNotIn("u2", bview["bindings"])
+
 
 if __name__ == "__main__":
     unittest.main()

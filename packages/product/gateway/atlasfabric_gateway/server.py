@@ -686,8 +686,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             域的 revision（保留各域 CAS；未提交域不受无关变更牵连）。
             校验失败 → 400 零写入；任一提交域 CAS 冲突 → 409 零写入（回执带三域
             当前 revision）；成功回执含三域 revision 与有效代令牌。
-            写序 keys→profiles→bindings→secrets（CAS 先行、明文落盘在后——与单域
-            PUT 同一已裁决中断窗口：fail-closed、重试收敛）。"""
+            跨域 binding→profile 校验在锁内 CAS 预检后终审（candidate-only：
+            提交 profiles 时以 candidate 全集为准，删除不得留悬挂 binding）。
+            写序 keys→profiles→bindings 三域 JSON 先行，明文与孤儿清理后置
+            （破坏性动作只在 JSON 全部落定后执行；明文在后与单域 PUT 同一已
+            裁决中断窗口：fail-closed、重试收敛）。"""
             try:
                 payload = json.loads(body)
             except json.JSONDecodeError:
@@ -750,15 +753,6 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 模型冲突双向 fail-closed（计划 R1，与单域 PUT 同则）
                 issues += _engine_upstream_model_conflicts(
                     config.read_engines(root)["engines"], stripped_profiles)
-            if not issues and isinstance(bindings_in, dict):
-                # 跨域一致性：candidate bindings 引用的 profile 必须存在于
-                # candidate（该域未提交时为 current）——同代提交须完整。
-                known = set(config.read_profiles(root)["profiles"])
-                if stripped_profiles is not None:
-                    known |= set(stripped_profiles or {})
-                unknown = sorted(set(bindings_in) - known)
-                if unknown:
-                    issues.append(f"bindings 引用未声明 profile：{unknown}（同代提交须完整）")
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
@@ -773,9 +767,26 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             self._json(409, {"error": "revision_conflict",
                                              "current": current})
                             return
+                    if isinstance(bindings_in, dict):
+                        # 跨域一致性（T2-c 终审，锁内判定）：candidate bindings
+                        # 引用的 profile 必须存在于提交后的 profiles 全集——
+                        # 提交了 profiles 即以 candidate 为准（全量替换：candidate
+                        # 无 = 删除，bindings 不得再引用，防悬挂）；未提交 profiles
+                        # 以 current 为准（bindings-only 提交不牵连无关域）。
+                        # 锁内读取 + 全体管理写方持锁 → 校验到写入无进程内楔入
+                        # 窗口（外部直改盘上文件见 T8 外部变更识别）。
+                        if stripped_profiles is not None:
+                            known = set(stripped_profiles or {})
+                        else:
+                            known = set(config.read_profiles(root)["profiles"])
+                        unknown = sorted(set(bindings_in) - known)
+                        if unknown:
+                            self._json(400, {"error": "invalid_config",
+                                             "issues": [f"bindings 引用未声明 profile：{unknown}（同代提交须完整）"]})
+                            return
+                    # ---- JSON 域提交（CAS 序 keys→profiles→bindings）----
+                    entries: list | None = None
                     if keys_in is not None:
-                        # A2：keys.json CAS 先提交，secrets 落盘在后；全量替换
-                        # 清不再在册的槽位（防孤儿明文累积，与单域 PUT 同则）
                         entries = []
                         for e in keys_in:
                             stored = {k: v for k, v in e.items()
@@ -784,6 +795,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             stored["key_digest"] = config.key_digest(e["key"])
                             entries.append(stored)
                         config.write_keys(root, entries, expected["keys"])
+                    if stripped_profiles is not None:
+                        config.write_profiles(root, stripped_profiles,
+                                              expected["profiles"])
+                    if isinstance(bindings_in, dict):
+                        config.write_bindings(root, bindings_in, expected["bindings"])
+                    # ---- 明文落盘与孤儿清理（后置：破坏性动作只在三域 JSON 全部
+                    # 落定后执行——后续写入被外部手改抢先作废整笔时，不留下已删
+                    # 槽位；明文在后与单域 PUT 同一已裁决中断窗口：fail-closed、
+                    # 重试收敛）----
+                    if entries is not None:
                         for e, stored in zip(keys_in, entries):
                             config.write_secret(root, stored["ref"], e["key"])
                         keep = {e["ref"] for e in entries}
@@ -793,8 +814,6 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                 if p.is_file() and f"keys/{p.name}" not in keep:
                                     p.unlink()
                     if stripped_profiles is not None:
-                        config.write_profiles(root, stripped_profiles,
-                                              expected["profiles"])
                         for pid, k in prof_keys_in.items():
                             config.write_secret(root, f"upstreams/{pid}", k)
                         udir = root / "secrets" / "upstreams"
@@ -809,8 +828,6 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             for p in udir.iterdir():
                                 if p.is_file() and p.name not in keep:
                                     p.unlink()
-                    if isinstance(bindings_in, dict):
-                        config.write_bindings(root, bindings_in, expected["bindings"])
             except config.RevisionConflict:
                 # CAS 预检与写入间被外部手改抢先（进程锁不覆盖外部写）：整笔作废
                 with _ADMIN_WRITE_LOCK:
@@ -1841,11 +1858,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 key = (xkey[0] if xkey else "").strip()
             # P2（D2/D4）：policy off 跳过鉴权（仍记账）；enabled=false 与过期 key 拒绝。
             # 对外 401 契约不变（invalid_api_key），原因入异常账。
-            sec_policy = (config.read_security(root)["security"] or {}).get("policy")
-            kentries = config.read_keys(root).get("keys", [])
-            # A2：命中比对走 secrets 解析（条目无内联明文；旧形回落 key 字段）
-            kmatch = next((e for e in kentries
-                           if key and config.key_value(root, e) == key), None)
+            # 块1 评审收紧：鉴权与路由同一有效代——security/keys/命中解析与
+            # 有效上游快照一次锁内读全，401 判定与路由共用这份代（提交不再能
+            # 从两读之间楔入半代）。在途请求保持捕获时的目标与凭据。
+            with _ADMIN_WRITE_LOCK:
+                sec_policy = (config.read_security(root)["security"] or {}).get("policy")
+                kentries = config.read_keys(root).get("keys", [])
+                # A2：命中比对走 secrets 解析（条目无内联明文；旧形回落 key 字段）
+                kmatch = next((e for e in kentries
+                               if key and config.key_value(root, e) == key), None)
+                view = config.read_effective_upstreams(root)
             # D5：本请求命中的 key 标识（审计列；name 优先、缺省回落 id——旧条目无 name；
             # 401 无身份行为 NULL，路由后续行沿用）
             self._req_key_name = (kmatch.get("name") or kmatch.get("id")) if kmatch else None
@@ -1945,11 +1967,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     upstream_path = path
                     bridge = False
             else:
-                # 块1 T4：有效代快照与提交互斥（同一 _ADMIN_WRITE_LOCK）——
+                # view 已在鉴权时与 keys 同锁同代捕获（块1 评审收紧）——
                 # profiles/bindings/凭据一次读全，管理读与新请求同一有效代；
                 # 在途请求保持捕获时的目标与凭据（旧在途不换 stub 不换凭据）。
-                with _ADMIN_WRITE_LOCK:
-                    view = config.read_effective_upstreams(root)
                 found = next(((uid, spec) for uid, spec in view["upstreams"].items()
                               if model in spec.get("models", [])), None)
                 if found is None:

@@ -48,3 +48,9 @@
 - Ruling T2-b（中断窗口）: 写序 keys→profiles→bindings→secrets。线程级原子性由 `_ADMIN_WRITE_LOCK` 全程持有保证（快照读同锁，管理读/数据面只见旧代或新代）；进程崩溃窗口：profiles 已写 bindings 未写 = 旧端点+旧凭据（旧代一致）；bindings 已写 secrets 未写 = 新端点+旧凭据 → 上游 401 显性失败（fail-closed 可见，非静默错路由），重试收敛——与既有 A2/keys 单域裁决同则。要消除该窗口需 staging+指针换代（改盘上布局与读路径），不在本块范围。
 - Ruling T2-c（跨域校验）: 组合提交内 candidate bindings 引用的 profile id 必须存在于 candidate（未提交 profiles 时为 current）——同代提交须完整；单域 PUT 维持旧校验（不 cross-check），兼容不动。
 - Ruling T4-a（版本令牌形态）: `cfg-<inst8>-p<rev>-b<rev>-k<rev>` 半不透明结构化令牌——分量对比即得变更域（可调试、可 diff），不含秘密/凭据摘要；实例标识每网关进程唯一，重启后令牌必然变化 → 客户端不得跨实例比较单调数字。
+
+## 安全评审处置（自动评审 3 项，T2/T4 提交后）
+
+- Ruling S1（悬挂 binding，已修）: 实现曾用 `current ∪ candidate` 并集做跨域校验，违反 T2-c 裁决（candidate-only）——删除 profile 的同代提交可携带仍引用被删 id 的 binding 通过校验，留下悬挂 binding。修复：跨域校验移入 `_ADMIN_WRITE_LOCK`（CAS 预检后、任何写入前）并改 candidate-only（提交 profiles 即以 candidate 全集为准；未提交时以 current 为准）。RED→GREEN：test_r7（删除 u2 而 binding 仍引用 → 400 零写入；同时摘除 binding → 200）（/tmp/af-011-red4.log → /tmp/af-011-green4.log）。锁内判定 + 全体管理写方持锁 → 校验到写入无进程内楔入窗口；外部直改盘上文件归 T8。
+- Ruling S2（鉴权与路由同代，已修）: 数据面原为「先读 keys 认证、后进锁读有效上游」两段读——提交可从两读之间楔入，鉴权代与路由代错位（如刚吊销的 key 多走一笔新路由）。修复：security/keys/命中解析与 `read_effective_upstreams` 一次锁内读全，401 判定与路由共用同代快照。结构性重构（行为保持），R1/R4 既有代一致性钉住测试全绿（/tmp/af-011-green4.log）。
+- Ruling S3（部分提交残留面，已收敛）: 评审 HIGH「CAS 失败留部分提交」——进程内窗口实为封闭（CAS 预检与各域写入均在我方持有的 `_ADMIN_WRITE_LOCK` 内，全体管理写方持锁，无楔入可能；`except RevisionConflict` 仅防外部直改盘上文件）。采纳其可低成本收敛的子项：孤儿明文清理从 keys/profiles 阶段后置到三域 JSON 全部落定之后——后续写入被作废时不再留下已删槽位；明文落盘继续后置（T2-b 已裁决中断窗口不变）。staging+指针换代（消除崩溃窗口的根本方案）仍按 T2-b 不在本块范围。重构（行为保持），R2/R3/R3b/R5/R6 零写入断言全绿（/tmp/af-011-green4.log）。单域 bindings PUT 无跨域校验系旧 API 兼容语义（本块裁决不动；是否收紧归块2/3 讨论）。
