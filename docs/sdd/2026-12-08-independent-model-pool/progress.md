@@ -126,3 +126,23 @@
 - **评审结论链接**：[PR #80 代贴评论](https://github.com/vincentlau2046/atlasfabric/pull/80#issuecomment-7528189361)；
   作业证据 Mac `jobs/af-pr80-review-a2/`（meta/exit=0/report，700，单条回执 ping）。
 - 实施授权：用户完全托管（2026-12-09）——实现 PR 另开（feat/<块名>，版本位 0.1.15 按合入序）。
+
+## 实施进度（owner：vince-pc，分支 feat/model-pool，基点 7d80966）
+
+- [x] T1 域模型与校验（R1+D3）：config.py pools 域（read/write CAS 0600）+ `validate_pools`
+  （严格类型拒强转、legacy priority 归一、deadline 默认 60000、空候选强制 disabled、候选升序、
+  id 全局唯一/priority 池内唯一/目标禁 fabric-）；版本令牌追加 `-o<rev>`（追加式，无池恒 `-o0`）；
+  D6 跨 profile 同名写 400（单域 PUT + 组合提交两路）+ fabric- 写禁（profiles/engines 两路）；
+  20 用例 + 8 子测试 RED→GREEN（恰 23 失败确立）→ 全量 652+10 绿；既有夹具对齐 D6（异名模型，
+  断言零改动）。
+
+### Rulings（实施期）
+
+- Ruling B4-1（守卫接线范围）: D6/I3 守卫落三条管理写路径（单域 profiles PUT、engines PUT、
+  组合提交）；**导入器 apply 路径随 T5 池分支激活一并落守卫**——导入语义（overwrite 保留管理员态）
+  归 0.1.6 批契约，池分支未激活前物理模型名占用 fabric- 无行为影响，T5 激活时同步收口避免半支约束。
+- Ruling B4-2（令牌追加式）: 版本令牌无池域时恒带 `-o0`——D3 为明文格式变化（CHANGELOG 载明），
+  旧消费者前缀匹配不受影响；「无池行为与 0.1.13 逐字节一致」指数据面/管理面路由行为，不含令牌串。
+  既有块1 令牌断言（startswith 前缀式）零改动通过。
+- Ruling B4-3（T1 测试基线）: 单元测试裸根须预建 `config/`（init 产物）；`_atomic_write` 不改
+  父目录自建行为——域写契约维持「init 先行」，避免全域写路径行为外溢。
