@@ -1,0 +1,11 @@
+{
+  "revision": 0,
+  "keys": [
+    {
+      "id": "example",
+      "name": "示例 key（替换或删除此条目）",
+      "key": "REPLACE-ME-EXAMPLE-KEY",
+      "enabled": false
+    }
+  ]
+}

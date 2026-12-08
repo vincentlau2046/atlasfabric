@@ -25,8 +25,15 @@ from . import engines as engine_mod
 from . import observability as obs
 from . import packs as packs_mod
 from . import deploy_wizard as deploy_wizard_mod
+from . import health as health_mod
 from . import importer as importer_mod
 from . import translate as translate_mod
+
+# 终审 C2：CAS 只序列化 JSON revision，secrets 槽位写/孤儿清理在其后——并发
+# 管理写可交错出「两请求均 200、槽位值与已提交 digest 不一致」。admin 写全部
+# 发生在本进程：进程内互斥把「CAS + 槽位写 + 清理」整体串行化（槽位写相对
+# 其他管理写原子），恢复不变量 = 槽位值恒与最后一次成功提交的 digest 一致。
+_ADMIN_WRITE_LOCK = threading.Lock()
 from .observability import AnomalyCollector
 from .requestlog import RequestLog
 from . import upgrade
@@ -41,6 +48,30 @@ class GatewayServer(ThreadingHTTPServer):
     # 对「活监听」的占用仍报错（exit 3 语义不变，posix 不因 REUSEADDR 抢占监听）。
     allow_reuse_address = True
     daemon_threads = True
+    health = None  # UpstreamHealthMonitor（make_server 注入并启动）
+
+    def server_close(self):
+        if self.health is not None:
+            self.health.stop()  # 探测线程随监听关闭（测试/进程退出不留悬线程）
+        super().server_close()
+
+
+def _json_pairs_no_dupes(pairs):
+    """数据面路由解析用：拒绝重复成员名（RFC 8259 SHOULD unique）。
+
+    自动评审 #3：路由按 json.loads（重复成员后者胜）取 model，直通转发原始
+    字节时上游解析器可能取前者——重复成员名让「路由判定」与「上游实际执行
+    的模型」可差分化绕过 per-profile 模型约束。路由决策只允许无歧义模型
+    选择子；重复成员名一律 ValueError → 400 duplicate_json，不路由不转发。
+    """
+    seen = set()
+    out = {}
+    for k, v in pairs:
+        if k in seen:
+            raise ValueError(f"duplicate JSON member: {k}")
+        seen.add(k)
+        out[k] = v
+    return out
 
 
 class _CloudHttpError(Exception):
@@ -73,6 +104,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     anomalies = AnomalyCollector()  # ③-3：纯内存环形缓冲；引擎健康断连事件经 sink 注入
     mgr.anomaly_sink = anomalies.record
 
+    # 上游健康周期探测（0.1.9 C）：独立线程 TCP 探活，绝不阻塞转发与启动；
+    # 间隔取 config/health.json（缺省 60s，损坏 fail-closed——load_root 已校验）
+    health_mon = health_mod.UpstreamHealthMonitor(
+        root, interval_s=config.read_health_config(root)["interval_s"])
+
     # 终审 I-A 启动对账：上次进程的 in-flight 装配行随进程消亡，标 failed
     # （自解释 + 可重装）；worker 只在本进程内存活，重启后 installing 必为孤儿。
     try:
@@ -103,23 +139,77 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
         now = time.time()
         if now - _secrets_cache[0] > 1.0:
             s: set = set()
-            try:
-                s |= {k.get("key") for k in config.read_keys(root).get("keys", []) if k.get("key")}
-                s |= {u.get("api_key") for u in config.read_upstreams(root).get("upstreams", {}).values()
-                      if u.get("api_key")}
-                s |= {e.get("api_key") for e in config.read_engines(root).get("engines", {}).values()
-                      if e.get("api_key")}
-                s |= {v for v in cloud_mod.secrets_all(root).values() if v}  # 云端块 secrets
-            except Exception:
-                pass  # 配置读取失败不扰观测（脱敏按当前已知集）
+            failed = False
+
+            def _source(fn) -> None:
+                # 安全评审 #2：单一配置源失败不吞掉其余源——各源独立 try，
+                # 整体不再「部分集整替换上一全量集」（见下）。
+                nonlocal failed
+                try:
+                    fn()
+                except Exception:
+                    failed = True
+
+            def _keys() -> None:
+                # A2：keys 值外移 secrets/keys/<id>——脱敏集按解析值取全集
+                for _k in config.read_keys(root).get("keys", []):
+                    _kv = config.key_value(root, _k)
+                    if _kv:
+                        s.add(_kv)
+
+            def _profiles() -> None:
+                # 凭据集与可路由性解耦（安全评审）：disabled/unbound 上游的 secrets
+                # 同样可能被误填进 model 字段——按 profiles 全集取值。
+                for _prof in config.read_profiles(root).get("profiles", {}).values():
+                    _ref = _prof.get("credential_ref")
+                    if isinstance(_ref, str):
+                        _v = config.read_secret(root, _ref)
+                        if _v:
+                            s.add(_v)
+
+            def _engines() -> None:
+                s.update(e.get("api_key") for e in config.read_engines(root).get("engines", {}).values()
+                         if e.get("api_key"))
+
+            def _cloud() -> None:
+                s.update(v for v in cloud_mod.secrets_all(root).values() if v)  # 云端块 secrets
+
+            for _fn in (_keys, _profiles, _engines, _cloud):
+                _source(_fn)
+            # 失败时并入上一集（只增不减）：部分成功源照常贡献，已知凭据值
+            # 不因一次读取失败脱敏失效（密钥样 model 漏进审计行即泄露）。
+            _secrets_cache[1] = s if not failed else (_secrets_cache[1] | s)
             _secrets_cache[0] = now
-            _secrets_cache[1] = s
         return _secrets_cache[1]
 
     def _scrub_model(model):
         if isinstance(model, str) and model and model in _known_secrets():
             return "[redacted]"
         return model
+
+    # 观测面 GPU 能力缓存（终审 I13）：/api/status 是 launcher 启动探测与 UI
+    # 5s 轮询的热路径，nvidia-smi 子进程（正常数十 ms，驱动挂死可拖满超时）
+    # 不得逐请求同步支付——TTL 5s；能力探测用短预算（launcher fetchOk 1s 窗口
+    # 内必须应答），引擎域面板 /api/gpu 仍走全预算实时读。
+    _gpu_cache: list = [0.0, {"source": "unavailable"}]
+
+    def _gpu_capability() -> bool:
+        now = time.time()
+        if now - _gpu_cache[0] > 5.0:
+            _gpu_cache[1] = engine_mod.read_nvidia_smi(timeout=0.5)
+            _gpu_cache[0] = now
+        return _gpu_cache[1].get("source") != "unavailable"
+
+    def _scrub_secret_text(text):
+        """终审 I11：桥接错误出站脱敏——上游会把鉴权信息回显进错误 message
+        （回显 Bearer、网关误配把密钥送进模型字段），JSON 错误信封与 SSE
+        event:error 帧出站前对已知凭据值一律 [redacted]，其余内容照常透传。"""
+        if not isinstance(text, str) or not text:
+            return text
+        for sec in _known_secrets():
+            if sec and sec in text:
+                text = text.replace(sec, "[redacted]")
+        return text
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -190,7 +280,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path == "/":
                 self._serve_console()
             elif path == "/api/status":
-                view = config.read_upstreams(root)
+                view = config.read_effective_upstreams(root)
+                engines = config.read_engines(root)["engines"]
                 self._json(200, {
                     "name": "atlasfabric",
                     "version": __version__,
@@ -198,9 +289,24 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     "root": str(root),
                     "upstreams": len(view["upstreams"]),
                     "requests_total": log.total(),
+                    # C 能力门控：UI 按声明渲染，不做平台硬编码判断。
+                    # engine_domain = 引擎域可用性（终审 I12 语义修正）：
+                    # 有实例在册，或本机是引擎域可能宿主（Linux 类——引擎
+                    # 运行时仅支持 Linux）。全新 GPU 机零实例即见装机向导，
+                    # 不再「无实例→无面板→无法经 UI 注册首实例」；darwin 等
+                    # 非宿主且零实例才折叠。gpu = /api/gpu source 唯一事实源。
+                    "capabilities": {
+                        "engine_domain": bool(engines)
+                                         or sys.platform.startswith("linux"),
+                        "gpu": _gpu_capability(),
+                    },
+                    # C 逐上游健康：ok/down=探测结果；unbound/disabled=配置派生
+                    "upstreams_health": health_mon.snapshot(),
                 })
-            elif path == "/admin/upstreams":
-                self._json(200, config.read_upstreams(root))
+            elif path == "/admin/profiles":
+                self._json(200, config.read_profiles(root))
+            elif path == "/admin/bindings":
+                self._json(200, config.read_bindings(root))
             elif path == "/admin/cloud/providers":
                 self._json(200, self._cloud_view())
             elif path == "/admin/cloud/presets":
@@ -208,8 +314,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(200, {"presets": [dict(p, id=pid, model_count=len(p.get("models") or {}))
                                              for pid, p in presets.items()]})
             elif path == "/admin/keys":
-                # 终审 I-D：密钥清单（含明文域）不进任何缓存
-                self._json(200, config.read_keys(root),
+                # 终审 I-D：密钥清单（含明文域）不进任何缓存。
+                # A2：读侧零明文——条目只出 ref；key_digest 是值的 sha256 前缀，
+                # admin 无鉴权（回环裁定）下不给本地进程离线猜测 oracle，
+                # 识别摘要不出 HTTP 面（盘上保留供对账；安全评审 #3）
+                view = config.read_keys(root)
+                safe = [{k: v for k, v in e.items()
+                         if k not in ("key", "key_digest")}
+                        for e in view.get("keys", [])]
+                self._json(200, {"revision": view["revision"], "keys": safe},
                            headers={"Cache-Control": "no-store"})
             elif path == "/admin/security/status":
                 self._handle_security_status()
@@ -281,8 +394,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             path = urlsplit(self.path).path
             body = self._read_body()
-            if path == "/admin/upstreams":
-                self._handle_put_upstreams(body)
+            if path == "/admin/profiles":
+                self._handle_put_profiles(body)
+            elif path == "/admin/bindings":
+                self._handle_put_bindings(body)
             elif path == "/admin/keys":
                 self._handle_put_keys(body)
             elif path == "/admin/engines":
@@ -372,7 +487,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             return True
 
         # ---------- 管理：CAS 写入 ----------
-        def _handle_put_upstreams(self, body: bytes) -> None:
+        def _handle_put_profiles(self, body: bytes) -> None:
             try:
                 payload = json.loads(body)
             except json.JSONDecodeError:
@@ -383,16 +498,94 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(400, {"error": "invalid_config",
                                  "issues": ["expected_revision must be an integer"]})
                 return
-            issues = _validate_upstreams(payload.get("upstreams"))
+            # Task 6 前置（评审裁决）：write-only key 通道（A2 同则，与
+            # /admin/keys 一致）——旧形输入契约携带明文 key，落盘只存 ref，
+            # 明文进 secrets/upstreams/<pid>；CAS 先行、落盘在后，409 零副作用。
+            specs = payload.get("profiles")
+            keys_in: dict[str, str] = {}
+            issues: list[str] = []
+            if isinstance(specs, dict):
+                stripped = {}
+                for pid, spec in specs.items():
+                    if isinstance(spec, dict) and "key" in spec:
+                        k = spec.pop("key")
+                        if not isinstance(k, str) or not k or \
+                                any(ord(c) < 32 or ord(c) == 127 for c in k):
+                            # 安全评审 #7-5：明文进 Authorization 头——空值与
+                            # 控制字符（含 CRLF 头注入形）写通道 fail-closed；
+                            # 错误信息只述形状不回显值本身。
+                            issues.append(f"{pid}: key 必须为不含控制字符的非空字符串（write-only 通道）")
+                            continue
+                        ref = spec.get("credential_ref")
+                        if ref is not None and ref != f"upstreams/{pid}":
+                            # key 通道只写本条目派生槽位；显式他指 ref 并存 → fail-closed
+                            issues.append(f"{pid}: key 与他指 credential_ref 不得并存")
+                            continue
+                        keys_in[pid] = k
+                        spec["credential_ref"] = f"upstreams/{pid}"
+                    stripped[pid] = spec
+                payload["profiles"] = stripped
+            if issues:
+                self._json(400, {"error": "invalid_config", "issues": issues})
+                return
+            issues = _validate_profiles(payload.get("profiles"))
             if not issues:
-                # 模型冲突双向 fail-closed（计划 R1）：upstream 不得与自有引擎声明同一模型。
+                # 大小写歧义 id fail-closed（安全评审）：不区分大小写文件系统上
+                # 会共写同一 secrets 槽位，静默交叉覆写凭据。
+                amb = config.case_collisions(payload.get("profiles") or {})
+                if amb:
+                    issues = [f"id 大小写歧义（secrets 槽位互撞风险）：{amb}"]
+            if not issues:
+                # 模型冲突双向 fail-closed（计划 R1）：profile 不得与自有引擎声明同一模型。
                 issues = _engine_upstream_model_conflicts(
-                    config.read_engines(root)["engines"], payload.get("upstreams"))
+                    config.read_engines(root)["engines"], payload.get("profiles"))
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
             try:
-                revision = config.write_upstreams(root, payload["upstreams"], expected)
+                # 终审 C2：进程内互斥——CAS + 槽位写 + 孤儿清理对其他管理写原子。
+                with _ADMIN_WRITE_LOCK:
+                    revision = config.write_profiles(root, payload["profiles"], expected)
+                    # A2 时序：CAS 成功后写槽位；中断 → 新值缺失/旧值仍在
+                    #（fail-closed：转发凭据解析 read_secret or "" → 上游 401 显性失败，
+                    # 与 /admin/keys 同一已裁决窗口；重试即收敛）。
+                    for pid, k in keys_in.items():
+                        config.write_secret(root, f"upstreams/{pid}", k)
+                    udir = root / "secrets" / "upstreams"
+                    if udir.is_dir():
+                        # 安全评审 #7-2：孤儿判定按「已提交 credential_ref 引用集」，
+                        # 不按 profile id——他指共享槽位不被任何 id 命名，误删即静默丢凭据。
+                        keep = {
+                            str(spec.get("credential_ref")).split("/")[-1]
+                            for spec in (payload.get("profiles") or {}).values()
+                            if isinstance(spec, dict) and isinstance(spec.get("credential_ref"), str)
+                        }
+                        for p in udir.iterdir():
+                            if p.is_file() and p.name not in keep:
+                                p.unlink()
+            except config.RevisionConflict as exc:
+                self._json(409, {"error": "revision_conflict",
+                                 "current_revision": exc.current_revision})
+                return
+            self._json(200, {"revision": revision})
+
+        def _handle_put_bindings(self, body: bytes) -> None:
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid_json"})
+                return
+            expected = payload.get("expected_revision")
+            if not isinstance(expected, int) or isinstance(expected, bool):
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["expected_revision must be an integer"]})
+                return
+            issues = _validate_bindings(payload.get("bindings"))
+            if issues:
+                self._json(400, {"error": "invalid_config", "issues": issues})
+                return
+            try:
+                revision = config.write_bindings(root, payload["bindings"], expected)
             except config.RevisionConflict as exc:
                 self._json(409, {"error": "revision_conflict",
                                  "current_revision": exc.current_revision})
@@ -414,8 +607,42 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
+            keys_in = payload["keys"]
+            # A2：id 重复/大小写歧义 → secrets/keys 槽位互撞风险，fail-closed
+            #（与 profiles/导入写路径同则，安全评审 #8；终审 C1：精确重复
+            # 同样共写一槽——disabled 值借 enabled 元数据复活）
+            amb = config.case_collisions([e.get("id") for e in keys_in])
+            if amb:
+                self._json(400, {"error": "invalid_config",
+                                 "issues": [f"id 重复或大小写歧义（secrets 槽位互撞风险）：{amb}"]})
+                return
+            # A2：管理面写路径 =「存引用 + 写 secrets」——输入契约不变
+            #（条目仍带明文 key），落盘条目只存 ref + 识别摘要。
+            # 安全评审 #1：keys.json CAS 先行提交，secrets 落盘在后——
+            # 409 路径零副作用（被拒请求不得轮换活跃凭据）；CAS 成功后
+            # 写槽位中断 → 新值缺失/旧值仍在（fail-closed，重试即收敛）。
+            entries = []
+            for e in keys_in:
+                stored = {k: v for k, v in e.items()
+                          if k not in ("key", "ref", "key_digest")}
+                ref = f"keys/{e['id']}"
+                stored["ref"] = ref
+                stored["key_digest"] = config.key_digest(e["key"])
+                entries.append(stored)
             try:
-                revision = config.write_keys(root, payload["keys"], expected)
+                # 终审 C2：进程内互斥——CAS + 槽位写 + 孤儿清理对其他管理写原子
+                #（与 _handle_put_profiles 同则）。
+                with _ADMIN_WRITE_LOCK:
+                    revision = config.write_keys(root, entries, expected)
+                    for e, stored in zip(keys_in, entries):
+                        config.write_secret(root, stored["ref"], e["key"])
+                    # 全量替换：清掉不再在册的 secrets 槽位（防孤儿明文累积）
+                    keep = {e["ref"] for e in entries}
+                    kdir = root / "secrets" / "keys"
+                    if kdir.is_dir():
+                        for p in kdir.iterdir():
+                            if p.is_file() and f"keys/{p.name}" not in keep:
+                                p.unlink()
             except config.RevisionConflict as exc:
                 self._json(409, {"error": "revision_conflict",
                                  "current_revision": exc.current_revision})
@@ -424,12 +651,19 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
         # ---------- P2 安全深化：/admin/security/*（console schema.ts 契约） ----------
 
-        def _security_append_key(self, entry: dict) -> None:
+        def _security_append_key(self, entry: dict, value: str) -> None:
+            # A2：值外移 secrets/keys/<id>（0600），条目只存 ref + 识别摘要；
             # keys.json CAS 读-追加-写（进程锁内三着重试；单写者回环，冲突即退避）
+            ref = f"keys/{entry['id']}"
+            config.write_secret(root, ref, value)
+            stored = {k: v for k, v in entry.items()
+                      if k not in ("key", "ref", "key_digest")}
+            stored["ref"] = ref
+            stored["key_digest"] = config.key_digest(value)
             for _ in range(3):
                 view = config.read_keys(root)
                 try:
-                    config.write_keys(root, list(view["keys"]) + [entry], view["revision"])
+                    config.write_keys(root, list(view["keys"]) + [stored], view["revision"])
                     return
                 except config.RevisionConflict:
                     continue
@@ -478,9 +712,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if enforce:
                 if not config.read_keys(root).get("keys"):
                     issued = "sk-af-" + secrets.token_urlsafe(32)
-                    self._security_append_key({"id": secrets.token_hex(16), "key": issued,
+                    self._security_append_key({"id": secrets.token_hex(16),
                                                "name": key_name or "default",
-                                               "created_at": config.now_iso()})
+                                               "created_at": config.now_iso()},
+                                              issued)
                 self._security_write_policy("all")
             else:
                 self._security_write_policy("off")
@@ -501,8 +736,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(400, {"error": "key name already exists"})
                 return
             key = "sk-af-" + secrets.token_urlsafe(32)
-            self._security_append_key({"id": secrets.token_hex(16), "key": key,
-                                       "name": name, "created_at": config.now_iso()})
+            self._security_append_key({"id": secrets.token_hex(16), "name": name,
+                                       "created_at": config.now_iso()}, key)
             self._json(200, {"status": "ok", "key": key, "name": name},
                        headers={"Cache-Control": "no-store"})
 
@@ -524,6 +759,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 try:
                     config.write_keys(root, [e for e in keys if e.get("id") != kid],
                                       view["revision"])
+                    # 安全评审 #4：吊销即清明文槽位（ref 与 id 一一对应，余下
+                    # 条目不再引用）；kid 先过安全段校验再拼路径（不可穿越）。
+                    if config.secret_ref_valid(f"keys/{kid}"):
+                        try:
+                            (root / "secrets" / "keys" / kid).unlink(missing_ok=True)
+                        except OSError:
+                            pass  # 残留不构成鉴权面（无条目引用）；全量替换兜底
                     self._json(200, {"status": "ok"})
                     return
                 except config.RevisionConflict:
@@ -587,8 +829,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             confirmed = payload.get("confirmed", False)
             overwrite = payload.get("overwrite", False)
             expected_fp = payload.get("expected_fingerprint")
+            # B 导入分类：source_host 操作者声明来源机器（快照无主机名），
+            # 仅作引擎条目 note 标注——限定安全字符，防控制字符注入台账。
+            source_host = payload.get("source_host")
             if not isinstance(confirmed, bool) or not isinstance(overwrite, bool) \
-                    or not (expected_fp is None or isinstance(expected_fp, str)):
+                    or not (expected_fp is None or isinstance(expected_fp, str)) \
+                    or not (source_host is None
+                            or (isinstance(source_host, str) and source_host
+                                and len(source_host) <= 100
+                                and all(ord(c) >= 32 for c in source_host))):
                 self._json(400, {"error": "invalid request"})
                 return
             try:
@@ -604,7 +853,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 else:
                     out = importer_mod.apply(root, source, confirmed=confirmed,
                                              overwrite=overwrite,
-                                             expected_fingerprint=expected_fp)
+                                             expected_fingerprint=expected_fp,
+                                             source_host=source_host)
             except importer_mod.ImportConfirmationRequired:
                 self._json(400, {"error": "confirmation_required"})
                 return
@@ -771,7 +1021,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             issues = _validate_engines(payload.get("engines"))
             if not issues:
                 issues = _engine_upstream_model_conflicts(
-                    payload.get("engines"), config.read_upstreams(root)["upstreams"])
+                    payload.get("engines"), config.read_profiles(root)["profiles"])
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
@@ -1040,7 +1290,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # models=行数组（id/provider/openai/anthropic/discovered_at）
                 results.extend({"id": i, "provider": name,
                                 "openai": True,
-                                "anthropic": bool(rec.get("anthropic_base")),
+                                # A1b：能力声明不再从 anthropic_base URL 推导——
+                                # OpenAI-only provider 经网关桥也能服务 anthropic 入口
+                                "anthropic": True,
                                 "discovered_at": now}
                                for i in ids)
             _cloud_last_discovery[0] = config.now_iso()
@@ -1319,7 +1571,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 all_providers = body_now["providers"]
                 local_names = {m for s in config.read_engines(root)["engines"].values()
                                for m in s.get("models", [])}
-                local_names |= {m for s in config.read_upstreams(root)["upstreams"].values()
+                local_names |= {m for s in config.read_profiles(root)["profiles"].values()
                                 for m in s.get("models", [])}
                 other_aliases = {a for p in all_providers.values()
                                  for a in (p.get("aliases") or {})}
@@ -1377,7 +1629,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             self._req_key_name = None
             body = self._read_body()
             try:
-                payload = json.loads(body)
+                payload = json.loads(body, object_pairs_hook=_json_pairs_no_dupes)
                 model = payload.get("model") if isinstance(payload, dict) else None
             except json.JSONDecodeError:
                 # 记账先于响应：HTTP/1.1 + Content-Length 下客户端收到体即继续，
@@ -1386,6 +1638,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._emit("config", "info", None, 400, "invalid_json",
                            "请求体不是合法 JSON（客户端序列化问题）")
                 self._json(400, {"error": "invalid_json"})
+                return
+
+            except ValueError:
+                # 自动评审 #3：重复成员名（object_pairs_hook raise；JSONDecodeError
+                # 先于本分支捕获，此处只剩 hook 的普通 ValueError）——与 invalid_json
+                # 同一记账形态，独立原因留审计痕。
+                self._record(path, None, None, 400, _ms(t0), len(body), 0,
+                             "duplicate_json")
+                self._emit("config", "info", None, 400, "duplicate_json",
+                           "请求体含重复 JSON 成员名（拒绝歧义模型选择子）")
+                self._json(400, {"error": "duplicate_json"})
                 return
 
             key = ""
@@ -1405,7 +1668,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # 对外 401 契约不变（invalid_api_key），原因入异常账。
             sec_policy = (config.read_security(root)["security"] or {}).get("policy")
             kentries = config.read_keys(root).get("keys", [])
-            kmatch = next((e for e in kentries if key and e.get("key") == key), None)
+            # A2：命中比对走 secrets 解析（条目无内联明文；旧形回落 key 字段）
+            kmatch = next((e for e in kentries
+                           if key and config.key_value(root, e) == key), None)
             # D5：本请求命中的 key 标识（审计列；name 优先、缺省回落 id——旧条目无 name；
             # 401 无身份行为 NULL，路由后续行沿用）
             self._req_key_name = (kmatch.get("name") or kmatch.get("id")) if kmatch else None
@@ -1483,8 +1748,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 target_id = eng_id
                 base_url = f"http://127.0.0.1:{es['port']}"
                 eng_key = es.get("api_key") or ""
-                # 0.1.6 桥：Anthropic 客户端 × OpenAI-only 引擎 → 转发前转 OpenAI 形；
+                # A1b（引擎分支）：引擎无 ingress 声明 → 判定序 1 跳过（gate 不适用）；
                 # anthropic_native: true 声明引擎原生说 Anthropic → verbatim 直通
+                # （判定序 2），否则 OpenAI-only → 转发前转 OpenAI 形（判定序 3 同款桥）
                 if path == ANTHROPIC_MESSAGES and not es.get("anthropic_native"):
                     upstream_body = self._translate_messages_or_none(payload)
                     if upstream_body is None:
@@ -1504,7 +1770,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     upstream_path = path
                     bridge = False
             else:
-                view = config.read_upstreams(root)
+                view = config.read_effective_upstreams(root)
                 found = next(((uid, spec) for uid, spec in view["upstreams"].items()
                               if model in spec.get("models", [])), None)
                 if found is None:
@@ -1519,42 +1785,103 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         return
                     provider_name, target_model = hit
                     crec = cproviders[provider_name]
-                    base_url = crec.get("anthropic_base" if path == ANTHROPIC_MESSAGES
-                                        else "openai_base")
-                    if not base_url:
-                        self._record(path, model, provider_name, 404, _ms(t0), len(body), 0,
-                                     "no_route")
-                        self._emit("routing", "warning", model, 404, "no_route",
-                                   "云端 provider 未配置该协议的 base（检查 provider 编辑）",
-                                   f"cloud={provider_name}")
-                        self._json(404, {"error": "no_route", "model": model})
-                        return
                     target_id = f"cloud:{provider_name}"
                     eng_key = self._cloud_key(crec)
-                    payload["model"] = target_model  # 别名/短名 → 转发全名（记账用原名）
-                    upstream_body = json.dumps(payload).encode()
+                    aliased = target_model != model
+                    if aliased:
+                        payload["model"] = target_model  # 别名/短名 → 转发全名（记账用原名）
                     # 云 base 是 API 根（含 /v1，IF 约定）——转发拼端点后缀，不得再加全路径
-                    upstream_path = "/chat/completions" if path == CHAT_COMPLETIONS else "/messages"
+                    if path == ANTHROPIC_MESSAGES:
+                        # A1b 统一判定序（云分支）：per-protocol base 绑定不转换的旧语义
+                        # 废止——双 base → anthropic_base 原生直通（判定序 2）；
+                        # 仅 openai_base → 网关桥接（判定序 3）；两者皆缺 → no_route。
+                        anth_base = crec.get("anthropic_base")
+                        if anth_base:
+                            base_url = anth_base
+                            # 终审 I5：原生直通逐字节 verbatim——仅别名改写需要重组；
+                            # 客户端已用全名时 json 重序列化会改变字节形
+                            #（Review Focus：直通绝不经过转换/重排）。
+                            upstream_body = json.dumps(payload).encode() if aliased else body
+                            upstream_path = "/messages"
+                            bridge = False
+                        else:
+                            base_url = crec.get("openai_base")
+                            if not base_url:
+                                self._record(path, model, provider_name, 404, _ms(t0),
+                                             len(body), 0, "no_route")
+                                self._emit("routing", "warning", model, 404, "no_route",
+                                           "云端 provider 未配置可服务 anthropic 的 base"
+                                           "（检查 provider 编辑）",
+                                           f"cloud={provider_name}")
+                                self._json(404, {"error": "no_route", "model": model})
+                                return
+                            upstream_body = self._translate_messages_or_none(payload)
+                            if upstream_body is None:
+                                # 畸形 /v1/messages → 400 Anthropic 信封，不 500（I18）
+                                self._record(path, model, target_id, 400, _ms(t0),
+                                             len(body), 0, "invalid_request")
+                                self._emit("routing", "warning", model, 400,
+                                           "invalid_request",
+                                           "/v1/messages 请求体形状非法（转换桥拒收）")
+                                self._json(400, translate_mod.map_upstream_error(
+                                    400, b"invalid request body")[1])
+                                return
+                            upstream_path = "/chat/completions"
+                            bridge = True
+                    else:
+                        base_url = crec.get("openai_base")
+                        if not base_url:
+                            self._record(path, model, provider_name, 404, _ms(t0), len(body), 0,
+                                         "no_route")
+                            self._emit("routing", "warning", model, 404, "no_route",
+                                       "云端 provider 未配置该协议的 base（检查 provider 编辑）",
+                                       f"cloud={provider_name}")
+                            self._json(404, {"error": "no_route", "model": model})
+                            return
+                        upstream_body = json.dumps(payload).encode() if aliased else body
+                        upstream_path = "/chat/completions"
                 else:
                     target_id, upstream = found
-                    base_url = upstream["base_url"]
                     eng_key = upstream["api_key"]
-                    # 0.1.6 桥：upstream 记录同款 anthropic_native 声明
-                    if path == ANTHROPIC_MESSAGES and not upstream.get("anthropic_native"):
-                        upstream_body = self._translate_messages_or_none(payload)
-                        if upstream_body is None:
-                            # 畸形 /v1/messages → 400 Anthropic 信封，不 500（I18）
-                            self._record(path, model, target_id, 400, _ms(t0),
-                                         len(body), 0, "invalid_request")
-                            self._emit("routing", "warning", model, 400,
-                                       "invalid_request",
-                                       "/v1/messages 请求体形状非法（转换桥拒收）")
-                            self._json(400, translate_mod.map_upstream_error(
-                                400, b"invalid request body")[1])
+                    if path == ANTHROPIC_MESSAGES:
+                        # A1b 统一判定序（upstream 分支）：
+                        # 1) ingress.anthropic == false → 显式 404 带原因，不静默回退
+                        #    到同模型其他上游/云端（声明即边界）；
+                        # 2) 双端点 binding（anthropic_base_url）→ 原生直通（0.1.7 契约）；
+                        # 3) 仅 openai_base_url → 网关桥接（anthropic→openai）。
+                        if (upstream.get("ingress") or {}).get("anthropic") is False:
+                            self._record(path, model, target_id, 404, _ms(t0),
+                                         len(body), 0, "anthropic_ingress_disabled")
+                            self._emit("routing", "warning", model, 404,
+                                       "anthropic_ingress_disabled",
+                                       "上游声明不接纳 anthropic 入口"
+                                       "（检查 profile ingress.anthropic）",
+                                       f"upstream={target_id}")
+                            self._json(404, {"error": "anthropic_ingress_disabled",
+                                             "model": model})
                             return
-                        upstream_path = CHAT_COMPLETIONS
-                        bridge = True
+                        base_url = (upstream.get("anthropic_base_url")
+                                    or upstream["openai_base_url"])
+                        if upstream.get("anthropic_base_url"):
+                            upstream_body = body
+                            upstream_path = path
+                            bridge = False
+                        else:
+                            upstream_body = self._translate_messages_or_none(payload)
+                            if upstream_body is None:
+                                # 畸形 /v1/messages → 400 Anthropic 信封，不 500（I18）
+                                self._record(path, model, target_id, 400, _ms(t0),
+                                             len(body), 0, "invalid_request")
+                                self._emit("routing", "warning", model, 400,
+                                           "invalid_request",
+                                           "/v1/messages 请求体形状非法（转换桥拒收）")
+                                self._json(400, translate_mod.map_upstream_error(
+                                    400, b"invalid request body")[1])
+                                return
+                            upstream_path = CHAT_COMPLETIONS
+                            bridge = True
                     else:
+                        base_url = upstream["openai_base_url"]
                         upstream_body = body
                         upstream_path = path
                         bridge = False
@@ -1669,7 +1996,21 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 nonlocal sent, client_broken
                 if client_broken or not events:
                     return
-                blob = b"".join(translate_mod.sse_event_bytes(e) for e in events)
+                out_events = []
+                for name, payload in events:
+                    if name == "error" and isinstance(payload, dict):
+                        # 终审 I11：错误 message 可能平铺或嵌套在 error 对象里
+                        if isinstance(payload.get("message"), str):
+                            payload = {**payload, "message":
+                                       _scrub_secret_text(payload["message"])}
+                        err = payload.get("error")
+                        if isinstance(err, dict) \
+                                and isinstance(err.get("message"), str):
+                            payload = {**payload, "error":
+                                       {**err, "message":
+                                        _scrub_secret_text(err["message"])}}
+                    out_events.append((name, payload))
+                blob = b"".join(translate_mod.sse_event_bytes(e) for e in out_events)
                 try:
                     self.wfile.write(blob)
                     self.wfile.flush()
@@ -1750,6 +2091,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 if code == 200:
                     code = 502  # 200 但体不可解析 / 内嵌错误对象 → 502 api_error
                 _, env = translate_mod.map_upstream_error(code, raw)
+                if isinstance(env.get("error"), dict):
+                    # 终审 I11：错误 message 出站前对已知凭据值脱敏
+                    env["error"]["message"] = _scrub_secret_text(
+                        env["error"]["message"])
             body = json.dumps(env).encode()
             try:
                 self.send_response(code)
@@ -1762,6 +2107,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             return (0 if client_broken else len(body)), client_broken, upstream_broken, code
 
     srv = GatewayServer((host, port), Handler)
+    srv.health = health_mon
+    health_mon.start()
     srv.mgr = mgr  # 测试/视图经 server.mgr 访问互斥态（switch_target 等）
     srv.anomalies = anomalies  # ③-3：异常缓冲（测试与诊断入口）
     return srv
@@ -1771,29 +2118,81 @@ def _ms(t0: float) -> int:
     return int((time.monotonic() - t0) * 1000)
 
 
-def _validate_upstreams(upstreams) -> list[str]:
-    if not isinstance(upstreams, dict):
-        return ["upstreams must be an object"]
+# A1 profile 校验（fail-closed）：schema 全字段 + 未知字段拒收。
+# id 与 secrets 段同规（^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$）——credential_ref 可含 id。
+_PROFILE_KINDS = ("engine", "cloud")
+_PROFILE_SOURCES = ("builtin", "if-import", "user")
+_PROFILE_KEYS = {"kind", "models", "credential_ref", "ingress", "enabled", "source", "note"}
+_BINDING_KEYS = {"openai_base_url", "anthropic_base_url", "host_scope"}
+
+
+def _validate_profiles(profiles) -> list[str]:
+    if not isinstance(profiles, dict):
+        return ["profiles must be an object"]
     issues: list[str] = []
-    for uid, spec in upstreams.items():
-        if not isinstance(uid, str) or not uid:
-            issues.append("upstream id must be a non-empty string")
+    for pid, spec in profiles.items():
+        if not config.profile_id_valid(pid):
+            issues.append(f"{pid}: profile id 非法（安全段：字母数字开头，限 [A-Za-z0-9._-]）")
             continue
         if not isinstance(spec, dict):
-            issues.append(f"{uid}: upstream must be an object")
+            issues.append(f"{pid}: profile must be an object")
             continue
-        base = spec.get("base_url")
-        if not isinstance(base, str) or not (base.startswith("http://") or base.startswith("https://")):
-            issues.append(f"{uid}: base_url must start with http:// or https://")
-        if not isinstance(spec.get("api_key"), str) or not spec["api_key"]:
-            issues.append(f"{uid}: api_key must be a non-empty string")
+        unknown = set(spec) - _PROFILE_KEYS
+        if unknown:
+            issues.append(f"{pid}: 未知字段 {sorted(unknown)}（fail-closed 拒收）")
+            continue
+        if spec.get("kind") not in _PROFILE_KINDS:
+            issues.append(f"{pid}: kind must be one of {list(_PROFILE_KINDS)}")
         models = spec.get("models")
         if not isinstance(models, list) or not models or \
                 not all(isinstance(m, str) and m for m in models):
-            issues.append(f"{uid}: models must be a non-empty list of strings")
-        an = spec.get("anthropic_native")  # 0.1.6 桥：缺省容忍，非 bool 拒绝
-        if an is not None and not isinstance(an, bool):
-            issues.append(f"{uid}: anthropic_native must be a boolean")
+            issues.append(f"{pid}: models must be a non-empty list of strings")
+        ref = spec.get("credential_ref")
+        if ref is not None and not (isinstance(ref, str) and config.secret_ref_valid(ref)
+                                    and ref.startswith("upstreams/")):
+            # 安全评审 #7：凭据命名空间隔离——keys/ 是网关鉴权域，上游
+            # credential_ref 不得指向（否则上游写路径可覆写鉴权槽位）
+            issues.append(f"{pid}: credential_ref 必须为 null 或 upstreams/ 域的"
+                          " secrets 相对名（keys/ 为网关鉴权域，禁止上游引用）")
+        ingress = spec.get("ingress")
+        if not isinstance(ingress, dict) or \
+                not isinstance(ingress.get("openai"), bool) or \
+                not isinstance(ingress.get("anthropic"), bool):
+            issues.append(f"{pid}: ingress 必须含 openai/anthropic 两个布尔（接入端声明，不从端点推导）")
+        if not isinstance(spec.get("enabled"), bool):
+            issues.append(f"{pid}: enabled must be a boolean")
+        if spec.get("source") not in _PROFILE_SOURCES:
+            issues.append(f"{pid}: source must be one of {list(_PROFILE_SOURCES)}")
+        note = spec.get("note", "")
+        if not isinstance(note, str):
+            issues.append(f"{pid}: note must be a string")
+    return issues
+
+
+def _validate_bindings(bindings) -> list[str]:
+    if not isinstance(bindings, dict):
+        return ["bindings must be an object"]
+    issues: list[str] = []
+    for pid, spec in bindings.items():
+        if not config.profile_id_valid(pid):
+            issues.append(f"{pid}: binding id 非法（须与 profile id 一致）")
+            continue
+        if not isinstance(spec, dict):
+            issues.append(f"{pid}: binding must be an object")
+            continue
+        unknown = set(spec) - _BINDING_KEYS
+        if unknown:
+            issues.append(f"{pid}: 未知字段 {sorted(unknown)}（fail-closed 拒收）")
+            continue
+        base = spec.get("openai_base_url")
+        if not isinstance(base, str) or not (base.startswith("http://") or base.startswith("https://")):
+            issues.append(f"{pid}: openai_base_url must start with http:// or https://")
+        anth = spec.get("anthropic_base_url")
+        if anth is not None and not (isinstance(anth, str) and
+                                     (anth.startswith("http://") or anth.startswith("https://"))):
+            issues.append(f"{pid}: anthropic_base_url 缺省或 http(s)（双端点直通声明）")
+        if spec.get("host_scope") != "this-host":
+            issues.append(f'{pid}: host_scope must be "this-host"（bindings 机器绑定）')
     return issues
 
 
@@ -1869,7 +2268,7 @@ def _packs_install_worker(root, pid: str, manifest: dict) -> None:
             issues = _validate_engines(engines)
             if not issues:
                 issues = _engine_upstream_model_conflicts(
-                    engines, config.read_upstreams(root)["upstreams"])
+                    engines, config.read_profiles(root)["profiles"])
             if issues:
                 _packs_fail(root, pid, {"pack_version": manifest["pack_version"],
                                         "installed_at": None},
@@ -2036,6 +2435,11 @@ def _validate_keys(keys) -> list[str]:
             continue
         if not isinstance(entry.get("id"), str) or not entry["id"]:
             issues.append(f"keys[{i}]: id must be a non-empty string")
+        elif not config.profile_id_valid(entry["id"]):
+            # 安全评审 #8：id 派生 secrets 槽位 keys/<id>——必须是单安全段
+            #（拒嵌套/穿越/带空白 id，防 500 与越界槽位）
+            issues.append(f"keys[{i}]: id 必须是单安全段"
+                          "（字母数字开头，限 [A-Za-z0-9._-]）")
         if not isinstance(entry.get("key"), str) or not entry["key"]:
             issues.append(f"keys[{i}]: key must be a non-empty string")
         name = entry.get("name")

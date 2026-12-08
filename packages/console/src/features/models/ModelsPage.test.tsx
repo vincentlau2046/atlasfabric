@@ -26,12 +26,23 @@ describe("ModelsPage", () => {
       const url = typeof input === "string" ? input
         : input instanceof URL ? input.toString() : input.url;
       const path = url.replace(/^https?:\/\/[^/]+/, "");
-      if (path === "/admin/upstreams") {
+      if (path === "/admin/profiles") {
         return jsonResponse({
           revision: 3,
-          upstreams: {
-            u1: { base_url: "http://127.0.0.1:8007", api_key: "sk-x", models: ["qwen3", "qwen38"] },
-            u2: { base_url: "http://127.0.0.1:11434/v1", api_key: "sk-y", models: ["llama"] },
+          profiles: {
+            u1: { kind: "cloud", models: ["qwen3", "qwen38"], credential_ref: "upstreams/u1",
+                  ingress: { openai: true, anthropic: true }, enabled: true, source: "user", note: "" },
+            u2: { kind: "cloud", models: ["llama"], credential_ref: null,
+                  ingress: { openai: true, anthropic: false }, enabled: true, source: "user", note: "" },
+          },
+        });
+      }
+      if (path === "/admin/bindings") {
+        return jsonResponse({
+          revision: 2,
+          bindings: {
+            u1: { openai_base_url: "http://127.0.0.1:8007", host_scope: "this-host" },
+            u2: { openai_base_url: "http://127.0.0.1:11434/v1", host_scope: "this-host" },
           },
         });
       }
@@ -62,9 +73,8 @@ describe("ModelsPage", () => {
       const url = typeof input === "string" ? input
         : input instanceof URL ? input.toString() : input.url;
       const path = url.replace(/^https?:\/\/[^/]+/, "");
-      if (path === "/admin/upstreams") {
-        return jsonResponse({ revision: 0, upstreams: {} });
-      }
+      if (path === "/admin/profiles") return jsonResponse({ revision: 0, profiles: {} });
+      if (path === "/admin/bindings") return jsonResponse({ revision: 0, bindings: {} });
       if (path === "/admin/engines") {
         return jsonResponse({
           revision: 1,
@@ -80,17 +90,14 @@ describe("ModelsPage", () => {
     expect(screen.getByText("en1")).toBeInTheDocument();
   });
 
-  it("空 upstreams + 空引擎 → 空态文案", async () => {
+  it("空 profiles + 空引擎 → 空态文案", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input
         : input instanceof URL ? input.toString() : input.url;
       const path = url.replace(/^https?:\/\/[^/]+/, "");
-      if (path === "/admin/upstreams") {
-        return jsonResponse({ revision: 0, upstreams: {} });
-      }
-      if (path === "/admin/engines") {
-        return jsonResponse({ revision: 0, engines: {} });
-      }
+      if (path === "/admin/profiles") return jsonResponse({ revision: 0, profiles: {} });
+      if (path === "/admin/bindings") return jsonResponse({ revision: 0, bindings: {} });
+      if (path === "/admin/engines") return jsonResponse({ revision: 0, engines: {} });
       throw new Error(`unexpected fetch: ${path}`);
     }));
     renderPage();

@@ -9,6 +9,7 @@ import unittest.mock
 from pathlib import Path
 
 from atlasfabric_gateway import config, importer
+from tests._harness import seed_upstreams
 
 
 IF_YAML = """\
@@ -57,6 +58,23 @@ def _make_if_root(base: Path, yaml_text: str = IF_YAML,
     return src
 
 
+def _read_af(root):
+    """A1 分层读垫片：profiles⨝bindings⨝secrets → 旧形视图（测试断言用）。"""
+    return {"upstreams": importer._af_merged_view(root)}
+
+
+def _delete_af(root, pid):
+    """A1 分层删项垫片：profiles/bindings 全量重写去掉 pid（revision 取当前）。"""
+    cur = config.read_profiles(root)
+    curb = config.read_bindings(root)
+    profs = dict(cur["profiles"])
+    bnds = dict(curb["bindings"])
+    profs.pop(pid, None)
+    bnds.pop(pid, None)
+    config.write_profiles(root, profs, cur["revision"])
+    config.write_bindings(root, bnds, curb["revision"])
+
+
 class PreviewTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -100,16 +118,35 @@ class PreviewTest(unittest.TestCase):
     def test_preview_conflicts_and_idempotent(self):
         src = _make_if_root(self.base)
         # AF 既有同名不同值 → conflict；同值 → 幂等候选（不进 conflicts）
-        config.write_upstreams(self.root, {
+        seed_upstreams(self.root, {
             "relay-a": {"base_url": "https://other.example", "api_key": "x",
                         "models": ["m"]},
             "relay-b": {"base_url": "https://relay-b.example",
                         "api_key": "sk-if-synthetic-0002",
                         "models": ["model-c"]},
-        }, 0)
+        })
         p = importer.preview(self.root, src)
         self.assertEqual([c["name"] for c in p["conflicts"]], ["relay-a"])
         # AF 独有 relay-b 之外还声明了别的 → 不受影响（不在预览里）
+
+    def test_unsafe_source_name_conflict_via_derived_pid(self):
+        # 安全评审：冲突判定按派生 pid 对账——源名不安全（含 /）时原名查不到
+        # pid 键控视图，overwrite 门会漏判直接覆盖既有配置（预览/apply 同口径）。
+        pid = config.derive_profile_id("a/b")
+        seed_upstreams(self.root, {pid: {"base_url": "https://other.example",
+                                         "api_key": "x", "models": ["m"]}})
+        yaml_unsafe = """\
+# IF 导出快照（合成数据）
+providers:
+  a/b:
+    openai_base: https://unsafe.example/v1
+    api_key: sk-if-synthetic-9999
+    enabled_models:
+      - m
+"""
+        src = _make_if_root(self.base, yaml_text=yaml_unsafe)
+        p = importer.preview(self.root, src)
+        self.assertEqual([c["name"] for c in p["conflicts"]], ["a/b"])
 
     def test_preview_engine_model_conflict_fail_closed(self):
         src = _make_if_root(self.base)
@@ -157,7 +194,7 @@ class ApplyTest(unittest.TestCase):
         out = importer.apply(self.root, self.src, confirmed=True)
         self.assertEqual(out["status"], "applied")
         self.assertEqual(sorted(out["imported_upstreams"]), ["relay-a", "relay-b"])
-        view = config.read_upstreams(self.root)
+        view = _read_af(self.root)
         self.assertEqual(view["upstreams"]["relay-a"]["base_url"],
                          "https://relay-a.example")
         self.assertEqual(view["upstreams"]["relay-a"]["api_key"],
@@ -173,23 +210,23 @@ class ApplyTest(unittest.TestCase):
         importer.apply(self.root, self.src, confirmed=True)
         out = importer.apply(self.root, self.src, confirmed=True)
         self.assertEqual(out["status"], "noop")
-        view = config.read_upstreams(self.root)
+        view = _read_af(self.root)
         self.assertEqual(len(view["upstreams"]), 2)  # 无副本
 
     def test_apply_conflict_needs_overwrite_and_zero_write(self):
-        config.write_upstreams(self.root, {
+        seed_upstreams(self.root, {
             "relay-a": {"base_url": "https://other.example", "api_key": "x",
-                        "models": ["m"]}}, 0)
+                        "models": ["m"]}})
         with self.assertRaises(importer.ImportConflict) as ctx:
             importer.apply(self.root, self.src, confirmed=True)
         self.assertEqual([c["name"] for c in ctx.exception.conflicts], ["relay-a"])
         # 零写入
-        view = config.read_upstreams(self.root)
+        view = _read_af(self.root)
         self.assertEqual(view["upstreams"]["relay-a"]["base_url"],
                          "https://other.example")
         out = importer.apply(self.root, self.src, confirmed=True, overwrite=True)
         self.assertEqual(out["status"], "applied")
-        view = config.read_upstreams(self.root)
+        view = _read_af(self.root)
         self.assertEqual(view["upstreams"]["relay-a"]["base_url"],
                          "https://relay-a.example")
 
@@ -200,7 +237,7 @@ class ApplyTest(unittest.TestCase):
                    "launch": {"argv": ["x"]}, "ready_timeout": 10}}, 0)
         with self.assertRaises(importer.ImportConflict):
             importer.apply(self.root, self.src, confirmed=True, overwrite=True)
-        view = config.read_upstreams(self.root)
+        view = _read_af(self.root)
         self.assertEqual(view["upstreams"], {})  # 零写入
 
     def test_apply_unparseable_source_refused(self):
@@ -241,7 +278,7 @@ class RefResolutionTest(unittest.TestCase):
         self.assertNotIn("sk-resolved-0001", json.dumps(p))  # 预览仍无密钥值
         out = importer.apply(self.root, src, confirmed=True)
         self.assertEqual(out["status"], "applied")
-        view = config.read_upstreams(self.root)
+        view = _read_af(self.root)
         self.assertEqual(view["upstreams"]["relay-a"]["api_key"], "sk-resolved-0001")
 
     def test_unresolvable_reference_fails_closed(self):
@@ -254,11 +291,11 @@ class RefResolutionTest(unittest.TestCase):
         self.assertTrue(any(i["name"] == "relay-a" for i in p["invalid"]), p)
         with self.assertRaises(importer.ImportSourceError):
             importer.apply(self.root, src, confirmed=True)
-        self.assertEqual(config.read_upstreams(self.root)["upstreams"], {})
+        self.assertEqual(_read_af(self.root)["upstreams"], {})
 
 
 class PermTest(unittest.TestCase):
-    """C2：upstreams.json 承载明文凭据——CAS 写入必须 0600。"""
+    """A2：secrets/<ref> 承载明文凭据（0600）；profiles.json 无明文。"""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -269,16 +306,20 @@ class PermTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_upstreams_json_mode_0600(self):
-        config.write_upstreams(self.root, {
-            "u": {"base_url": "https://x.example", "api_key": "sk-x", "models": ["m"]}}, 0)
+    def test_secret_and_profiles_mode_0600(self):
+        """A1/A2：凭据明文只存 secrets/<ref>（0600）；profiles.json 不含明文仍 0600。"""
+        seed_upstreams(self.root, {
+            "u": {"base_url": "https://x.example", "api_key": "sk-x", "models": ["m"]}})
         self.assertEqual(
-            (self.root / "config" / "upstreams.json").stat().st_mode & 0o777, 0o600)
-        # 既有 0644 文件被后续重写收紧
-        p = self.root / "config" / "upstreams.json"
+            (self.root / "secrets" / "upstreams" / "u").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(
+            (self.root / "config" / "profiles.json").stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("sk-x", (self.root / "config" / "profiles.json").read_text())
+        # 既有 0644 文件被后续重写收紧（原子写统一 chmod）
+        p = self.root / "config" / "profiles.json"
         p.chmod(0o644)
-        config.write_upstreams(self.root, {
-            "u": {"base_url": "https://x.example", "api_key": "sk-x", "models": ["m"]}}, 1)
+        seed_upstreams(self.root, {
+            "u": {"base_url": "https://x.example", "api_key": "sk-x", "models": ["m"]}})
         self.assertEqual(p.stat().st_mode & 0o777, 0o600)
 
 
@@ -294,8 +335,8 @@ class EngineConflictRegressionTest(unittest.TestCase):
         self.src = _make_if_root(self.base)
         # relay-a（源模型 model-a）与 AF 引擎 e1 的 model-a 冲突；
         # 同时 relay-a 在 AF 已有同名不同值 upstream（触发旧缺陷的 continue 路径）
-        config.write_upstreams(self.root, {
-            "relay-a": {"base_url": "https://other.example", "api_key": "x", "models": ["m"]}}, 0)
+        seed_upstreams(self.root, {
+            "relay-a": {"base_url": "https://other.example", "api_key": "x", "models": ["m"]}})
         config.write_engines(self.root, {
             "e1": {"type": "vllm", "models": ["model-a"], "port": 28003,
                    "gpu_role": "exclusive",
@@ -314,7 +355,7 @@ class EngineConflictRegressionTest(unittest.TestCase):
             importer.apply(self.root, self.src, confirmed=True, overwrite=True)
         self.assertTrue(any(c["kind"] == "engine" for c in ctx.exception.conflicts))
         self.assertEqual(
-            config.read_upstreams(self.root)["upstreams"]["relay-a"]["base_url"],
+            _read_af(self.root)["upstreams"]["relay-a"]["base_url"],
             "https://other.example")  # 零写入
 
 
@@ -328,11 +369,11 @@ class KeyConflictTest(unittest.TestCase):
         self.root = self.base / "afroot"
         config.load_root(self.root)
         self.src = _make_if_root(self.base)
-        config.write_upstreams(self.root, {
+        seed_upstreams(self.root, {
             "relay-a": {"base_url": "https://relay-a.example",
                         "api_key": "sk-different-key",
                         "models": ["model-a", "model-b"],
-                        "anthropic_native": True}}, 0)
+                        "anthropic_native": True}})
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -345,7 +386,7 @@ class KeyConflictTest(unittest.TestCase):
     def test_overwrite_preserves_af_only_fields(self):
         out = importer.apply(self.root, self.src, confirmed=True, overwrite=True)
         self.assertEqual(out["status"], "applied")
-        rec = config.read_upstreams(self.root)["upstreams"]["relay-a"]
+        rec = _read_af(self.root)["upstreams"]["relay-a"]
         self.assertEqual(rec["api_key"], "sk-if-synthetic-0001")
         self.assertTrue(rec.get("anthropic_native"))  # AF 专有字段不丢
 
@@ -365,31 +406,33 @@ class CasRaceTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_retry_reanalyzes_against_new_revision(self):
-        real_read_upstreams = config.read_upstreams
-        real_write = config.write_upstreams
+        real_read_profiles = config.read_profiles
+        real_write_profiles = config.write_profiles
         state = {"writes": 0}
 
-        def read_upstreams(root):
-            view = real_read_upstreams(root)
+        def read_profiles(root):
+            view = real_read_profiles(root)
             if state["writes"] >= 1:
                 # 第一次写入被并发顶掉后：新 revision 里出现同名不同值 → 应判冲突
-                view["upstreams"]["relay-a"] = {
-                    "base_url": "https://race.example", "api_key": "r", "models": ["z"]}
+                view["profiles"]["relay-a"] = {
+                    "kind": "cloud", "models": ["z"], "credential_ref": None,
+                    "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+                    "source": "user", "note": ""}
             return view
 
-        def write_upstreams(root, next_map, expected_revision):
+        def write_profiles(root, next_map, expected_revision):
             state["writes"] += 1
             if state["writes"] == 1:
                 raise config.RevisionConflict(expected_revision + 1)
-            return real_write(root, next_map, expected_revision)
+            return real_write_profiles(root, next_map, expected_revision)
 
-        with unittest.mock.patch.object(config, "read_upstreams", read_upstreams), \
-                unittest.mock.patch.object(config, "write_upstreams", write_upstreams):
+        with unittest.mock.patch.object(config, "read_profiles", read_profiles), \
+                unittest.mock.patch.object(config, "write_profiles", write_profiles):
             with self.assertRaises(importer.ImportConflict):
                 importer.apply(self.root, self.src, confirmed=True)
         # 零写入：被顶掉的 revision 之后没有再写
         self.assertEqual(state["writes"], 1)
-        self.assertNotIn("relay-a", real_read_upstreams(self.root)["upstreams"])
+        self.assertNotIn("relay-a", real_read_profiles(self.root)["profiles"])
 
 
 class FingerprintBindingTest(unittest.TestCase):
@@ -468,13 +511,11 @@ class NoopContentVerifyTest(unittest.TestCase):
 
     def test_deleted_upstream_reimports_not_noop(self):
         importer.apply(self.root, self.src, confirmed=True)
-        view = config.read_upstreams(self.root)["upstreams"]
-        del view["relay-b"]
-        config.write_upstreams(self.root, view, 1)
+        _delete_af(self.root, "relay-b")
         out = importer.apply(self.root, self.src, confirmed=True)
         self.assertEqual(out["status"], "applied")
         self.assertIn("relay-b", out["imported_upstreams"])
-        self.assertEqual(config.read_upstreams(self.root)["upstreams"]["relay-b"]["models"],
+        self.assertEqual(_read_af(self.root)["upstreams"]["relay-b"]["models"],
                          ["model-c"])
 
 
@@ -511,7 +552,7 @@ class EnabledAndInvalidTest(unittest.TestCase):
         self.assertEqual([u["name"] for u in p["upstreams"]], ["on-relay"])
         self.assertIn("off-relay", [s["name"] for s in p["skipped"]])
         out = importer.apply(self.root, src, confirmed=True)
-        view = config.read_upstreams(self.root)["upstreams"]
+        view = _read_af(self.root)["upstreams"]
         self.assertNotIn("off-relay", view)
         self.assertIn("on-relay", view)
 
@@ -1278,3 +1319,444 @@ class FinalReviewFixTest(unittest.TestCase):
         self.assertEqual(leftovers, [])
         importer.apply_packs(self.root, _make_packs_root(self.base / "pk2"),
                              confirmed=True)  # 重试成功
+
+
+class UpstreamWriteNamespaceTest(unittest.TestCase):
+    """安全评审 #7：上游凭据命名空间隔离——_write_af_upstreams 对既有条目
+    的 credential_ref 不得把明文写进 keys/（网关鉴权域）；污染一并消毒。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_existing_keys_ref_rewritten_to_upstreams_domain(self):
+        config.write_secret(self.root, "keys/auth-key", "sk-auth-value")
+        cur = {"u1": {
+            "base_url": "https://relay-a.example", "api_key": "sk-if-new",
+            "models": ["m1"],
+            "_prof": {"kind": "cloud", "credential_ref": "keys/auth-key",
+                      "ingress": {"openai": True, "anthropic": True},
+                      "enabled": True, "source": "user", "note": ""},
+            "_bnd": {"openai_base_url": "https://relay-a.example",
+                     "host_scope": "this-host"},
+        }}
+        importer._write_af_upstreams(self.root, cur, 0, 0)
+        prof = config.read_profiles(self.root)["profiles"]["u1"]
+        self.assertEqual(prof["credential_ref"], "upstreams/u1")
+        self.assertEqual(config.read_secret(self.root, "upstreams/u1"),
+                         "sk-if-new")
+        # 鉴权域槽位不被上游写路径触碰
+        self.assertEqual(config.read_secret(self.root, "keys/auth-key"),
+                         "sk-auth-value")
+
+
+# 0.1.9 B 导入分类 fixture：cloud 双端点 / cloud openai-only / 本地引擎（回环）三形态
+IF_YAML_CLASSIFIED = """\
+providers:
+  relay-a:
+    openai_base: https://relay-a.example/v1
+    anthropic_base: https://relay-a.example/anthropic/v1
+    api_key: sk-if-synthetic-0001
+    enabled_models:
+      - model-a
+  relay-oo:
+    openai_base: https://relay-oo.example/v1
+    api_key: sk-if-synthetic-0002
+    enabled_models:
+      - model-oo
+  local-engine:
+    openai_base: http://127.0.0.1:10100/v1
+    anthropic_base: http://127.0.0.1:10100/v1
+    api_key: sk-if-synthetic-0003
+    enabled_models:
+      - engine-model-x
+"""
+
+
+class ImportClassificationTest(unittest.TestCase):
+    """0.1.9 B 导入分类：IF 本地引擎 upstream（回环端点 provider）默认禁用 +
+    来源标注；anthropic 接入声明随导入落值；preview 逐条展示分类/ingress/直通桥接。
+
+    分类判据（实测 IF ~/.inferfabric/cloud_provider.yaml 形态）：openai_base
+    host 为回环（127.* / localhost / ::1）的 provider = IF 本机引擎适配端
+    （如 opencodex → 127.0.0.1:10100）；非回环 = 云 relay。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        self.src = _make_if_root(self.base / "ifsrc",
+                                 yaml_text=IF_YAML_CLASSIFIED)
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _row(self, preview, name):
+        return next(u for u in preview["upstreams"] if u["name"] == name)
+
+    def test_preview_classifies_cloud_vs_engine_with_mode(self):
+        p = importer.preview(self.root, self.src)
+        a = self._row(p, "relay-a")
+        self.assertEqual(a["category"], "cloud")
+        self.assertIs(a["enabled"], True)
+        self.assertIs(a["ingress_anthropic"], True)
+        self.assertEqual(a["anthropic_mode"], "passthrough")  # 双端点 → 直通
+        self.assertEqual(a["anthropic_base_url"],
+                         "https://relay-a.example/anthropic/v1")
+        oo = self._row(p, "relay-oo")
+        self.assertEqual(oo["category"], "cloud")
+        self.assertEqual(oo["anthropic_mode"], "bridge")  # OpenAI-only → 桥接
+        self.assertIsNone(oo["anthropic_base_url"])
+        eng = self._row(p, "local-engine")
+        self.assertEqual(eng["category"], "engine")
+        self.assertIs(eng["enabled"], False)  # 引擎条目默认禁用
+        self.assertIs(eng["ingress_anthropic"], True)
+        self.assertEqual(eng["anthropic_mode"], "passthrough")
+        # 密钥值绝不进预览
+        self.assertNotIn("sk-if-synthetic-0003", json.dumps(p))
+
+    def test_apply_engine_entry_disabled_with_source_note(self):
+        importer.apply(self.root, self.src, confirmed=True, source_host="mac-a")
+        prof = config.read_profiles(self.root)["profiles"]
+        eng = prof[config.derive_profile_id("local-engine")]
+        self.assertIs(eng["enabled"], False)
+        self.assertEqual(eng["source"], "if-import")
+        self.assertIn("本地引擎", eng["note"])
+        self.assertIn("mac-a", eng["note"])  # note 标注来源机器
+        self.assertIs(eng["ingress"]["anthropic"], True)  # 接入声明落值
+        bnd = config.read_bindings(self.root)["bindings"]
+        eb = bnd[config.derive_profile_id("local-engine")]
+        self.assertEqual(eb["openai_base_url"], "http://127.0.0.1:10100")
+        self.assertEqual(eb["anthropic_base_url"], "http://127.0.0.1:10100")
+        # 云条目照常启用
+        self.assertIs(prof[config.derive_profile_id("relay-oo")]["enabled"], True)
+        self.assertEqual(prof[config.derive_profile_id("relay-oo")]["note"], "")
+
+    def test_apply_dual_endpoint_gets_stripped_anthropic_origin(self):
+        importer.apply(self.root, self.src, confirmed=True)
+        bnd = config.read_bindings(self.root)["bindings"]
+        ab = bnd[config.derive_profile_id("relay-a")]
+        self.assertEqual(ab["anthropic_base_url"],
+                         "https://relay-a.example/anthropic")  # /v1 剥离（AF 约定）
+        ob = bnd[config.derive_profile_id("relay-oo")]
+        self.assertNotIn("anthropic_base_url", ob)  # openai-only 不派生端点
+
+    def test_apply_without_source_host_note_unlabeled_but_disabled(self):
+        importer.apply(self.root, self.src, confirmed=True)
+        eng = config.read_profiles(self.root)["profiles"][
+            config.derive_profile_id("local-engine")]
+        self.assertIs(eng["enabled"], False)
+        self.assertIn("本地引擎", eng["note"])
+        self.assertIn("未标注", eng["note"])
+
+    def test_apply_reimport_after_admin_toggle_stays_enabled(self):
+        # 幂等重导不翻管理员改过的开关：同内容（_record_equal）→ skipped，
+        # admin 手动 enable 的引擎条目保持启用
+        importer.apply(self.root, self.src, confirmed=True)
+        pid = config.derive_profile_id("local-engine")
+        profs = config.read_profiles(self.root)["profiles"]
+        profs[pid]["enabled"] = True
+        config.write_profiles(self.root, profs,
+                              config.read_profiles(self.root)["revision"])
+        out = importer.apply(self.root, self.src, confirmed=True)
+        self.assertIn("local-engine", out["skipped"])
+        self.assertIs(config.read_profiles(self.root)["profiles"][pid]["enabled"],
+                      True)
+
+
+IF_YAML_SEC = """\
+providers:
+  relay-sh:
+    openai_base: https://user:secret9@relay-sh.example/v1
+    anthropic_base: https://user:secret9@relay-sh.example/anthropic/v1
+    api_key: sk-if-synthetic-0007
+    enabled_models:
+      - model-sh
+  loop-dec:
+    openai_base: http://2130706433:10100/v1
+    enabled_models:
+      - model-dec
+  loop-hex:
+    openai_base: http://0x7f.0.0.1:10100/v1
+    enabled_models:
+      - model-hex
+  loop-mapped:
+    openai_base: "http://[::ffff:127.0.0.1]:10100/v1"
+    enabled_models:
+      - model-mapped
+"""
+
+
+class ImportClassificationSecurityTest(unittest.TestCase):
+    """Task 4 安全评审 #3：分类绕过/明文落盘/noop 目的地失真/source_host 深度防御。
+
+    - 回环判定必须覆盖数值缩写（十进制 2130706433、hex 0x7f.*、IPv4-mapped ::ffff:127.x）
+      ——只认 "127." 前缀/localhost/::1 时，伪装成云的回环端点默认启用（串机黑洞）。
+    - base URL 携带 userinfo（user:pass@）时绝不能落 bindings.json（凭据明文不进配置文件）。
+    - 源声明的 anthropic 目的地计入内容等价：变了就是冲突/noop 失效，不得静默沿用旧落点。
+    - source_host 在 importer 层再验一道（HTTP 层之外的直接库调用方）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_loopback_numeric_shorthand_classified_engine(self):
+        src = _make_if_root(self.base / "ifsec", yaml_text=IF_YAML_SEC)
+        p = importer.preview(self.root, src)
+        rows = {u["name"]: u for u in p["upstreams"]}
+        for name in ("loop-dec", "loop-hex", "loop-mapped"):
+            self.assertEqual(rows[name]["category"], "engine", name)
+            self.assertIs(rows[name]["enabled"], False, name)
+        self.assertEqual(rows["relay-sh"]["category"], "cloud")
+
+    def test_userinfo_never_persisted_and_never_in_preview(self):
+        src = _make_if_root(self.base / "ifsec", yaml_text=IF_YAML_SEC)
+        p = importer.preview(self.root, src)
+        self.assertNotIn("secret9", json.dumps(p))  # 预览零明文
+        importer.apply(self.root, src, confirmed=True)
+        bnds = config.read_bindings(self.root)["bindings"]
+        sh = bnds[config.derive_profile_id("relay-sh")]
+        self.assertEqual(sh["openai_base_url"], "https://relay-sh.example")
+        self.assertEqual(sh["anthropic_base_url"], "https://relay-sh.example/anthropic")
+        self.assertNotIn("secret9", json.dumps(config.read_bindings(self.root)))
+
+    def test_reimport_detects_changed_anthropic_destination(self):
+        src1 = _make_if_root(self.base / "ifsec1", yaml_text=IF_YAML_CLASSIFIED)
+        importer.apply(self.root, src1, confirmed=True)
+        changed = IF_YAML_CLASSIFIED.replace(
+            "https://relay-a.example/anthropic/v1", "https://other.example/anthropic/v1")
+        src2 = _make_if_root(self.base / "ifsec2", yaml_text=changed)
+        with self.assertRaises(importer.ImportConflict):
+            importer.apply(self.root, src2, confirmed=True)  # 目的地变了 ≠ noop/skip
+        bnd = config.read_bindings(self.root)["bindings"][
+            config.derive_profile_id("relay-a")]
+        self.assertEqual(bnd["anthropic_base_url"],
+                         "https://relay-a.example/anthropic")  # 旧落点未被静默沿用误报
+
+    def test_apply_rejects_unsafe_source_host_at_library_layer(self):
+        src = _make_if_root(self.base / "ifsec", yaml_text=IF_YAML_CLASSIFIED)
+        for bad in ("bad\nhost", "x" * 101, "", 123):
+            with self.assertRaises(importer.ImportSourceError, msg=repr(bad)):
+                importer.apply(self.root, src, confirmed=True, source_host=bad)
+
+
+class ImportUrlHardeningTest(unittest.TestCase):
+    """Task 4 安全评审 #4：URL 硬化——/v1 双剥不等价、query/fragment 不落盘、
+    端口/主机名校验 fail-closed（不 500）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_stored_v1_form_is_not_equivalent_to_af_form(self):
+        # 既有 binding 的 anthropic 端点带 /v1（非 AF 约定形）≠ 源声明（剥离形）：
+        # 逐字直通落点不同 → 冲突，overwrite 时归一为 AF 形；不得二次剥离后判等
+        seed_upstreams(self.root, {
+            "relay-a": {"base_url": "https://relay-a.example",
+                        "api_key": "sk-if-synthetic-0001", "models": ["model-a"],
+                        "anthropic_base_url": "https://relay-a.example/anthropic/v1"}})
+        src = _make_if_root(self.base / "ifv1", yaml_text=IF_YAML_CLASSIFIED)
+        with self.assertRaises(importer.ImportConflict):
+            importer.apply(self.root, src, confirmed=True)
+        importer.apply(self.root, src, confirmed=True, overwrite=True)
+        bnd = config.read_bindings(self.root)["bindings"][
+            config.derive_profile_id("relay-a")]
+        self.assertEqual(bnd["anthropic_base_url"],
+                         "https://relay-a.example/anthropic")  # 归一为 AF 形
+
+    def test_query_and_fragment_dropped_from_binding(self):
+        yaml_q = IF_YAML.replace(
+            "openai_base: https://relay-a.example/v1",
+            "openai_base: https://relay-a.example/v1?api_token=sk-query-secret#frag")
+        src = _make_if_root(self.base / "ifq", yaml_text=yaml_q)
+        p = importer.preview(self.root, src)
+        self.assertNotIn("sk-query-secret", json.dumps(p))
+        importer.apply(self.root, src, confirmed=True)
+        bnd = config.read_bindings(self.root)["bindings"][
+            config.derive_profile_id("relay-a")]
+        self.assertEqual(bnd["openai_base_url"], "https://relay-a.example")
+
+    def test_port_and_hostname_problems_fail_closed_as_invalid(self):
+        yaml_bad = """\
+providers:
+  bad-port:
+    openai_base: http://relay-bad.example:99999/v1
+    enabled_models:
+      - model-bp
+  no-host:
+    openai_base: http:///v1
+    enabled_models:
+      - model-nh
+"""
+        src = _make_if_root(self.base / "ifbad", yaml_text=yaml_bad)
+        p = importer.preview(self.root, src)  # 预览不炸（原实现端口取值抛 ValueError）
+        reasons = {i["name"]: i["reason"] for i in p["invalid"]}
+        self.assertIn("端口", reasons["bad-port"])
+        self.assertIn("主机名", reasons["no-host"])
+        with self.assertRaises(importer.ImportSourceError):  # apply 拒写
+            importer.apply(self.root, src, confirmed=True)
+
+
+class ImportUrlHardening2Test(unittest.TestCase):
+    """安全评审 #5：空白/控制字符在 urlsplit 前拒收（urlsplit 会静默剥
+    tab/换行——原始串带垃圾就该 invalid，而非清洗后入库）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_whitespace_and_control_chars_fail_closed(self):
+        yaml_ws = (
+            "providers:\n"
+            "  sp:\n"
+            "    openai_base: \"http://ho st:8080/v1\"\n"
+            "    enabled_models:\n      - model-sp\n"
+            "  ctrl:\n"
+            "    openai_base: \"http://host\tevil/v1\"\n"  # 字面 TAB（mini-parser 不处理转义）
+            "    enabled_models:\n      - model-ctrl\n"
+        )
+        src = _make_if_root(self.base / "ifws", yaml_text=yaml_ws)
+        p = importer.preview(self.root, src)
+        reasons = {i["name"]: i["reason"] for i in p["invalid"]}
+        self.assertIn("空白", reasons["sp"])
+        self.assertIn("控制", reasons["ctrl"])
+        with self.assertRaises(importer.ImportSourceError):
+            importer.apply(self.root, src, confirmed=True)
+        # 清洗后入库的形态绝不出现（tab 被 urlsplit 静默剥除的 differential 封死）
+        self.assertNotIn("hostevil", json.dumps(p))
+
+
+class FinalReviewImportTest(unittest.TestCase):
+    """终审修复回归：I7 凭据槽位写后置（CAS 全过后落盘）、I8 overwrite 保管理
+    员态（enabled/ingress/source/note 随身）、I9 既有 unbound 档案不拦无关导入。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+        self.src = _make_if_root(self.base)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_cas_conflict_leaves_existing_secret_slot_untouched(self):
+        # I7：bindings 域 CAS 冲突时不得已把活跃凭据换成导入值（槽位写在双 CAS 后）
+        seed_upstreams(self.root, {
+            "relay-a": {"base_url": "https://relay-a.example",
+                        "api_key": "sk-live-credential", "models": ["model-a"]},
+        })
+
+        def write_bindings(root, next_map, expected_revision):
+            raise config.RevisionConflict(expected_revision + 1)
+
+        with unittest.mock.patch.object(config, "write_bindings", write_bindings):
+            # 重试 3 次未成功 → ImportSourceError（CAS 争用）
+            with self.assertRaises(importer.ImportSourceError):
+                importer.apply(self.root, self.src, confirmed=True, overwrite=True)
+        self.assertEqual(config.read_secret(self.root, "upstreams/relay-a"),
+                         "sk-live-credential")
+
+    def test_overwrite_keeps_admin_state_when_content_changes(self):
+        # I8：密钥轮换触发的 overwrite 不得复活已停用路由/重开已关接入/改署名
+        seed_upstreams(self.root, {
+            "relay-a": {"base_url": "https://relay-a.example",
+                        "api_key": "sk-if-synthetic-0001", "models": ["model-a"],
+                        "ingress": {"openai": True, "anthropic": False}},
+        })
+        cur = config.read_profiles(self.root)
+        profs = dict(cur["profiles"])
+        profs["relay-a"]["enabled"] = False
+        profs["relay-a"]["source"] = "user"
+        profs["relay-a"]["note"] = "运维停用"
+        config.write_profiles(self.root, profs, cur["revision"])
+        self.src.joinpath("cloud_provider.yaml").write_text(
+            IF_YAML.replace("sk-if-synthetic-0001", "sk-if-synthetic-rot"),
+            encoding="utf-8")
+        out = importer.apply(self.root, self.src, confirmed=True, overwrite=True)
+        self.assertEqual(out["status"], "applied")
+        self.assertEqual(_read_af(self.root)["upstreams"]["relay-a"]["api_key"],
+                         "sk-if-synthetic-rot")
+        prof = config.read_profiles(self.root)["profiles"]["relay-a"]
+        self.assertFalse(prof["enabled"])
+        self.assertFalse(prof["ingress"]["anthropic"])
+        self.assertTrue(prof["ingress"]["openai"])
+        self.assertEqual(prof["source"], "user")
+        self.assertEqual(prof["note"], "运维停用")
+
+    def test_preview_reports_post_apply_enabled_for_overwrite(self):
+        # 自动评审 #9：overwrite 保留管理员态（I8），但预览行 enabled 按分类给
+        # 新条目默认——既有停用云条目被预览成「云 · 启用」，确认表失真。
+        # 预览必须如实报告落盘后状态（既有档案 enabled 为 bool 时以其为准）。
+        seed_upstreams(self.root, {
+            "relay-a": {"base_url": "https://relay-a.example",
+                        "api_key": "sk-if-synthetic-0001", "models": ["model-a"]},
+        })
+        cur = config.read_profiles(self.root)
+        profs = dict(cur["profiles"])
+        profs["relay-a"]["enabled"] = False
+        config.write_profiles(self.root, profs, cur["revision"])
+        self.src.joinpath("cloud_provider.yaml").write_text(
+            IF_YAML.replace("sk-if-synthetic-0001", "sk-if-synthetic-rot"),
+            encoding="utf-8")
+        p = importer.preview(self.root, self.src)
+        rows = {r["name"]: r for r in p["upstreams"]}
+        self.assertFalse(rows["relay-a"]["enabled"])
+
+    def test_loopback_anthropic_endpoint_classified_engine(self):
+        # 终审 I15：分类判据含 anthropic 端点——公网 openai_base + 回环
+        # anthropic_base 同样是源机引擎适配（落点机无此回环，启用即黑洞），
+        # 不得按云启用
+        self.src.joinpath("cloud_provider.yaml").write_text("""\
+# IF 导出快照（合成数据）
+providers:
+  hybrid:
+    openai_base: https://public-relay.example/v1
+    anthropic_base: http://127.0.0.1:10100/v1
+    api_key: sk-if-synthetic-0007
+    enabled_models:
+      - model-h
+""", encoding="utf-8")
+        p = importer.preview(self.root, self.src)
+        row = p["upstreams"][0]
+        self.assertEqual(row["category"], "engine")
+        self.assertFalse(row["enabled"])
+
+    def test_unbound_profile_does_not_block_unrelated_import(self):
+        # I9：既有 unbound 档案（可携域在、本机无 binding）原样保留——
+        # 全量重序化不得因无端点拒绝无关导入，也不得替它造 binding
+        cur = config.read_profiles(self.root)
+        config.write_profiles(self.root, {
+            **cur["profiles"],
+            "manual-local": {"kind": "cloud", "models": ["local-m"],
+                             "credential_ref": None,
+                             "ingress": {"openai": True, "anthropic": False},
+                             "enabled": False, "source": "user",
+                             "note": "手工建档未绑定"},
+        }, cur["revision"])
+        out = importer.apply(self.root, self.src, confirmed=True)
+        self.assertEqual(out["status"], "applied")
+        prof = config.read_profiles(self.root)["profiles"]["manual-local"]
+        self.assertEqual(prof["note"], "手工建档未绑定")
+        self.assertNotIn("manual-local", config.read_bindings(self.root)["bindings"])
+        self.assertIn("relay-a", config.read_bindings(self.root)["bindings"])

@@ -3,7 +3,7 @@
 // start 后台化网关（detached）并轮询 /healthz ≤15s；stop 以 launcher.json 核验
 // lock_token 归属后 SIGTERM（10s 后 SIGKILL）；doctor 只读体检。
 'use strict';
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
@@ -221,14 +221,44 @@ async function cmdDoctor(args) {
   }, null, 2)}\n`);
 }
 
+// 终审 I16：init / config 子命令直通 python 侧（stdio 继承、退出码透传）。
+// 这些子命令不伺服端口，无需 lock/healthz 语义；--root 从原始 argv 提取。
+function cmdPythonPassthrough(pythonArgs, rest) {
+  let runtime;
+  try {
+    runtime = pickRuntime(process.platform, process.arch);
+  } catch (e) {
+    fail(2, String(e.message));
+  }
+  const ri = rest.indexOf('--root');
+  const root = path.resolve(ri >= 0 && rest[ri + 1]
+    ? rest[ri + 1]
+    : (process.env.ATLASFABRIC_HOME || path.join(os.homedir(), '.atlasfabric')));
+  let py;
+  try {
+    py = resolvePython({ binDir: __dirname, env: process.env, runtime, root });
+  } catch (e) {
+    fail(2, String(e.message));
+  }
+  const gwDir = gatewaySourceDir({ binDir: __dirname, runtime });
+  const r = spawnSync(py.path, pythonArgs, {
+    stdio: 'inherit',
+    env: { ...process.env, PYTHONPATH: gwDir },
+  });
+  process.exit(r.status ?? 1);
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const args = parseArgs(rest);
+  const raw = rest;
   if (cmd === 'start') return cmdStart(args);
   if (cmd === 'status') return cmdStatus(args);
   if (cmd === 'stop') return cmdStop(args);
   if (cmd === 'doctor') return cmdDoctor(args);
-  fail(2, '用法：atlasfabric <start|status|stop|doctor> [--port N] [--root R]');
+  if (cmd === 'init') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'init', ...raw], raw);
+  if (cmd === 'config') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'config', ...raw], raw);
+  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config> [--port N] [--root R]');
 }
 
 main().catch((e) => fail(1, `启动器内部错误：${e && e.stack ? e.stack : e}`));

@@ -341,7 +341,7 @@ describe("终审 I4：合法部分源渲染 + 域切换竞态", () => {
 
   it("域切换后迟到的预览响应不得回填（竞态失效）", async () => {
     const user = userEvent.setup();
-    let resolveObs: ((r: Response) => void) | null = null;
+    let resolveObs: ((r: Response) => void) | undefined;
     const f = fetchRouter((path, init) => {
       if (path === "/admin/security/status") return jsonResponse({ active: false, policy: "off", enforced: false, key_count: 0, keys: [], password_set: false });
       if (path === "/admin/import/preview") {

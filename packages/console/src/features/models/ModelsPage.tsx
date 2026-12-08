@@ -1,14 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { Card } from "@atlaswork/ui-kit";
-import { aggregateModels, fetchUpstreamsView } from "../../api/af/upstreams";
+import { aggregateModels, fetchUpstreamsLayered } from "../../api/af/upstreams";
 import { aggregateEngineModels, fetchEnginesConfig } from "../../api/af/engines";
 
-/** 模型页（③-2 起）：upstreams + AF 自管引擎 → 模型目录只读投影，
- * 来源列区分 引擎/上游。引擎运行态（健康/睡眠）在「状态」页，本页只列目录。 */
+/** 模型页（③-2 起；0.1.9 C 换分层事实源）：profiles ∘ bindings + AF 自管引擎
+ * → 模型目录只读投影，来源列区分 引擎/上游。引擎运行态（健康/睡眠）在
+ * 「状态」页，本页只列目录。 */
 export function ModelsPage() {
   const upQ = useQuery({
     queryKey: ["af-upstreams"],
-    queryFn: fetchUpstreamsView,
+    queryFn: fetchUpstreamsLayered,
     refetchInterval: 5000,
   });
   const engQ = useQuery({
@@ -18,7 +19,7 @@ export function ModelsPage() {
   });
 
   const rows = [
-    ...(upQ.data ? aggregateModels(upQ.data) : []),
+    ...(upQ.data ? aggregateModels(upQ.data.rows) : []),
     ...(engQ.data ? aggregateEngineModels(engQ.data) : []),
   ];
   const loading = !upQ.data && !engQ.data && upQ.isPending && engQ.isPending;
@@ -27,7 +28,7 @@ export function ModelsPage() {
   return (
     <Card title="模型目录">
       {failed ? (
-        <p className="af-product__muted" data-testid="model-dir-error" role="alert">读取模型目录失败（/admin/upstreams、/admin/engines）</p>
+        <p className="af-product__muted" data-testid="model-dir-error" role="alert">读取模型目录失败（/admin/profiles、/admin/engines）</p>
       ) : loading ? (
         <p className="af-product__muted">加载中…</p>
       ) : rows.length === 0 ? (

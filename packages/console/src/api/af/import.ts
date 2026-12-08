@@ -10,6 +10,12 @@ export interface ImportUpstreamRow {
   base_url: string;
   models: string[];
   has_key: boolean;
+  /** B 导入分类决策字段（终审 I15：确认表显式呈现，网关 0.1.9 B 已发） */
+  category?: "engine" | "cloud";
+  enabled?: boolean;
+  ingress_anthropic?: boolean;
+  anthropic_mode?: "passthrough" | "bridge";
+  anthropic_base_url?: string | null;
 }
 
 export interface ImportKeysInfo {
@@ -109,6 +115,7 @@ export async function applyImport(
   overwrite: boolean,
   expectedFingerprint?: string,
   domain: ImportDomain = "config",
+  sourceHost?: string,
 ): Promise<ApplyVerdict> {
   let res: Response;
   try {
@@ -120,6 +127,9 @@ export async function applyImport(
         confirmed: true,
         overwrite,
         ...(expectedFingerprint ? { expected_fingerprint: expectedFingerprint } : {}),
+        // 终审 I15：操作者声明来源机器（快照无主机名，引擎条目 note 标注用）；
+        // 留空不携带该字段（不伪造来源）
+        ...(sourceHost ? { source_host: sourceHost } : {}),
         ...domainField(domain),
       }),
     });

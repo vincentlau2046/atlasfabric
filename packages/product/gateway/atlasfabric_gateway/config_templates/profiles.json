@@ -1,0 +1,17 @@
+{
+  "revision": 0,
+  "profiles": {
+    "example-provider": {
+      "kind": "cloud",
+      "models": ["REPLACE-ME-MODEL-ID"],
+      "credential_ref": "upstreams/example-provider",
+      "ingress": {
+        "openai": true,
+        "anthropic": false
+      },
+      "enabled": false,
+      "source": "user",
+      "note": "示例条目（勿直接启用）：拷贝改名后填入真实模型名；凭据用 PUT /admin/profiles 的 write-only key 通道写入（或手工放 secrets/upstreams/<名>）；bindings.json 中同名条目填真实端点后将 enabled 改为 true"
+    }
+  }
+}

@@ -29,10 +29,12 @@ flow 集合 / 多行指示符 / Tab 缩进 / 重复键一律拒绝（fail-closed
 """
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import stat
 import tempfile
@@ -313,19 +315,92 @@ def _scan_keys(main_blob, wal_blob=None):
 
 
 def _af_base_url(openai_base):
-    """IF openai_base 含 /v1（转发自拼），AF base_url 不带 /v1（网关自拼）——剥离。"""
-    b = (openai_base or "").strip().rstrip("/")
-    if b.endswith("/v1"):
-        b = b[:-3]
-    return b
+    """IF 端点 → AF base_url：剥 /v1（网关自拼版本段）、剥 userinfo、丢 query/fragment。
+
+    安全评审 #3/#4：鉴权值唯一归 secrets/<ref>——URL 一律重建为
+    scheme://host[:port]/path 形态（userinfo/query/fragment 不落 bindings.json，
+    预览也零外泄）；端口越界等取值错误不炸（原样返回，由校验层拒收）。"""
+    b = (openai_base or "").strip()
+    try:
+        parts = urllib.parse.urlsplit(b)
+    except ValueError:
+        return b.rstrip("/")
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = "[%s]" % host
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    netloc = host + (":%d" % port if port else "")
+    path = (parts.path or "").rstrip("/")
+    if path.endswith("/v1"):
+        path = path[:-3]
+    return urllib.parse.urlunsplit((parts.scheme, netloc, path, "", ""))
+
+
+def _http_url_problem(u):
+    """http(s) 端点校验：返回问题描述或 None（可收）。
+
+    安全评审 #4/#5：scheme/主机名/端口一并验——端口越界在 .port 取值时才抛
+    ValueError，只 urlsplit 试解析拦不住（原实现会以 500 炸预览/apply）；
+    空白/控制字符在解析前拒收（urlsplit 会静默剥 tab/换行——原始串带垃圾
+    该 invalid 让操作者改源，而非清洗后入库）。"""
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in u):
+        return "含空白或控制字符"
+    try:
+        parts = urllib.parse.urlsplit(u)
+    except ValueError:
+        return "无法解析"
+    if not parts.hostname:
+        return "缺主机名"
+    try:
+        parts.port
+    except ValueError:
+        return "端口越界"
+    return None
+
+
+def _is_loopback_url(url):
+    """回环端点判定（0.1.9 B 导入分类判据）：host 解析为回环地址。
+
+    实测 IF ~/.inferfabric/cloud_provider.yaml：本机引擎适配端以回环 provider
+    形态在册（如 openai_base: http://127.0.0.1:10100/v1）——此类上游导入后
+    默认禁用（端点是源机回环，目标机直接启用即黑洞路由）。
+
+    安全评审 #1：不能只认 "127." 前缀/localhost/::1 字面——数值缩写
+    （十进制 2130706433、hex 0x7f.*、缺省 octet 127.1）与 IPv4-mapped
+    （::ffff:127.0.0.1）都解析到回环，伪装成云会被默认启用（串机黑洞）。"""
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if mapped is not None:
+            return mapped.is_loopback  # ::ffff:127.0.0.1 → IPv4 回环
+        return ip.is_loopback
+    try:
+        raw = socket.inet_aton(host)  # 数值缩写（十进制/hex/octal 组合，不做 DNS）
+    except OSError:
+        return False
+    return raw[0] == 127
 
 
 def _redact_base(url):
-    """预览展示用：剥 userinfo（凭据不进预览）；导入仍用完整 URL。"""
+    """预览展示用：剥 userinfo（凭据不进预览）；解析失败不回显原文（评审 #3）。"""
     try:
         parts = urllib.parse.urlsplit(url)
     except ValueError:
-        return url
+        return ""
     if parts.username is None and parts.password is None:
         return url
     host = parts.hostname or ""
@@ -372,6 +447,25 @@ def _provider_records(doc, secrets_map):
             invalid.append({"name": name,
                             "reason": "openai_base 缺失或非 http(s) URL"})
             continue
+        anth = rec.get("anthropic_base")
+        anth = anth.strip() if isinstance(anth, str) else ""
+        if anth and not anth.startswith(("http://", "https://")):
+            invalid.append({"name": name,
+                            "reason": "anthropic_base 非 http(s) URL"})
+            continue
+        # 安全评审 #4：scheme 之外再验主机名/端口/可解析性——问题进 invalid
+        # 清单 fail-closed，绝不以 500 炸预览/apply
+        malformed = False
+        for label, u in (("openai_base", base), ("anthropic_base", anth)):
+            if not u:
+                continue
+            problem = _http_url_problem(u)
+            if problem is None:
+                continue
+            invalid.append({"name": name, "reason": f"{label} {problem}"})
+            malformed = True
+        if malformed:
+            continue
         enabled = rec.get("enabled_models")
         if isinstance(enabled, list) and enabled:
             models = [m for m in enabled if isinstance(m, str) and m]
@@ -382,6 +476,12 @@ def _provider_records(doc, secrets_map):
             invalid.append({"name": name, "reason": "无可导入模型（enabled_models 与 models 均空）"})
             continue
         records.append({"name": name, "openai_base": base,
+                        "anthropic_base": anth,
+                        # B 导入分类：回环端点 = IF 本机引擎适配（默认禁用），其余 = 云
+                        # （终审 I15：anthropic 端点同判——公网 openai_base 配回环
+                        # anthropic_base 也是源机引擎适配，按云启用即黑洞路由）
+                        "category": ("engine" if _is_loopback_url(base)
+                                     or _is_loopback_url(anth) else "cloud"),
                         "api_key": api_key, "models": models})
     return records, skipped, invalid
 
@@ -421,11 +521,50 @@ def _engine_model_owner(engines, model):
     return None
 
 
-def _record_equal(existing, base, api_key, models):
-    return (isinstance(existing, dict)
+def _record_equal(existing, base, api_key, models, anth_base=None):
+    """内容等价（幂等 skip / noop 复核 / 冲突判定的共同依据）。
+
+    安全评审 #4：源**声明** anthropic 端点时，落点一致性计入内容——变了就是
+    冲突（需 overwrite），不得 noop/skip 静默沿用旧落点；源未声明（None/""）
+    不比较（不推翻管理员后加的双端点，幂等语义保持 0.1.8）。"""
+    if not (isinstance(existing, dict)
             and existing.get("base_url") == base
             and (existing.get("api_key") or "") == api_key
-            and list(existing.get("models") or []) == models)
+            and list(existing.get("models") or []) == models):
+        return False
+    if anth_base:
+        # 评审 #4：stored 值原样比对（不得二次剥 /v1 判等——/v1 形 binding 与
+        # AF 形源声明的逐字直通落点不同，判等会吞掉归一机会；userinfo 残留
+        # 同理判不等，经冲突 overwrite 消毒）
+        cur = (existing.get("_bnd") or {}).get("anthropic_base_url") or ""
+        if cur != anth_base:
+            return False
+    return True
+
+
+def _af_merged_view(root):
+    """当前 profiles ⨝ bindings ⨝ secrets → 旧形对照视图（A1 分层适配层）。
+
+    entry = {base_url, api_key, models, anthropic_native, _prof, _bnd}；
+    _prof/_bnd 为原始 profile/binding（写回时原样保留，导入不改既有接入声明）。
+    含 disabled/unbound 条目——导入冲突按名字全量判定，unbound 也占名。"""
+    profs = config.read_profiles(root)["profiles"]
+    bnds = config.read_bindings(root)["bindings"]
+    out = {}
+    for pid, prof in profs.items():
+        bnd = bnds.get(pid)
+        if not isinstance(bnd, dict):
+            bnd = {}
+        ref = prof.get("credential_ref")
+        out[pid] = {
+            "base_url": bnd.get("openai_base_url") or "",
+            "api_key": (config.read_secret(root, ref) or "") if isinstance(ref, str) else "",
+            "models": list(prof.get("models") or []),
+            "anthropic_native": bool(bnd.get("anthropic_base_url")),
+            "_prof": prof,
+            "_bnd": bnd,
+        }
+    return out
 
 
 def _analyze_views(af, engines, records):
@@ -437,14 +576,32 @@ def _analyze_views(af, engines, records):
     conflicts = []
     for rec in records:
         base = _af_base_url(rec["openai_base"])
+        anth = rec.get("anthropic_base") or ""
+        # 冲突按派生 pid 对账（安全评审）：写落点是 derive_profile_id(name)，
+        # 预览/apply 若按原名查 pid 键控视图，不安全源名会漏判直接覆盖。
+        existing = af.get(config.derive_profile_id(rec["name"]))
+        # 自动评审 #9：enabled 报告落盘后状态——既有档案（overwrite/no-op 均
+        # 保留管理员态，I8）以其 enabled 为准；新条目才按分类给默认。
+        keep_enabled = (existing["_prof"].get("enabled")
+                        if isinstance(existing, dict)
+                        and isinstance(existing.get("_prof"), dict) else None)
         rows.append({"name": rec["name"], "base_url": _redact_base(base),
-                     "models": rec["models"], "has_key": bool(rec["api_key"])})
-        existing = af.get(rec["name"])
+                     "models": rec["models"], "has_key": bool(rec["api_key"]),
+                     # B 导入分类：逐条展示分类/默认开关/anthropic 接入声明
+                     # （ingress.anthropic 是声明非派生，恒 true，与 0.1.7 一致）
+                     "category": rec.get("category", "cloud"),
+                     "enabled": keep_enabled if isinstance(keep_enabled, bool)
+                                else rec.get("category", "cloud") != "engine",
+                     "ingress_anthropic": True,
+                     "anthropic_mode": "passthrough" if anth else "bridge",
+                     "anthropic_base_url": _redact_base(anth) or None})
         if existing is not None and not _record_equal(existing, base, rec["api_key"],
-                                                      rec["models"]):
+                                                      rec["models"],
+                                                      _af_base_url(anth)):
             # 同名才是冲突；AF 尚不存在的新上游不是冲突
             conflicts.append({"name": rec["name"], "kind": "upstream",
-                              "reason": "同名 upstream 内容不同（base_url/models/密钥）"})
+                              "reason": "同名 upstream 内容不同"
+                                        "（base_url/models/密钥/anthropic 端点）"})
         for m in rec["models"]:
             owner = _engine_model_owner(engines, m)
             if owner is not None:
@@ -457,20 +614,117 @@ def _analyze_views(af, engines, records):
 
 
 def _candidate_for(rec, existing):
-    """写入候选：源三字段 + 保留 AF 侧专有字段（overwrite 不丢 anthropic_native 等）。"""
+    """写入候选（旧形）：源三字段 + 既有 anthropic_native 直通声明。
+
+    A1 分层后 schema fail-closed 拒收未知字段，源外自由字段不再保留。"""
     base = _af_base_url(rec["openai_base"])
-    cand = {"base_url": base, "api_key": rec["api_key"], "models": list(rec["models"])}
-    if isinstance(existing, dict):
-        for k, v in existing.items():
-            if k not in cand:
-                cand[k] = v
+    cand = {"base_url": base, "api_key": rec["api_key"],
+            "models": list(rec["models"]),
+            "category": rec.get("category", "cloud")}
+    anth = rec.get("anthropic_base") or ""
+    if anth:
+        # 源显式 anthropic 端点 → 剥离 /v1 落 binding（AF 约定：base 不带 /v1）
+        cand["anthropic_base"] = _af_base_url(anth)
+    elif isinstance(existing, dict) and existing.get("anthropic_native"):
+        cand["anthropic_native"] = True
+    if isinstance(existing, dict) and isinstance(existing.get("_prof"), dict):
+        # 终审 I8：内容变化的 overwrite 不得改管理员态——enabled/ingress/source/
+        # note 从既有档案随身携带（_keep），落盘时原样回填（源只定 source 三字段）
+        ep = existing["_prof"]
+        cand["_keep"] = {"enabled": ep.get("enabled"), "source": ep.get("source"),
+                         "note": ep.get("note", ""),
+                         "ingress": dict(ep.get("ingress") or {})}
     return cand
+
+
+def _write_af_upstreams(root, cur, profs_expected, bnds_expected, source_host=None):
+    """旧形候选 map → profiles+bindings+secrets 双 CAS 写（先 profiles 后 bindings）。
+
+    既有条目（带 _prof/_bnd）原样回写（不改 source/ingress/kind，双端点 URL 保真）；
+    内容变化的 overwrite 候选经 _keep 回填管理员态（enabled/ingress/source/note，
+    终审 I8——源内容只定 base_url/models/密钥/anthropic 端点）；
+    新条目按导入默认 + B 导入分类：kind=cloud / source=if-import /
+    ingress={openai:true, anthropic:true}（声明恒 true）；云条目 enabled=true，
+    引擎条目（回环端点）enabled=false + note 标注来源机器（source_host 由 apply
+    传入，操作者声明——快照本身无主机名）。源带 anthropic_base 的新条目落双端点
+    binding（/v1 已剥离）。任一 revision 冲突 → RevisionConflict（调用方重试）。
+    既有 unbound 档案（无本机 binding）原样保留（终审 I9）。凭据槽位写在双 CAS
+    全部成功之后（终审 I7——任一域冲突不得碰活跃凭据）。"""
+    amb = config.case_collisions(cur)
+    if amb:
+        raise ImportSourceError(f"导入结果 id 大小写歧义（secrets 槽位互撞风险）：{amb}")
+    profs, bnds = {}, {}
+    slot_writes: list[tuple[str, str]] = []
+    for pid, e in cur.items():
+        api_key = e.get("api_key") or ""
+        if "_prof" in e:
+            prof = dict(e["_prof"])
+            bnd = dict(e["_bnd"])
+            if not bnd:
+                # 终审 I9：既有 unbound 档案（可携域在、本机无 binding）原样保留——
+                # 全量重序化不得因无端点拒绝无关导入，也不得替它造 binding
+                profs[pid] = prof
+                continue
+        else:
+            engine = e.get("category") == "engine"
+            if engine:
+                src = f"来源：{source_host}；" if source_host else "来源机未标注；"
+                note = f"IF 本地引擎（{src}端点为源机回环，目标机需引擎或转发在位）"
+            else:
+                note = ""
+            prof = {"kind": "cloud", "credential_ref": None,
+                    "ingress": {"openai": True, "anthropic": True},
+                    "enabled": not engine, "source": "if-import", "note": note}
+            keep = e.get("_keep")
+            if isinstance(keep, dict):
+                # 终审 I8：内容变化的 overwrite 回填管理员态（源管不到的字段）
+                if isinstance(keep.get("enabled"), bool):
+                    prof["enabled"] = keep["enabled"]
+                if keep.get("source") in ("builtin", "if-import", "user"):
+                    prof["source"] = keep["source"]
+                if isinstance(keep.get("note"), str):
+                    prof["note"] = keep["note"]
+                ing = keep.get("ingress")
+                if isinstance(ing, dict) and isinstance(ing.get("openai"), bool) \
+                        and isinstance(ing.get("anthropic"), bool):
+                    prof["ingress"] = ing
+            bnd = {"host_scope": "this-host"}
+        prof["models"] = list(e.get("models") or [])
+        bnd["openai_base_url"] = e.get("base_url") or ""
+        if not bnd["openai_base_url"]:
+            raise ImportSourceError(f"binding openai_base_url 为空：{pid}")
+        if "_prof" in e:
+            if e.get("anthropic_native") and not bnd.get("anthropic_base_url"):
+                bnd["anthropic_base_url"] = bnd["openai_base_url"]
+        elif e.get("anthropic_base"):
+            bnd["anthropic_base_url"] = e["anthropic_base"]
+        elif e.get("anthropic_native"):
+            bnd["anthropic_base_url"] = bnd["openai_base_url"]
+        ref = prof.get("credential_ref")
+        if api_key:
+            if not isinstance(ref, str) or not config.secret_ref_valid(ref) \
+                    or ref.startswith("keys/"):
+                # 安全评审 #7：凭据命名空间隔离——keys/ 是网关鉴权域，导入写
+                # 路径一律落 upstreams/ 本域槽位（既有污染一并消毒）
+                ref = f"upstreams/{pid}"
+            slot_writes.append((ref, api_key))
+            prof["credential_ref"] = ref
+        else:
+            prof["credential_ref"] = None
+        profs[pid] = prof
+        bnds[pid] = bnd
+    config.write_profiles(root, profs, profs_expected)
+    config.write_bindings(root, bnds, bnds_expected)
+    # 终审 I7：凭据槽位写在双 CAS 全过之后——profiles 或 bindings 任一域冲突
+    # （含重试后仍失败）都不得碰活跃凭据；同值幂等，轮换值此刻才生效
+    for ref, value in slot_writes:
+        config.write_secret(root, ref, value)
 
 
 def preview(root, source):
     """只读预览：候选 upstream（无密钥值）+ keys 元数据 + 冲突 + 不可解析/无效/停用清单。"""
     records, skipped, invalid, keys, unparseable, fp = _load(source)
-    af = config.read_upstreams(root)["upstreams"]
+    af = _af_merged_view(root)
     engines = config.read_engines(root)["engines"]
     rows, conflicts = _analyze_views(af, engines, records)
     return {"source_fingerprint": fp, "upstreams": rows, "keys": keys,
@@ -508,23 +762,28 @@ def _state_write(state_path, payload):
 
 def _content_current(root, records):
     """目标内容复核：所有候选（含 AF 专有字段等价）都已在位 → True（noop 依据）。"""
-    cur = config.read_upstreams(root)["upstreams"]
+    cur = _af_merged_view(root)
     for rec in records:
+        pid = config.derive_profile_id(rec["name"])
         base = _af_base_url(rec["openai_base"])
-        if not _record_equal(cur.get(rec["name"]), base, rec["api_key"], rec["models"]):
+        if not _record_equal(cur.get(pid), base, rec["api_key"], rec["models"],
+                             _af_base_url(rec.get("anthropic_base") or "")):
             return False
     return True
 
 
-def apply(root, source, confirmed=False, overwrite=False, expected_fingerprint=None):
+def apply(root, source, confirmed=False, overwrite=False, expected_fingerprint=None,
+          source_host=None):
     """确认后 CAS 写入 AF 根（仅 upstreams 域；keys 域绝不写入）。
 
     - confirmed=false → ImportConfirmationRequired（端点 400）。
     - invalid / unparseable → ImportSourceError（端点 400）。
     - expected_fingerprint 绑定预览：与源现状不符 → ImportSourceError（端点 400）。
+    - source_host 操作者声明来源机器（快照无主机名）→ 引擎条目 note 标注。
     - 引擎冲突 → ImportConflict（端点 409，overwrite 不可旁路）。
     - upstream 冲突未 overwrite → ImportConflict（端点 409）。
-    - 同指纹且目标内容复核一致 → noop；目标缺项 → 真导入。
+    - 同指纹且目标内容复核一致 → noop（skipped=全部记录名：内容均已在位）；
+      目标缺项 → 真导入。
     """
     if not confirmed:
         raise ImportConfirmationRequired("缺少 confirmed=true 显式确认")
@@ -537,13 +796,19 @@ def apply(root, source, confirmed=False, overwrite=False, expected_fingerprint=N
                                 + json.dumps(invalid, ensure_ascii=False))
     if expected_fingerprint is not None and expected_fingerprint != fp:
         raise ImportSourceError("预览指纹与源现状不符（stale preview，请重新预览）")
+    # 安全评审 #5：source_host 在 importer 层自验（HTTP 层之外的直接库调用方同受约束）
+    if source_host is not None and (not isinstance(source_host, str)
+                                    or not source_host or len(source_host) > 100
+                                    or any(ord(c) < 32 for c in source_host)):
+        raise ImportSourceError("source_host 非法（≤100 字符且无控制字符）")
 
     state_path = Path(root) / "data" / "import_state.json"
     if state_path.exists():
         prev = _state_load(state_path)
         if (prev.get("source_fingerprint") == fp and prev.get("status") == "applied"
                 and _content_current(root, records)):
-            return {"status": "noop", "imported_upstreams": [], "skipped": [],
+            return {"status": "noop", "imported_upstreams": [],
+                    "skipped": sorted(rec["name"] for rec in records),
                     "fingerprint": fp, "applied_at": prev.get("applied_at"),
                     "keys": keys}
 
@@ -551,9 +816,11 @@ def apply(root, source, confirmed=False, overwrite=False, expected_fingerprint=N
     for _ in range(3):
         imported, skipped = [], []  # 累加器逐次重置（终审 I6）
         # 冲突判定绑定被提交的 revision：当次读到的视图内分析（两域同查）
-        view = config.read_upstreams(root)
+        profs_rev = config.read_profiles(root)["revision"]
+        bnds_rev = config.read_bindings(root)["revision"]
+        cur_view = _af_merged_view(root)
         engines = config.read_engines(root)["engines"]
-        _, conflicts = _analyze_views(view["upstreams"], engines, records)
+        _, conflicts = _analyze_views(cur_view, engines, records)
         engine_conflicts = [c for c in conflicts if c["kind"] == "engine"]
         if engine_conflicts:
             raise ImportConflict("引擎模型冲突（fail-closed，不可 overwrite）",
@@ -561,18 +828,21 @@ def apply(root, source, confirmed=False, overwrite=False, expected_fingerprint=N
         upstream_conflicts = [c for c in conflicts if c["kind"] == "upstream"]
         if upstream_conflicts and not overwrite:
             raise ImportConflict("存在同名冲突且未指定 overwrite", upstream_conflicts)
-        cur = dict(view["upstreams"])
+        cur = dict(cur_view)
         for rec in records:
             name = rec["name"]
-            existing = cur.get(name)
+            pid = config.derive_profile_id(name)
+            existing = cur.get(pid)
             base = _af_base_url(rec["openai_base"])
-            if _record_equal(existing, base, rec["api_key"], rec["models"]):
+            if _record_equal(existing, base, rec["api_key"], rec["models"],
+                             _af_base_url(rec.get("anthropic_base") or "")):
                 skipped.append(name)  # 同内容幂等，不重写
                 continue
             imported.append(name)
-            cur[name] = _candidate_for(rec, existing)
+            cur[pid] = _candidate_for(rec, existing)
         try:
-            config.write_upstreams(root, cur, view["revision"])
+            _write_af_upstreams(root, cur, profs_rev, bnds_rev,
+                                source_host=source_host)
             break
         except config.RevisionConflict:
             continue  # 重试：对下个 revision 重分析

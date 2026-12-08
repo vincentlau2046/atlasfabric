@@ -18,14 +18,207 @@ def _is_loopback_host(host: str) -> bool:
     return server._is_loopback_name(host)
 
 
+# ---------- Task 8（A3）：init 零起点配置脚手架 ----------
+
+# 模板即字段参考的最小载体（计划 §A3）：包内随附、PUT payload 形态
+# （与 _validate_* 同一校验，tests/test_scaffold.py 断言不漂移）。
+# 示例条目一律 disabled + 占位端点/合成 key——拷贝即用不会劫持路由，
+# 已知占位 key（enabled=false）不构成可用凭据。
+_CONFIG_TEMPLATES = Path(__file__).parent / "config_templates"
+_CONFIG_FILES = ("profiles.json", "bindings.json", "keys.json", "health.json")
+
+
+def _cmd_init(root: Path) -> int:
+    """零起点路径：从包内模板生成实例配置骨架后退出。
+
+    - 已有任一实例配置即拒绝（exit 5，fail-closed 不覆盖——init 不碰既有值）；
+    - 0.1.7 旧 upstreams.json 存在即拒绝（legacy_store_present）：迁移见
+      profiles+bindings 已齐即 no-op（视为回滚材料），脚手架先于迁移就位会
+      让首启迁移静默跳过——正确顺序是先启动网关完成持锁迁移（原文件自动
+      改 .bak），迁移后 init 已无必要；
+    - 与网关启动同锁（gateway.lock）复检 + 生成：并发启动窗口内不与迁移交错
+      （锁被持 exit 4，与网关锁冲突同码）；
+    - 文件 0600、secrets 0700（与运行期写路径同规）；不触发迁移（归首启）；
+    - 逐文件 O_EXCL 原子写 + 解析自检（模板损坏即失败，不留半份脚手架信任）。"""
+    present = [n for n in _CONFIG_FILES if (root / "config" / n).exists()]
+    if present:
+        print(json.dumps({"error": "config_exists", "present": present}), flush=True)
+        return 5
+    if config.upstreams_path(root).exists():
+        # 快速路径免锁：常规情形读检查即可；持锁复检只关 TOCTOU 竞态
+        print(json.dumps({"error": "legacy_store_present",
+                          "detail": "检测到 0.1.7 旧 upstreams.json：先启动网关完成持锁"
+                                    "自动迁移（原文件改 .bak 保留），迁移后 init 已无必要"}), flush=True)
+        return 5
+    config._ensure_layout(root)
+    try:
+        lock = locking.acquire(root, 0)  # port 0：init 不伺服，仅占互斥
+    except locking.LockBusy as exc:
+        print(json.dumps({"error": "lock_busy", "detail": str(exc)}), flush=True)
+        return 4
+    try:
+        # 持锁复检：检查与生成之间网关可能已在迁移/写配置
+        present = [n for n in _CONFIG_FILES if (root / "config" / n).exists()]
+        if present:
+            print(json.dumps({"error": "config_exists", "present": present}), flush=True)
+            return 5
+        if config.upstreams_path(root).exists():
+            print(json.dumps({"error": "legacy_store_present",
+                              "detail": "检测到 0.1.7 旧 upstreams.json：先启动网关完成持锁"
+                                        "自动迁移（原文件改 .bak 保留），迁移后 init 已无必要"}), flush=True)
+            return 5
+        created: list[str] = []
+        for name in _CONFIG_FILES:
+            payload = (_CONFIG_TEMPLATES / name).read_bytes()
+            json.loads(payload.decode("utf-8"))  # 模板解析自检：损坏模板 fail-closed
+            dst = root / "config" / name
+            try:
+                fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                print(json.dumps({"error": "config_exists",
+                                  "present": [n for n in _CONFIG_FILES
+                                              if (root / "config" / n).exists()]}), flush=True)
+                return 5
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(payload)
+                    f.flush()
+                    os.fsync(f.fileno())
+            except BaseException:
+                dst.unlink(missing_ok=True)
+                raise
+            created.append(name)
+        print(json.dumps({"ok": True, "root": str(root), "created": created}), flush=True)
+        return 0
+    finally:
+        locking.release(lock)
+
+
+# ---------- 终审 I16（计划 §A3 用户第三批裁决补充）：config 子命令组 ----------
+
+# CLI 配置文档自足（"经 atlasfabric config --help 可查"）：四域字段要点、
+# 写语义与退出码在此即可离线查得；仓内 docs/architecture/config-reference.md
+# 为扩展版（源码仓内随版本演进）。
+_CONFIG_HELP_EPILOG = """\
+配置四域（config/*.json，0600；secrets/ 明文 0600、目录 0700）：
+  profiles.json   {pid: {kind: cloud|engine, models: [...], credential_ref: ref|null,
+                    ingress: {openai: bool, anthropic: bool}, enabled: bool,
+                    source: builtin|if-import|user, note: str}}
+                  profiles 不含凭据值（credential_ref 是 secrets/ 引用名）。
+  bindings.json   {pid: {openai_base_url: url, anthropic_base_url: url|null,
+                    host_scope: this-host}}   pid 与 profiles 一一对应。
+  keys.json       {revision, keys: [{id, name, key|key_digest, enabled, created_at}]}
+                  写路径只收 payload 形（key 值），存储形值外移 secrets/keys/<id>。
+  health.json     {interval_s: int>=5}   上游健康探测间隔。
+写语义：profiles/bindings/keys 全量 CAS（expected_revision 不符 → 409）；
+  凭据明文只经 secrets/ 槽位（write-only，读取仅进程内）。
+对比：config diff            本机 vs 当前版本 schema/模板（升级漂移，exit 1=有漂移）
+      config diff --against 他端导出.json   跨端对比（同上退出码）
+      config export [--out F]  跨端脱敏导出（profiles 明文 / bindings 形状 /
+                               secrets 指纹 sha256[:16]；密钥值不出境）
+扩展版参考（字段表/迁移/回滚）：源码仓 docs/architecture/config-reference.md
+"""
+
+
+def _extract_root(argv: list[str]) -> tuple[Path | None, list[str]]:
+    """从 argv 提取 --root R（config 子命令组的根解析；其余参数原样返回）。"""
+    rest: list[str] = []
+    root: str | None = None
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--root" and i + 1 < len(argv):
+            root = argv[i + 1]
+            i += 2
+        else:
+            rest.append(argv[i])
+            i += 1
+    return (Path(root) if root else None), rest
+
+
+def _cmd_config(argv: list[str], root: Path) -> int:
+    """`atlasfabric config` 子命令组（终审 I16）：export / diff。
+
+    只读对比工具：export 产出跨端脱敏导出（profiles 明文可携、bindings 只出
+    形状、keys/secrets 只出截断指纹）；diff 缺省做本机 vs 当前 schema/模板的
+    升级漂移检查，--against 对比他端导出。退出码：0=无漂移/一致，1=有漂移/
+    有差异，2=用法/IO 错误。"""
+    from . import config_diff
+
+    parser = argparse.ArgumentParser(
+        prog="atlasfabric config",
+        description="AtlasFabric 配置对比工具（脱敏导出 + 两级对比）",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=_CONFIG_HELP_EPILOG)
+    sub = parser.add_subparsers(dest="sub", required=True)
+    pe = sub.add_parser(
+        "export", help="跨端脱敏导出（profiles 明文 / bindings 形状 / secrets 指纹）")
+    pe.add_argument("--out", default=None, metavar="FILE",
+                    help="写入文件（0600；缺省打印 stdout）")
+    pd = sub.add_parser(
+        "diff", help="配置对比：缺省=本机 vs 当前 schema/模板；--against=对比他端导出")
+    pd.add_argument("--against", default=None, metavar="EXPORT_JSON",
+                    help="他端 `config export` 产出的脱敏导出文件")
+    a = parser.parse_args(argv)
+
+    if a.sub == "export":
+        text = json.dumps(config_diff.redacted_export(root),
+                          ensure_ascii=False, indent=2)
+        if a.out:
+            # 自动评审 #8：O_NOFOLLOW 拒绝符号链接（写穿目标 = 破坏无关文件）；
+            # fchmod 恒定 0600（O_CREAT 权限位只作用新建，已存在文件不收敛）。
+            try:
+                fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                             | os.O_NOFOLLOW, 0o600)
+                os.fchmod(fd, 0o600)
+            except OSError as exc:
+                print(json.dumps({"error": "out_unwritable", "detail": str(exc)}),
+                      flush=True)
+                return 2
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text + "\n")
+            print(json.dumps({"ok": True, "out": str(a.out)}), flush=True)
+        else:
+            print(text, flush=True)
+        return 0
+
+    if a.against:
+        try:
+            other = json.loads(Path(a.against).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(json.dumps({"error": "against_unreadable", "detail": str(exc)}),
+                  flush=True)
+            return 2
+        differences = config_diff.diff_export(
+            config_diff.redacted_export(root), other)
+        print(json.dumps({"ok": not differences, "differences": differences},
+                         ensure_ascii=False, indent=2), flush=True)
+        return 1 if differences else 0
+
+    drift, info = config_diff.schema_drift(root)
+    print(json.dumps({"ok": not drift, "drift": drift, "info": info},
+                     ensure_ascii=False, indent=2), flush=True)
+    return 1 if drift else 0
+
+
 def main(argv=None) -> int:
+    argv = list(sys.argv[1:]) if argv is None else list(argv)
+    if argv and argv[0] == "config":
+        # 终审 I16：config 子命令组在通用解析前分派（自带子解析器与 --root）
+        root_arg, rest = _extract_root(argv[1:])
+        return _cmd_config(rest, config.resolve_root(root_arg, os.environ))
     parser = argparse.ArgumentParser(prog="atlasfabric-gateway")
+    parser.add_argument("command", nargs="?", choices=("init",), default=None,
+                        help="init：生成零起点配置脚手架后退出（缺省启动网关）")
     parser.add_argument("--root", default=None, help="数据根目录（默认 ~/.atlasfabric）")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=9200)
     parser.add_argument("--console", default=None,
                         help="控制台 index.html 路径（launcher 按包根显式传入；缺省从网关包位置派生）")
     args = parser.parse_args(argv)
+
+    if args.command == "init":
+        # init 不绑定端口：回环校验只约束网关伺服，脚手架在任意 root 上合法。
+        return _cmd_init(config.resolve_root(args.root, os.environ))
 
     # 0.1.x 本机产品裁定：admin API 无鉴权（回环 + 本机控制台），拒绝非回环绑定。
     if not _is_loopback_host(args.host):
@@ -35,17 +228,25 @@ def main(argv=None) -> int:
         return 2
 
     root = config.resolve_root(args.root, os.environ)
-    try:
-        config.load_root(root)
-    except config.ConfigError as exc:
-        print(json.dumps({"error": "config_error", "detail": str(exc)}), flush=True)
-        return 2
 
+    # Mac 验收 F1（0.1.6 隐式建根语义）：锁文件父目录必须先在——init 路径同序
+    # （_ensure_layout 先于 acquire）；迁移仍归持锁 load_root（评审 #10 TOCTOU
+    # 理由不变，锁外只建空骨架不触碰 config 域文件）。
+    config._ensure_layout(root)
     try:
         lock = locking.acquire(root, args.port)
     except locking.LockBusy as exc:
         print(json.dumps({"error": "lock_busy", "detail": str(exc)}), flush=True)
         return 4
+
+    # 安全评审 #10：凭据迁移（load_root 内 A1/A2 自动迁移）在独占锁内执行——
+    # 并发启动不得锁外改写 config 域；config 坏退出前释放锁。
+    try:
+        config.load_root(root)
+    except config.ConfigError as exc:
+        locking.release(lock)
+        print(json.dumps({"error": "config_error", "detail": str(exc)}), flush=True)
+        return 2
 
     try:
         srv = server.make_server(root, args.host, args.port, lock.token, None,
