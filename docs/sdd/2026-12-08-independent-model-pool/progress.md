@@ -180,3 +180,21 @@
 - Ruling B4-7（no_evidence AF 语义）: IF 五态证据不移植（N4），`no_evidence`
   排除码保留并重定义为「协议不可服务（配置面无可用 base）」；anthropic 对
   openai-only 云候选经桥可服务（N1），不设「声明=原生端点」限定。
+
+- [x] T4 转发（R4）：`run_attempts` 动作表全分支移植（连接失败切 / 429 Retry-After
+  等待同目标重试〔不占槽、>30s 或超剩余预算或已重试→切〕/ 5xx 同目标重试 1 次后切 /
+  401·403 冷却+切 / 400·404·422·501 终止不回退〔404 另加隔离 1800s〕/ 已提交永不重放 /
+  incompatible 只对 400 生效绕过守卫 / 预算 ≤2×max_attempts + deadline 全局硬上限）；
+  CooldownStore 最小版（半开单飞：到期不上报+claim_probe 单飞+失败重冷+健康放行）；
+  pool_summary v1（N7：attempt_count=真实上游调用、retry/fallback 计数、C1 固定码
+  无上游原文、四字段目标身份）；22 用例假时钟 RED→GREEN → 全量 700+10 绿。
+
+### Rulings（T4 期）
+
+- Ruling B4-8（观测增强延期）: CooldownStore 事件环/最近失败展示/latency 环不移植
+  （IF P3 观测面归块6 按需另裁，方案 D7）；`record_attempt` 随之不移植——半开探测
+  回写仅 finish_probe。运行态视图的冷却展示随 status 端点的 cooling_fingerprints
+  集合呈现（够诊断，无时间线）。
+- Ruling B4-9（attempt 语义）: attempt_count 口径 = 真实上游调用数（含同目标重试，
+  IF build_pool_summary 同构）；传输异常保守计 admitted=True（终审 I7：连接失败与
+  发送后超时在传输层不可区分）。
