@@ -292,7 +292,10 @@ class SseUsageScanner:
     透传不受影响（终审 Important：无换行长事件每次 feed 复制全部字节会无界增长）。
     """
 
-    _MAX_LINE_BYTES = 65536
+    # 0.1.14 I-2：与桥接侧行 cap（server.py I17 = 1<<20）对齐——read1 使分片
+    # 到达成常态，64KiB 会误伤跨片合法大行；超限「未完成行」仍 fail-closed
+    # （sse_line_overflow），完整行仍按完整文法消费，不以完成态压制。
+    _MAX_LINE_BYTES = 1 << 20
 
     def __init__(self, start_monotonic: float | None = None) -> None:
         self._buffer = b""
@@ -322,8 +325,10 @@ class SseUsageScanner:
 
     @property
     def completed(self) -> bool:
-        """块3 T2：流以协议终态收尾（[DONE] / message_stop）——False 即提前
-        EOF（透传路径无 [DONE] 收尾，客户端同样未见终态，账本如实记）。"""
+        """流以协议终态收尾：OpenAI [DONE] 或 choices[].finish_reason
+        （0.1.14 I-1：与 bridge _finish_seen 同判据——合规上游可发完
+        finish_reason 即关闭）/ Anthropic message_stop。三者皆无即提前
+        EOF，账本如实记。"""
         return self._completed
 
     @property
@@ -380,6 +385,14 @@ class SseUsageScanner:
             self._error_seen = True
         if payload.get("type") == "message_stop":
             self._completed = True
+        # 0.1.14 I-1：OpenAI 兼容流 finish_reason 即协议终态（bridge 同判据
+        # translate._finish_seen）；null/缺席不置位——真提前 EOF 仍如实记。
+        choices = payload.get("choices")
+        if isinstance(choices, list):
+            for choice in choices:
+                if isinstance(choice, dict) and choice.get("finish_reason"):
+                    self._completed = True
+                    break
         msg_type = payload.get("type")
         if msg_type == "message_start":
             self._anthropic_started = True
