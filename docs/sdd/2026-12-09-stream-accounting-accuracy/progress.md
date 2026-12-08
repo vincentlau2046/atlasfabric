@@ -35,6 +35,7 @@
 - Ruling F1-4（I-1 多 choice 补强，自动安全评审 MEDIUM 采纳）: finish_reason 终态捷径对多 choice 流收紧——按 choice index 逐个跟踪 observed/finished 集合，全部 observed choice 已 finish 才置 completed；仅部分 choice finish 即 EOF 仍记 premature_eof（终态捷径不得掩盖其余 choice 的截断，与「空 data 行不得置完成态」同一防线）。单 choice 流与 bridge `_finish_seen` 同判据；bridge 侧行为不在本批范围（其 finish 语义仅产事件，账本不经 premature_eof），记账后续块对齐。缺 index 的帧按单隐式 choice 归并（无法区分时从宽，不虚构截断）。
 - Ruling F1-5（I-1 二轮补强，自动安全评审 3×MEDIUM 采纳）: ①完成态不落粘性闩——`completed` 改为哨兵（粘性）∨ 捷径（按当前 observed/finished 集合即时计算），后到新 choice 未完成时完成态回落 False（闩锁漂移防线：choice 0 先 finish 落闩、随后新 choice 截断不得被掩盖）；②流形状含糊（同帧多 choice 缺 index、显隐 index 混用）、非法 index 类型或 distinct index 超 `_MAX_TRACKED_CHOICES=256` 即永久禁用捷径、回落仅认哨兵（含糊流账本方向为过报而非漏报）；③非法 index 类型不再归并为合法 choice 0。备选「按请求 n 传入期望 choice 集合」不采纳：扫描器为请求无关旁路，256 上限 + fail-closed 已覆盖内存界与语义界；bridge 侧对齐仍归后续块（F1-4 同）。F1-4 中「缺 index 归单隐式 choice」收窄为「仅单 choice 帧的隐式 choice 归并 index 0」。
 - Ruling F1-6（评审作业 a1 作废）: 自动安全评审二轮使目标 head 移动（80190ff → 二轮顶点），a1 评审锚定的 SHA 不再是合入对象——按 §8.5「确需重跑才分配新尝试编号」杀停 a1（作业目录留 SUPERSEDED 注记），以 a2 重派至最终 head；a1 无结论产出，不算评审交付。
+- Ruling F1-7（R-1 处置，Anthropic 半支不做；采纳 fabric-main 自审修正方向，PR #82 评论 7524480596）: `message_delta{stop_reason}` 无 `message_stop` **不置**完成态——message_stop 是 Anthropic 协议强制收尾事件（客户端 SDK 以它为流终态信号），缺失即流不完整、客户端同样未收终态，按 B3-1 记 `premature_eof` 是正确记账（账本与客户端终态一致；过报方向可接受）。与 OpenAI 半支的差异是协议性的：OpenAI `finish_reason` 是协议内嵌终结符（`[DONE]` 仅为指示性哨兵，兼容实现常省略），故 I-1 捷径适用于 OpenAI；Anthropic 无在案省略 message_stop 的兼容中转（触发面今日无对象），若日后出现再裁（届时补实现 + 双向 RED）。记录级、不入合入阻断，收工回执带本处置。
 
 ## 证据
 
@@ -42,3 +43,21 @@
 - RED（安全评审轮）：`/tmp/af-014-red2.log`（2 failed, 14 passed——恰为 T6×2）
 - RED（安全评审二轮）：`/tmp/af-014-red3.log`（5 failed, 16 passed——恰为 T7×5）
 - GREEN 全量：网关 pytest **632 passed + 2 subtests**（GW_EXIT=0，/tmp/af-014-full3.log）；console vitest 595 + tsc 0 错 + eslint 0 错（/tmp/af-014-vitest2.log 等，npm ci 后正规入口）；制品 build EXIT=0 + product-e2e 37 步 PASS（80190ff 制品；二轮顶点复跑见收工回执）
+
+## 收工回执（2026-12-09，vince-pc 主写端）
+
+- **0.1.14 全部交付**（T1–T7 全勾）；两轮自动安全评审 4×MEDIUM 全采纳：多 choice
+  全完成、闩锁漂移（即时计算不落闩）、集合无界（256 上限）、非法 index 归并。
+- **Mac 独立复核无合入阻断**（PR #82 评论 7524480596：导出树独立复跑 632+2 一致、
+  CI 三查绿、脱敏干净、无 fail-open 残留面）；R-1 → Ruling F1-7（Anthropic 半支
+  不做，协议性差异论证，收工回执带处置）。
+- **合入与发版**：#82 merge `9338d67`；协同机制 #81 同批合入（§8.5 转正「两端确认
+  2026-12-08」）；tag `v0.1.14` @ `8b523cf`；制品 SHA256
+  `5eb56243b7a1d721fc400150ab934a28aa0350a77f4eacd9007ae7cad8d177d5` **双端验收**
+  （Mac 独立 shasum 字节级一致，不采信旁车清单）；publish run `48116921301` success；
+  registry 三验 = latest `0.1.14` + `dist.integrity` 与本地验收件 sha512 逐字节一致 +
+  SLSA v1 provenance 在位。
+- **§8.5 首试复盘**：a2 全流程走通（派发 PR 记录 → 脱离作业 → 执行端直接落 PR 结论
+  → inbox 指针 → 收件处置）；a1 因目标 SHA 移动作废（F1-6）——「同 SHA 接单、
+  截止前不重派、确需重跑才换号」规则实证有效。教训：评审批次在代码终态后锚定派发；
+  自动安全评审与人工评审并行时，先收敛自动轮再锁评审 SHA。
