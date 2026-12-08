@@ -132,6 +132,10 @@ export function CloudPanel({ active, activeSeq }: { active: boolean; activeSeq: 
   const [mOpenai, setMOpenai] = useState("");
   const [mAnthropic, setMAnthropic] = useState("");
   const [mProbe, setMProbe] = useState("");
+  // 块2 T5：手动表单输入的 latest-value ref——runManualTest 的 useCallback
+  // 闭包持有旧值，迟到响应比对必须用当前值（否则快照恒等、守卫失效）。
+  const manualInputsRef = useRef({ openai: "", anthropic: "", key: "", probe: "" });
+  manualInputsRef.current = { openai: mOpenai, anthropic: mAnthropic, key: mKey, probe: mProbe };
   const [manualGate, setManualGate] = useState<{ ok: boolean; bar: TestBar }>({
     ok: false,
     bar: { cls: "stale", text: TEST_STALE_MANUAL },
@@ -361,6 +365,7 @@ export function CloudPanel({ active, activeSeq }: { active: boolean; activeSeq: 
       pushNote("error", "请填写至少一个 Base URL");
       return;
     }
+    const snapshot = { openai: mOpenai, anthropic: mAnthropic, key: mKey, probe: mProbe };
     setManualBusy(true);
     try {
       const r = await cloudTest({
@@ -369,6 +374,15 @@ export function CloudPanel({ active, activeSeq }: { active: boolean; activeSeq: 
         protocol,
         probeModel: mProbe.trim() || undefined,
       });
+      // 块2 T5（§1.2 审视 364-400）：测试期间改了 URL/key，旧测试返回不得
+      // 放行新输入——快照不符 → 结果作废（明确提示），门禁保持关闭。
+      const cur = manualInputsRef.current;
+      const changedNow = cur.openai !== snapshot.openai || cur.anthropic !== snapshot.anthropic
+        || cur.key !== snapshot.key || cur.probe !== snapshot.probe;
+      if (changedNow) {
+        setManualGate({ ok: false, bar: { cls: "stale", text: "输入已变更，测试结果作废——请重新测试" } });
+        return;
+      }
       setManualGate({ ok: r.pass, bar: classifyCloudTest(r) });
     } finally {
       setManualBusy(false);
@@ -1503,6 +1517,7 @@ function AliasModal(props: {
   onConflict: () => Promise<void>;
 }) {
   useModalEscape(props.onClose);
+  const qc = useQueryClient();
   const [value, setValue] = useState(props.current);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1521,6 +1536,9 @@ function AliasModal(props: {
         setErr(`保存失败：${r.message} — 输入已保留，可更正后重试`);
         return; // 浮窗保持打开、输入不动；不宣称保存成功
       }
+      // 块2 T5（§1.2 审视）：保存成功即用服务端确认值失效重取——本页写成功
+      // 后无须刷新即见新别名。
+      await qc.invalidateQueries({ queryKey: ["cloud-providers"] });
       props.onClose();
       props.onNote("ok", aliasVal ? `调用别名 ${aliasVal} 已保存` : `已移除 ${props.model} 的调用别名`);
     } finally {

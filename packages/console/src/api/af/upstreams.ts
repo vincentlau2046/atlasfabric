@@ -61,11 +61,36 @@ export interface UpstreamRow {
   has_credential: boolean;
 }
 
+/** 块2 T6（S-4）：failed 可携 F2 半代回执的 current（503
+ * partial_commit_rollback_failed）——服务端处置指引到 UI。 */
+export type RollbackCurrent = { profiles: number | null; bindings: number | null; keys: number | null };
+
 export type PutVerdict =
   | { ok: true; revision: number }
   | { ok: false; kind: "conflict"; current_revision: number | null }
   | { ok: false; kind: "invalid"; issues: string[] }
-  | { ok: false; kind: "failed"; status: number; message: string };
+  | { ok: false; kind: "failed"; status: number; message: string; rollback?: RollbackCurrent };
+
+/** 块2 T6（S-4）：服务端失败回执取 message（503 半代回执带处置指引文案），
+ * 无则 statusText 兜底（行为不变）。 */
+function serverFailMessage(body: Record<string, unknown> | null, res: Response): string {
+  if (body) {
+    for (const k of ["message", "detail"] as const) {
+      const v = body[k];
+      if (typeof v === "string" && v) return v;
+    }
+    if (typeof body.error === "string" && body.error) return body.error;
+  }
+  return res.statusText || `HTTP ${res.status}`;
+}
+
+/** 503 partial_commit_rollback_failed 的 current → rollback 三域。 */
+function rollbackCurrent(body: Record<string, unknown> | null): RollbackCurrent | undefined {
+  if (!body || body.error !== "partial_commit_rollback_failed") return undefined;
+  const cur = (body.current ?? {}) as Record<string, unknown>;
+  const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
+  return { profiles: num(cur.profiles), bindings: num(cur.bindings), keys: num(cur.keys) };
+}
 
 async function putCas(path: string, entries: unknown, expectedRevision: number): Promise<PutVerdict> {
   let res: Response;
@@ -95,7 +120,8 @@ async function putCas(path: string, entries: unknown, expectedRevision: number):
       ok: false,
       kind: "failed",
       status: res.status,
-      message: res.statusText || `HTTP ${res.status}`,
+      message: serverFailMessage(body, res),
+      rollback: rollbackCurrent(body),
     };
   }
   const revision = typeof body?.revision === "number" ? body.revision : null;
@@ -120,14 +146,14 @@ export interface ConfigCommitPayload {
 }
 
 export type ConfigCommitVerdict =
-  | { ok: true; revisions: { profiles: number; bindings: number; keys: number }; config_version: string }
+  | { ok: true; revisions: { profiles: number; bindings: number; keys: number }; instance: string; config_version: string }
   | {
       ok: false;
       kind: "conflict";
       current: { profiles: number | null; bindings: number | null; keys: number | null };
     }
   | { ok: false; kind: "invalid"; issues: string[] }
-  | { ok: false; kind: "failed"; status: number; message: string };
+  | { ok: false; kind: "failed"; status: number; message: string; rollback?: RollbackCurrent };
 
 /** 组合提交（块1 T2）：多域携带同一 expected 原子生效——校验阶段零写入，
  * per-domain CAS 任一 stale → 409（携各域当前代）零写入；成功返回各域新代
@@ -159,7 +185,8 @@ export async function putConfigCommit(payload: ConfigCommitPayload): Promise<Con
     return { ok: false, kind: "invalid", issues };
   }
   if (!res.ok) {
-    return { ok: false, kind: "failed", status: res.status, message: res.statusText || `HTTP ${res.status}` };
+    return { ok: false, kind: "failed", status: res.status,
+             message: serverFailMessage(body, res), rollback: rollbackCurrent(body) };
   }
   const rev = (body?.revisions ?? {}) as Record<string, unknown>;
   const revisions = {
@@ -168,8 +195,9 @@ export async function putConfigCommit(payload: ConfigCommitPayload): Promise<Con
     keys: typeof rev.keys === "number" ? rev.keys : -1,
   };
   const cv = typeof body?.config_version === "string" ? body.config_version : "";
+  const inst = typeof body?.instance === "string" ? body.instance : "";
   return cv && revisions.profiles >= 0
-    ? { ok: true, revisions, config_version: cv }
+    ? { ok: true, revisions, instance: inst, config_version: cv }
     : { ok: false, kind: "failed", status: res.status, message: "响应缺 revisions/config_version" };
 }
 

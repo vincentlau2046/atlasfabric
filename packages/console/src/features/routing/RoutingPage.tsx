@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card } from "@atlaswork/ui-kit";
 import {
@@ -12,6 +12,15 @@ import {
   type UpstreamRow,
 } from "../../api/af/upstreams";
 import { fetchGatewayStatus } from "../../api/af/status";
+import { useConfigSync } from "../sync/configSync";
+
+/** 查询参数（块2 T2）：无自建 interval（版本驱动），导出供测试钉住。 */
+export function routingPageQueryOptions() {
+  return {
+    upstreams: { queryKey: ["af-upstreams"] as const, queryFn: fetchUpstreamsLayered },
+    status: { queryKey: ["af-status"] as const, queryFn: fetchGatewayStatus },
+  };
+}
 
 /** 健康徽标（块1 T5）：ok=已验证 / down=已探测失败 / pending=待探测（未测
  * 不冒充已测失败）/ unbound / disabled；非 ok 态操作置灰（计划 §C fail-closed）。 */
@@ -36,16 +45,14 @@ function anthropicMode(declared: boolean, endpoint: string): string {
  * 密钥仅写入不回显（write-only key 通道，编辑留空=保持原值）。 */
 export function RoutingPage() {
   const qc = useQueryClient();
-  const { data: view, isError } = useQuery({
-    queryKey: ["af-upstreams"],
-    queryFn: fetchUpstreamsLayered,
-    refetchInterval: 5000,
-  });
-  const { data: status } = useQuery({
-    queryKey: ["af-status"],
-    queryFn: fetchGatewayStatus,
-    refetchInterval: 5000,
-  });
+  // 块2 T2：投影版本驱动——不再自建 5s 轮询；代变更由 App 级同步层
+  //（useConfigSync，B2-1）失效 af- 前缀查询后在此重取。参数经工厂导出，
+  // 测试声明式钉住「无自建轮询」。
+  const opts = routingPageQueryOptions();
+  const { data: view, isError } = useQuery(opts.upstreams);
+  const { data: status } = useQuery(opts.status);
+  // 同步层状态：离线标旧 + 编辑中代变更横幅（B2-2：只提示、不覆盖、不重存）
+  const sync = useConfigSync();
   // 健康映射：未在册的活跃上游 → down（fail-closed：未探测不冒充健康）
   const health = new Map(
     (status?.upstreams_health ?? []).map((h) => [h.id, h.state]),
@@ -65,6 +72,41 @@ export function RoutingPage() {
   // 覆盖另一页刚写入的较新端点。
   const [editSnap, setEditSnap] = useState<string | null>(null);
   const [bindSnap, setBindSnap] = useState<string | null>(null);
+  // 横幅判定：表单持草稿期间代前移 → 提示（干净态持续重置基线；保存成功后
+  // 基线置空 = 下个代到达时重新登记，不因自己的保存触发横幅）。
+  const draftDirty = baseUrl !== "" || apiKey !== "" || models !== "" || anthBase !== "";
+  const lastCleanTokenRef = useRef<string | null>(null);
+  const [genConflict, setGenConflict] = useState(false);
+  const [saveStale, setSaveStale] = useState(false);
+  const receiptRef = useRef<{ instance: string; p: number; b: number; k: number } | null>(null);
+  const curToken = sync.data?.config_version ?? null;
+  useEffect(() => {
+    if (!draftDirty) {
+      lastCleanTokenRef.current = curToken;
+      setGenConflict(false);
+      return;
+    }
+    if (!curToken) return;
+    if (!lastCleanTokenRef.current) {
+      lastCleanTokenRef.current = curToken; // 草稿先于首版到达：以此为基线
+      return;
+    }
+    if (curToken !== lastCleanTokenRef.current) setGenConflict(true);
+  }, [curToken, draftDirty]);
+  useEffect(() => {
+    const rec = receiptRef.current;
+    if (!rec || !sync.data) return;
+    const poll = sync.data.revisions;
+    if (sync.data.instance !== rec.instance) { setSaveStale(true); return; }
+    if (poll.profiles === rec.p && poll.bindings === rec.b && poll.keys === rec.k) {
+      setSaveStale(false); // 追平：我们的提交即最新代
+      return;
+    }
+    if (poll.profiles > rec.p || poll.bindings > rec.b || poll.keys > rec.k) {
+      setSaveStale(true); // 他人已再提交
+    }
+    // 落后（追平中）：不判定
+  }, [sync.data]);
 
   const anthMode = anthropicMode(anthEnabled, anthBase);
   const parsedModels = () =>
@@ -103,6 +145,7 @@ export function RoutingPage() {
 
   async function save() {
     setVerdict(null);
+    setSaveStale(false);
     setSaving(true);
     try {
       // 读最新再合并（并发窗口由 expected_revision CAS 兜底）
@@ -171,6 +214,12 @@ export function RoutingPage() {
             : cv,
       );
       if (cv.ok) {
+        // 块2 T3（B2-3 + Mac 评审 S1 修订）：登记回执代快照，由 effect 对轮询
+        // 代响应式判定——提交回执天然新于轮询缓存（滞后毫秒级），一次性比对
+        // 必误报。规则：追平=无他人提交（清）；任一域前进=他人已再提交（诚实
+        // 提示）；落后=追平中不判定；实例更换=环境已变（提示）。
+        receiptRef.current = { instance: cv.instance, p: cv.revisions.profiles,
+                               b: cv.revisions.bindings, k: cv.revisions.keys };
         resetForm();
         await qc.invalidateQueries({ queryKey: ["af-upstreams"] });
         await qc.invalidateQueries({ queryKey: ["af-status"] });
@@ -210,7 +259,11 @@ export function RoutingPage() {
         latest.profilesView.revision,
       );
       setVerdict(pv);
-      if (pv.ok) await qc.invalidateQueries({ queryKey: ["af-upstreams"] });
+      if (pv.ok) {
+        lastCleanTokenRef.current = null; // 自己的保存不触发横幅（下代重登记）
+        setGenConflict(false);
+        await qc.invalidateQueries({ queryKey: ["af-upstreams"] });
+      }
     } finally {
       setSaving(false);
     }
@@ -226,6 +279,17 @@ export function RoutingPage() {
   return (
     <div className="af-product">
       <Card title="上游路由">
+        {sync.stale && (
+          <p className="af-product__muted" data-testid="route-stale">
+            连接网关失败——以下数据可能已过期；恢复后自动追平。
+          </p>
+        )}
+        {!sync.stale && genConflict && (
+          <p className="af-product__muted" data-testid="route-gen-conflict">
+            配置已在别处更新（代 {sync.data?.config_version}）——保存将按快照核对，
+            冲突会拒写；请核对后手动保存。
+          </p>
+        )}
         {isError ? (
           <p className="af-product__muted" data-testid="route-error">读取上游配置失败（/admin/profiles、/admin/bindings）</p>
         ) : !view ? (
@@ -335,6 +399,11 @@ export function RoutingPage() {
           </Button>
         </form>
         {verdict?.ok && <p data-testid="route-ok">已保存（revision {verdict.revision}）</p>}
+        {verdict?.ok && saveStale && (
+          <p className="af-product__muted" data-testid="route-save-stale">
+            已保存，但配置已有新变更（他人已再提交）——列表已按最新代刷新。
+          </p>
+        )}
         {verdict && !verdict.ok && verdict.kind === "conflict" && (
           <p className="af-product__warn" data-testid="route-conflict">
             配置已被他人修改（当前 revision {verdict.current_revision ?? "未知"}）——输入已保留，重试将读取最新配置合并。

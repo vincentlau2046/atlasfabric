@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { IntegrityCard } from "./IntegrityCard";
 import { Button, Card } from "@atlaswork/ui-kit";
 import { fetchKeysView, type KeysView } from "../../api/af/keys";
 import { createSecurityKey, revokeSecurityKey } from "../../api/security";
@@ -84,6 +85,8 @@ export function SettingsPage() {
         <p className="af-product__muted">agent 填入 API 基址 + 下方任一访问密钥即可接入。</p>
       </Card>
 
+      {/* 块2 T4：域完整性诊断卡——块1 T8「界面标出失败域与修复入口」承诺 */}
+      <IntegrityCard />
       <Card title="访问密钥">
         {isError ? (
           <p className="af-product__muted" data-testid="keys-error">读取密钥配置失败（/admin/keys）</p>
