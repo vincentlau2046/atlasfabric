@@ -307,6 +307,8 @@ class SseUsageScanner:
         self._error_seen = False
         self._overflow_seen = False  # 单行超限：无法按完整文法解析，记账 fail-closed
         self._completed = False  # OpenAI [DONE] 或 Anthropic message_stop 已见
+        self._choices_seen: set[int] = set()  # I-1 安全评审：observed choice index
+        self._choices_finished: set[int] = set()  # 已出 finish_reason 的 choice index
         self._start = time.monotonic() if start_monotonic is None else start_monotonic
         self._ttft_ms: int | None = None
 
@@ -327,8 +329,9 @@ class SseUsageScanner:
     def completed(self) -> bool:
         """流以协议终态收尾：OpenAI [DONE] 或 choices[].finish_reason
         （0.1.14 I-1：与 bridge _finish_seen 同判据——合规上游可发完
-        finish_reason 即关闭）/ Anthropic message_stop。三者皆无即提前
-        EOF，账本如实记。"""
+        finish_reason 即关闭；多 choice 流须全部 observed choice 均已
+        finish，安全评审：捷径不得掩盖其余 choice 截断）/ Anthropic
+        message_stop。三者皆无即提前 EOF，账本如实记。"""
         return self._completed
 
     @property
@@ -385,14 +388,23 @@ class SseUsageScanner:
             self._error_seen = True
         if payload.get("type") == "message_stop":
             self._completed = True
-        # 0.1.14 I-1：OpenAI 兼容流 finish_reason 即协议终态（bridge 同判据
-        # translate._finish_seen）；null/缺席不置位——真提前 EOF 仍如实记。
+        # 0.1.14 I-1：OpenAI 兼容流 finish_reason 即协议终态（单 choice 与
+        # bridge _finish_seen 同判据）；多 choice 流须全部 observed choice
+        # 均已 finish——终态捷径不得掩盖其余 choice 的截断（安全评审补强）。
+        # null/缺席不置位——真提前 EOF 仍如实记。
         choices = payload.get("choices")
         if isinstance(choices, list):
             for choice in choices:
-                if isinstance(choice, dict) and choice.get("finish_reason"):
-                    self._completed = True
-                    break
+                if not isinstance(choice, dict):
+                    continue
+                idx = choice.get("index")
+                if not isinstance(idx, int) or isinstance(idx, bool):
+                    idx = 0  # 缺 index 的流按单隐式 choice 归并
+                self._choices_seen.add(idx)
+                if choice.get("finish_reason"):
+                    self._choices_finished.add(idx)
+            if self._choices_seen and self._choices_finished >= self._choices_seen:
+                self._completed = True
         msg_type = payload.get("type")
         if msg_type == "message_start":
             self._anthropic_started = True
