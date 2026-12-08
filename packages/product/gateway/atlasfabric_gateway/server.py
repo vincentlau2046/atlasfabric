@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, config, proxy
 from . import cloud as cloud_mod
+from . import pools as pools_mod
 from . import engines as engine_mod
 from . import observability as obs
 from . import packs as packs_mod
@@ -409,6 +410,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                      _affected_pools_for_models(root, models)})
             elif path == "/admin/engines":
                 self._json(200, config.read_engines(root))
+            elif path == "/admin/pools/status":
+                # 块4 T3：全池双协议决策表（同一选择函数，R2；零副作用）
+                self._handle_pools_status()
             elif path == "/admin/pools":
                 # 块4 T2：池域管理读（全保真 + revision + 版本代，与三域 GET 同形）
                 with _ADMIN_WRITE_LOCK:
@@ -417,8 +421,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(200, {**meta, "revision": view["revision"],
                                  "pools": view["pools"]},
                            headers={"Cache-Control": "no-store"})
-            elif path == "/admin/pools/catalog":
-                # 块4 R8 候选选择源：engines 声明 + cloud 启用模型（结构面，
+            elif path == "/admin/pools/catalog":                # 块4 R8 候选选择源：engines 声明 + cloud 启用模型（结构面，
                 # 无 base/凭据字段；就绪标注随 T3 runtime_view 收口）
                 engines = config.read_engines(root)["engines"]
                 eng = sorted(
@@ -529,6 +532,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path == "/admin/pools/validate":
                 # 块4 T2：只验不写（与 PUT 同一校验器、同一错误形状）
                 self._handle_validate_pools(self._read_body())
+            elif path == "/admin/pools/dry-run":
+                # 块4 T3：真实选择函数的零副差别名（R2）
+                self._handle_pools_dry_run(self._read_body())
             elif path == "/admin/packs/install":
                 self._handle_packs_install(self._read_body())
             elif path == "/admin/packs/uninstall":
@@ -1412,6 +1418,51 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(400, {"error": "invalid_config", "issues": exc.issues})
                 return
             self._json(200, {"valid": True, "pools": normalized})
+
+        def _handle_pools_dry_run(self, body: bytes) -> None:
+            """块4 T3：dry-run = 真实选择函数的零副差别名（R2）。
+            管理面未知名 404 unknown_pool；数据面 fabric-* 未知名
+            = 400 unknown_pool（D5 唯一行为变化，T5 接入）。"""
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid_json"})
+                return
+            pool_name = payload.get("pool")
+            protocol = payload.get("protocol") or "openai"
+            if protocol not in ("openai", "anthropic"):
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["protocol must be openai|anthropic"]})
+                return
+            pools_map = config.read_pools(root)["pools"]
+            pool_body = pools_map.get(pool_name)
+            if not isinstance(pool_body, dict):
+                self._json(404, {"error": "unknown_pool", "pool": pool_name})
+                return
+            with _ADMIN_WRITE_LOCK:
+                runtime = pools_mod.build_runtime_view(root)
+            cand_view = pools_mod.build_candidates_view(root, {pool_name: pool_body})
+            sel = pools_mod.select_pool(
+                {**pool_body, "name": pool_name}, cand_view.get(pool_name, {}),
+                pools_mod.RequestRequirements(protocol), runtime)
+            self._json(200, sel.as_dict())
+
+        def _handle_pools_status(self) -> None:
+            """块4 T3：全池双协议决策表（同一选择函数；T5 接入 mgr 运行态）。"""
+            pools_map = config.read_pools(root)["pools"]
+            with _ADMIN_WRITE_LOCK:
+                runtime = pools_mod.build_runtime_view(root)
+            cand_view = pools_mod.build_candidates_view(root, pools_map)
+            out = {}
+            for pname, pool_body in pools_map.items():
+                entry = {}
+                for proto in ("openai", "anthropic"):
+                    sel = pools_mod.select_pool(
+                        {**pool_body, "name": pname}, cand_view.get(pname, {}),
+                        pools_mod.RequestRequirements(proto), runtime)
+                    entry[proto] = sel.as_dict()
+                out[pname] = entry
+            self._json(200, {"pools": out})
 
         def _handle_put_engines(self, body: bytes) -> None:
             try:

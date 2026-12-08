@@ -255,6 +255,9 @@ def write_bindings(root: Path, next_map: dict[str, Any], expected_revision: int)
 
 # ---------- pools 域（块4 独立模型池，定稿方案 R1/D3/D5/D6 + 评审 I3） ----------
 
+_POOL_LOCATIONS = {"local", "cloud"}  # IF 二值位置模型（config.py VALID_LOCATIONS）
+
+
 def pools_path(root: Path) -> Path:
     return root / "config" / "pools.json"
 
@@ -319,12 +322,22 @@ def validate_pools(next_map: dict[str, Any]) -> dict[str, Any]:
                 and all(isinstance(x, str) and x for x in locs)):
             issues.append(f"{name}: allowed_locations 必须为非空字符串列表")
             continue
+        if any(x not in _POOL_LOCATIONS for x in locs):
+            issues.append(f"{name}: allowed_locations 取值限 "
+                          f"{sorted(_POOL_LOCATIONS)}（IF 二值位置模型）")
+            continue
         cross = pool.get("allow_cross_location")
         if not isinstance(cross, bool):
             issues.append(f"{name}: allow_cross_location 必须为 bool")
             continue
-        if cross and len(set(locs)) < 2:
-            issues.append(f"{name}: allow_cross_location=true 须 allowed_locations 双位置")
+        if cross and not {"local", "cloud"} <= set(locs):
+            issues.append(f"{name}: allow_cross_location=true 须 allowed_locations "
+                          "同时含 local 与 cloud（IF config.py:279 同则）")
+            continue
+        if pool.get("accept_declared") is False:
+            # N4：AF 证据机制简化为配置面可服务性，五态/开关不移植——
+            # 显式 400 拒绝（fail-closed），不静默 noop
+            issues.append(f"{name}: accept_declared=false 不支持（N4 简化裁决）")
             continue
         max_attempts = pool.get("max_attempts")
         if not _is_ns_int(max_attempts) or not 1 <= max_attempts <= 10:
