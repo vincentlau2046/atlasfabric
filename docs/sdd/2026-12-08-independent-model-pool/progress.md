@@ -199,42 +199,43 @@
   IF build_pool_summary 同构）；传输异常保守计 admitted=True（终审 I7：连接失败与
   发送后超时在传输层不可区分）。
 
-## T5 设计落盘（2026-12-09，施工前置；基线 2b8876b）
+## T5 设计落盘（2026-12-09，施工前置；基线 2b8876b；修订 A 同日）
 
-### 传输抽取方案（_handle_inference 公共转发段 → 池候选可复用）
+### 传输方案（修订 A：池路径自建转发，直路由零改动）
 
-现状：派发（engine→upstream→cloud 三分支）产 `(base_url, upstream_body,
-upstream_path, bridge, target_id, eng_key)` 后落入 ~150 行公共转发段
-（connect → SSE/桥接/普通三 Pump → scanner/usage → scan_err 优先级 →
-_record 收账），与 self（客户端写）、t0、path、model、body 强耦合。
+~~抽取 _forward_once(account 模式)~~ → **否决**：公共转发段与 self/记账/
+三 Pump 强耦合，抽取触碰直路由热路径（流式保真敏感）风险大于收益。
 
-抽取：`_forward_once(target, payload_body, *, path, model, t0, account)
--> ForwardOnceResult`——
-- target = dataclass(base_url, upstream_path, bridge, key, target_id)；
-- 三 Pump 与 scan_err 优先级逻辑**原样搬运不改行为**（直路由回归钉 =
-  既有 inference/accounting 用例全绿 + e2e 直路由步骤不动）；
-- `account=False`（池尝试模式）：不调 _record，返回
-  (committed, status, error, usage, ttft, scan_err) 供 run_attempts 的
-  AttemptResult 组装；committed = 首字节已写客户端（现有 sent>0 语义）；
-- `account=True`（直路由）：行为与现状逐字节一致（回归门禁钉）。
+改采：直路由转发段**零改动**；池路径新建 `_pool_forward_once(candidate,
+target, payload, *, path, model, t0) -> AttemptResult`，复用既有原语
+（proxy.forward、_bridge_sse_pump、_bridge_json_response 均已是独立方法；
+普通透传泵 ~25 行为池路径复制为 `_passthrough_pump`——重复换隔离，
+后续统一另裁）。池模式语义：
 
-池分支接线（派发最前）：
+- 连接失败（UpstreamUnreachable）→ AttemptResult(status=None)——不写
+  客户端、不 _record（动作表切下一候选）；
+- 上游非 200 → **缓冲不落笔**（整读上限内），AttemptResult(status=…) 交
+  动作表；Retry-After 从响应头捕获（秒值；HTTP-date 形忽略走默认）；
+- 200 桥接/SSE/普通 → 逐泵落笔客户端（首字节 = committed）；200 SSE 内
+  带错误帧 → committed_error 出口（§6.4 终止）；
+- incompatible 信号 T5 恒 False（IF 引擎适配器信号，AF 引擎分支无此分类；
+  动作表缺省行为安全——400 走终止类），ledger 记账 T5 顺延。
+
+池分支接线（派发最前，_handle_inference 内）：
 - `model.startswith("fabric-")` → 与 keys 同锁捕获 pools 快照（同代性）；
 - 未知名 → 400 unknown_pool（D5，_record error="unknown_pool"）；
 - select_pool 错误 → 503 + 结构化错误码（pool_disabled/no_ready_target/
   fallback_disabled/no_compatible_target），_record 留痕；
-- 链非空 → run_attempts(candidates=[AttemptCandidate(…fingerprint)],
-  transport=cloud/local 候选各自组 target 调 _forward_once(account=False))；
-  出口：ok → 已由传输回调写完客户端，_record 一次（pool_summary 入
-  metadata）；committed_error / 终止类 → 错误信封（map_upstream_error
-  同形）+ _record。
+- 链非空 → run_attempts(transport=候选按 kind 组 target 调
+  _pool_forward_once)；出口 ok → _record 一次（pool_summary 入 metadata）；
+  committed_error/终止类 → 错误信封（map_upstream_error 同形）+ _record。
 
 ### 施工顺序（下段执行）
 
-1. 抽取 _forward_once（account 模式）+ 直路由回归全绿（纯重构提交）；
+1. `_passthrough_pump` + `_pool_forward_once`（池模式专用，直路由零触碰）；
 2. 池分支派发 + 错误语义 + 记账（RED：unknown_pool/disabled/no_ready/
-   fallback_disabled 各一）；
-3. cloud 候选传输（复用云分支 base 判定序 + 桥）→ e2e 双 stub 全链（T8
-   放行证据的实发部分）；
-4. local 候选传输（复用引擎分支）+ build_runtime_view 接 mgr 快照；
-5. 直路由回归钉 + pool_summary 入 metadata（requestlog schema 随 A07 纪律）。
+   fallback_disabled/实发命中 各一）；
+3. cloud 候选传输（云分支 base 判定序 + 桥复用）→ 双 stub 实发全链；
+4. local 候选传输（引擎分支复用）+ build_runtime_view 接 mgr 快照；
+5. _record 增 pool_summary kwarg（requestlog metadata JSON，A07 纪律）+
+   直路由回归钉（全量 + e2e 直路由步骤不动）。
