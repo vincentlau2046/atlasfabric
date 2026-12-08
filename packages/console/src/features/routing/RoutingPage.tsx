@@ -77,6 +77,7 @@ export function RoutingPage() {
   const draftDirty = baseUrl !== "" || apiKey !== "" || models !== "" || anthBase !== "";
   const lastCleanTokenRef = useRef<string | null>(null);
   const [genConflict, setGenConflict] = useState(false);
+  const [saveStale, setSaveStale] = useState(false);
   const curToken = sync.data?.config_version ?? null;
   useEffect(() => {
     if (!draftDirty) {
@@ -129,6 +130,7 @@ export function RoutingPage() {
 
   async function save() {
     setVerdict(null);
+    setSaveStale(false);
     setSaving(true);
     try {
       // 读最新再合并（并发窗口由 expected_revision CAS 兜底）
@@ -197,6 +199,10 @@ export function RoutingPage() {
             : cv,
       );
       if (cv.ok) {
+        // 块2 T3（B2-3）：回执绑代校验——提交回执的代 ≠ 同步层已知最新代
+        //（他人已再提交）→ 诚实提示「已有新变更」，不静默把旧代回执当新鲜态。
+        setSaveStale(cv.config_version !== "" && sync.data?.config_version !== undefined
+          && cv.config_version !== sync.data.config_version);
         resetForm();
         await qc.invalidateQueries({ queryKey: ["af-upstreams"] });
         await qc.invalidateQueries({ queryKey: ["af-status"] });
@@ -376,6 +382,11 @@ export function RoutingPage() {
           </Button>
         </form>
         {verdict?.ok && <p data-testid="route-ok">已保存（revision {verdict.revision}）</p>}
+        {verdict?.ok && saveStale && (
+          <p className="af-product__muted" data-testid="route-save-stale">
+            已保存，但配置已有新变更（他人已再提交）——列表已按最新代刷新。
+          </p>
+        )}
         {verdict && !verdict.ok && verdict.kind === "conflict" && (
           <p className="af-product__warn" data-testid="route-conflict">
             配置已被他人修改（当前 revision {verdict.current_revision ?? "未知"}）——输入已保留，重试将读取最新配置合并。
