@@ -1238,9 +1238,18 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 except Exception:  # noqa: BLE001 — 引擎已停/不存在均视为可移除
                     pass
             removed = False
+            modified_midway = False
             for _ in range(3):
                 view = config.read_engines(root)
                 engines = dict(view["engines"])
+                # E7 终审（T7）：所有权核验与 CAS 移除之间声明被并发改动
+                # （PUT /admin/engines 只靠文件 CAS、不持管理写锁）→ 报冲突并
+                # 保留新声明，不按 ID 无条件 pop 吞掉。核验时无声明（es None）
+                # 而窗内被新增同样算改动；声明被删（cur None）则无可删，照常完成。
+                cur = engines.get(pid)
+                if cur is not None and cur != es:
+                    modified_midway = True
+                    break
                 engines.pop(pid, None)
                 try:
                     config.write_engines(root, engines, view["revision"])
@@ -1248,6 +1257,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     break
                 except config.RevisionConflict:
                     continue
+            if modified_midway:
+                # 卸载未生效：回滚 installed 可重试；新声明保留（进程已尽力停止）
+                state = packs_mod.read_state(root)["packs"]
+                state[pid].update({"stage": "installed", "status": "installed"})
+                packs_mod.write_state(root, state)
+                self._json(409, {"error": "engine_modified_since_install", "pack_id": pid,
+                                 "message": "卸载进行中引擎声明被并发修改，包卸载未生效"
+                                            "（已回滚到 installed，新声明保留；"
+                                            "请先在引擎域处理该声明再卸载）"})
+                return
             if not removed:
                 # 终审 I-A：CAS 耗尽 ≠ removed——回滚 installed，可重试
                 state = packs_mod.read_state(root)["packs"]

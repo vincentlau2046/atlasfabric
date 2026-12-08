@@ -1,6 +1,8 @@
 # 能力包线契约（0.1.5 P3 Step 2+3）：/admin/packs/* 逐字段对照 console schema.ts
 # + 桥（install → engines.json spec CAS / uninstall → 移除）。
 import json
+import os
+import signal
 import time
 import unittest
 import urllib.error
@@ -308,6 +310,128 @@ class PacksHttpTest(unittest.TestCase):
         code, _ = call(f"{self.base}/admin/packs/uninstall", "POST",
                        {"pack_id": "llm.stub-echo", "confirmed": True})
         self.assertEqual(code, 200)
+
+    # ---------- T7 引擎声明语义（块1，定稿路线图 §1.2） ----------
+
+    def _pack_chat(self):
+        data = json.dumps({"model": "stub-pack-model", "messages": []}).encode()
+        req = urllib.request.Request(f"{self.base}/v1/chat/completions", data=data,
+                                     method="POST",
+                                     headers={"Content-Type": "application/json",
+                                              "Authorization": "Bearer gw-pack-key"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_t7a_declaration_edit_while_running_leaves_runtime_alone(self):
+        """T7/R3 记录钉（声明≠运行值）：运行中只改声明——运行进程不受影响
+        （原端口仍在服务、无人重启或迁移它），数据面新请求跟随新声明寻址
+        （新端口无人持有 → 503 engine_unavailable），管理面已见新声明；
+        显式重新部署（stop+start）后才应用新声明。"""
+        self._install_and_start()
+        _, eng = call(f"{self.base}/admin/engines")
+        spec = dict(eng["engines"]["llm.stub-echo"])
+        old_port = spec["port"]
+        _, runtime = call(f"{self.base}/api/engines")
+        pid_p = runtime["engines"]["llm.stub-echo"]["pid"]
+        code, _ = self._pack_chat()
+        self.assertEqual(code, 200)  # 基线：运行中正常服务
+        spec2 = dict(spec)
+        spec2["port"] = old_port + 1
+        # 端口同时进 launch argv（包引擎 spec 形状：argv 以 "--port <port>" 携带
+        # 端口，须一致地改；按旧端口串整体替换，不依赖下标）
+        spec2["launch"] = {**spec2["launch"],
+                           "argv": [str(old_port + 1) if a == str(old_port) else a
+                                    for a in spec2["launch"]["argv"]]}
+        code, _ = self._put_engine("llm.stub-echo", spec2, eng["revision"])
+        self.assertEqual(code, 200)
+        # 运行进程不受影响：原端口仍在服务（无 watchdog、无自动重启）
+        with urllib.request.urlopen(f"http://127.0.0.1:{old_port}/health",
+                                    timeout=5) as r:
+            self.assertEqual(r.status, 200)
+        # 数据面新请求跟随新声明：新端口无进程 → 503 engine_unavailable
+        code, body = self._pack_chat()
+        self.assertEqual(code, 503)
+        self.assertEqual(body["error"], "engine_unavailable")
+        # 显式重新部署后新声明才成为运行值
+        call(f"{self.base}/admin/engines/llm.stub-echo/stop", "POST")
+        code, _ = call(f"{self.base}/admin/engines/llm.stub-echo/start", "POST")
+        self.assertEqual(code, 200)
+        with urllib.request.urlopen(f"http://127.0.0.1:{old_port + 1}/health",
+                                    timeout=5) as r:
+            self.assertEqual(r.status, 200)
+        code, _ = self._pack_chat()
+        self.assertEqual(code, 200)
+        # 卫生：改声明前捕获的旧进程 best-effort 清掉（stop 修复前会被孤儿化）
+        try:
+            os.kill(pid_p, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def test_t7c_stop_after_declaration_edit_still_controls_running_process(self):
+        """T7 裁决（E7 语义）：账本 pid 仍活着 = 我们 start/adopt 的进程，归我们
+        停——声明被改（端口失配）不得使运行进程失控。现行实现 classify 按声明
+        端口探测 → "stopped" → 只清账本不杀进程（孤儿化，旧端口继续服务）：RED。"""
+        self._install_and_start()
+        _, eng = call(f"{self.base}/admin/engines")
+        spec = dict(eng["engines"]["llm.stub-echo"])
+        old_port = spec["port"]
+        spec2 = dict(spec)
+        spec2["port"] = old_port + 1
+        spec2["launch"] = {**spec2["launch"],
+                           "argv": [str(old_port + 1) if a == str(old_port) else a
+                                    for a in spec2["launch"]["argv"]]}
+        code, _ = self._put_engine("llm.stub-echo", spec2, eng["revision"])
+        self.assertEqual(code, 200)
+        code, body = call(f"{self.base}/admin/engines/llm.stub-echo/stop", "POST")
+        self.assertEqual(code, 200)
+        self.assertEqual(body["status"], "stopped")  # 非 already_stopped
+        # 运行进程被停：旧端口不再服务
+        with self.assertRaises(urllib.error.URLError):
+            urllib.request.urlopen(f"http://127.0.0.1:{old_port}/health", timeout=3)
+
+    def test_t7b_uninstall_conflicts_when_declaration_changes_midway(self):
+        """T7（E7 终审）：卸载窗内（所有权核验后、CAS 移除前）声明被并发修改
+        （PUT /admin/engines 只靠文件 CAS、不持管理写锁）→ 卸包报冲突、保留
+        新声明、状态回滚 installed 可重试。现行实现 CAS 循环按 ID 无条件 pop
+        → 新声明被静默吞掉：RED。"""
+        self._install_and_start()
+        _, eng = call(f"{self.base}/admin/engines")
+        spec = dict(eng["engines"]["llm.stub-echo"])
+        old_port = spec["port"]
+        from unittest import mock
+        from atlasfabric_gateway import config as cfg
+        real_we = cfg.write_engines
+        fired = []
+
+        def racing(root, engines, expected):
+            if not fired:
+                fired.append(True)
+                # 并发编辑者在卸载窗内抢先：合法改动同一声明（port+argv 一致地改）
+                cur = cfg.read_engines(root)
+                mod = dict(cur["engines"])
+                s = dict(mod["llm.stub-echo"])
+                s["port"] = old_port + 1
+                s["launch"] = {**s["launch"],
+                               "argv": [str(old_port + 1) if a == str(old_port) else a
+                                        for a in s["launch"]["argv"]]}
+                mod["llm.stub-echo"] = s
+                real_we(root, mod, cur["revision"])
+            return real_we(root, engines, expected)  # stale → RevisionConflict
+
+        with mock.patch.object(cfg, "write_engines", racing):
+            code, body = call(f"{self.base}/admin/packs/uninstall", "POST",
+                              {"pack_id": "llm.stub-echo", "confirmed": True})
+        self.assertEqual(code, 409, body)
+        self.assertEqual(body["error"], "engine_modified_since_install")
+        _, eng2 = call(f"{self.base}/admin/engines")
+        self.assertEqual(eng2["engines"]["llm.stub-echo"]["port"],
+                         old_port + 1)  # 新声明保留（未被吞）
+        _, status = call(f"{self.base}/admin/packs/status")
+        rec = next(r for r in status["packs"] if r["pack_id"] == "llm.stub-echo")
+        self.assertEqual(rec["status"], "installed")  # 回滚，可重试
 
     def test_startup_reconcile_marks_orphan_installing_failed(self):
         # 重启孤儿：上次进程的 installing 行随进程消亡 → 启动时标 failed（可重装）。

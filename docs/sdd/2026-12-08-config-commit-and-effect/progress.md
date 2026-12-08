@@ -64,3 +64,14 @@
 - Ruling F2（半代，已修）: 原写序 keys→profiles→bindings 下，keys 的 CAS 被外部直改抢先冲突时 409「整笔作废」但 keys 已落盘——409 与磁盘状态不符，凭据 JSON 半提交。进程锁内不可楔入，窗口只在 T8 外部直改场景打开，但「409 = 零写入」是响应契约必须成立。修法：写序改 profiles→bindings→keys（凭据发布域最后落笔：前两域冲突零写入）+ keys 冲突时回滚已写域（写前内容快照，以磁盘现 revision CAS 写回；回滚再被抢 → 503 partial_commit_rollback_failed 显性半代回执）。裁决：回滚是 CAS 写，revision 合法前进（消耗过的代不可复用），不变量是内容零半代而非 revision 复位。RED：f2 profiles rev 3≠2；GREEN 全量 593 passed（/tmp/af-011-gw-full6.log）。测试法：unittest.mock 包 write_bindings，在处理器落笔前以真实 CAS 做合法外部改动 bump revision——确定性复现预检后楔入。
 - 记账维持：单域 `PUT /admin/bindings` 仍不校验 profile 存在性（反方向悬挂：binding 引用未声明 profile）——旧 API 兼容裁决不变，归后续块统一讨论。
 - 死代码处置：`_handle_put_config` 外层 try/except RevisionConflict 因内层回滚路径接管而移除（with 块提升，无行为变化）。
+
+## T7 引擎声明语义（2026-12-08）
+
+- **[x] T7** 完成（commits 见 git log；全量 596 passed GW_EXIT=0，/tmp/af-011-gw-full7.log）。
+  - R3 记录钉（test_t7a，先写先绿——钉既有行为）：运行中只改声明，运行进程不受影响（原端口继续服务、无 watchdog、无自动重启、不因刷新 UI 动引擎）；数据面新请求跟随新声明寻址（新端口无人持有 → 503 engine_unavailable）；管理面已见新声明；显式重部署（stop+start）后才应用。三代可见事实：管理面=新声明，数据面新请求=跟声明（503），运行进程=留原端口。
+  - 修复 1（test_t7c RED→GREEN，engines.py stop）：账本 pid 仍活着 = 我们 start/adopt 的进程，归我们停——原实现 classify 按声明端口探测，声明被改（端口失配）后 stop 判 "stopped" 只清账本不杀进程，运行引擎被孤儿化失控。现按账本 pid kill；foreign（声明端口被非账本进程持有）维持拒绝。
+  - 修复 2（test_t7b RED→GREEN，server.py `_handle_packs_uninstall`）：所有权核验与 CAS 移除之间声明被并发改动（PUT /admin/engines 只靠文件 CAS、不持管理写锁）→ 原 CAS 循环按 ID 无条件 pop 静默吞掉；现锁外循环内比对 `cur != es` → 409 engine_modified_since_install + 回滚 installed 可重试 + 新声明保留（含核验时无声明窗内被新增的形态；声明被删则无可删照常完成）。测试法：mock write_engines 在处理器落笔前以真实 CAS 做合法并发改动，确定性复现。
+- Ruling T7-a（R3 记录）: 「声明≠运行值」在进程层结构成立（start 冻结 argv/env；无声明 watcher）；数据面每请求重读 engines.json 按 `es['port']` 寻址——改声明后新请求即刻跟随新声明而非旧运行值，这是现状语义而非缺陷（503 engine_unavailable 是诚实回报「声明端口无引擎」）。是否改为「路由按账本运行地址直到重部署」属 E7 语义扩展，归后续块讨论——本块按审计要求只记录 + 钉住。
+- Ruling T7-b（stop 归属按账本）: kill 依据从「classify 端口探测」改为「账本 pid 存活」——账本是我们 start/adopt 的所有权记录，端口探测只该用于地址判定不该用于所有权判定。代价：若账本 pid 被复用（进程死后 pid 被他人占用且账本未清），会误杀——pid 复用窗口极小且 reconcile 启动时清陈旧账本，接受。
+- Ruling T7-c（卸包冲突语义）: 卸载窗内声明改动 → 409 + 回滚 installed + 保留新声明（引擎进程已尽力停止——消息如实，不声称引擎仍在运行）。重试卸载会命中所有权核验 409（snap 过期），操作者须先在引擎域处置声明——符合审计「卸包报冲突并保留新声明」。
+- 记录（非本块缺陷）：包引擎 spec 的端口同时存在于 `port` 与 `launch.argv`（`--port <port>`），只改其一产生自相矛盾声明——重部署时新进程绑旧 argv 端口、就绪探测等声明端口 → 超时失败。`_validate_engines` 不做跨字段一致性校验。是否加校验归后续块讨论（本块测试按一致形状编辑）。
