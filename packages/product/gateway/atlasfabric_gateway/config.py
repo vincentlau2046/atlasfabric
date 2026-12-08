@@ -251,6 +251,158 @@ def write_bindings(root: Path, next_map: dict[str, Any], expected_revision: int)
     return _cas_write(bindings_path(root), "bindings", "bindings", next_map, expected_revision, mode=0o600)
 
 
+# ---------- pools 域（块4 独立模型池，定稿方案 R1/D3/D5/D6 + 评审 I3） ----------
+
+def pools_path(root: Path) -> Path:
+    return root / "config" / "pools.json"
+
+
+def read_pools(root: Path) -> dict[str, Any]:
+    path = pools_path(root)
+    if not path.exists():
+        return {"revision": 0, "pools": {}}
+    data = _read_json(path)
+    return {"revision": int(data.get("revision", 0)), "pools": data.get("pools", {})}
+
+
+def write_pools(root: Path, next_map: dict[str, Any], expected_revision: int) -> int:
+    # pools 不含凭据明文（候选只引用 engine/cloud 名，不内嵌凭据）；与 bindings 同级 0600
+    return _cas_write(pools_path(root), "pools", "pools", next_map, expected_revision, mode=0o600)
+
+
+class PoolsValidationError(ValueError):
+    """块4 R1：pools 域校验失败（fail-closed 拒收）；issues 逐条带诊断说明。"""
+
+    def __init__(self, issues: list[str]):
+        self.issues = issues
+        super().__init__("; ".join(issues))
+
+
+def _is_ns_int(value) -> bool:
+    # 严格类型纪律（IF 同构）：bool 是 int 子类必须排除；拒字符串强转
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def validate_pools(next_map: dict[str, Any]) -> dict[str, Any]:
+    """块4 T1：pools 域全量校验 + 规范化。返回规范化 map（legacy `priority`
+    策略归一为 priority_failover、deadline_ms 缺省 60000、空候选强制 disabled、
+    候选按 priority 升序、未知字段 round-trip 保留——A03 行原则）；失败抛
+    PoolsValidationError（issues 逐条）。候选 id 全局唯一（跨池）、priority 池内
+    唯一、候选目标禁 `fabric-` 前缀（池名空间保留，评审 I3 同源）。"""
+    issues: list[str] = []
+    if not isinstance(next_map, dict):
+        raise PoolsValidationError(["pools must be an object"])
+    out: dict[str, Any] = {}
+    seen_ids: dict[str, str] = {}
+    for name, pool in next_map.items():
+        if not isinstance(name, str) or not name or "/" in name:
+            issues.append(f"{name!r}: 池名非法（非空字符串且禁 /）")
+            continue
+        if not isinstance(pool, dict):
+            issues.append(f"{name}: pool must be an object")
+            continue
+        enabled = pool.get("enabled")
+        if not isinstance(enabled, bool):
+            issues.append(f"{name}: enabled 必须为 bool（拒字符串强转）")
+            continue
+        strategy = pool.get("strategy")
+        if strategy == "priority":  # legacy 归一化（IF 旧称，记录在案）
+            strategy = "priority_failover"
+        if strategy not in ("priority_failover", "first_only"):
+            issues.append(f"{name}: strategy 必须为 priority_failover|first_only"
+                          "（legacy priority 自动归一）")
+            continue
+        locs = pool.get("allowed_locations")
+        if not (isinstance(locs, list) and locs
+                and all(isinstance(x, str) and x for x in locs)):
+            issues.append(f"{name}: allowed_locations 必须为非空字符串列表")
+            continue
+        cross = pool.get("allow_cross_location")
+        if not isinstance(cross, bool):
+            issues.append(f"{name}: allow_cross_location 必须为 bool")
+            continue
+        if cross and len(set(locs)) < 2:
+            issues.append(f"{name}: allow_cross_location=true 须 allowed_locations 双位置")
+            continue
+        max_attempts = pool.get("max_attempts")
+        if not _is_ns_int(max_attempts) or not 1 <= max_attempts <= 10:
+            issues.append(f"{name}: max_attempts 必须为 int 1..10（拒 bool/字符串强转）")
+            continue
+        deadline = pool.get("deadline_ms", 60000)
+        if not _is_ns_int(deadline) or not 1000 <= deadline <= 300000:
+            issues.append(f"{name}: deadline_ms 必须为 int 1000..300000")
+            continue
+        candidates = pool.get("candidates")
+        if not isinstance(candidates, list):
+            issues.append(f"{name}: candidates 必须为列表")
+            continue
+        norm_cands: list[dict[str, Any]] = []
+        seen_priority: set[int] = set()
+        for cand in candidates:
+            if not isinstance(cand, dict):
+                issues.append(f"{name}: candidate must be an object")
+                continue
+            cid = cand.get("id")
+            if not isinstance(cid, str) or not cid:
+                issues.append(f"{name}: 候选 id 必须为非空字符串")
+                continue
+            if cid in seen_ids:
+                issues.append(f"{name}: 候选 id 全局唯一冲突：{cid} 已属池 {seen_ids[cid]}")
+                continue
+            priority = cand.get("priority")
+            if not _is_ns_int(priority):
+                issues.append(f"{name}: 候选 {cid} priority 必须为 int（拒 bool/字符串强转）")
+                continue
+            if priority in seen_priority:
+                issues.append(f"{name}: 候选 {cid} priority 池内唯一冲突：{priority}")
+                continue
+            kind = cand.get("kind")
+            if kind == "local":
+                model_name = cand.get("model_name")
+                if not isinstance(model_name, str) or not model_name:
+                    issues.append(f"{name}: local 候选 {cid} 须 model_name")
+                    continue
+                if model_name.startswith("fabric-"):
+                    issues.append(f"{name}: 候选 {cid} 目标禁 fabric- 前缀（池名空间保留）")
+                    continue
+                norm_cand = {"id": cid, "priority": priority,
+                             "kind": "local", "model_name": model_name}
+            elif kind == "cloud":
+                provider = cand.get("provider")
+                model_id = cand.get("model_id")
+                if not isinstance(provider, str) or not provider:
+                    issues.append(f"{name}: cloud 候选 {cid} 须 provider")
+                    continue
+                if not isinstance(model_id, str) or not model_id:
+                    issues.append(f"{name}: cloud 候选 {cid} 须 model_id")
+                    continue
+                if model_id.startswith("fabric-"):
+                    issues.append(f"{name}: 候选 {cid} 目标禁 fabric- 前缀（池名空间保留）")
+                    continue
+                norm_cand = {"id": cid, "priority": priority, "kind": "cloud",
+                             "provider": provider, "model_id": model_id}
+            else:
+                issues.append(f"{name}: 候选 {cid} kind 必须为 local|cloud")
+                continue
+            seen_ids[cid] = name
+            seen_priority.add(priority)
+            norm_cands.append(norm_cand)
+        if issues:
+            continue  # 已有 issue：不再产出该池（整体 raise）
+        merged = dict(pool)  # 未知字段 round-trip 保留（A03 行原则）
+        merged.update({"enabled": enabled and bool(norm_cands),
+                       "strategy": strategy,
+                       "allowed_locations": locs,
+                       "allow_cross_location": cross,
+                       "max_attempts": max_attempts,
+                       "deadline_ms": deadline,
+                       "candidates": sorted(norm_cands, key=lambda c: c["priority"])})
+        out[name] = merged
+    if issues:
+        raise PoolsValidationError(issues)
+    return out
+
+
 # ---------- secrets 相对名存取（A2：凭据明文只存在 secrets/，0600）----------
 
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")

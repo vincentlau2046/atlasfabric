@@ -139,11 +139,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
         # 调用方须已持有 _ADMIN_WRITE_LOCK：三域 revision 与域体同锁同快照。
         revs = {"profiles": config.read_profiles(root)["revision"],
                 "bindings": config.read_bindings(root)["revision"],
-                "keys": config.read_keys(root)["revision"]}
+                "keys": config.read_keys(root)["revision"],
+                "pools": config.read_pools(root)["revision"]}
         return {"instance": _instance_id, "revisions": revs,
-                "config_version": "cfg-{i}-p{p}-b{b}-k{k}".format(
+                "config_version": "cfg-{i}-p{p}-b{b}-k{k}-o{o}".format(
                     i=_instance_id, p=revs["profiles"],
-                    b=revs["bindings"], k=revs["keys"])}
+                    b=revs["bindings"], k=revs["keys"], o=revs["pools"])}
 
     def _domain_revision(domain: str) -> int:
         if domain == "profiles":
@@ -586,6 +587,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 模型冲突双向 fail-closed（计划 R1）：profile 不得与自有引擎声明同一模型。
                 issues = _engine_upstream_model_conflicts(
                     config.read_engines(root)["engines"], payload.get("profiles"))
+            if not issues:
+                # 块4 D6：跨 profile 同名 fail-closed（写入时显式消解）。
+                issues = _cross_profile_model_conflicts(payload.get("profiles"))
+            if not issues:
+                # 块4 评审 I3：fabric- 池名空间写禁。
+                issues = _fabric_namespace_conflicts(payload.get("profiles"), "profile")
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
@@ -786,6 +793,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 模型冲突双向 fail-closed（计划 R1，与单域 PUT 同则）
                 issues += _engine_upstream_model_conflicts(
                     config.read_engines(root)["engines"], stripped_profiles)
+            if not issues and stripped_profiles is not None:
+                # 块4 D6 + 评审 I3（与单域 PUT 同则）
+                issues += _cross_profile_model_conflicts(stripped_profiles)
+                issues += _fabric_namespace_conflicts(stripped_profiles, "profile")
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
@@ -1327,6 +1338,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if not issues:
                 issues = _engine_upstream_model_conflicts(
                     payload.get("engines"), config.read_profiles(root)["profiles"])
+            if not issues:
+                # 块4 评审 I3：fabric- 池名空间写禁。
+                issues = _fabric_namespace_conflicts(payload.get("engines"), "engine")
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
@@ -2698,6 +2712,36 @@ def _engine_upstream_model_conflicts(engines, upstreams) -> list[str]:
         for m in spec.get("models", []):
             if m in declared:
                 issues.append(f"model_conflict: {m} declared in engine {eid} and {declared[m]}")
+    return issues
+
+
+def _cross_profile_model_conflicts(profiles) -> list[str]:
+    """块4 D6：跨 profile 同名模型 fail-closed——写入时显式消解，不再默认
+    隐式字典序 first-match（存量容忍载入，诊断面点名；tie-break 明文化见契约）。"""
+    seen: dict[str, str] = {}
+    issues: list[str] = []
+    for pid, spec in (profiles or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        for m in spec.get("models", []) or []:
+            if m in seen:
+                issues.append(f"model_conflict: {m} declared in profiles "
+                              f"{seen[m]} and {pid}（跨 profile 同名须显式消解）")
+            else:
+                seen[m] = pid
+    return issues
+
+
+def _fabric_namespace_conflicts(specs, kind: str) -> list[str]:
+    """块4 评审 I3：物理模型名占用 `fabric-` 池名空间 → fail-closed——
+    命名空间互斥由写校验保证而非巧合，防物理模型被池分支静默遮蔽。"""
+    issues: list[str] = []
+    for sid, spec in (specs or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        for m in spec.get("models", []) or []:
+            if isinstance(m, str) and m.startswith("fabric-"):
+                issues.append(f"{kind} {sid}: 模型名 {m} 占用 fabric- 池名空间（保留前缀）")
     return issues
 
 
