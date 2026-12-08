@@ -32,9 +32,24 @@ health、engines/packs）+ 块1 实现与裁决（SDD ledger
 - **快照一致性**：管理读（三域 GET + 版本端点）与数据面（鉴权+路由）均持
   `_ADMIN_WRITE_LOCK` 读全；全体管理写方持锁——进程内无半代可见。
 
-## 外部直改（T8 承接，本块边界）
+## 外部直改（T8，已实现）
 
 不持进程锁的盘上手改：CAS 预检与写入间被抢先 → 整笔 409 作废（进程锁不覆盖
-外部写）。**「内容变 revision 不变」的识别、坏候选不发布半代、修复入口标注**
-未在本块实现——归 T8（块1 剩余任务）。单域 bindings PUT 无跨域校验系旧 API
-兼容语义（组合提交才做完整校验）；是否收紧单域语义归后续块裁决。
+外部写）。识别与诊断（T8）：
+
+- **写基线**：每次 CAS 写成功落 `config/.integrity.json` 侧车
+  `{域: {revision, digest}}`（digest = 域体规范 JSON 的 sha256）。基线只服务
+  诊断、不是第二事实源——基线更新失败不回滚域写，诊断退化为 unknown。
+- **诊断面**：`GET /admin/config/version` 带 `integrity` 字段，逐域
+  `ok / unknown（无基线可核：新根、升级前存量、文件未部署）/ external_versioned
+  （revision 前移：合法外部原子替换，可识别、版本令牌照常前移、不阻断提交）/
+  external_unversioned（内容变、revision 未变：坏候选）/ corrupted（文件损坏，
+  fail-closed 挡读取）`。诊断面永不 500：损坏域 revisions 该域 `null` +
+  `cfg-<inst>-degraded` 令牌（有效代不可信的可识别形态），engines 一并覆盖
+  （同一外部直改边界；不在 config_version 令牌内）。
+- **坏候选门禁**：组合提交（PUT /admin/config）在 CAS 预检后整笔拒绝未提交域
+  处于 external_unversioned 的提交（400 指名该域 + 修复路径）；**同代提交该域
+  （全量替换）即重建基线**。提交域不受门禁约束（全量替换天然重建基线）；
+  单域 PUT 不做门禁（旧 API 兼容，记账缓议）。
+- 单域 bindings PUT 无跨域校验系旧 API 兼容语义（组合提交才做完整校验）；是否
+  收紧单域语义归后续块裁决。

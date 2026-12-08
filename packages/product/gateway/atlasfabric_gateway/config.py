@@ -117,7 +117,86 @@ def _cas_write(path: Path, domain: str, body_key: str, next_body: Any, expected_
         if current_rev != expected_revision:
             raise RevisionConflict(current_rev)
         _atomic_write(path, {"revision": current_rev + 1, domain: next_body}, mode=mode)
+        _record_integrity(path, domain, current_rev + 1, next_body)
         return current_rev + 1
+
+
+# ---------- T8 外部变更识别：写基线（config/.integrity.json）+ 诊断 ----------
+# 每次 CAS 写成功后按域记录 {revision, digest}（digest = 内容体规范 JSON 的
+# sha256）。诊断状态（GET /admin/config/version 的 integrity 字段）：
+#   ok                  — 内容与基线一致（全部经管理 API 落盘）
+#   unknown             — 无基线可核（新根 / 升级前存量 / 基线不可读 / 文件未部署）
+#   external_versioned  — 文件 revision 相对基线移动（合法外部原子替换：可识别）
+#   external_unversioned— revision 未动而内容摘要不符（坏候选：手改未带版本）
+#   corrupted           — 文件存在但读取/解析失败（fail-closed 已挡读取，此处只诊断）
+
+
+def _integrity_path_for(domain_dir: Path) -> Path:
+    return domain_dir / ".integrity.json"
+
+
+def _content_digest(body: Any) -> str:
+    canon = json.dumps(body, sort_keys=True, ensure_ascii=False,
+                       separators=(",", ":"))
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+def _record_integrity(path: Path, domain: str, revision: int, body: Any) -> None:
+    """CAS 写成功 → 更新该域写基线。基线更新失败不回滚域写（域已落盘为事实，
+    诊断退化为 unknown 不阻断提交）；基线只是诊断材料，不是第二事实源。"""
+    try:
+        side = _integrity_path_for(path.parent)
+        base: dict[str, Any] = {}
+        if side.exists():
+            data = _read_json(side)
+            if isinstance(data, dict):
+                base = data
+        base[domain] = {"revision": revision, "digest": _content_digest(body)}
+        _atomic_write(side, base)
+    except (OSError, ValueError, KeyError):
+        pass  # noqa: 基线只服务诊断，失败可接受（见 docstring）
+
+
+def read_integrity(root: Path) -> dict[str, str]:
+    """逐域诊断外部直改（T8）。任何失败都落为可诊断状态而非抛出——版本端点
+    必须始终可用（它是诊断面）。engines 一并覆盖（同一外部直改边界）。"""
+    out: dict[str, str] = {}
+    side = _integrity_path_for(root / "config")
+    base: dict[str, Any] = {}
+    if side.exists():
+        try:
+            data = _read_json(side)
+            if isinstance(data, dict):
+                base = data
+        except (OSError, ValueError, KeyError):
+            base = {}  # 基线不可读 → 无基线可核
+    domains: dict[str, tuple[Path, Any]] = {
+        "profiles": (profiles_path(root), read_profiles),
+        "bindings": (bindings_path(root), read_bindings),
+        "keys": (keys_path(root), read_keys),
+        "engines": (engines_path(root), read_engines),
+    }
+    for domain, (path, read) in domains.items():
+        if not path.exists():
+            out[domain] = "unknown"  # 未部署 / 无基线可核
+            continue
+        try:
+            view = read(root)
+        except Exception:  # noqa: BLE001 — 损坏必须可诊断而非炸掉诊断面
+            out[domain] = "corrupted"
+            continue
+        rec = base.get(domain)
+        if not (isinstance(rec, dict) and isinstance(rec.get("revision"), int)
+                and isinstance(rec.get("digest"), str)):
+            out[domain] = "unknown"
+            continue
+        if int(view["revision"]) != rec["revision"]:
+            out[domain] = "external_versioned"  # revision 动了 = 带版本的外部改动
+        elif _content_digest(view[domain]) != rec["digest"]:
+            out[domain] = "external_unversioned"  # 内容变、revision 未变 = 坏候选
+        else:
+            out[domain] = "ok"
+    return out
 
 
 def upstreams_path(root: Path) -> Path:

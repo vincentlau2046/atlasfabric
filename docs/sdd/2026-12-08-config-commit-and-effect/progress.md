@@ -75,3 +75,36 @@
 - Ruling T7-b（stop 归属按账本）: kill 依据从「classify 端口探测」改为「账本 pid 存活」——账本是我们 start/adopt 的所有权记录，端口探测只该用于地址判定不该用于所有权判定。代价：若账本 pid 被复用（进程死后 pid 被他人占用且账本未清），会误杀——pid 复用窗口极小且 reconcile 启动时清陈旧账本，接受。
 - Ruling T7-c（卸包冲突语义）: 卸载窗内声明改动 → 409 + 回滚 installed + 保留新声明（引擎进程已尽力停止——消息如实，不声称引擎仍在运行）。重试卸载会命中所有权核验 409（snap 过期），操作者须先在引擎域处置声明——符合审计「卸包报冲突并保留新声明」。
 - 记录（非本块缺陷）：包引擎 spec 的端口同时存在于 `port` 与 `launch.argv`（`--port <port>`），只改其一产生自相矛盾声明——重部署时新进程绑旧 argv 端口、就绪探测等声明端口 → 超时失败。`_validate_engines` 不做跨字段一致性校验。是否加校验归后续块讨论（本块测试按一致形状编辑）。
+
+## T8 外部变更识别（2026-12-08，块1 gate4 收口）
+
+- **[x] T8** 完成：写基线侧车 `config/.integrity.json`（每次 CAS 写成功落
+  `{域: {revision, digest}}`，digest = 域体规范 JSON sha256）+ 诊断面
+  （`GET /admin/config/version` 增 `integrity` 字段：ok/unknown/
+  external_versioned/external_unversioned/corrupted）+ 坏候选门禁（组合提交
+  CAS 预检后，未提交域 external_unversioned → 400 指名域 + 修复路径）。
+  测试 tests/test_external_changes.py（ext0 基线全 ok / ext1 带版本外部改动
+  可识别不阻断 / ext2 坏候选可诊断 + 门禁 + 同代重建 / ext3 损坏域诊断面
+  不 500）。
+- **顺序偏差自陈**：config.py 侧（_record_integrity/read_integrity）在端点与
+  门禁测试之前先行落码——实现写基线时顺手完成；server 面与测试仍按 RED→GREEN
+  （ext0–ext3 四测先跑：3×KeyError('integrity') + ext3 端点 ConfigError 500
+  逸出，后 4/4 绿）。教训登记：纯文件层工具函数与消费它的端点拆开时，前者
+  没有「先看到的失败」可看——后续任务一律以消费面测试为 RED 起点。
+- Ruling T8-a（诊断面容错）: 损坏域不打满端点——version 端点对
+  _generation_meta_locked 加容错（异常 → 三域 revisions null +
+  `cfg-<inst>-degraded` 令牌 + integrity.corrupted 指名域）。degraded 令牌
+  修复后必然变化（回到正常形态）→ 轮询客户端不会停在坏代上。其余管理 GET
+  （三域正文）维持原 fail-closed 行为不动——诊断面是 version 端点自身。
+- Ruling T8-b（门禁范围）: 只拦 external_unversioned（有效代不可信的形态）；
+  external_versioned（revision 前移的合法外部原子替换）可识别不阻断——CAS
+  按域 revision 照常保护，且操作者可能就是合法的外部工具（导入流），BLOCK
+  它违背 gate4「合法外部改动可识别」的本意。提交域不受门禁约束（全量替换
+  天然重建基线）。单域 PUT 不做门禁（旧 API 兼容，与 bindings-PUT 记账同批
+  归后续块）。
+- Ruling T8-c（基线非第二事实源）: .integrity.json 只服务诊断——基线更新
+  失败不回滚域写（域已落盘为事实，诊断退化为 unknown 不阻断提交）；损坏的
+  侧车本身 → 无基线可核（unknown），不产生误报 corrupted。
+- 记录（测试事故，非产品缺陷）: ext0 首跑 keys 误报 unknown——自查为测试
+  setUp 漏 write_keys（CommitTestBase 有、本类漏），keys.json 未落盘时
+  unknown 是 read_integrity 的正确诊断。产品码零改动，测试补播种后 4/4 绿。

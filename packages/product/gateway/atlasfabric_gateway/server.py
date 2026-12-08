@@ -356,9 +356,20 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path == "/admin/config/version":
                 # 块1 T4：轻量版本端点——前台轮询「版本没变不取正文」的基础；
                 # 只含实例标识与三域 revision，无任何秘密。
+                # 块1 T8：integrity 逐域诊断外部直改（ok/unknown/external_versioned/
+                # external_unversioned/corrupted）。本端点是诊断面：损坏域不炸端点
+                # ——revisions 该域 null + degraded 令牌（有效代不可信的可识别形态）。
                 with _ADMIN_WRITE_LOCK:
-                    meta = _generation_meta_locked()
-                self._json(200, meta, headers={"Cache-Control": "no-store"})
+                    try:
+                        meta = _generation_meta_locked()
+                    except Exception:  # noqa: BLE001 — 诊断面永不 500（T8）
+                        meta = {"instance": _instance_id,
+                                "revisions": {"profiles": None, "bindings": None,
+                                              "keys": None},
+                                "config_version": f"cfg-{_instance_id}-degraded"}
+                    integrity = config.read_integrity(root)
+                self._json(200, {**meta, "integrity": integrity},
+                           headers={"Cache-Control": "no-store"})
             elif path == "/admin/keys":
                 # 终审 I-D：密钥清单（含明文域）不进任何缓存。
                 # A2：读侧零明文——条目只出 ref；key_digest 是值的 sha256 前缀，
@@ -789,6 +800,21 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             self._json(409, {"error": "revision_conflict",
                                              "current": current})
                             return
+                    # T8 写门禁：未提交域存在「内容变、revision 未变」的坏候选
+                    # （external_unversioned）→ 有效代不可信，整笔拒绝并指名修复
+                    # 路径（同代提交该域以重建基线）。提交域全量替换天然重建基线，
+                    # 不受门禁约束；带版本的外部改动（external_versioned）合法可
+                    # 识别，不由本门禁拦截（CAS 按域 revision 照常保护）。
+                    tainted = [d for d in ("profiles", "bindings", "keys")
+                               if d not in domains
+                               and config.read_integrity(root)[d]
+                               == "external_unversioned"]
+                    if tainted:
+                        self._json(400, {"error": "invalid_config", "issues": [
+                            f"域 {tainted} 存在未带版本的外部修改（内容变、"
+                            f"revision 未变），有效代不可信：先同代提交该域重建"
+                            f"基线，再提交其余域"]})
+                        return
                     if stripped_profiles is not None or isinstance(bindings_in, dict):
                         # 跨域一致性（T2-c 终审 + 安全评审 F1，锁内判定）：提交后
                         # bindings 全集引用的 profile 必须存在于提交后的 profiles
