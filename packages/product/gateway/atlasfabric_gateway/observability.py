@@ -292,7 +292,13 @@ class SseUsageScanner:
     透传不受影响（终审 Important：无换行长事件每次 feed 复制全部字节会无界增长）。
     """
 
-    _MAX_LINE_BYTES = 65536
+    # 0.1.14 I-2：与桥接侧行 cap（server.py I17 = 1<<20）对齐——read1 使分片
+    # 到达成常态，64KiB 会误伤跨片合法大行；超限「未完成行」仍 fail-closed
+    # （sse_line_overflow），完整行仍按完整文法消费，不以完成态压制。
+    _MAX_LINE_BYTES = 1 << 20
+    # 0.1.14 I-1 安全评审二轮：finish 捷径的 tracked choice 数上限（防恶意
+    # index 面无界放大内存）；超限停增长并永久禁用捷径。
+    _MAX_TRACKED_CHOICES = 256
 
     def __init__(self, start_monotonic: float | None = None) -> None:
         self._buffer = b""
@@ -303,7 +309,12 @@ class SseUsageScanner:
         self._anthropic_started = False
         self._error_seen = False
         self._overflow_seen = False  # 单行超限：无法按完整文法解析，记账 fail-closed
-        self._completed = False  # OpenAI [DONE] 或 Anthropic message_stop 已见
+        self._sentinel_completed = False  # [DONE] / message_stop（可信哨兵，粘性）
+        self._choices_seen: set[int] = set()  # observed choice index（上限 256）
+        self._choices_finished: set[int] = set()  # 已出 finish_reason 的 choice index
+        self._finish_shortcut_ok = True  # 流形状含糊/超限即永久禁用 finish 捷径
+        self._saw_explicit_index = False  # 显隐 index 混用侦测
+        self._saw_implicit_choice = False
         self._start = time.monotonic() if start_monotonic is None else start_monotonic
         self._ttft_ms: int | None = None
 
@@ -322,9 +333,19 @@ class SseUsageScanner:
 
     @property
     def completed(self) -> bool:
-        """块3 T2：流以协议终态收尾（[DONE] / message_stop）——False 即提前
-        EOF（透传路径无 [DONE] 收尾，客户端同样未见终态，账本如实记）。"""
-        return self._completed
+        """流以协议终态收尾：可信哨兵（OpenAI [DONE] / Anthropic
+        message_stop，粘性）或 finish_reason 捷径（0.1.14 I-1：单 choice 与
+        bridge _finish_seen 同判据；多 choice 须全部 observed choice 已
+        finish）。捷径按当前集合即时计算、不落粘性闩（安全评审二轮：后到的
+        新 choice 未完成不得被既有完成态掩盖），且仅当流形状单义有界——含糊
+        （同帧多 choice 缺 index / 显隐混用）、非法 index 类型、distinct
+        index 超限均永久禁用捷径，回落仅认哨兵。终态全无即提前 EOF，账本
+        如实记。"""
+        return self._sentinel_completed or (
+            self._finish_shortcut_ok
+            and bool(self._choices_seen)
+            and self._choices_finished >= self._choices_seen
+        )
 
     @property
     def overflow_seen(self) -> bool:
@@ -357,6 +378,55 @@ class SseUsageScanner:
         except Exception:
             pass  # 旁路扫描永不向数据面抛异常
 
+    def _observe_choices(self, choices: list) -> None:
+        """0.1.14 I-1 安全评审：finish 捷径只在单义有界的流形状上生效——
+        同帧多 choice 缺 index（无法归并单义）、显式/隐式 index 混用（跨帧
+        同理）、非法 index 类型、结构非法或 distinct index 超
+        _MAX_TRACKED_CHOICES，任一出现即永久禁用捷径（回落仅认哨兵；缺哨兵
+        即如实记提前 EOF——含糊流的账本方向为过报而非漏报）。"""
+        entries: list[tuple[int | None, bool]] = []  # (index 或 None, finish?)
+        malformed = False
+        for choice in choices:
+            if not isinstance(choice, dict):
+                malformed = True
+                continue
+            idx = choice.get("index")
+            fr = bool(choice.get("finish_reason"))
+            if idx is None:
+                entries.append((None, fr))
+            elif isinstance(idx, int) and not isinstance(idx, bool):
+                entries.append((idx, fr))
+            else:
+                malformed = True
+        if malformed:
+            self._finish_shortcut_ok = False
+        implicit = [e for e in entries if e[0] is None]
+        explicit = [e for e in entries if e[0] is not None]
+        if ((len(entries) > 1 and implicit) or (implicit and explicit)
+                or (implicit and self._saw_explicit_index)
+                or (explicit and self._saw_implicit_choice)):
+            self._finish_shortcut_ok = False  # 形状含糊：多隐式 / 显隐混用
+        if implicit:
+            self._saw_implicit_choice = True
+        if explicit:
+            self._saw_explicit_index = True
+        for idx, fr in explicit:
+            if idx not in self._choices_seen and \
+                    len(self._choices_seen) >= self._MAX_TRACKED_CHOICES:
+                self._finish_shortcut_ok = False  # 超限：停增长并禁用捷径
+                break
+            self._choices_seen.add(idx)
+            if fr:
+                self._choices_finished.add(idx)
+        for _, fr in implicit:  # 隐式仅单 choice 帧可达此处，归并 index 0
+            if 0 not in self._choices_seen and \
+                    len(self._choices_seen) >= self._MAX_TRACKED_CHOICES:
+                self._finish_shortcut_ok = False
+                break
+            self._choices_seen.add(0)
+            if fr:
+                self._choices_finished.add(0)
+
     def _consume_line(self, raw: bytes) -> None:
         line = raw.decode("utf-8", errors="replace").strip()
         if line.startswith("event:") and line[6:].strip().lower() == "error":
@@ -368,7 +438,7 @@ class SseUsageScanner:
         if not payload_text:
             return  # 空 data 事件非终态（安全评审：不得据此置完成态）
         if payload_text == "[DONE]":
-            self._completed = True
+            self._sentinel_completed = True
             return
         try:
             payload = json.loads(payload_text)
@@ -379,7 +449,12 @@ class SseUsageScanner:
         if payload.get("error") is not None or payload.get("type") == "error":
             self._error_seen = True
         if payload.get("type") == "message_stop":
-            self._completed = True
+            self._sentinel_completed = True
+        # 0.1.14 I-1：OpenAI 兼容流 finish_reason 终态捷径——按单义有界流形状
+        # 生效（安全评审两轮：多 choice 全完成、即时计算不落闩、含糊/超限禁用）。
+        choices = payload.get("choices")
+        if isinstance(choices, list):
+            self._observe_choices(choices)
         msg_type = payload.get("type")
         if msg_type == "message_start":
             self._anthropic_started = True

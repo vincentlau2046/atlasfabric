@@ -2,7 +2,19 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## [0.1.13] — 2026-12-08
+## [0.1.14] — 2026-12-09（正式发布）
+
+### 块3 评审修复批（Mac 独立评审 I-1/I-2 + Minor 处置）
+
+**网关**
+- I-1 直通流完成判定：OpenAI 兼容流出现 choices[].finish_reason 即协议终态（与桥接 _finish_seen 同判据）——合规上游发完 finish_reason 即关闭时不再误记 premature_eof；[DONE]/finish_reason/message_stop 皆无仍如实记提前 EOF。多 choice 流须全部 observed choice 均已 finish 方记终态，完成态按当前流即时计算（后到 choice 未完成不沿用既有完成态）；形状含糊（多 choice 缺 index / 显隐混用）或 choice 数超限的流回落仅认 [DONE]/message_stop 哨兵（安全评审两轮：终态捷径不得掩盖截断）。
+- I-2 采集行上限对齐桥接（1MiB）：read1 使分片到达成常态，64KiB 上限会误伤跨片合法大行（误报 sse_line_overflow 且丢 usage）；超限未完成行仍整体放弃并 fail-closed，不以完成态压制（两轮安全评审防线不变）。
+- M-2 cloud_path 单点定义于 config.py（cloud 模块导入复用，引用面不变）。
+
+**控制台**
+- M-1 路由页健康徽标注释与块3 T5 交付行为对齐（维护动作对非 ok 态开放）。
+
+## [0.1.13] — 2026-12-08（正式发布）
 
 ### 块3 网关正确性
 
