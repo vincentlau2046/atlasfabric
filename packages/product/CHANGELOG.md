@@ -2,6 +2,26 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.13] — 2026-12-08
+
+### 块3 网关正确性
+
+**流式转发与账本**
+- 首帧早于结束：上游字节迭代改单次读取（read1）——close-delimited 响应的小首帧即刻交付，不再等满缓冲/EOF（TTFT 随之可信）。
+- 流内失败记账一条：带内错误帧（event:error / data.error / Anthropic type:error）、透传无协议终态收尾（premature_eof）、桥接截断（stream_truncated）均入账，保留已发 HTTP 状态与已观测用量；一次请求一条失败记录；首个下游字节后不重放（恰一次上游连接钉住）。
+- 扫描器安全加固（两轮自动评审处置）：空 data 行不置完成态（不得掩盖截断）；完整行按完整文法增量消费（上限只约束未完成行）；超限未完成行整体放弃并 fail-closed 记账（sse_line_overflow）——无第二弱文法、无跨丢弃界漏检。
+- 包装响应 token 口径一致：parse_usage 按 openai_to_anthropic 同规则解 {"data":{…}} 信封（顶层优先）。
+
+**单目标解析与维护**
+- 短名与别名转发同一规范 ID：别名指向 spec 短名时规范化为 model_id（记账保留客户端请求名）。
+- 控制台坏节点维护解锁：down/unbound/pending 行编辑与停用可用（「允许维护」≠「允许接流」）。
+
+**测试基建**
+- 网关 pytest（无 GPU 核心用例）纳入 CI 必过门禁。
+- product-e2e Mac 可移植：wc -l 输出规范化 ×3；28b 运行时目录按平台推导。
+- 行内 provider 测试徽标绑配置指纹（改配置后旧「通过」不沿用，存量 fail-closed）。
+- cloud 域接入完整性诊断（版本端点 integrity + 设置页诊断卡）。
+
 ## [0.1.12] — 2026-12-08（正式发布）
 
 ### 块2 WebUI 同步与编辑安全
