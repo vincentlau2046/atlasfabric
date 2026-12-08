@@ -52,12 +52,20 @@ function stubDefault(overrides?: { profiles?: unknown; bindings?: unknown; statu
     const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
     if (path === "/admin/profiles") return jsonResponse(overrides?.profiles ?? PROFILES);
     if (path === "/admin/bindings") return jsonResponse(overrides?.bindings ?? BINDINGS);
+    if (path === "/admin/config" && _init?.method === "PUT") {
+      // 组合提交成功应答（块1 T2 形状；断言针对请求体，store 语义在 samegen 套件）
+      return jsonResponse({
+        revisions: { profiles: 3, bindings: 2, keys: 0 },
+        instance: "test0001",
+        config_version: "cfg-test0001-p3-b2-k0",
+      });
+    }
     if (path === "/api/status") return jsonResponse(overrides?.status ?? STATUS_OK);
     throw new Error(`unexpected fetch: ${path}`);
   });
 }
 
-describe("RoutingPage（0.1.9 C：分层事实源 + 健康徽标 + 接入声明）", () => {
+describe("RoutingPage（分层事实源 + 健康徽标 + 接入声明；块1 T2/T3 保存走 /admin/config 组合提交）", () => {
   it("列表渲染合并行（id/地址/模型/健康徽标），密钥不回显", async () => {
     vi.stubGlobal("fetch", stubDefault());
     renderPage();
@@ -95,7 +103,7 @@ describe("RoutingPage（0.1.9 C：分层事实源 + 健康徽标 + 接入声明�
     expect(screen.getByTestId("route-toggle-u1")).toBeDisabled();
   });
 
-  it("添加成功：profiles PUT 带 ingress/key、bindings PUT 带端点，桥接（无 anthropic 端点）默认", async () => {
+  it("添加成功：一次 /admin/config 组合提交带 ingress/key + 端点，桥接（无 anthropic 端点）默认", async () => {
     const f = stubDefault();
     vi.stubGlobal("fetch", f);
     renderPage();
@@ -106,20 +114,18 @@ describe("RoutingPage（0.1.9 C：分层事实源 + 健康徽标 + 接入声明�
     await userEvent.setup().click(screen.getByTestId("route-save"));
     await waitFor(() => expect(screen.getByTestId("route-ok")).toHaveTextContent("已保存"));
     const putCalls = f.mock.calls.filter(([, init]) => init?.method === "PUT");
-    const profPut = putCalls.find(([input]) => String(input).includes("/admin/profiles"));
-    const bndPut = putCalls.find(([input]) => String(input).includes("/admin/bindings"));
-    expect(profPut).toBeDefined();
-    const profBody = JSON.parse(String(profPut?.[1]?.body));
-    expect(profBody.expected_revision).toBe(2);
-    expect(profBody.profiles.u2).toMatchObject({
+    const cfgPut = putCalls.find(([input]) => String(input).includes("/admin/config"));
+    expect(cfgPut).toBeDefined();
+    // 块1 T2/T3：新条目也走一次组合提交（不再拆分 profiles/bindings 双 PUT）
+    expect(putCalls).toHaveLength(1);
+    const cfgBody = JSON.parse(String(cfgPut?.[1]?.body));
+    expect(cfgBody.expected).toEqual({ profiles: 2, bindings: 1 });
+    expect(cfgBody.profiles.u2).toMatchObject({
       models: ["vlm", "ocr"], enabled: true,
       ingress: { openai: true, anthropic: true }, key: "sk-new",
     });
-    expect(bndPut).toBeDefined();
-    const bndBody = JSON.parse(String(bndPut?.[1]?.body));
-    expect(bndBody.expected_revision).toBe(1);
-    expect(bndBody.bindings.u2).toMatchObject({ openai_base_url: "http://127.0.0.1:8003" });
-    expect(bndBody.bindings.u2.anthropic_base_url).toBeUndefined(); // 桥接：无 anthropic 端点
+    expect(cfgBody.bindings.u2).toMatchObject({ openai_base_url: "http://127.0.0.1:8003" });
+    expect(cfgBody.bindings.u2.anthropic_base_url).toBeUndefined(); // 桥接：无 anthropic 端点
     expect(screen.getByTestId("route-base-url")).toHaveValue("");
   });
 
@@ -133,9 +139,9 @@ describe("RoutingPage（0.1.9 C：分层事实源 + 健康徽标 + 接入声明�
     expect(screen.getByTestId("route-anthropic-mode")).toHaveTextContent("直通");
     await userEvent.setup().click(screen.getByTestId("route-save"));
     await waitFor(() => expect(screen.getByTestId("route-ok")).toHaveTextContent("已保存"));
-    const bndPut = f.mock.calls.find(([input, init]) => String(input).includes("/admin/bindings") && init?.method === "PUT");
-    const bndBody = JSON.parse(String(bndPut?.[1]?.body));
-    expect(bndBody.bindings.u2.anthropic_base_url).toBe("http://127.0.0.1:8004");
+    const cfgPut = f.mock.calls.find(([input, init]) => String(input).includes("/admin/config") && init?.method === "PUT");
+    const cfgBody = JSON.parse(String(cfgPut?.[1]?.body));
+    expect(cfgBody.bindings.u2.anthropic_base_url).toBe("http://127.0.0.1:8004");
   });
 
   it("关闭：取消勾选 → ingress.anthropic=false、anthropic 端点输入隐藏、模式显示 关闭", async () => {
@@ -150,7 +156,7 @@ describe("RoutingPage（0.1.9 C：分层事实源 + 健康徽标 + 接入声明�
     await userEvent.setup().type(screen.getByTestId("route-models"), "vlm");
     await userEvent.setup().click(screen.getByTestId("route-save"));
     await waitFor(() => expect(screen.getByTestId("route-ok")).toHaveTextContent("已保存"));
-    const profPut = f.mock.calls.find(([input, init]) => String(input).includes("/admin/profiles") && init?.method === "PUT");
+    const profPut = f.mock.calls.find(([input, init]) => String(input).includes("/admin/config") && init?.method === "PUT");
     const profBody = JSON.parse(String(profPut?.[1]?.body));
     expect(profBody.profiles.u2.ingress).toEqual({ openai: true, anthropic: false });
   });
@@ -167,7 +173,7 @@ describe("RoutingPage（0.1.9 C：分层事实源 + 健康徽标 + 接入声明�
     await userEvent.setup().type(screen.getByTestId("route-models"), ", demo-model-2");
     await userEvent.setup().click(screen.getByTestId("route-save"));
     await waitFor(() => expect(screen.getByTestId("route-ok")).toHaveTextContent("已保存"));
-    const profPut = f.mock.calls.find(([input, init]) => String(input).includes("/admin/profiles") && init?.method === "PUT");
+    const profPut = f.mock.calls.find(([input, init]) => String(input).includes("/admin/config") && init?.method === "PUT");
     const profBody = JSON.parse(String(profPut?.[1]?.body));
     expect(profBody.profiles.u1).toBeDefined();
     expect(profBody.profiles.u2).toBeUndefined(); // 编辑不新建
@@ -192,8 +198,8 @@ describe("RoutingPage（0.1.9 C：分层事实源 + 健康徽标 + 接入声明�
   it("409 → 冲突提示 + 表单输入保留（不静默覆盖）", async () => {
     const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
-      if (path === "/admin/profiles" && init?.method === "PUT") {
-        return jsonResponse({ error: "revision_conflict", current_revision: 9 }, 409);
+      if (path === "/admin/config" && init?.method === "PUT") {
+        return jsonResponse({ error: "revision_conflict", current: { profiles: 9, bindings: 9, keys: 0 } }, 409);
       }
       if (path === "/admin/profiles") return jsonResponse(PROFILES);
       if (path === "/admin/bindings") return jsonResponse(BINDINGS);
@@ -213,7 +219,7 @@ describe("RoutingPage（0.1.9 C：分层事实源 + 健康徽标 + 接入声明�
   it("400 invalid_config → issues 列表透出", async () => {
     const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
-      if (path === "/admin/profiles" && init?.method === "PUT") {
+      if (path === "/admin/config" && init?.method === "PUT") {
         return jsonResponse({ error: "invalid_config", issues: ["u2: ingress 必须含 openai/anthropic 两个布尔"] }, 400);
       }
       if (path === "/admin/profiles") return jsonResponse(PROFILES);
@@ -233,7 +239,7 @@ describe("RoutingPage（0.1.9 C：分层事实源 + 健康徽标 + 接入声明�
   it("网络错 → failed 消息", async () => {
     const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
-      if (path === "/admin/profiles" && init?.method === "PUT") throw new TypeError("Failed to fetch");
+      if (path === "/admin/config" && init?.method === "PUT") throw new TypeError("Failed to fetch");
       if (path === "/admin/profiles") return jsonResponse(PROFILES);
       if (path === "/admin/bindings") return jsonResponse(BINDINGS);
       if (path === "/api/status") return jsonResponse(STATUS_OK);
@@ -264,8 +270,11 @@ describe("RoutingPage 并发写防御（安全评审 #8）", () => {
     let gets = 0;
     const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
-      if (path === "/admin/profiles" && init?.method === "PUT") {
+      if (path === "/admin/config" && init?.method === "PUT") {
         throw new Error("stale save must not PUT");
+      }
+      if (path === "/admin/profiles" && init?.method === "PUT") {
+        throw new Error("stale save must not PUT (legacy path)");
       }
       if (path === "/admin/profiles") {
         gets += 1;

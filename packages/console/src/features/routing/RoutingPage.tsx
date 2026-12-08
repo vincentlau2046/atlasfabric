@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card } from "@atlaswork/ui-kit";
 import {
   fetchUpstreamsLayered,
-  putBindings,
+  putConfigCommit,
   putProfiles,
   type BindingSpec,
   type ProfileSpec,
@@ -60,8 +60,10 @@ export function RoutingPage() {
   const [saving, setSaving] = useState(false);
   // 编辑快照（安全评审 #8-2）：表单打开时的 profile 原文——保存时与最新值
   // 比对，条目已被他人修改（如 ingress 收紧）即拒绝写入（fail-closed），
-  // 防 stale 编辑静默回滚他人变更。
+  // 防 stale 编辑静默回滚他人变更。binding 同测（块1 T3）：防旧草稿 URL
+  // 覆盖另一页刚写入的较新端点。
   const [editSnap, setEditSnap] = useState<string | null>(null);
+  const [bindSnap, setBindSnap] = useState<string | null>(null);
 
   const anthMode = anthropicMode(anthEnabled, anthBase);
   const parsedModels = () =>
@@ -71,6 +73,8 @@ export function RoutingPage() {
     setEditingId(row.id);
     const spec = view?.profilesView.profiles?.[row.id];
     setEditSnap(spec ? JSON.stringify(spec) : null);
+    const bnd = view?.bindingsView.bindings?.[row.id];
+    setBindSnap(JSON.stringify(bnd ?? null));
     setBaseUrl(row.base_url ?? "");
     setApiKey("");
     setModels(row.models.join(", "));
@@ -82,6 +86,7 @@ export function RoutingPage() {
   function resetForm() {
     setEditingId(null);
     setEditSnap(null);
+    setBindSnap(null);
     setBaseUrl("");
     setApiKey("");
     setModels("");
@@ -118,6 +123,13 @@ export function RoutingPage() {
           setVerdict({ ok: false, kind: "conflict", current_revision: latest.profilesView.revision });
           return;
         }
+        // 块1 T3：binding 纳入同一快照防御——表单打开后 binding 被他人改动
+        //（典型：另一页只改端点）→ 拒绝，防旧草稿 URL 覆盖较新端点（B5 丢写）。
+        const freshBinding = existingBindings[id] ?? null;
+        if (JSON.stringify(freshBinding) !== bindSnap) {
+          setVerdict({ ok: false, kind: "conflict", current_revision: latest.bindingsView.revision });
+          return;
+        }
       }
       const spec: ProfileSpec = {
         kind: prior?.kind ?? "cloud",
@@ -132,14 +144,6 @@ export function RoutingPage() {
         note: prior?.note ?? "",
         ...(apiKey ? { key: apiKey } : {}), // write-only：留空=保持原值
       };
-      const pv = await putProfiles(
-        { ...existingProfiles, [id]: spec },
-        latest.profilesView.revision,
-      );
-      if (!pv.ok) {
-        setVerdict(pv);
-        return;
-      }
       const priorBinding: BindingSpec | undefined = existingBindings[id];
       const binding: BindingSpec = {
         ...priorBinding,
@@ -150,12 +154,22 @@ export function RoutingPage() {
           : { anthropic_base_url: undefined }),
       };
       if (!binding.anthropic_base_url) delete binding.anthropic_base_url;
-      const bv = await putBindings(
-        { ...existingBindings, [id]: binding },
-        latest.bindingsView.revision,
+      // 块1 T2/T3：profiles+bindings 一次组合提交（同 expected 同代生效）——
+      // 第二域失败零部分写入，失败重试不产生重复 ID，拆分双 PUT 的部分成功
+      // 面移除。toggle（单域声明）仍走 putProfiles。
+      const cv = await putConfigCommit({
+        expected: { profiles: latest.profilesView.revision, bindings: latest.bindingsView.revision },
+        profiles: { ...existingProfiles, [id]: spec },
+        bindings: { ...existingBindings, [id]: binding },
+      });
+      setVerdict(
+        cv.ok
+          ? { ok: true, revision: cv.revisions.profiles }
+          : cv.kind === "conflict"
+            ? { ok: false, kind: "conflict", current_revision: cv.current.bindings ?? cv.current.profiles }
+            : cv,
       );
-      setVerdict(bv);
-      if (bv.ok) {
+      if (cv.ok) {
         resetForm();
         await qc.invalidateQueries({ queryKey: ["af-upstreams"] });
         await qc.invalidateQueries({ queryKey: ["af-status"] });
