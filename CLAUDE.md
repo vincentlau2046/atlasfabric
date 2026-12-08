@@ -25,9 +25,9 @@
   分配；**SDD ledger 入仓** `docs/sdd/<plan>/progress.md` 随实现分支走；
   **主体切换**按文档 §4 协议（用户一句话随时切：推全部 WIP → ledger 交接行 →
   PR handover → 同分支 worktree 接手）；无认领 = **支援角色**（评审/验证/docs PR，
-  不向实现分支直推）。当前分工：主线空闲（0.1.9 配置分层已发布，vince-pc 主写完成）；
-  下块认领见认领板。
-  - **开工/复工**：`git fetch --prune origin`，从最新 `origin/main` 的明确 SHA 开短分支，续做时重新核对；不拿本地滞后的 `main`、运行版本或 npm `latest` 当开发基点。
+  不向实现分支直推）；**通知协议 §8**（2026-12-08：协议节点主动 ping 对侧写收端
+  inbox，不可达走 PR 评论 + 报告用户）。当前分工见认领板。
+  - **开工/复工**：**读 ping inbox**（`~/.local/state/atlasfabric/ping-inbox.log`，机制 §8）；`git fetch --prune origin`，从最新 `origin/main` 的明确 SHA 开短分支，续做时重新核对；不拿本地滞后的 `main`、运行版本或 npm `latest` 当开发基点。
   - **合入前**：重新 fetch，核对 `git merge-base --is-ancestor origin/main HEAD`。落后时由主写端在任务分支 `git merge origin/main`，更新 PR 并按新 head 复验受影响项。逐条合入；前一条改变 `main` 后，下一条重核。合并由用户执行，或按该次明确授权由指定端执行。
   - **平台门禁**：`af-mainline` 用 PR 的实际 head（不是 GitHub 合成合并提交）对照当次拉取的 `origin/main`。门禁脚本入主线后使用主线副本；引入门禁的 PR 先自测。检查在 `main` 可用后设为必过，并在分支保护开启「合入前必须与基线同步」以覆盖检查结束到点击合入之间的变化。这个 Git 检查不代替评审或双端验收。
 - **新 session 一律 worktree 隔离**：接手即 `git worktree add /tmp/<dir> <branch> <显式基点>`，
