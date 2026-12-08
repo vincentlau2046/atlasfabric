@@ -1,6 +1,6 @@
 # SDD ledger — plan: docs/architecture/atlasfabric-0.1.x-completion.md §1.2 块4「独立模型池」
 
-设计状态：**草案（迁前审视落盘；待 Mac fresh-context 评审 + 用户批准后实施）**｜裁决日期与范围：2026-12-08，块4 全部（A02/A03；B2/B3/B4）｜保留项：见审视表「处置」列｜必验平台与隔离方式：vince-pc Linux（单测 + 真实打包 tgz 制品 e2e + stub 容器/端点 + 假时钟）；Mac 支援评审 + 浏览器双页/四视口双主题（§1.3 分工）｜回退动作：patch 位回退（0.1.14 制品 → 0.1.13；新增 pools.json 为旧版不读的新文件，回退不碰既有域）｜负责端：本审视由 vince-pc 执笔；实现 owner 以认领板为准（本 PR 为 docs-only，不占实现线）。
+设计状态：**定稿（2026-12-09 Mac 方案评审通过——0C/4I/5M，D1–D7 全项通过、D5 三修订后放行；I1–I4 已采纳落账；实施经用户完全托管授权推进）**｜裁决日期与范围：2026-12-08，块4 全部（A02/A03；B2/B3/B4）｜保留项：见审视表「处置」列｜必验平台与隔离方式：vince-pc Linux（单测 + 真实打包 tgz 制品 e2e + stub 容器/端点 + 假时钟）；Mac 支援评审 + 浏览器双页/四视口双主题（§1.3 分工）｜回退动作：patch 位回退（0.1.15 制品 → 0.1.14；新增 pools.json 为旧版不读的新文件，回退不碰既有域）｜负责端：本审视由 vince-pc 执笔；实现 owner 以认领板为准（本 PR 为 docs-only，不占实现线）。
 
 依据：路线图 §1.2 块4 行 + §1.1「阻断池客户迁移」行；生产就绪档 B2/B3/B4 定义（origin/docs/production-readiness@e4e4321，未合入分支，定义以此引用为准）；裁决点③「池语义承接 = IF priority_failover / first_only 对齐」（#64 已批准，§1.4 收敛原则 4 维持有效）。
 
@@ -13,7 +13,7 @@
 - **AF 基线**：origin/main `1f1ad29`（PR #78 合入，块3 完；0.1.13 版本位已占）。本审视全部 AF 证据以该 SHA 取证。
 - **IF 吸收源（修正，见 N1）**：池语义取证基线 = **IF origin/main `35aeb10`（7.12.50）**，而非冻结点 `8c9f490`。理由：冻结后已有池桥修复轮（e18e443 + 5e125d9，7.12.48/49/50，冻结例外）修复生产实测缺陷；按 8c9f490 吸收会把已知生产缺陷复刻进 AF。生产就绪档「生产锚定 v7.12.47」的口径对池域已被 7.12.48–50 越过，本审视按「吸收生产实证语义」原则取新基线（D1 裁决点）。
 - **用户操作定义边界**：装 `@atlaswork/atlasfabric` tgz 后，用两个可识别 stub 目标建池、调序、dry-run 预览、真实推理命中预期落点；`first_only` 首选失败不改投、`priority_failover` 按序切；429 限额按 Retry-After 同目标重试；4xx 确定性拒绝不回落；一个页改序另一页与下一请求观察到同一新落点；**非池直路由行为保持不变**。`fabric-*` 客户端按 A/B 批次③前提不改模型名迁移。
-- **输入**：IF 冻结池语义（selector / pool_forward / config / admin / dispatch 五件）+ 两端现网实况（IF 生产池 `fabric-flash` 等在用，Claude Code 经 fabric-* 接入）。**输出**：AF 产品网关新增池路由类 + 管理端点族 + 控制台池编辑页。**状态写入者**：仅网关管理 API（复用块1 配置服务，不新增第二个池写者）。**外部依赖**：既有 engines.json / cloud.json / 健康探测 / 块1 版本契约 / 块2 同步层。**必须保留的失败行为**：引擎所有权边界（池只读引擎态，绝不启停引擎——ready_only）、off 语义、CAS 409/400 verdict、fail-closed 校验、直路由三级判定序（engine→upstream→cloud）不变。
+- **输入**：IF 冻结池语义（selector / pool_forward / config / admin / dispatch 五件）+ 两端现网实况（IF 现网生产池在用〔池名脱敏〕，Claude Code 经 fabric-* 接入）。**输出**：AF 产品网关新增池路由类 + 管理端点族 + 控制台池编辑页。**状态写入者**：仅网关管理 API（复用块1 配置服务，不新增第二个池写者）。**外部依赖**：既有 engines.json / cloud.json / 健康探测 / 块1 版本契约 / 块2 同步层。**必须保留的失败行为**：引擎所有权边界（池只读引擎态，绝不启停引擎——ready_only）、off 语义、CAS 409/400 verdict、fail-closed 校验、直路由三级判定序（engine→upstream→cloud）不变。
 
 ### 逐项过清单（A-ID + 新发现）
 
@@ -26,13 +26,13 @@
 | B2 路由确定性 | **N6（新，已核实）**：直路由域内同名隐式 first-match——engine 分支 `next()` 按 engines dict 序（server.py:2007–2009）、upstream 分支按 profiles dict 序（server.py:2086–2087）；盘面经 `sort_keys` 规范化（config.py:139）→ 实为「隐式但确定」的 profile id 字典序，跨级显式（engine>upstream>cloud）而域内无声明、不受用户控制；校验只查 engine↔upstream 冲突（`_engine_upstream_model_conflicts` server.py:2691–2701），**跨 profile 同名无校验**。生产就绪档 B2 行实测「双上游落点不可预期」与字典序变化的经历相符 | **纳入**：写校验增补跨 profile 同名 fail-closed（对齐 engine 冲突先例）；磁盘存量容忍载入 + 诊断面点名（对齐 IF max_attempts 范围先例 config.py:46–48「存量容忍、新写拒绝」）；运行时 tie-break 明文化（profile id 升序）写入契约文档 | 同名双上游落点从「隐式字典序」变「写入时即被要求显式消解」 | RED：双 profile 同名写入 400；存量容忍 + 完整性/诊断点名；tie-break 契约测试 |
 | B3 弹性（重试+池） | AF 数据面零重试零 failover（grep 证实，仅 cloud CAS retry 字样）；IF 冻结动作表 pool_forward.py:1–26 + `run_attempts`:457–658。**N2（新）**：#64 B3 行写「408/429/5xx 同目标重试 ≤3」与冻结实现不符——冻结表：429=Retry-After 等待（默认 10s、cap 30s）后同目标重试 1 次；5xx 未提交=同目标重试 1 次后切；**408 属 4xx 确定性类→终止不回落**（`_is_non_fallback`:444–454）；401/403=端点冷却 60s+切；404=隔离 1800s+终止；committed 任一字节=永不重放（§6.4）。**N3（新）**：spec §6.3 与冻结实现预算口径分歧——实现=max_attempts 计不同候选首试（不足自动扩展至候选数，config.py:298–309），同目标重试不占槽、每候选全程 ≤1 次、循环总数 ≤2×max_attempts、deadline 全局硬上限 | **纳入（对齐冻结实现）**：动作表、预算、冷却/隔离、pool_summary 逐条对齐；B3 文字以本审视为准（生产就绪档在未合分支，不起修订流） | 限额可自愈（429 等待）、确定性错误不烧预算、已发字节绝不重放 | 假时钟动作表全分支用例（T4）；「已提交不重放」钉死（块3 基建复用） |
 | B4 协议 | **N5（新）**：AF 无 `/v1/models`（仅 admin 发现/搜索面）；IF 有（handler.py:377,1155–1192，本地+云合并；5e125d9 后暴露 anthropic_access/anthropic_available）。AF 云模型记录已有 `anthropic_available`（cloud.py:286，现从 anthropic_base 派生）；直路由 A1b 三分支判定序已统一（server.py:2106–2142,2158–2183） | **纳入**：`/v1/models` 合并四源（engines 声明 + profile models + cloud 启用模型 + 池名）+ 暴露可服务协议标志 | 客户端可发现接入面；池名可被枚举 | 契约测试四源合并与去重 |
-| **N1（新）吸收源修正** | IF origin/main 越过冻结点：7.12.48 池桥修复轮 e18e443（生产实测：Claude Code → fabric-flash 池 → 400 no_evidence——池协议宣告曾限定原生端点，openai-only 云候选在池层恒 no_evidence；修=池分发接入 anthropic 转换桥，声明源统一按 anthropic_available，registry DECLARED 基线自愈）+ 5e125d9（catalog 协议宣告 + /v1/models 一致暴露） | **纳入**：池候选「协议可服务性」自设计起含桥（openai_base 在场即可服务 anthropic，与直路由 A1b 同判）；不做 IF 曾犯的「声明=原生端点」限定 | 不吸收则 AF 池复刻生产已证缺陷（fabric-* 客户端迁移即踩） | 池层 anthropic→openai-only 候选桥接用例（T4/T8） |
+| **N1（新）吸收源修正** | IF origin/main 越过冻结点：7.12.48 池桥修复轮 e18e443（生产实测：Claude Code → 现网池〔名脱敏〕 → 400 no_evidence——池协议宣告曾限定原生端点，openai-only 云候选在池层恒 no_evidence；修=池分发接入 anthropic 转换桥，声明源统一按 anthropic_available，registry DECLARED 基线自愈）+ 5e125d9（catalog 协议宣告 + /v1/models 一致暴露） | **纳入**：池候选「协议可服务性」自设计起含桥（openai_base 在场即可服务 anthropic，与直路由 A1b 同判）；不做 IF 曾犯的「声明=原生端点」限定 | 不吸收则 AF 池复刻生产已证缺陷（fabric-* 客户端迁移即踩） | 池层 anthropic→openai-only 候选桥接用例（T4/T8） |
 | **N4（新）证据五态简化** | IF 五态证据（unknown/declared/probed/failed/stale）+ accept_declared 开关（默认 true，MacFabric 2026-11-15 裁决——默认 false 曾致全部池卡死 no_evidence）；AF 无池候选探测器，健康探测仅覆盖 bindings | **纳入（简化裁决）**：AF 池证据 = 结构就绪（engine classify owned / 云端点+模型在场）+ 协议可服务性（含桥）；`accept_declared: false` 显式 400 拒绝（fail-closed，不静默 noop）——生产在用池全为默认 true，等价交付路径成立 | 配置面诚实：不支持的能力显式报错而非静默改语义 | 校验用例；语义差异写入端点文档 |
 | **N7（新）attempt 级记账** | IF pool_summary v1 入 RequestLog metadata（首试/末试目标、attempt/retry/fallback 计数、固定错误码不落上游原文，pool_forward.py:327–344,376–441）；AF requestlog 单行无 attempt 结构（requestlog.py:12+） | **纳入**：请求账新增 pool 摘要（固定码、无上游错误体原文——沿用 IF C1 纪律）；存储形态实现时定（新列 or metadata JSON，随 A07 升级回滚语义走） | 排障可见「钱花在哪个候选、为何切」 | 记账断言：fallback/retry 计数与动作表用例一致 |
 | **N8（新）冷却/隔离状态** | IF CooldownStore（401/403 冷却 60s、404 隔离 30min、半开单飞探测、事件环，pool_forward.py:50–232）为进程内存态，重启即清 | **纳入（最小版）**：内存冷却/隔离 + 半开单飞同构；事件环/latency 环等观测增强**延期**（IF admin 的 runtime/latency/events 三只读端点不进本块，关闭条件见方案） | 重复打冷却端点不过预算；重启清态可接受（IF 同） | 假时钟冷却用例 |
 | **N9（新）同步与草稿复用** | 块2 已建 App 级版本轮询/编辑横幅/乱序守则 | **纳入（复用）**：pools 域 revision 纳入版本令牌（D3）后，控制台同步层自动覆盖池页；无需自建定时器 | 双页改序互见 ≤ 既有 5s 预算 | e2e 双页用例（T8） |
 | **N10（新）管理端点形态** | IF toggle/strategy 独立端点源于「GET 视图有损（raw YAML 才是编辑基底）」；AF 域体为全保真 JSON（块1 先例：域 GET 即编辑基底，未知字段保留） | **纳入（形态裁决 D2）**：AF 设 `/admin/pools`（GET 全保真+revision / PUT CAS 全量）、`/admin/pools/validate`、`/admin/pools/dry-run`、`/admin/pools/status`、`/admin/pools/catalog`；**不设** toggle/strategy 独立端点（全保真视图下组合提交等价，少两条写路径）；deviation 记入端点文档 | 少两个端点 = 少两处 CAS 分叉；编辑基底唯一 | 端点契约测试 |
-| **N12（新）命名空间** | IF `fabric-` 前缀硬切（2026-11-16 用户裁决，不留别名，dispatch.py:37,63–68）；A/B 批次③ = fabric-* 客户端不改名迁移 | **纳入（裁决 D5）**：AF 采用同一 `fabric-<pool>` 线上约定；无池命中时行为与现状一致（404 no_route） | 客户端零改动迁移 | e2e fabric-* 建池请求 |
+| **N12（新）命名空间** | IF `fabric-` 前缀硬切（2026-11-16 用户裁决，不留别名，dispatch.py:37,63–68）；A/B 批次③ = fabric-* 客户端不改名迁移 | **纳入（裁决 D5，评审 I1 修订）**：AF 采用同一 `fabric-<pool>` 线上约定；`fabric-*` 无池命中 → **400 unknown_pool**（唯一数据面可观测变化，与 D5/兼容边界一致——原「404 no_route」表述作废）；物理模型名与池名空间互斥由写校验保证（评审 I3，见 R5/T1） | 客户端零改动迁移 | e2e fabric-* 建池请求 + unknown_pool 断言 |
 | **N13（新）vision 软偏好** | IF 7.10.0：vision 仅排序偏好非排除（selector.py:136–144）；AF 无 VL 能力元数据（ComfyUI 块延期） | **延期**：不实现 vision 排序（无元数据源）；带图请求不排除候选（与 IF 排除语义一致，仅排序差异明示）；图像块/能力元数据落地时重审 | 差异如实记账，不冒充等价 | 重审窗口 = 图像能力块 |
 | **N14（新）限流 gate** | IF 池路径挂 dual_gate（RPM/并发按逻辑名）；生产就绪档「明确不做」复杂限流；AF 无限流器 | **不适用**：无 gate 可挂；deadline 预算仍生效。诚实记账为与 IF 的已知差异 | — | 若未来加限流，池路径同挂（记入方案回退节） |
 
@@ -59,7 +59,7 @@
   - **A′**：健康探测纳入就绪判定（bindings 式周期探测池候选）——否决：探测语义与周期属 health 域扩张，本块以运行态 classify/在场性为就绪义（IF local_not_ready 同义），探测增强记块6 重审。
 - **R4 转发与回退**：`run_attempts` 同构（动作表/预算/2×上限/deadline 含排队与 Retry-After 等待；传输回调注入保持「客户端写只发生在传输回调内部」）；CooldownStore 最小版（N8）；`incompatible` 信号（引擎 400 parallel_tool_use_not_supported 类）切候选不冷却；pool_summary 入请求账（N7）；anthropic 桥执行分支 suppress_client_errors + 剩余预算传导（e18e443 同构）。历史不解析（IF 7.10.0 用户裁决同构——网关不解析会话历史，接受与否由目标模型/provider 自决）。stream usage 注入核对：AF 桥已注入 include_usage（translate.py:266–269），池直通分支核对同覆盖。
   - **A′**：重试做成可配置表——否决：IF spec §6.2 明文「不回退类别不可配置放开」，冻结语义不提供该自由度。
-- **R5 数据面接入**：`_handle_inference` 在 engine 判定**前**增池名分支（`fabric-` 前缀判定先于 engine/upstream/cloud 三级——池名与物理模型名命名空间互斥，IF 同构「非逻辑名继续既有直连路径」）；池快照与鉴权同代性：pools.json 读入与 keys 同锁（`_ADMIN_WRITE_LOCK`）捕获，engines/cloud 运行态快照随取（非持锁域，运行时排除兜底，见 R6）；预算 deadline 起点在限流排队之前（AF 无 gate，即请求入口）。
+- **R5 数据面接入**：`_handle_inference` 在 engine 判定**前**增池名分支（`fabric-` 前缀判定先于 engine/upstream/cloud 三级——池名与物理模型名命名空间互斥，**互斥由写校验保证而非巧合（评审 I3）**：T1 增补 engines/upstreams 模型名写校验禁 `fabric-` 前缀，防物理模型被池分支静默遮蔽；IF 同构「非逻辑名继续既有直连路径」）；池快照与鉴权同代性：pools.json 读入与 keys 同锁（`_ADMIN_WRITE_LOCK`）捕获，engines/cloud 运行态快照随取（非持锁域，运行时排除兜底，见 R6）；预算 deadline 起点在限流排队之前（AF 无 gate，即请求入口）。
   - **A′**：池分支放 engine 之后——否决：引擎声明模型名与池名空间互斥，先后无观测差；放前面使 `fabric-*` 恒走池语义（未知名 → unknown_pool 400），诊断语义更干净。
 - **R6 引用完整性与 affected_pools**：写时校验（advisory）：候选 local.model_name 须存在于 engines 声明、cloud provider/model 须存在于 cloud 配置——引用不存在的候选可写入但 dry-run/status 点名（ engines/cloud 非持锁域，写时核对有竞态窗口，诚实标注 advisory）；运行时排除是正确性保证（cloud_model_missing / local_not_ready）。engines/cloud 删除接口的 `affected_pools` 占位（server.py:404,1249,1312）替换为真实池名列表（E4 兑现）；块1 组合提交不动（池不引用 profiles/bindings）。
 - **R7 `/v1/models`**（B4/N5）：合并 engines.models + profiles.models + cloud 启用模型 + 启用池名（`fabric-*`）；每项暴露可服务协议（openai/anthropic，含桥语义）；无凭据无内部端点泄露（与既有观测脱敏同级）。
@@ -83,30 +83,46 @@
 
 ### 验收与回退
 
-- 验收 = R9 e2e 全绿 + 网关全量回归（现 600+2 基线不回退）+ console 全量/tsc/eslint 0 错 + 双端同制品 SHA256（Mac 独立复核同份合成验收 + 浏览器双页/四视口双主题）。
-- 回退：制品回退 0.1.13；pools.json 残留无害；版本令牌回落旧形态（console 随制品同退）。
+- 验收 = R9 e2e 全绿 + 网关全量回归（回归基线以实现时 main 顶点重算——评审 I4：0.1.14 已发布，原 1f1ad29 取证基线仅审视引用）+ console 全量/tsc/eslint 0 错 + 双端同制品 SHA256（Mac 独立复核同份合成验收 + 浏览器双页/四视口双主题）。
+- 回退：制品回退 0.1.14；pools.json 残留无害；版本令牌回落旧形态（console 随制品同退）。
 
-### 裁决点（需 Mac 评审确认 + 用户批准）
+### 裁决点（Mac 评审已通过 2026-12-09；用户批准经完全托管授权——2026-12-09 用户指令「规划列表内需求与版本发布完全托管」，D1–D7 按推荐项执行、可随时否决）
 
 - **D1 吸收源**：池语义取证 = IF `35aeb10`（含池桥修复轮），偏离路线图「冻结 main 8c9f490」字面口径——偏离理由：吸收生产实证修复，不复刻已证缺陷。
 - **D2 端点族**：五端点形态（无 toggle/strategy/观测三端点），与 IF 11 端点面的差异已逐条记账。
 - **D3 版本令牌**：`cfg-{i}-p{p}-b{b}-k{k}-o{rev}` 追加式扩展。
 - **D4 证据简化**：结构就绪+协议可服务性（含桥）；`accept_declared:false` 显式拒绝。
-- **D5 命名空间**：`fabric-` 前缀照搬（迁移前提）；`fabric-*` 无池 404→400 unknown_pool 的唯一行为变化。
+- **D5 命名空间**：`fabric-` 前缀照搬（迁移前提）；`fabric-*` 无池 404→400 unknown_pool 的唯一行为变化（**偏离记账，评审 I2**：IF 冻结 `_ERROR_CONTRACT` 对未知逻辑名实为 404+码；AF 改 400 unknown_pool 以提升诊断性——偏离已记录、e2e 断言钉死、CHANGELOG 载明）。
 - **D6 B2 直路由消解**：跨 profile 同名写校验 fail-closed + 存量容忍点名 + tie-break（profile id 升序）明文化。
 - **D7 vision/限流/观测环延期面**：N13/N14 + runtime/latency/events 归块6。
 
 ## 任务分解（RED→GREEN，随评审定稿后排owner）
 
-- T1 域模型与校验（R1+D3）：config.py pools 域 + 版本令牌扩展 + 严格类型/唯一性/自动扩展/空候选强制 disabled 用例；含 D6 跨 profile 同名校验。
+- T1 域模型与校验（R1+D3）：config.py pools 域 + 版本令牌扩展 + 严格类型/唯一性/自动扩展/空候选强制 disabled 用例；含 D6 跨 profile 同名校验 + **engines/upstreams 模型名 `fabric-` 前缀写禁校验（评审 I3）**。
 - T2 管理 API（R2+R6）：五端点 + integrity 覆盖 + affected_pools 兑现 + dry-run 零副作用钉死。
 - T3 选择器（R3）：移植 + runtime_view + 快照路由 + 错误分类（fallback_disabled 区分）。
-- T4 转发（R4）：动作表全分支假时钟用例 + CooldownStore + pool_summary 记账 + 桥分支。
+- T4 转发（R4）：动作表全分支假时钟用例（**429 Retry-After 两分支按冻结语义钉死：有头按头等待、无头默认 10s cap 30s——评审增补**）+ CooldownStore + pool_summary 记账 + 桥分支。
 - T5 数据面接入（R5）：fabric- 分支 + 同代快照 + unknown_pool 语义 + 直路由回归钉。
 - T6 `/v1/models`（R7）。
 - T7 控制台（R8）。
-- T8 e2e 门禁 + 版本位 0.1.14（按合入序）+ 双 CHANGELOG（R9）。
+- T8 e2e 门禁 + 版本位 **0.1.15（按合入序；0.1.14 已被块3 修复批 PR#82 占用并发布——评审 I4）** + 双 CHANGELOG（R9）；**dry-run 决策表与实发落点显式相等断言（评审增补）**。
 
 ## 放行证据（未执行的新门禁，隔离根合成验收）
 
 路线图 §1.2 块4 行逐条：tgz 双 stub 建池、调序、409、限额重试与拒绝不回落；一个页改序，另页与下一请求观察到同一新落点；保留非池直路由。§1.1 行补充：dry-run 与真实推理命中同一目标；陈旧 revision 409 不改配置；模型发现、协议入口、显式拒绝不回落分别验。
+
+## 方案评审处置（2026-12-09，Mac fabric-reviewer 作业 af-pr80-review-a2）
+
+- **结论**：方案可放行（D5 三修订后定稿）——0 Critical / 4 Important / 5 Minor；112 行约 40 处
+  SHA/行号级引用逐条抽查全部命中；N2/N3 修正经冻结代码逐条证实成立。
+- **D1–D7 全项通过**：D1 吸收源偏离有据（8c9f490 实为 35aeb10 祖先、e18e443 不在 v7.12.47 锚内、
+  两修复提交实存）；D2 五端点（IF 11 端点实数核对）；D3/D4/D6/D7 同意；**D5 修订后放行**。
+- **Important 采纳落账**：I1 N12 行对齐 D5（400 unknown_pool，原 404 表述作废）；I2 偏离记账
+  （IF 冻结 `_ERROR_CONTRACT` 404+码 → AF 400 unknown_pool，e2e 断言钉死）；I3 池名/物理模型名
+  互斥改写校验保证（T1 增 fabric- 写禁）；I4 版本位 0.1.15（0.1.14 已被 PR#82 占用发布）+
+  回归基线随实现时 main 重算。
+- **T 增补三条**：T1 fabric- 写禁校验；T4 Retry-After 两分支按冻结语义钉死（有头按头/无头 10s
+  cap 30s）；T8 dry-run 决策表与实发落点显式相等断言。脱敏 Minor：现网池名泛化。
+- **评审结论链接**：[PR #80 代贴评论](https://github.com/vincentlau2046/atlasfabric/pull/80#issuecomment-7528189361)；
+  作业证据 Mac `jobs/af-pr80-review-a2/`（meta/exit=0/report，700，单条回执 ping）。
+- 实施授权：用户完全托管（2026-12-09）——实现 PR 另开（feat/<块名>，版本位 0.1.15 按合入序）。
