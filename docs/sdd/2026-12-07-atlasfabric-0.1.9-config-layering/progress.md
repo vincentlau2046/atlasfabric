@@ -236,3 +236,14 @@ Task 8: complete (commits 3a82f38..4a1787a；tests: python -m pytest tests/ -q �
 - 通报口径更正（Mac 指出）：终验申请称「自 af9bddb 新增 5 提交」实为 **8 提交**（漏列 f8a45ed 安全评审 #10 修复批 + 549baf5/b2d9656 两 docs）——vince-pc 通报口径错误，Mac 已目审 f8a45ed 且门禁全覆盖，无需返工；后续跨机通报列全提交清单。
 - 遗留（均非阻塞，转后续裁决）：① gateway 仓无 python 环境声明（无 pyproject/requirements），Mac runner 借用 InferFabric/.venv——发布链宜固定 runner 声明保双端可复现；② 环境残留（stub_engine ×15、僵尸 LISTENER ×8+）非本验收产物，未处理。
 - 结论：二轮三 findings 修复全部 darwin 实证收口；**#62 具备合入条件，合入 + 0.1.9 发布链待用户批准**（红线：merge 需用户裁决）。
+
+### 发布链闭环（main 7d2c08f）——终件双端验收 + publish 放行 + 裁决记录
+
+- 用户批准合入 #62 后启动发布链。发布前补产品包 CHANGELOG [0.1.9] 候选条目缺口（tgz 内携链，镜像 0.1.8 惯例，11663b2 随 #62 入 main）；CI 复跑绿后合入（main ad960a2）。
+- **发布链实测暴露构建机件真回归 → PR #68**：build-product.mjs 确定性重 pack 的 ustar 拆分窗口缺陷——vendor 内嵌网关源新增 config_templates/ 使最长路径 106 字符，lastIndexOf("/", len-100) 窗口漏掉 index 92 唯一合法切点 → 误报「路径过长无法 ustar 编码」。TDD 修复：拆分提取纯函数 ustarSplit（自串尾回退）+ 回归测试 6 例；RED（模块缺失 exit 1）→ GREEN 6/6 → 端到端此前 AUDIT FAIL 现审计通过。CI 绿后合入（main 7d2c08f）。
+- 终件重打（构建自 7d2c08f）：58,106,719 bytes，SHA256 `d14e91f7abb29fa4871da78f77b4d2c2daf7584aff2e5599c5373af03efb214b`；与修复 worktree 产物逐字节一致（确定性重 pack 实证）。
+- vince-pc 原件冒烟（隔离 HOME/prefix/root）：install exit 0 → init exit 0（四件套）→ start exit 0 → healthz 200 → console 伺服 200（1,517,728B）→ stop exit 0；受管目录 0700。首次尝试曾以 npm pack --ignore-scripts 产 229KB 伪候选（缺 vendor/console/审计），已废弃并改走 build-product.mjs 全链（教训：发布件只认 build-product 产物）。
+- Mac 终件验收（release v0.1.9 原件下载）：sha256sum -c OK（双端同值）；隔离安装 exit 0；init exit 0/二次 exit 5；打包态 start（不设 ATLASFABRIC_PYTHON/GATEWAY_DIR）= vendor darwin-arm64 python 实证（`<root>/runtime/.../python3.11 -m atlasfabric_gateway`）；healthz/GET /（1,517,728B）/api/status(version 0.1.9) 全 200；stop 干净、pid 消失端口释放。
+- **Ruling: Mac FAIL 项「root=0755≠0700」——裁定非阻塞（选项②，受管口径 = 四子目录）**：打包态 node 启动器 ensureRuntime 先建根（mkdirSync 无显式 mode，0755@umask022，bin/lib.cjs:52），python _ensure_layout 按「存量不回溯」既定裁决不 chmod（config.py:58 exist_ok 语义，Sec#12 记账）；0.1.6 生产根同 755（Mac 亲验）→ 非 0.1.9 回归。安全面：root 仅暴露顶层目录名列表，敏感内容全在 0700 四子目录 + 0600 文件之内；runtime/ 为公开分发内容 0755 合理。runbook 将 root 列入 0700 面系 vince-pc 措辞过宽（源码树模式 python 建根才 0700）。**遗留加固项**：启动器建根链显式 0o700（下个 patch 或 housekeeping 顺带）；若误：多用户主机他户可见根下目录名（无内容可达）。
+- 环境注记（Mac 侧，非制品缺陷）：Mac 全局遗留 0.1.7 CLI 劫持 `npx atlasfabric`（无 init/config 直通）——Mac 侧后续验收直连 prefix bin。
+- publish 放行：workflow_dispatch run 47967907099（tag v0.1.9 + expected_sha256 比对门），registry 复核与安装冒烟结果见下节回填。
