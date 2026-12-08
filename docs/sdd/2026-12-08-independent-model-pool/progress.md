@@ -146,3 +146,16 @@
   既有块1 令牌断言（startswith 前缀式）零改动通过。
 - Ruling B4-3（T1 测试基线）: 单元测试裸根须预建 `config/`（init 产物）；`_atomic_write` 不改
   父目录自建行为——域写契约维持「init 先行」，避免全域写路径行为外溢。
+
+- [x] T2 管理 API（R2+R6）：GET/PUT /admin/pools（全保真+revision+版本代/409 零写入/400 issues）、
+  POST /admin/pools/validate（同一校验器、永不动 revision）、GET /admin/pools/catalog（engines 声明 +
+  cloud 启用模型，无 base/凭据字段）；integrity 覆盖 pools 域（ok/unknown/external_versioned/
+  external_unversioned/corrupted 五态全用例）；E4 兑现——packs 卸载链四处 affected_pools 真实池名
+  （preview/409/success/status record，spec 移除前计算）；10 用例 RED→GREEN → 全量 662+10 绿；
+  ext0 integrity 形状断言随契约更新。
+
+### Rulings（T2 期）
+
+- Ruling B4-4（dry-run/status 端点顺延）: dry-run 与 status 的数据源 = 选择器/运行态视图（cooldown、
+  就绪标注）——R2「dry-run/status 与真实选择共用同一函数」约束下不得先于 T3/T4 落端点壳（防桩语义）；
+  随 T3 选择器内核 + T4 CooldownStore 一并交付，e2e 决策表断言（评审增补）随 T8。
