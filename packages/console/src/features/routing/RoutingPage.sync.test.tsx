@@ -144,3 +144,48 @@ describe("T2 路由页版本驱动同步", () => {
     await waitFor(() => expect(screen.queryByTestId("route-stale")).toBeNull());
   });
 });
+
+describe("T3 保存回执绑代校验（B2-3 + Mac 评审 S1 修订）", () => {
+  /** 版本端点令牌可变：putBody 触发时切换（模拟提交后服务端新代），
+   * thirdParty 模拟他人再提交（回执后版本端点给出不同代）。 */
+  function stubT3(opts: { receipt: string }) {
+    let version: ReturnType<typeof ver> = ver("i1", 2, 1); // 初始轮询代（落后于回执——真实时序）
+    const hooks = { onPut: () => {} };
+    const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
+      if (path === "/admin/profiles") return jsonResponse(PROFILES);
+      if (path === "/admin/bindings") return jsonResponse(BINDINGS);
+      if (path === "/api/status") return jsonResponse(STATUS_OK);
+      if (path === "/admin/config/version") return jsonResponse(version);
+      if (path === "/admin/config" && init?.method === "PUT") {
+        hooks.onPut();
+        return jsonResponse({ revisions: { profiles: 4, bindings: 3, keys: 0 },
+                             instance: "i1", config_version: opts.receipt });
+      }
+      throw new Error(`unexpected: ${path}`);
+    });
+    vi.stubGlobal("fetch", f);
+    return { hooks, setVersion: (v: ReturnType<typeof ver>) => { version = v; } };
+  }
+
+  it("RED: 自己保存（回执=刷新后最新代）→ 无 save-stale（S1 主路径不误报）", async () => {
+    const s = stubT3({ receipt: "cfg-i1-p4-b3-k0" });
+    s.hooks.onPut = () => s.setVersion(ver("i1", 4, 3)); // 服务端代=我们的提交
+    renderWithSync();
+    await userEvent.click(await screen.findByTestId("route-edit-u1"));
+    await userEvent.click(screen.getByTestId("route-save"));
+    expect(await screen.findByTestId("route-ok")).toBeInTheDocument();
+    expect(screen.queryByTestId("route-save-stale")).toBeNull();
+  });
+
+  it("RED: 回执后他人再提交（刷新代≠回执代）→ save-stale 诚实提示", async () => {
+    const s = stubT3({ receipt: "cfg-i1-p4-b3-k0" });
+    s.hooks.onPut = () => s.setVersion(ver("i1", 9, 8)); // 他人已再提交
+    renderWithSync();
+    await userEvent.click(await screen.findByTestId("route-edit-u1"));
+    await userEvent.click(screen.getByTestId("route-save"));
+    expect(await screen.findByTestId("route-ok")).toBeInTheDocument();
+    // 徽标经下一轮询周期（≤2s）判定到达
+    expect(await screen.findByTestId("route-save-stale", {}, { timeout: 3500 })).toBeInTheDocument();
+  });
+});

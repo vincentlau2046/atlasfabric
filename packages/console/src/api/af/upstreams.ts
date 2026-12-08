@@ -146,7 +146,7 @@ export interface ConfigCommitPayload {
 }
 
 export type ConfigCommitVerdict =
-  | { ok: true; revisions: { profiles: number; bindings: number; keys: number }; config_version: string }
+  | { ok: true; revisions: { profiles: number; bindings: number; keys: number }; instance: string; config_version: string }
   | {
       ok: false;
       kind: "conflict";
@@ -195,8 +195,9 @@ export async function putConfigCommit(payload: ConfigCommitPayload): Promise<Con
     keys: typeof rev.keys === "number" ? rev.keys : -1,
   };
   const cv = typeof body?.config_version === "string" ? body.config_version : "";
+  const inst = typeof body?.instance === "string" ? body.instance : "";
   return cv && revisions.profiles >= 0
-    ? { ok: true, revisions, config_version: cv }
+    ? { ok: true, revisions, instance: inst, config_version: cv }
     : { ok: false, kind: "failed", status: res.status, message: "响应缺 revisions/config_version" };
 }
 

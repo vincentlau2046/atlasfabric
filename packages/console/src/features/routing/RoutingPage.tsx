@@ -78,6 +78,7 @@ export function RoutingPage() {
   const lastCleanTokenRef = useRef<string | null>(null);
   const [genConflict, setGenConflict] = useState(false);
   const [saveStale, setSaveStale] = useState(false);
+  const receiptRef = useRef<{ instance: string; p: number; b: number; k: number } | null>(null);
   const curToken = sync.data?.config_version ?? null;
   useEffect(() => {
     if (!draftDirty) {
@@ -92,6 +93,20 @@ export function RoutingPage() {
     }
     if (curToken !== lastCleanTokenRef.current) setGenConflict(true);
   }, [curToken, draftDirty]);
+  useEffect(() => {
+    const rec = receiptRef.current;
+    if (!rec || !sync.data) return;
+    const poll = sync.data.revisions;
+    if (sync.data.instance !== rec.instance) { setSaveStale(true); return; }
+    if (poll.profiles === rec.p && poll.bindings === rec.b && poll.keys === rec.k) {
+      setSaveStale(false); // 追平：我们的提交即最新代
+      return;
+    }
+    if (poll.profiles > rec.p || poll.bindings > rec.b || poll.keys > rec.k) {
+      setSaveStale(true); // 他人已再提交
+    }
+    // 落后（追平中）：不判定
+  }, [sync.data]);
 
   const anthMode = anthropicMode(anthEnabled, anthBase);
   const parsedModels = () =>
@@ -199,10 +214,12 @@ export function RoutingPage() {
             : cv,
       );
       if (cv.ok) {
-        // 块2 T3（B2-3）：回执绑代校验——提交回执的代 ≠ 同步层已知最新代
-        //（他人已再提交）→ 诚实提示「已有新变更」，不静默把旧代回执当新鲜态。
-        setSaveStale(cv.config_version !== "" && sync.data?.config_version !== undefined
-          && cv.config_version !== sync.data.config_version);
+        // 块2 T3（B2-3 + Mac 评审 S1 修订）：登记回执代快照，由 effect 对轮询
+        // 代响应式判定——提交回执天然新于轮询缓存（滞后毫秒级），一次性比对
+        // 必误报。规则：追平=无他人提交（清）；任一域前进=他人已再提交（诚实
+        // 提示）；落后=追平中不判定；实例更换=环境已变（提示）。
+        receiptRef.current = { instance: cv.instance, p: cv.revisions.profiles,
+                               b: cv.revisions.bindings, k: cv.revisions.keys };
         resetForm();
         await qc.invalidateQueries({ queryKey: ["af-upstreams"] });
         await qc.invalidateQueries({ queryKey: ["af-status"] });

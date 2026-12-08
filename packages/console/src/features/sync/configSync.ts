@@ -20,9 +20,8 @@ export interface ConfigVersionView {
 }
 
 export async function fetchConfigVersion(): Promise<ConfigVersionView> {
-  const res = await fetch("/admin/config/version", {
-    headers: { "Cache-Control": "no-store" },
-  });
+  // no-store 是响应侧指令（服务端块1 已落实）；请求头语义错位，不发送（N3）
+  const res = await fetch("/admin/config/version");
   if (!res.ok) throw new Error(`config/version ${res.status}`);
   return (await res.json()) as ConfigVersionView;
 }

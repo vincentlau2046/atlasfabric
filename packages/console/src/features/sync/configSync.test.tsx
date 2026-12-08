@@ -44,7 +44,7 @@ describe("fetchConfigVersion", () => {
     const f = vi.fn().mockResolvedValue(jsonResponse(V1));
     vi.stubGlobal("fetch", f);
     const v = await fetchConfigVersion();
-    expect(f).toHaveBeenCalledWith("/admin/config/version", expect.anything());
+    expect(f).toHaveBeenCalledWith("/admin/config/version"); // N3：单参（no-store 属响应侧）
     expect(v.config_version).toBe("cfg-instaaaa-p1-b1-k1");
     expect(v.instance).toBe("instaaaa");
     expect(v.integrity.profiles).toBe("ok");
