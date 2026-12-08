@@ -2239,10 +2239,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             client_broken = False
             upstream_broken = False
             rec_status = resp.status
+            bridge_err = None  # 块3 T2：桥接路径错误分类（inband_error/stream_truncated）
             if bridge and is_sse and resp.status == 200:
                 # 状态先行（I13）：非 200 的 SSE 体走错误映射，不按 200 泵给客户端
                 # 原始 chunk 喂 scanner（记账不丢），转换事件写客户端
-                sent, client_broken, upstream_broken = self._bridge_sse_pump(
+                sent, client_broken, upstream_broken, bridge_err = self._bridge_sse_pump(
                     resp, scanner, translate_mod.SseToAnthropic(model=model))
             elif bridge:
                 sent, client_broken, upstream_broken, rec_status = \
@@ -2277,8 +2278,18 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             else:
                 tokens_in, tokens_cached, tokens_out = obs.parse_usage(bytes(acc), resp.content_type or "")
             ttft = scanner.ttft_ms
+            # 块3 T2（§1.1 流内失败记账一条）：优先级 客户端断写 > 上游断流 >
+            # 带内错误帧（透传扫描/桥接馈入）> 桥接截断；保留已发状态与已观测
+            # 用量（_record 一次调用即一条失败记录）。
+            scan_err = "inband_error" if scanner.error_seen else None
+            premature = None
+            if is_sse and not scanner.completed and not bridge:
+                # 透传 SSE 无协议终态收尾（[DONE]/message_stop）——客户端同样
+                # 没见到终态，账本如实记提前 EOF（桥接路径由 machine 判截断）。
+                premature = "premature_eof"
             error = ("client_write_failed" if client_broken
-                     else ("upstream_disconnected" if upstream_broken else None))
+                     else ("upstream_disconnected" if upstream_broken
+                           else (bridge_err or scan_err or premature)))
             self._record(path, model, target_id, rec_status, _ms(t0), len(upstream_body), sent,
                          error, ttft_ms=ttft, tokens_in=tokens_in,
                          tokens_in_cached=tokens_cached, tokens_out=tokens_out)
@@ -2303,11 +2314,14 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             buf = b""
             done = False
             first = True
+            err_kind = None  # 块3 T2：feed 来源=带内错误；finish 截断=流截断
 
-            def emit(events):
-                nonlocal sent, client_broken
+            def emit(events, source="feed"):
+                nonlocal sent, client_broken, err_kind
                 if client_broken or not events:
                     return
+                if err_kind is None and any(e[0] == "error" for e in events):
+                    err_kind = "inband_error" if source == "feed" else "stream_truncated"
                 out_events = []
                 for name, payload in events:
                     if name == "error" and isinstance(payload, dict):
@@ -2370,12 +2384,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     if not client_broken:
                         if buf and not done:
                             scanner.feed(buf)  # EOF 尾部不完整行照记，machine 判截断
-                        emit(machine.finish())  # EOF：machine 判截断/收尾（I12）
+                        emit(machine.finish(), "finish")  # EOF：machine 判截断/收尾（I12）
             except OSError:
                 upstream_broken = True
                 if not client_broken:
                     emit(machine.abort("upstream disconnected mid-stream"))
-            return sent, client_broken, upstream_broken
+            return sent, client_broken, upstream_broken, err_kind
 
         def _bridge_json_response(self, resp, scanner, model, acc):
             """桥接非流式：读全（≤1MB 采账，原始体进 acc 供 usage 解析）

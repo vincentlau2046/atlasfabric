@@ -296,6 +296,8 @@ class SseUsageScanner:
         self._tokens_out = 0
         self._openai_seen = False
         self._anthropic_started = False
+        self._error_seen = False
+        self._completed = False  # OpenAI [DONE] 或 Anthropic message_stop 已见
         self._start = time.monotonic() if start_monotonic is None else start_monotonic
         self._ttft_ms: int | None = None
 
@@ -311,6 +313,18 @@ class SseUsageScanner:
     @property
     def result(self) -> tuple[int, int, int]:
         return (self._tokens_in, self._tokens_in_cached, self._tokens_out)
+
+    @property
+    def completed(self) -> bool:
+        """块3 T2：流以协议终态收尾（[DONE] / message_stop）——False 即提前
+        EOF（透传路径无 [DONE] 收尾，客户端同样未见终态，账本如实记）。"""
+        return self._completed
+
+    @property
+    def error_seen(self) -> bool:
+        """块3 T2：流内带内错误帧（event:error / data.error / Anthropic type:error）
+        已出现——透传旁路只侦测不改字节（_record 据此记 inband_error）。"""
+        return self._error_seen
 
     def feed(self, chunk: bytes) -> None:
         try:
@@ -331,6 +345,7 @@ class SseUsageScanner:
             return
         payload_text = line[len("data:"):].strip()
         if not payload_text or payload_text == "[DONE]":
+            self._completed = True
             return
         try:
             payload = json.loads(payload_text)
@@ -338,6 +353,10 @@ class SseUsageScanner:
             return
         if not isinstance(payload, dict):
             return
+        if payload.get("error") is not None or payload.get("type") == "error":
+            self._error_seen = True
+        if payload.get("type") == "message_stop":
+            self._completed = True
         msg_type = payload.get("type")
         if msg_type == "message_start":
             self._anthropic_started = True
