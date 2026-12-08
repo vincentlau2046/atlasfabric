@@ -23,7 +23,8 @@ export function routingPageQueryOptions() {
 }
 
 /** 健康徽标（块1 T5）：ok=已验证 / down=已探测失败 / pending=待探测（未测
- * 不冒充已测失败）/ unbound / disabled；非 ok 态操作置灰（计划 §C fail-closed）。 */
+ * 不冒充已测失败）/ unbound / disabled；维护动作（编辑/停用）对非 ok 态开放
+ * （块3 T5），接流与否由 enabled 与网关 fail-closed 承担（B3-3）。 */
 const HEALTH_LABEL: Record<UpstreamHealthState, string> = {
   ok: "正常",
   pending: "待探测",
