@@ -1,10 +1,15 @@
 # 请求日志契约（实施计划 Task 3）：元数据行、无请求体/无密钥、状态计数。
 import http.client
 import json
+import os
+import shutil
+import tempfile
 import unittest
 import urllib.request
+from pathlib import Path
 
 from atlasfabric_gateway import config
+from atlasfabric_gateway.requestlog import RequestLog
 
 from tests._harness import GatewayFixture, seed_upstreams
 from tests._stub import StubUpstream
@@ -60,6 +65,41 @@ class RequestLogTest(unittest.TestCase):
         with urllib.request.urlopen(f"{self.gw.base_url}/api/status", timeout=5) as r:
             status_view = json.loads(r.read())
         self.assertGreaterEqual(status_view["requests_total"], 4)
+
+
+class RequestLogPermsTest(unittest.TestCase):
+    """加固（0.1.10 ③）：requests.db 文件本体 0600（sqlite 以 umask 落 0644）、
+    自建父目录 0700；与 data/ 同隐私类的纵深防御——既有库二次打开自愈、写入后不回退。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="af-rl-perms-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_db_0600_and_fresh_parent_0700(self):
+        old = os.umask(0o022)
+        try:
+            db = Path(self.tmp) / "data" / "requests.db"
+            RequestLog(db)
+            self.assertEqual(db.stat().st_mode & 0o777, 0o600, "requests.db 应为 0600")
+            self.assertEqual(db.parent.stat().st_mode & 0o777, 0o700, "自建父目录应为 0700")
+        finally:
+            os.umask(old)
+
+    def test_existing_db_self_heals_and_survives_writes(self):
+        old = os.umask(0o022)
+        try:
+            db = Path(self.tmp) / "requests.db"
+            RequestLog(db)
+            os.chmod(db, 0o644)  # 模拟存量 0.1.9 库（umask 落 0644）
+            rl = RequestLog(db)
+            self.assertEqual(db.stat().st_mode & 0o777, 0o600, "二次打开应自愈到 0600")
+            rl.record("/v1/chat/completions", None, None, 200, 1, 0, 0)
+            self.assertEqual(db.stat().st_mode & 0o777, 0o600, "写入后仍 0600")
+            self.assertEqual(rl.total(), 1)
+        finally:
+            os.umask(old)
 
 
 if __name__ == "__main__":

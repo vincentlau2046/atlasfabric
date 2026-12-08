@@ -79,6 +79,28 @@ test('test_ensure_runtime_extracts_tarball_once', () => {
   }
 });
 
+test('test_ensure_runtime_fresh_root_chain_0700', () => {
+  // 加固（0.1.10 ①）：全新 root 由 ensureRuntime 独创时，root/runtime/<rt> 链 0700（umask 022 下不得落 0755）
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-ensure-perm-'));
+  const oldUmask = process.umask(0o022);
+  try {
+    const runtime = 'atlasfabric-runtime-test';
+    makeFakeRuntimeTarball(path.join(tmp, 'vendor'), runtime);
+    const root = path.join(tmp, 'root'); // 不预建：由 ensureRuntime 全新创建
+    const binDir = path.join(tmp, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+
+    ensureRuntime({ binDir, runtime, root });
+
+    assert.equal(fs.statSync(root).mode & 0o777, 0o700, 'root 应为 0700');
+    assert.equal(fs.statSync(path.join(root, 'runtime')).mode & 0o777, 0o700, 'runtime 目录应为 0700');
+    assert.equal(fs.statSync(path.join(root, 'runtime', runtime)).mode & 0o777, 0o700, 'runtime/<rt> 应为 0700');
+  } finally {
+    process.umask(oldUmask);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('test_ensure_runtime_missing_tarball_throws', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-ensure-miss-'));
   try {

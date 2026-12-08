@@ -49,7 +49,9 @@ function ensureRuntime({ binDir, runtime, root }) {
   if (fs.existsSync(py) && fs.existsSync(path.join(dest, '.extracted'))) {
     return { pythonPath: py, extracted: false };
   }
-  fs.mkdirSync(dest, { recursive: true });
+  // 加固（0.1.10 ①）：全新 root 由 ensureRuntime 独创——root/runtime/<rt> 链 0700
+  // （发布门禁运行面：受管 root 除本身与四个受管子目录外不暴露；既有 root 存量不回溯）。
+  fs.mkdirSync(dest, { recursive: true, mode: 0o700 });
   const r = spawnSync('tar', ['-xzf', src, '-C', dest], { stdio: 'ignore' });
   if (r.status !== 0 || !fs.existsSync(py)) {
     throw new Error(`运行时解包失败（tar exit ${r.status}）：${src}`);
