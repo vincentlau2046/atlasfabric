@@ -1,6 +1,7 @@
 # 请求日志（实施计划 Task 3）：SQLite 元数据账——无请求体、无密钥。
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from pathlib import Path
@@ -47,13 +48,18 @@ class RequestLog:
     SCHEMA_VERSION = 4
 
     def __init__(self, db_path: Path):
-        db_path.parent.mkdir(parents=True, exist_ok=True)
+        # mode 0700：RequestLog 早于根布局初始化构造时父目录仍受控（正常流 data/ 已由
+        # 布局层 0700 建好，此处只兜底）。
+        db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._write_lock = threading.Lock()
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         with self._write_lock:
             self._conn.execute(_SCHEMA)
             self._migrate()
             self._conn.commit()
+        # 加固（0.1.10 ③）：请求元数据账与 data/ 同隐私类——文件本体 0600
+        # （sqlite 以 umask 落 0644；幂等，既有库二次打开自愈）。
+        os.chmod(db_path, 0o600)
 
     def _migrate(self) -> None:
         version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
