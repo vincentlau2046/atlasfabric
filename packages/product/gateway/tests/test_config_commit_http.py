@@ -10,6 +10,7 @@ import json
 import threading
 import time
 import unittest
+import unittest.mock
 
 from atlasfabric_gateway import config
 
@@ -291,6 +292,86 @@ class CommitRouteAndRotateTest(CommitTestBase):
         self.assertEqual(status, 200)
         _c, bview = http_call(self.gw.base_url, "GET", "/admin/bindings")
         self.assertNotIn("u2", bview["bindings"])
+
+
+class SecurityReviewFollowupsTest(CommitTestBase):
+    """安全评审追补（块1 T2 复审两项）：
+    F1 引用完整性——bindings 未提交的 profiles 删除同样不得留悬挂 binding
+    （现行实现只在 bindings 提交时终审，docstring 承诺与实现不符），
+    单域 profiles PUT 同则；F2 半代——外部直改令后续域 CAS 冲突时，
+    已写域回滚、整笔仍零痕迹（409 声称整笔作废就必须真的零写入）。"""
+
+    def _add_u2(self):
+        exp = _revisions(self.gw.base_url)
+        status, out = _commit(
+            self.gw.base_url, exp,
+            profiles={"u1": _profile_candidate(), "u2": _profile_candidate()},
+            bindings={"u1": _binding_candidate(self.stub_a.base_url),
+                      "u2": _binding_candidate(self.stub_b.base_url)},
+        )
+        self.assertEqual(status, 200, out)
+
+    def test_f1_profiles_only_delete_rejects_when_bindings_remain(self):
+        """F1：bindings 未提交而 profiles 提交删除仍被现有 bindings 引用的
+        profile → 400 零写入（现行实现返回 200 留悬挂 binding）。"""
+        self._add_u2()
+        exp = _revisions(self.gw.base_url)
+        status, out = _commit(
+            self.gw.base_url, exp,
+            profiles={"u1": _profile_candidate()},  # 删除 u2；bindings 未提交
+        )
+        self.assertEqual(status, 400, out)
+        self.assertTrue(any("u2" in i for i in out["issues"]))
+        self.assertEqual(_revisions(self.gw.base_url), exp)  # 零写入
+
+    def test_f1b_single_domain_profiles_delete_rejects_when_bindings_remain(self):
+        """F1 同则（旧 API）：PUT /admin/profiles 全量替换删除仍被 bindings
+        引用的 profile → 400 零写入（删除须先摘 binding，或改用组合提交
+        同代完成）。"""
+        self._add_u2()
+        exp = _revisions(self.gw.base_url)
+        status, out = http_call(
+            self.gw.base_url, "PUT", "/admin/profiles",
+            {"expected_revision": exp["profiles"],
+             "profiles": {"u1": _profile_candidate()}})
+        self.assertEqual(status, 400, out)
+        self.assertTrue(any("u2" in i for i in out["issues"]))
+        self.assertEqual(_revisions(self.gw.base_url), exp)  # 零写入
+
+    def test_f2_late_domain_conflict_rolls_back_written_domains(self):
+        """F2：三域提交中途被外部直改抢先（bindings 合法外部改动令处理器
+        CAS 冲突）→ 整笔作废且已写域回滚，零半代痕迹：profiles/keys 回到
+        提交前 revision，外部 bindings 改动保留，路由与凭据不变。
+        （现行写序 keys→profiles→bindings 下 keys/profiles 已落盘 → RED。）"""
+        self._add_u2()
+        pre = _revisions(self.gw.base_url)
+        _c, pre_prof = http_call(self.gw.base_url, "GET", "/admin/profiles")
+        real_wb = config.write_bindings
+
+        def racing(root, bindings, expected):
+            # 外部编辑者在预检后、bindings 落笔前抢先：合法 no-op 改动 bump revision
+            real_wb(root, {"u1": _binding_candidate(self.stub_a.base_url),
+                           "u2": _binding_candidate(self.stub_b.base_url)}, expected)
+            return real_wb(root, bindings, expected)  # stale → RevisionConflict
+
+        with unittest.mock.patch.object(config, "write_bindings", racing):
+            status, out = _commit(
+                self.gw.base_url, pre,
+                profiles={"u1": _profile_candidate(key="sk-test-upstream-b")},
+                bindings={"u1": _binding_candidate(self.stub_b.base_url)},
+                keys=[{"id": "k1", "key": KEY_B}],
+            )
+        self.assertEqual(status, 409, out)
+        post = _revisions(self.gw.base_url)
+        _c, post_prof = http_call(self.gw.base_url, "GET", "/admin/profiles")
+        # 已写域内容回滚（回滚是 CAS 写，revision 合法前进——消耗过的代不可复用）
+        self.assertEqual(post_prof["profiles"], pre_prof["profiles"])
+        self.assertEqual(post["keys"], pre["keys"])  # 未写域原位
+        self.assertEqual(post["bindings"], pre["bindings"] + 1)  # 外部改动保留
+        # 凭据与路由零半代痕迹：k1 明文仍 KEY_A，路由仍 stubA
+        st, body = self.post_chat(KEY_A)
+        self.assertEqual(st, 200)
+        self.assertEqual(body["id"], "from-a")
 
 
 if __name__ == "__main__":

@@ -174,6 +174,9 @@ class AdminApiTest(unittest.TestCase):
              {"expected_revision": 0, "profiles": {"a": prof, "b": prof}})
         call(f"{self.gw.base_url}/admin/bindings", "PUT",
              {"expected_revision": 0, "bindings": {"a": bnd, "b": bnd}})
+        # F1 契约：删除仍被 binding 引用的 profile 须先摘其 binding
+        call(f"{self.gw.base_url}/admin/bindings", "PUT",
+             {"expected_revision": 1, "bindings": {"b": bnd}})
         code, out = call(f"{self.gw.base_url}/admin/profiles", "PUT",
                          {"expected_revision": 1, "profiles": {"b": prof}})
         self.assertEqual((code, out["revision"]), (200, 2))

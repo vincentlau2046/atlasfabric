@@ -581,6 +581,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             try:
                 # 终审 C2：进程内互斥——CAS + 槽位写 + 孤儿清理对其他管理写原子。
                 with _ADMIN_WRITE_LOCK:
+                    # 跨域一致（安全评审 F1，与 /admin/config 同则）：全量替换
+                    # 语义下 candidate 缺失的 id = 删除——仍被现有 bindings 引用
+                    # 的 profile 不得删（悬挂 binding）。先摘 binding，或改用
+                    # /admin/config 同代提交。
+                    unknown = sorted(set(config.read_bindings(root)["bindings"])
+                                     - set(payload["profiles"] or {}))
+                    if unknown:
+                        self._json(400, {"error": "invalid_config",
+                                         "issues": [f"profiles 删除后仍被现有 bindings 引用：{unknown}"
+                                                    f"（先摘 binding，或改用 /admin/config 同代提交）"]})
+                        return
                     revision = config.write_profiles(root, payload["profiles"], expected)
                     # A2 时序：CAS 成功后写槽位；中断 → 新值缺失/旧值仍在
                     #（fail-closed：转发凭据解析 read_secret or "" → 上游 401 显性失败，
@@ -692,13 +703,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             payload = {"expected": {域: revision}, "profiles"?, "bindings"?, "keys"?}
             出现的域按全量替换（与各单域 PUT 同形同校验），expected 只须给出提交
             域的 revision（保留各域 CAS；未提交域不受无关变更牵连）。
-            校验失败 → 400 零写入；任一提交域 CAS 冲突 → 409 零写入（回执带三域
-            当前 revision）；成功回执含三域 revision 与有效代令牌。
-            跨域 binding→profile 校验在锁内 CAS 预检后终审（candidate-only：
-            提交 profiles 时以 candidate 全集为准，删除不得留悬挂 binding）。
-            写序 keys→profiles→bindings 三域 JSON 先行，明文与孤儿清理后置
-            （破坏性动作只在 JSON 全部落定后执行；明文在后与单域 PUT 同一已
-            裁决中断窗口：fail-closed、重试收敛）。"""
+            校验失败 → 400 零写入；任一提交域 CAS 冲突 → 409 零写入或已写域
+            回滚（回执带三域当前 revision）；成功回执含三域 revision 与有效代令牌。
+            跨域 binding→profile 校验在锁内 CAS 预检后终审（安全评审 F1）：提交后
+            的 bindings 全集（提交了 bindings 用 candidate，未提交则 current 原样
+            保留）引用的 profile 必须存在于提交后的 profiles 全集——candidate 无
+            即删除，不得留悬挂 binding。
+            写序 profiles→bindings→keys 三域 JSON 先行（凭据发布域最后落笔：
+            前两域冲突零写入，keys 冲突回滚已写域不留半代——安全评审 F2），
+            明文与孤儿清理后置（破坏性动作只在三域 JSON 全部落定后执行；明文在
+            后与单域 PUT 同一已裁决中断窗口：fail-closed、重试收敛）。"""
             try:
                 payload = json.loads(body)
             except json.JSONDecodeError:
@@ -764,9 +778,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
-            # ---- CAS + 写入（进程内互斥；409/400 均零副作用）----
-            try:
-                with _ADMIN_WRITE_LOCK:
+            # ---- CAS + 写入（进程内互斥；400 零副作用；CAS 冲突 → 预检 stale
+            # 零写入 409，写入窗被外部抢先 → 已写域回滚后 409，见内层 F2 处置）----
+            with _ADMIN_WRITE_LOCK:
                     # 全部提交域 CAS 先行：任一 stale → 整笔拒绝、零写入
                     for d in domains:
                         if _domain_revision(d) != expected[d]:
@@ -775,39 +789,88 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             self._json(409, {"error": "revision_conflict",
                                              "current": current})
                             return
-                    if isinstance(bindings_in, dict):
-                        # 跨域一致性（T2-c 终审，锁内判定）：candidate bindings
-                        # 引用的 profile 必须存在于提交后的 profiles 全集——
-                        # 提交了 profiles 即以 candidate 为准（全量替换：candidate
-                        # 无 = 删除，bindings 不得再引用，防悬挂）；未提交 profiles
-                        # 以 current 为准（bindings-only 提交不牵连无关域）。
-                        # 锁内读取 + 全体管理写方持锁 → 校验到写入无进程内楔入
-                        # 窗口（外部直改盘上文件见 T8 外部变更识别）。
+                    if stripped_profiles is not None or isinstance(bindings_in, dict):
+                        # 跨域一致性（T2-c 终审 + 安全评审 F1，锁内判定）：提交后
+                        # bindings 全集引用的 profile 必须存在于提交后的 profiles
+                        # 全集——提交了 bindings 用 candidate，未提交则 current
+                        # bindings 原样保留也须核对（profiles-only 删除同样不得
+                        # 留悬挂 binding）；提交 profiles 即以 candidate 为准
+                        # （全量替换：candidate 无 = 删除）。锁内读取 + 全体管理
+                        # 写方持锁 → 校验到写入无进程内楔入窗口（外部直改盘上
+                        # 文件见 T8 外部变更识别）。
                         if stripped_profiles is not None:
                             known = set(stripped_profiles or {})
                         else:
                             known = set(config.read_profiles(root)["profiles"])
-                        unknown = sorted(set(bindings_in) - known)
+                        checked = (bindings_in if isinstance(bindings_in, dict)
+                                   else config.read_bindings(root)["bindings"])
+                        unknown = sorted(set(checked) - known)
                         if unknown:
+                            if isinstance(bindings_in, dict):
+                                msg = (f"bindings 引用未声明 profile：{unknown}"
+                                       f"（同代提交须完整）")
+                            else:
+                                msg = (f"profiles 删除后仍被现有 bindings 引用：{unknown}"
+                                       f"（同代提交须一并更新 bindings）")
                             self._json(400, {"error": "invalid_config",
-                                             "issues": [f"bindings 引用未声明 profile：{unknown}（同代提交须完整）"]})
+                                             "issues": [msg]})
                             return
-                    # ---- JSON 域提交（CAS 序 keys→profiles→bindings）----
+                    # ---- JSON 域提交（CAS 序 profiles→bindings→keys：凭据发布
+                    # 域最后落笔——前两域被外部直改抢先冲突时零写入；keys 冲突时
+                    # 回滚已写域，不留半代。安全评审 F2）----
+                    written: list[tuple[str, object]] = []  # (域, 写前内容) 回滚材料
+                    conflict = False
                     entries: list | None = None
-                    if keys_in is not None:
-                        entries = []
-                        for e in keys_in:
-                            stored = {k: v for k, v in e.items()
-                                      if k not in ("key", "ref", "key_digest")}
-                            stored["ref"] = f"keys/{e['id']}"
-                            stored["key_digest"] = config.key_digest(e["key"])
-                            entries.append(stored)
-                        config.write_keys(root, entries, expected["keys"])
-                    if stripped_profiles is not None:
-                        config.write_profiles(root, stripped_profiles,
-                                              expected["profiles"])
-                    if isinstance(bindings_in, dict):
-                        config.write_bindings(root, bindings_in, expected["bindings"])
+                    try:
+                        if stripped_profiles is not None:
+                            old = config.read_profiles(root)["profiles"]
+                            config.write_profiles(root, stripped_profiles,
+                                                  expected["profiles"])
+                            written.append(("profiles", old))
+                        if isinstance(bindings_in, dict):
+                            old = config.read_bindings(root)["bindings"]
+                            config.write_bindings(root, bindings_in,
+                                                  expected["bindings"])
+                            written.append(("bindings", old))
+                        if keys_in is not None:
+                            entries = []
+                            for e in keys_in:
+                                stored = {k: v for k, v in e.items()
+                                          if k not in ("key", "ref", "key_digest")}
+                                stored["ref"] = f"keys/{e['id']}"
+                                stored["key_digest"] = config.key_digest(e["key"])
+                                entries.append(stored)
+                            old = config.read_keys(root)["keys"]
+                            config.write_keys(root, entries, expected["keys"])
+                            written.append(("keys", old))
+                    except config.RevisionConflict:
+                        conflict = True
+                    if conflict:
+                        # CAS 预检与写入间被外部手改抢先（进程锁不覆盖外部写）：
+                        # 已写域回滚到写前内容（仍持锁，以磁盘现 revision 为 CAS
+                        # 基）；回滚再被抢先 → 503 显性半代回执，指向版本令牌核对。
+                        rollback_failed: list[str] = []
+                        for d, old in written:
+                            writer = {"profiles": config.write_profiles,
+                                      "bindings": config.write_bindings,
+                                      "keys": config.write_keys}[d]
+                            try:
+                                writer(root, old, _domain_revision(d))
+                            except config.RevisionConflict:
+                                rollback_failed.append(d)
+                        current = {dd: _domain_revision(dd)
+                                   for dd in ("profiles", "bindings", "keys")}
+                        if rollback_failed:
+                            self._json(503, {
+                                "error": "partial_commit_rollback_failed",
+                                "failed_rollback": rollback_failed,
+                                "current": current,
+                                "message": "外部直改与提交竞争致半代且回滚未竟，"
+                                           "请以 GET /admin/config/version 核对后处置"})
+                        else:
+                            self._json(409, {"error": "revision_conflict",
+                                             "current": current})
+                        return
                     # ---- 明文落盘与孤儿清理（后置：破坏性动作只在三域 JSON 全部
                     # 落定后执行——后续写入被外部手改抢先作废整笔时，不留下已删
                     # 槽位；明文在后与单域 PUT 同一已裁决中断窗口：fail-closed、
@@ -836,13 +899,6 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             for p in udir.iterdir():
                                 if p.is_file() and p.name not in keep:
                                     p.unlink()
-            except config.RevisionConflict:
-                # CAS 预检与写入间被外部手改抢先（进程锁不覆盖外部写）：整笔作废
-                with _ADMIN_WRITE_LOCK:
-                    current = {dd: _domain_revision(dd)
-                               for dd in ("profiles", "bindings", "keys")}
-                self._json(409, {"error": "revision_conflict", "current": current})
-                return
             with _ADMIN_WRITE_LOCK:
                 meta = _generation_meta_locked()
             self._json(200, {"revisions": meta["revisions"],

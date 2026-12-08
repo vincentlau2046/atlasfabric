@@ -200,11 +200,14 @@ class AnomalyHttpTest(unittest.TestCase):
     def test_profile_key_value_also_redacted(self):
         # 安全评审 #7-3 回归钉：write-only key 通道写入的上游凭据同样进脱敏集
         #（_profiles() 按 credential_ref 解析全集；1s TTL 内首查即含新值）。
+        # F1 契约：全量替换须保住仍被 binding 引用的 u1（此处只增不删）。
+        cur = config.read_profiles(self.gw.root)
         req = urllib.request.Request(
             f"{self.gw.base_url}/admin/profiles", method="PUT",
             data=json.dumps({
-                "expected_revision": config.read_profiles(self.gw.root)["revision"],
-                "profiles": {"u-sec": {"kind": "cloud", "models": ["m-sec"],
+                "expected_revision": cur["revision"],
+                "profiles": {**cur["profiles"],
+                             "u-sec": {"kind": "cloud", "models": ["m-sec"],
                                        "credential_ref": None,
                                        "ingress": {"openai": True, "anthropic": True},
                                        "enabled": True, "source": "user", "note": "",
