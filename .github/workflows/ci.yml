@@ -52,8 +52,11 @@ jobs:
       # pyproject.toml 为 runner 声明点（requires-python >=3.11、pytest<10）；
       # ubuntu-latest 系统 python 满足下限，无需额外 setup action。
       - name: gateway pytest (no-GPU core)
+        # 工作目录 = gateway 包目录：脚手架/桩引擎子进程按 cwd 解析
+        # atlasfabric_gateway（与双机本地 runner 形态一致）。
+        working-directory: packages/product/gateway
         run: |
           python3 -m pip install --user "pytest>=9,<10"
-          python3 -m pytest packages/product/gateway/tests -q
+          python3 -m pytest tests -q
       # 构建产物不在此上传/发布——dist 进 InferFabric 走 scripts/dist-sync.sh
       # （P0–P2 本地凭证；P3+ 演进 InferFabric 侧 repository_dispatch，§5.2）。
