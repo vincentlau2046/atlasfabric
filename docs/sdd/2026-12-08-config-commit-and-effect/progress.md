@@ -10,9 +10,17 @@
 - [x] T1 密钥页契约（先修）: SettingsPage 用真实脱敏 GET 形状渲染（`{id, ref, name?, created_at?}`，无 `key`/`key_digest`），不崩溃、只显示安全元数据；新增/吊销/轮换按意图写；既有秘密不回显、不占位回写；设置保存不再把脱敏列表重组为全量 PUT。
   - RED 证据: 6 用例失败于 `TypeError: Cannot read properties of undefined (reading 'length')`（keys.ts:58 maskKey ← SettingsPage.tsx:84），即审计 B5 渲染崩溃在真实形状下的复现（/tmp/af-011-red1.log）；类型层 RED = `tsc --noEmit` 报 `Property 'ref' does not exist on type 'KeyEntry'`（keys.test.ts:30）等 3 错。
   - GREEN 证据: `npx vitest run`（keys + SettingsPage）10/10；全套 console 门禁 58 文件 562 测试全绿、`tsc --noEmit` 0 错、`eslint .` 0 错（/tmp/af-011-green1.log, /tmp/af-011-console-full.log）。
-- [ ] T2 多域同代提交: 路由 profile + binding + 凭据一次受校验提交；保留各域 CAS；第二域校验失败或中断 → 零部分写入（无半代），重试不产生重复 ID；旧 API 兼容（单域 PUT 语义不变）。
-- [ ] T3 旧草稿不覆盖新端点: 两个编辑者基于同一代竞争，仅一位成功；只改 binding 的后来提交不得用旧草稿 URL 覆盖较新端点（用两个合成端点核对实际收端 stub，不只看 GET JSON）。
-- [ ] T4 有效代一致: 管理读与新请求看到同一有效代；保存后首个新请求命中新 stub；旧在途请求不换目标；不透明版本令牌（实例标识 + 变更域，不含秘密）。
+- [x] T2 多域同代提交: 路由 profile + binding + 凭据一次受校验提交；保留各域 CAS；第二域校验失败或中断 → 零部分写入（无半代），重试不产生重复 ID；旧 API 兼容（单域 PUT 语义不变）。
+  - 实现: `PUT /admin/config`（server.py `_handle_put_config`）——出现的域全量替换（与单域 PUT 同形同校验），`expected` 只覆盖提交域；校验阶段（形状/write-only 通道抽取共用 `_extract_profile_key_channel`/大小写歧义/引擎模型冲突/跨域 binding→profile 引用）零写入；CAS 预检任一 stale → 409 回执三域 current、零写入；写序 keys→profiles→bindings→secrets（CAS 先行、明文落盘在后）。`GET /admin/config/version` 轻量版本端点；三域 GET 折入 instance + config_version（域体与令牌同锁同快照）。
+  - RED 证据: 7 用例首跑全数失败于 `/admin/config` 404 not_found（/tmp/af-011-red2.log）。
+  - GREEN 证据: test_config_commit_http.py 7/7（/tmp/af-011-green2.log）；全量网关回归另录（见 T4 行）。
+- [x] T3 旧草稿不覆盖新端点: 两个编辑者基于同一代竞争，仅一位成功；只改 binding 的后来提交不得用旧草稿 URL 覆盖较新端点（用两个合成端点核对实际收端 stub，不只看 GET JSON）。
+  - 实现: RoutingPage 编辑快照扩展到 binding（`bindSnap`，loadRow 捕获、保存时与最新值比对，profile/binding 任一被他人改动 → conflict 拒写）；save 改为一次 `putConfigCommit`（profiles+bindings 子集、同 expected），拆分双 PUT 移除（部分成功面与重试重复 ID 面消除）；toggle（单域声明）仍走 putProfiles 不变。客户端 `putConfigCommit`（upstreams.ts）映射 409 {current}/400 {issues}/failed。
+  - RED 证据: 4 用例首跑全数失败且原因各归其位——T3-A 旧代码成功无冲突提示（旧草稿 URL 覆盖 B 的 8009）、T3-B 旧拆分 PUT 全成功无 failed、T3-C `['u1','u2','u3']` 重复 ID 症状直现、T3-D 0 次 /admin/config 调用（/tmp/af-011-red3.log）。
+  - GREEN 证据: samegen 4/4（/tmp/af-011-green3.log）；既有 RoutingPage 契约测试换到组合提交传输后全套 console 59 文件 566 测试全绿（/tmp/af-011-console-full.log）；`tsc --noEmit` 0 错、`eslint .` 0 错（/tmp/af-011-tsc.log）。
+- [x] T4 有效代一致: 管理读与新请求看到同一有效代；保存后首个新请求命中新 stub；旧在途请求不换目标；不透明版本令牌（实例标识 + 变更域，不含秘密）。
+  - 实现: 数据面 `read_effective_upstreams` 快照改持 `_ADMIN_WRITE_LOCK`（与提交互斥，profiles/bindings/凭据一次读全）；实例标识 `_instance_id = secrets.token_hex(4)` 每次 make_server 重生成（重启/回滚 → 客户端按实例+版本重取基线）；令牌 `cfg-<inst>-p<rev>-b<rev>-k<rev>`（变更域可由分量对比得出，无秘密）。
+  - 证据: R1（在途不换目标不换凭据、新请求命中新 stub 新凭据、旧入场密钥 401 且不转发）、R4（提交回执/三域 GET/版本端点同 config_version）在 /tmp/af-011-green2.log；全量回归 /tmp/af-011-gw-full2.log（587 passed, 2 subtests, GW_EXIT=0）。首跑 /tmp/af-011-gw-full.log 1 失败（test_config_layering test_profiles_get_put 对 GET 整字典相等断言未纳入 T4 新增 instance/config_version 字段）——断言改超集形式并显式断言新字段存在后全绿，属契约测试随契约更新，非实现缺陷。
 - [ ] T5 健康节拍垫片: 可注入时钟/探测器的测试垫片；区分待探测/已验证/探测失败；间隔暂不支持热改时回执标明需重启监视器。
 - [ ] T6 域矩阵文档: 各域读写者与热生效/按周期/需重启矩阵落盘（docs/architecture/）。
 - [ ] T7 引擎声明语义: 声明-only 变更不成为运行值（需显式重新部署）；stub 期间改声明的卸包冲突语义。
@@ -36,3 +44,7 @@
 - Ruling T1-a（列表源与类型）: 密钥列表源 = GET /admin/keys 脱敏读（路线图锚定端点），`KeysView` 类型修正为 `{id, ref, name?, created_at?}`；`putKeys`/`maskKey`/`PutVerdict` 从浏览器数据层删除——脱敏列表无法重建原秘密，全量替换 PUT 仍由服务端保留给 CLI/导入等持明文方（旧 API 兼容不受影响）。代价：依赖全量 PUT 的前端定制流程失去入口（本就不可用）。
 - Ruling T1-b（意图写端点）: 新增 = POST /admin/security/keys（服务端生成、响应一次性回显 `sk-af-…`）；吊销 = POST /admin/security/keys/revoke（按 id）。前端 dup-id 判断删除（id 服务端生成，重名由服务端 400 透出）；「轮换」= 生成新 + 吊销旧（服务端无独立 rotate 端点；路由凭据与 profile/binding 的同代轮换由 T2 的多域提交承担）。代价：UI 不再支持自选明文值新增（安全换取；持明文方仍可走服务端旧 PUT）。
 - Ruling T1-c（试验台）: TryCard 密钥值由使用者显式填入（列表脱敏后无从反取明文；不新增服务端试验端点）。空值提交给行内提示，不发起 /v1 请求。
+- Ruling T2-a（子集提交语义）: `PUT /admin/config` 的 `expected` 只须覆盖提交域——未提交域不受他人无关变更牵连（keys 轮换不阻塞并行 binding 编辑）；编辑域自身的 CAS 保证「同代竞争仅一位成功」。代价：跨域的读-改-写竞态窗口比全量 expected 略宽，由 T4 版本轮询对账补偿。
+- Ruling T2-b（中断窗口）: 写序 keys→profiles→bindings→secrets。线程级原子性由 `_ADMIN_WRITE_LOCK` 全程持有保证（快照读同锁，管理读/数据面只见旧代或新代）；进程崩溃窗口：profiles 已写 bindings 未写 = 旧端点+旧凭据（旧代一致）；bindings 已写 secrets 未写 = 新端点+旧凭据 → 上游 401 显性失败（fail-closed 可见，非静默错路由），重试收敛——与既有 A2/keys 单域裁决同则。要消除该窗口需 staging+指针换代（改盘上布局与读路径），不在本块范围。
+- Ruling T2-c（跨域校验）: 组合提交内 candidate bindings 引用的 profile id 必须存在于 candidate（未提交 profiles 时为 current）——同代提交须完整；单域 PUT 维持旧校验（不 cross-check），兼容不动。
+- Ruling T4-a（版本令牌形态）: `cfg-<inst8>-p<rev>-b<rev>-k<rev>` 半不透明结构化令牌——分量对比即得变更域（可调试、可 diff），不含秘密/凭据摘要；实例标识每网关进程唯一，重启后令牌必然变化 → 客户端不得跨实例比较单调数字。
