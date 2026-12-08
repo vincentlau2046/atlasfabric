@@ -160,3 +160,36 @@ class ScannerHardeningTest(unittest.TestCase):
         s.feed(b"data: [DONE]\n\n")
         self.assertTrue(s.completed)
         self.assertFalse(s.error_seen)
+
+
+class ScannerOverflowTest(unittest.TestCase):
+    """块3 T2 安全评审二轮：完整行增量消费 + 未完成行超限 fail-closed。"""
+
+    def _scanner(self):
+        from atlasfabric_gateway.observability import SseUsageScanner
+        return SseUsageScanner()
+
+    def test_oversize_complete_line_parsed_by_full_grammar(self):
+        """超限「完整行」按完整文法消费——错误/终态侦测与普通行同权。"""
+        s = self._scanner()
+        s.feed(b'data: {"error": {"message": "' + b"x" * 200_000 + b'"}}\n\n')
+        self.assertTrue(s.error_seen)  # 完整文法，非子串猜测
+        s.feed(b"data: [DONE]\n\n")
+        self.assertTrue(s.completed)
+
+    def test_oversize_frame_and_done_same_feed(self):
+        """同 feed 内超长「完整行」+ 终态哨兵：完整行按完整文法消费（无溢出），
+        [DONE] 照常入账——上限只约束未完成行。"""
+        s = self._scanner()
+        s.feed(b'data: {"choices": [{"delta": {"content": "'
+               + b"x" * 200_000 + b'"}]}\n\ndata: [DONE]\n\n')
+        self.assertFalse(s.overflow_seen)
+        self.assertTrue(s.completed)
+        self.assertFalse(s.error_seen)
+
+    def test_unfinished_overlimit_line_fail_closed(self):
+        """无换行超限（未完成行）：整行放弃 + overflow 置位（不子串猜测）。"""
+        s = self._scanner()
+        s.feed(b'data: {"x": "' + b"y" * 200_000)
+        self.assertTrue(s.overflow_seen)
+        self.assertFalse(s.completed)

@@ -2281,7 +2281,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # 块3 T2（§1.1 流内失败记账一条）：优先级 客户端断写 > 上游断流 >
             # 带内错误帧（透传扫描/桥接馈入）> 桥接截断；保留已发状态与已观测
             # 用量（_record 一次调用即一条失败记录）。
-            scan_err = "inband_error" if scanner.error_seen else None
+            # 安全评审：超限未完成行无法按文法解析 → 显式降级记账态（非子串猜测）
+            scan_err = None
+            if scanner.error_seen:
+                scan_err = "inband_error"
+            elif scanner.overflow_seen:
+                scan_err = "sse_line_overflow"
             premature = None
             if is_sse and not scanner.completed and not bridge:
                 # 透传 SSE 无协议终态收尾（[DONE]/message_stop）——客户端同样

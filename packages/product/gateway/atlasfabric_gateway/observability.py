@@ -302,6 +302,7 @@ class SseUsageScanner:
         self._openai_seen = False
         self._anthropic_started = False
         self._error_seen = False
+        self._overflow_seen = False  # 单行超限：无法按完整文法解析，记账 fail-closed
         self._completed = False  # OpenAI [DONE] 或 Anthropic message_stop 已见
         self._start = time.monotonic() if start_monotonic is None else start_monotonic
         self._ttft_ms: int | None = None
@@ -326,6 +327,12 @@ class SseUsageScanner:
         return self._completed
 
     @property
+    def overflow_seen(self) -> bool:
+        """块3 T2 安全评审：单行超出采集上限且无换行（无法按完整文法解析）
+        ——整行放弃并 fail-closed 记账（sse_line_overflow），不做子串猜测。"""
+        return self._overflow_seen
+
+    @property
     def error_seen(self) -> bool:
         """块3 T2：流内带内错误帧（event:error / data.error / Anthropic type:error）
         已出现——透传旁路只侦测不改字节（_record 据此记 inband_error）。"""
@@ -334,18 +341,17 @@ class SseUsageScanner:
     def feed(self, chunk: bytes) -> None:
         try:
             self._buffer += chunk
-            if len(self._buffer) > self._MAX_LINE_BYTES:
-                # 单行超限：丢弃采集缓冲直到最后一个换行（其后可能是未消费的完整行，保留）。
-                # 安全评审：丢弃区可能含错误帧/终态哨兵——先对丢弃段做哨兵子串
-                # 扫描并 fail-closed（error_seen 置位），防超长错误帧逃过记账。
-                nl = self._buffer.rfind(b"\n")
-                dropped = self._buffer if nl < 0 else self._buffer[:nl + 1]
-                self._buffer = b"" if nl < 0 else self._buffer[nl + 1:]
-                if any(m in dropped for m in (
-                        b'"error"', b'event: error', b'event:error',
-                        b'"type":"error"', b'"type": "error"')):
-                    self._error_seen = True
-            while b"\n" in self._buffer:
+            # 块3 T2 安全评审重构：完整行逐一按完整文法消费——哨兵/错误侦测与
+            # 用量采集同一文法（无第二弱文法、无跨丢弃界的漏检、无误报子串）；
+            # 上限只约束「未完成行」：超限单行无法解析，整体放弃并 fail-closed
+            # 记账（overflow_seen → sse_line_overflow），不做子串猜测。
+            while True:
+                nl = self._buffer.find(b"\n")
+                if nl < 0:
+                    if len(self._buffer) > self._MAX_LINE_BYTES:
+                        self._overflow_seen = True
+                        self._buffer = b""
+                    break
                 line, self._buffer = self._buffer.split(b"\n", 1)
                 self._consume_line(line)
         except Exception:
