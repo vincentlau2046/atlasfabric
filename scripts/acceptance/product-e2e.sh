@@ -652,7 +652,7 @@ A26="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/import/apply" \
 A26V="$(printf '%s' "$A26" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.status,j.summary.rows,j.summary.device_rows].join(' '))})")"
 expect_eq "$A26V" "applied 2 1" "26c 观测导入 applied 缺项"
 [ -f "$GW_ROOT/data/import_observability.json" ] || fail_exit "26c 观测台账未落盘"
-[ "$(ls "$GW_ROOT/data"/*.db 2>/dev/null | wc -l)" = "1" ] || fail_exit "26c 观测域不得写入原始行库（metadata-only）"
+[ "$(ls "$GW_ROOT/data"/*.db 2>/dev/null | wc -l | tr -d ' ')" = "1" ] || fail_exit "26c 观测域不得写入原始行库（metadata-only）"
 N26="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/import/apply" \
   -H 'Content-Type: application/json' -d "{\"source_path\":\"$IFROOT\",\"domain\":\"observability\",\"confirmed\":true}" | json_field status)"
 expect_eq "$N26" "noop" "26d 同指纹重复观测导入应 noop"
@@ -711,7 +711,7 @@ con.close()
 PY
 "$T/prefix/bin/atlasfabric" start --port $GW_PORT --root "$GW_ROOT" >/dev/null
 curl -sf "http://127.0.0.1:$GW_PORT/healthz" | grep -q '"ok": true' || fail_exit "28 旧库重启健康检查失败"
-[ "$(ls "$GW_ROOT/data/backups" 2>/dev/null | wc -l)" = "1" ] || fail_exit "28 备份应恰好一代"
+[ "$(ls "$GW_ROOT/data/backups" 2>/dev/null | wc -l | tr -d ' ')" = "1" ] || fail_exit "28 备份应恰好一代"
 S28="$(python3 - "$GW_ROOT" <<'PY'
 import sqlite3, sys
 root = sys.argv[1]
@@ -732,10 +732,13 @@ pass "28 升级演练（启动钩子整代备份 + schema 迁移 + 原行保留�
 
 # 28b 回滚演练（终审 C1）：打包态 vendored python + vendored gateway 调
 # upgrade.restore_data_root 整代回退 → 重启 → 再备份一代 + 再迁移。
-GW_PY="$GW_ROOT/runtime/atlasfabric-runtime-linux-x64/python/bin/python3.11"
+# N1（Mac 评审）：运行时目录按平台推导（构建含 darwin-arm64 / linux-x64 双平台）
+RT_DIR="$(ls -d "$GW_ROOT"/runtime/atlasfabric-runtime-* 2>/dev/null | head -1)"
+[ -n "$RT_DIR" ] || fail_exit "28b 打包运行时目录缺失"
+GW_PY="$RT_DIR/python/bin/python3.11"
 [ -x "$GW_PY" ] || fail_exit "28b 打包运行时 python 缺失"
 GW_PKG_DIR="$(dirname "$(dirname "$(readlink -f "$T/prefix/bin/atlasfabric")")")"
-GW_GATEWAY="$GW_PKG_DIR/vendor/atlasfabric-runtime-linux-x64/gateway"
+GW_GATEWAY="$GW_PKG_DIR/vendor/$(basename "$RT_DIR")/gateway"
 [ -d "$GW_GATEWAY/atlasfabric_gateway" ] || fail_exit "28b 打包 gateway 包缺失"
 BK28B="$(ls -d "$GW_ROOT"/data/backups/* | head -1)"
 
@@ -775,7 +778,7 @@ PY
 
 "$T/prefix/bin/atlasfabric" start --port $GW_PORT --root "$GW_ROOT" >/dev/null
 curl -sf "http://127.0.0.1:$GW_PORT/healthz" | grep -q '"ok": true' || fail_exit "28b 回退后重启健康检查失败"
-[ "$(ls "$GW_ROOT/data/backups" | wc -l)" = "2" ] || fail_exit "28b 回退后应再备份一代（共 2 代）"
+[ "$(ls "$GW_ROOT/data/backups" | wc -l | tr -d ' ')" = "2" ] || fail_exit "28b 回退后应再备份一代（共 2 代）"
 S28B="$(python3 - "$GW_ROOT" <<'PY'
 import sqlite3, sys
 con = sqlite3.connect(sys.argv[1] + "/data/requests.db")

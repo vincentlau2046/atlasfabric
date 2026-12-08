@@ -45,8 +45,10 @@ class ExternalChangesTest(unittest.TestCase):
         → unknown）。"""
         code, meta = _version(self.gw.base_url)
         self.assertEqual(code, 200)
+        # 块3 T6b：integrity 增 cloud 域（未部署 → unknown，同 engines 形态）
         self.assertEqual(meta["integrity"], {"profiles": "ok", "bindings": "ok",
-                                             "keys": "ok", "engines": "unknown"})
+                                             "keys": "ok", "engines": "unknown",
+                                             "cloud": "unknown"})
 
     def test_ext1_versioned_external_edit_identified_not_blocked(self):
         """合法外部改动：原子替换 profiles.json（revision+1、新增 u2）→
@@ -122,3 +124,32 @@ class ExternalChangesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CloudIntegrityTest(unittest.TestCase):
+    """块3 T6b（0.1.13 批 S4）：cloud 域接入完整性诊断——云写走 _cas_write
+    侧车基线已自动记录（cloud.py:41），read_integrity 补诊断面即可。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_cloud_domain_diagnosed(self):
+        from atlasfabric_gateway import cloud as cloud_mod
+        rev = cloud_mod.write_cloud(self.gw.root, {"providers": {}, "retired_aliases": {}}, 0)
+        self.assertEqual(rev, 1)
+        integ = config.read_integrity(self.gw.root)
+        self.assertEqual(integ.get("cloud"), "ok")
+
+    def test_cloud_unversioned_tamper_diagnosed(self):
+        from atlasfabric_gateway import cloud as cloud_mod
+        cloud_mod.write_cloud(self.gw.root, {"providers": {"p": {"enabled": True}}, "retired_aliases": {}}, 0)
+        path = cloud_mod.cloud_path(self.gw.root)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw["cloud"]["providers"]["p"]["note"] = "手改未带版本"
+        path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        integ = config.read_integrity(self.gw.root)
+        self.assertEqual(integ.get("cloud"), "external_unversioned")

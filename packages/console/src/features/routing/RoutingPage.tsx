@@ -304,7 +304,9 @@ export function RoutingPage() {
             <tbody>
               {rows.map((row) => {
                 const state = rowState(row);
-                const greyed = state !== "ok" && state !== "disabled";
+                // 块3 T5（§1.1 坏节点维护解锁，Ruling B3-3）：编辑/停用对非 ok
+                // 态开放——「允许维护」≠「允许接流」（接流由 enabled 与网关
+                // fail-closed 决定）；健康徽标如实呈现，不再替维护把关。
                 return (
                   <tr key={row.id}>
                     <td>{row.id}</td>
@@ -319,7 +321,7 @@ export function RoutingPage() {
                       <Button
                         variant="ghost"
                         data-testid={`route-edit-${row.id}`}
-                        disabled={greyed || saving}
+                        disabled={saving}
                         onClick={() => loadRow(row)}
                       >
                         编辑
@@ -327,7 +329,7 @@ export function RoutingPage() {
                       <Button
                         variant="ghost"
                         data-testid={`route-toggle-${row.id}`}
-                        disabled={greyed || saving}
+                        disabled={saving}
                         onClick={() => toggle(row)}
                       >
                         {row.enabled ? "停用" : "启用"}

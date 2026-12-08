@@ -76,13 +76,15 @@ describe("RoutingPage（分层事实源 + 健康徽标 + 接入声明；块1 T2/
     expect(screen.queryByText("sk-a")).not.toBeInTheDocument();
   });
 
+  // 块3 T5（§1.1 坏节点维护解锁）：维护动作对全部健康态可用——「允许维护」
+  // ≠「允许接流」（接流由 enabled + 网关 fail-closed 决定）。
   it.each([
-    ["ok", "正常", false],
-    ["pending", "待探测", true],
-    ["down", "不可达", true],
-    ["unbound", "未绑定", true],
-    ["disabled", "已停用", false],
-  ] as const)("健康徽标 %s → %s，操作置灰=%s", async (state, label, greyed) => {
+    ["ok", "正常"],
+    ["pending", "待探测"],
+    ["down", "不可达"],
+    ["unbound", "未绑定"],
+    ["disabled", "已停用"],
+  ] as const)("健康徽标 %s → %s，维护动作可用", async (state, label) => {
     vi.stubGlobal("fetch", stubDefault({
       status: { ...STATUS_OK, upstreams_health: [{ id: "u1", state, last_checked: null }] },
       bindings: state === "unbound" ? { revision: 1, bindings: {} } : BINDINGS,
@@ -90,18 +92,18 @@ describe("RoutingPage（分层事实源 + 健康徽标 + 接入声明；块1 T2/
     }));
     renderPage();
     expect(await screen.findByTestId("route-health-u1")).toHaveTextContent(label);
-    const toggle = screen.getByTestId("route-toggle-u1");
-    if (greyed) expect(toggle).toBeDisabled();
-    else expect(toggle).not.toBeDisabled();
+    expect(screen.getByTestId("route-toggle-u1")).not.toBeDisabled();
+    expect(screen.getByTestId("route-edit-u1")).not.toBeDisabled();
   });
 
-  it("未探测过的活跃上游呈 pending（待探测，区别于已测失败 down）且操作置灰", async () => {
+  it("未探测过的活跃上游呈 pending（待探测，区别于已测失败 down）且维护可用", async () => {
     vi.stubGlobal("fetch", stubDefault({
       status: { ...STATUS_OK, upstreams_health: [] },
     }));
     renderPage();
     expect(await screen.findByTestId("route-health-u1")).toHaveTextContent("待探测");
-    expect(screen.getByTestId("route-toggle-u1")).toBeDisabled();
+    expect(screen.getByTestId("route-toggle-u1")).not.toBeDisabled();
+    expect(screen.getByTestId("route-edit-u1")).not.toBeDisabled();
   });
 
   it("健康节拍回执：/api/status health_probe 在场 → 显示间隔与需重启语义", async () => {

@@ -187,6 +187,12 @@ def resolve_cloud_model(providers: dict[str, dict[str, Any]], name: str) -> tupl
             continue
         target = (rec.get("aliases") or {}).get(name)
         if target and target in floor_models(rec):
+            # 块3 T4（§1.1 单目标解析）：别名指向 spec 短名时同样规范化为
+            # model_id——别名与直连短名必须转发同一规范 ID（记账仍用客户端
+            # 请求名）；指向普通 enabled 名则无规范形可归一，原样返回。
+            spec = (rec.get("model_specs") or {}).get(target)
+            if spec and spec.get("model_id"):
+                target = spec["model_id"]
             return (pname, target)
     for pname, rec in providers.items():
         if not rec.get("enabled", True):

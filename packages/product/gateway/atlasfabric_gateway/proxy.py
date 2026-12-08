@@ -23,11 +23,16 @@ class UpstreamResponse:
         return self._resp.getheader("Content-Type")
 
     def iter_chunks(self, size: int = 8192):
-        """逐块读取上游响应；上游中途断流按 EOF 处理（首块已透传，收尾静默）。"""
+        """逐块读取上游响应；上游中途断流按 EOF 处理（首块已透传，收尾静默）。
+
+        块3 T1（§1.1 首帧早于结束）：read1 = 单次底层 recv，到什么交什么——
+        close-delimited 上游的小首帧即刻交付（read(amt) 会等满 amt 或 EOF，
+        首帧被压到流结束、TTFT 失真）。字节透传语义不变（Ruling B3-4）。
+        """
         try:
             while True:
                 try:
-                    chunk = self._resp.read(size)
+                    chunk = self._resp.read1(size)
                 except http.client.IncompleteRead as exc:  # Content-Length 承诺但短缺
                     if exc.partial:
                         yield exc.partial

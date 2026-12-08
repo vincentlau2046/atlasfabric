@@ -263,6 +263,11 @@ def parse_usage(body: bytes, content_type: str) -> tuple[int, int, int]:
             return (0, 0, 0)
         usage = payload.get("usage")
         if not isinstance(usage, dict):
+            # 块3 T3：包装响应（{"data":{…}} 信封）——与 translate.openai_to_
+            # anthropic 的客户端解包同规则，token 口径一致（顶层优先）。
+            data = payload.get("data")
+            usage = data.get("usage") if isinstance(data, dict) else None
+        if not isinstance(usage, dict):
             return (0, 0, 0)
         tokens_in = _as_int(usage.get("prompt_tokens", usage.get("input_tokens")))
         tokens_out = _as_int(usage.get("completion_tokens", usage.get("output_tokens")))
@@ -296,6 +301,9 @@ class SseUsageScanner:
         self._tokens_out = 0
         self._openai_seen = False
         self._anthropic_started = False
+        self._error_seen = False
+        self._overflow_seen = False  # 单行超限：无法按完整文法解析，记账 fail-closed
+        self._completed = False  # OpenAI [DONE] 或 Anthropic message_stop 已见
         self._start = time.monotonic() if start_monotonic is None else start_monotonic
         self._ttft_ms: int | None = None
 
@@ -312,14 +320,38 @@ class SseUsageScanner:
     def result(self) -> tuple[int, int, int]:
         return (self._tokens_in, self._tokens_in_cached, self._tokens_out)
 
+    @property
+    def completed(self) -> bool:
+        """块3 T2：流以协议终态收尾（[DONE] / message_stop）——False 即提前
+        EOF（透传路径无 [DONE] 收尾，客户端同样未见终态，账本如实记）。"""
+        return self._completed
+
+    @property
+    def overflow_seen(self) -> bool:
+        """块3 T2 安全评审：单行超出采集上限且无换行（无法按完整文法解析）
+        ——整行放弃并 fail-closed 记账（sse_line_overflow），不做子串猜测。"""
+        return self._overflow_seen
+
+    @property
+    def error_seen(self) -> bool:
+        """块3 T2：流内带内错误帧（event:error / data.error / Anthropic type:error）
+        已出现——透传旁路只侦测不改字节（_record 据此记 inband_error）。"""
+        return self._error_seen
+
     def feed(self, chunk: bytes) -> None:
         try:
             self._buffer += chunk
-            if len(self._buffer) > self._MAX_LINE_BYTES:
-                # 单行超限：丢弃采集缓冲直到最后一个换行（其后可能是未消费的完整行，保留）
-                nl = self._buffer.rfind(b"\n")
-                self._buffer = b"" if nl < 0 else self._buffer[nl + 1:]
-            while b"\n" in self._buffer:
+            # 块3 T2 安全评审重构：完整行逐一按完整文法消费——哨兵/错误侦测与
+            # 用量采集同一文法（无第二弱文法、无跨丢弃界的漏检、无误报子串）；
+            # 上限只约束「未完成行」：超限单行无法解析，整体放弃并 fail-closed
+            # 记账（overflow_seen → sse_line_overflow），不做子串猜测。
+            while True:
+                nl = self._buffer.find(b"\n")
+                if nl < 0:
+                    if len(self._buffer) > self._MAX_LINE_BYTES:
+                        self._overflow_seen = True
+                        self._buffer = b""
+                    break
                 line, self._buffer = self._buffer.split(b"\n", 1)
                 self._consume_line(line)
         except Exception:
@@ -327,10 +359,16 @@ class SseUsageScanner:
 
     def _consume_line(self, raw: bytes) -> None:
         line = raw.decode("utf-8", errors="replace").strip()
+        if line.startswith("event:") and line[6:].strip().lower() == "error":
+            self._error_seen = True
+            return
         if not line.startswith("data:"):
             return
         payload_text = line[len("data:"):].strip()
-        if not payload_text or payload_text == "[DONE]":
+        if not payload_text:
+            return  # 空 data 事件非终态（安全评审：不得据此置完成态）
+        if payload_text == "[DONE]":
+            self._completed = True
             return
         try:
             payload = json.loads(payload_text)
@@ -338,6 +376,10 @@ class SseUsageScanner:
             return
         if not isinstance(payload, dict):
             return
+        if payload.get("error") is not None or payload.get("type") == "error":
+            self._error_seen = True
+        if payload.get("type") == "message_stop":
+            self._completed = True
         msg_type = payload.get("type")
         if msg_type == "message_start":
             self._anthropic_started = True

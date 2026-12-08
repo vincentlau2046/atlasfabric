@@ -97,6 +97,17 @@ interface Note {
 
 /* ════════════════ 面板主体 ════════════════ */
 
+/** 块3 T6a（S3）：行内测试徽标有效性——pass 且发起时指纹与当前一致。
+ * 无指纹的存量条目一律失效（fail-closed，不沿用升级前旧结论）。 */
+export function inlineTestEntryValid(
+  entry: { pass: boolean; fingerprint?: string } | null | undefined,
+  currentFingerprint: string | null | undefined,
+): boolean {
+  if (!entry || !entry.pass) return false;
+  if (!entry.fingerprint || !currentFingerprint) return false;
+  return entry.fingerprint === currentFingerprint;
+}
+
 export function CloudPanel({ active, activeSeq }: { active: boolean; activeSeq: number }) {
   const qc = useQueryClient();
   const presetsQ = useQuery({
@@ -446,7 +457,8 @@ export function CloudPanel({ active, activeSeq }: { active: boolean; activeSeq: 
       try {
         const d = await providerTest(name);
         const entry = summarizeProviderTest(d);
-        saveTestStatus(name, entry);
+        // 块3 T6a（S3）：徽标绑发起时的配置指纹（改配置后旧结论不沿用）
+        saveTestStatus(name, { ...entry, fingerprint: p.config_fingerprint });
         if (!d.key_set) pushNote("warn", "Key 未设置 — 本次测试未带鉴权");
         pushNote("ok", `Provider ${name} 测试${entry.pass ? "通过" : "未通过"}`);
         await refreshProviders();
@@ -1004,7 +1016,8 @@ function ProviderRow(props: {
   const oi = !!p.openai_base;
   const ai = !!p.anthropic_base;
   const canTest = oi || ai;
-  const tst = testEntry;
+  // 块3 T6a（S3）：指纹不符/缺失（升级前存量）→ 旧徽标失效（fail-closed）
+  const tst = inlineTestEntryValid(testEntry, p.config_fingerprint) ? testEntry : undefined;
   const name = p.name;
   return (
     <tr>
