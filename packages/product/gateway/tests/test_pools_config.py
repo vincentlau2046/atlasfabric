@@ -18,7 +18,7 @@ def _pool(**over):
     body = {
         "enabled": True,
         "strategy": "priority_failover",
-        "allowed_locations": ["home"],
+        "allowed_locations": ["cloud"],
         "allow_cross_location": False,
         "max_attempts": 3,
         "deadline_ms": 60000,
@@ -133,13 +133,18 @@ class PoolsDomainTest(unittest.TestCase):
         out = config.validate_pools({"web": _pool(enabled=True, candidates=[])})
         self.assertFalse(out["web"]["enabled"])
 
-    def test_validate_cross_location_requires_two_locations(self):
+    def test_validate_cross_location_requires_both_local_and_cloud(self):
+        """T3 收紧（对齐 IF config.py:279）：cross 须双位置且为 local+cloud。"""
         with self.assertRaises(config.PoolsValidationError):
             config.validate_pools({"web": _pool(allow_cross_location=True,
-                                                allowed_locations=["home"])})
+                                                allowed_locations=["local"])})
+        with self.assertRaises(config.PoolsValidationError):
+            config.validate_pools({"web": _pool(allow_cross_location=True,
+                                                allowed_locations=["local",
+                                                                 "edge"])})
         out = config.validate_pools({"web": _pool(
             allow_cross_location=True,
-            allowed_locations=["home", "edge"])})
+            allowed_locations=["local", "cloud"])})
         self.assertTrue(out["web"]["allow_cross_location"])
 
 
