@@ -2,6 +2,34 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.9] — 2026-12-08（候选——合入后随发布转正）
+
+### 新增（A3 配置分层：存储三域拆分 + 管理面分层 CAS + 零起点脚手架 + 配置对比 CLI）
+
+**存储拆分（0.1.7 单文件 → 三域分层）**
+- 0.1.7 单文件 `upstreams.json` 首启持锁自动拆分为 `profiles.json` + `bindings.json` + 凭据槽位 `secrets/keys/<id>`（原文件改 `.bak` 保留，回滚即恢复 `.bak`）；keys 值外移槽位文件（存储形 digest，写路径仍收 payload 形，0.1.7 载荷与调用原样兼容）。
+
+**管理面分层 CAS**
+- `/admin/profiles` `/admin/bindings` `/admin/keys` 独立 revision 全量替换（冲突 409）；跨域写串行化 + 凭据槽位写后置（先双 CAS 后落槽，冲突不碰活跃凭据）；导入器 overwrite 保留管理员态（enabled/ingress/source/note）、既有 unbound 档案不拦无关导入。
+
+**零起点脚手架**
+- `atlasfabric init`：包内 config_templates 模板建 profiles/bindings/keys/health.json（已有配置/旧存储/锁占用 fail-closed exit 5/4，文件 0600、目录 0700）；`atlasfabric config --help` 离线配置参考。
+
+**配置对比 CLI（用户第三批裁决 §A3）**
+- `atlasfabric config export`：跨端脱敏导出——profiles 明文可携、bindings 只出形状、keys/secrets 只出 sha256[:16] 指纹；`--out` 落盘 O_NOFOLLOW 拒符号链接 + 恒 0600（不可写 exit 2）。
+- `atlasfabric config diff`：本机 vs 当前 schema/模板升级漂移；`--against` 他端导出对比；exit 0（一致）/1（漂移）。
+
+**桥接与安全加固**
+- 上游回显凭据的错误 message 出站前按已知凭据集 `[redacted]`（JSON 错误信封 + SSE `event:error` 帧）。
+- 数据面拒收含重复 JSON 成员名的请求体（400 `duplicate_json`，堵模型选择子差分绕过）。
+- 引擎域导入回环判定含 anthropic 端点；导入确认表呈现决策字段（分类/导入后开关/anthropic 声明）+ 来源机器标注随 apply 提交；预览 enabled 如实报告落盘后状态。
+
+**观测面**
+- `engine_domain` 能力改宿主语义（Linux 宿主零实例即见装机向导）；`/api/status` GPU 探测 TTL 缓存 + 0.5s 短预算（launcher 1s 窗口内必答）；健康探测一拍内到期条目并行（墙钟 ≈ 最慢单探）。
+
+### 质量
+- 网关套件 578 项全绿（+141：分层 CAS/脚手架/CLI/导入适配/升级回滚，含安全评审 #10/#12 修复回归）；控制台 vitest 566 项 + tsc + eslint 全绿（+21）；bin 门禁 12/12（直通源码姿态）；双机验收 vince-pc（Linux）× Mac（darwin-arm）终验通过，无 finding。
+
 ## [0.1.8] — 2026-12-07（正式发布）
 
 ### 新增（④ 数据面收尾：导入第二批 + 升级回滚演练）
