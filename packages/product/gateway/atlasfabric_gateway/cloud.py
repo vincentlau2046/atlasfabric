@@ -11,15 +11,19 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from .config import _atomic_write, _read_json, load_root  # noqa: F401  (load_root 复用导出)
+from .config import (  # noqa: F401  (load_root/cloud_path 复用导出)
+    _atomic_write,
+    _read_json,
+    cloud_path,
+    load_root,  # noqa: F401
+)
 
 _secrets_lock = threading.Lock()
 
 
 # ---------- cloud.json CAS 域（config.py 三件套模式） ----------
-
-def cloud_path(root: Path) -> Path:
-    return root / "config" / "cloud.json"
+# 0.1.14 M-2：cloud_path 单点定义于 config.py（与 keys/security 域路径同处），
+# 此处导入复用（cloud.cloud_path 既有引用面保持不变）。
 
 
 def read_cloud(root: Path) -> dict[str, Any]:
