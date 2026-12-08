@@ -1,0 +1,37 @@
+# SDD ledger — plan: docs/architecture/atlasfabric-0.1.x-completion.md §1.2 块3 评审修复批（0.1.14 首批）
+
+设计状态：**审视落盘（来源 = PR #78 Mac 独立评审处置，2026-12-08，PR 评论 7522361750）**｜裁决日期与范围：2026-12-09，I-1/I-2（Important，0.1.14 首批）+ M-1/M-2（Minor 顺手清）；M-3/M-5 记账不动码｜保留项：M-3 单平台运行时假设、M-5 指纹不含密钥轮换（后续另裁）｜必验平台与隔离方式：vince-pc Linux（pytest/vitest/tsc/eslint 隔离）；Mac 支援评审（§8.5 新通道首试）｜回退动作：patch 位回退｜负责端：vince-pc（owner）。
+
+## 迁前审视（migration-review §1，基线 ea959b9 = 0.1.13 顶点）
+
+边界：块3 评审 findings 的账本口径修复，无新能力面。不触碰：池化（块4）、引擎生命周期（块5）、IF 冻结转发核心语义。
+
+| 清单 ID | 代码／可复现证据（ea959b9 现状核实） | 本次处置 | 对用户的影响或理由 | 验收证据 |
+|---|---|---|---|---|
+| I-1（Mac 评审 PR#78） | observability.py `_consume_line`：`_completed` 仅由 [DONE]/message_stop 置位，OpenAI 分支不读 `choices[].finish_reason`；server.py 据 completed 判 premature_eof——与 translate `_finish_seen` 判据不一致（同一上游流 bridge 记成功、直通报失败） | **纳入 T1**：scanner 对 truthy finish_reason 置 completed；null/缺席仍不置位 | 合规上游发完 finish_reason 即关闭不再误记失败；账本/指标与客户端终态一致 | T1 RED→GREEN（scanner + e2e 各一条） |
+| I-2（Mac 评审 PR#78） | `_MAX_LINE_BYTES=65536` 作用于 feed() 无换行缓冲——read1 使分片成常态，跨片合法大行误报 sse_line_overflow 且 usage 丢失；与 bridge 行 cap 1<<20 不对称 | **纳入 T2**：cap 提至 1<<20 对齐 bridge；超限未完成行仍 fail-closed；不以 completed 压制（防审计逃逸重开）；存量钉 64KiB 用例更新至新边界 | 分片大行不误报、usage 不丢；真超限仍显式降级 | T2 RED→GREEN（分片用例） |
+| M-1 | RoutingPage.tsx 健康徽标注释仍写「非 ok 态操作置灰」，与 T5 交付行为相反 | **纳入 T3**：注释订正（纯注释，无行为变更） | 文档与行为一致 | vitest/tsc/eslint |
+| M-2 | cloud_path 于 config.py 与 cloud.py 双定义（同体并存），路径漂移隐患 | **纳入 T4**：单点定义于 config（与 keys/security 域路径同处）；cloud 导入复用（`cloud.cloud_path` 引用面不变） | 消除漂移隐患 | 全量 pytest |
+| M-3 | product-e2e 28b `ls runtime-* \| head -1` 单平台假设 | **记账保留**：启动器只解包匹配平台运行时、单条入盘 fail-loud；若未来双运行时落盘再按平台显式选择 | — | — |
+| M-5 | provider_fingerprint 不含密钥轮换（key_source 独立呈现），换 key 后旧「通过」徽标残留 | **记账保留**：轮换失效令牌归后续设计（不暴露密钥材料），不占本 patch | — | — |
+
+停止条件核查：不改对外契约（完成判定为账本口径修正，error 枚举不变）；不触生产/冻结路径；可隔离测试；回退 = patch 位。无阻塞。
+
+## 任务
+
+- [x] T1 I-1 finish_reason 终态判定（scanner 1 + 透传 e2e 1；RED 恰 3 失败 → GREEN）
+- [x] T2 I-2 行上限对齐 1MiB（分片合法大行不误报 + 跨片超限 fail-closed 守卫；两条存量 64KiB 边界用例随裁决更新载荷）
+- [x] T3 M-1 注释订正（纯 docs-in-code）
+- [x] T4 M-2 cloud_path 单点化（config 正典，cloud 导入复用）
+- [x] T5 版本位 0.1.14 三镜像 + 双 CHANGELOG（test_version_mirror 钉住）
+
+## Rulings
+
+- Ruling F1-1（I-1 判据方向）: 采用评审建议「scanner 对 finish_reason 置 completed，两者皆无仍记 premature_eof」——与 bridge `_finish_seen`（translate.py fr truthy 即置位）同判据，消除双路径分歧；不引入「无 [DONE] 即失败」的强文法要求（合规 OpenAI 兼容上游不保证发 [DONE]）。错置代价：若某上游用 finish_reason 语义表达非终态（无此文法先例），账本会少记一次提前 EOF——与 bridge 侧一致，方向正确。
+- Ruling F1-2（I-2 边界更新）: cap 上调使两条存量用例载荷越过新边界（`test_unfinished_overlimit_line_fail_closed` 200KB→2MiB、`test_long_line_capped_and_recovers` 300KB→2MiB）——用例意图（未完成行超限 fail-closed / 无界累积防线）不变，仅边界随裁决移动；1MiB 以下未完成行现在合法缓存（与 bridge 同规格的内存界）。
+- Ruling F1-3（M-2 方向）: config 保留正典定义（与 keys_path/security_path 同处、config 自用两处零改动）；cloud.py 导入复用（既有模块级 config 依赖，无新环）；`cloud.cloud_path` 测试引用面不变。
+
+## 证据
+
+- RED：`/tmp/af-014-red.log`（3 failed, 11 passed——恰为 T1×2 + T2×1，失败理由与预期一致）
+- GREEN 全量：网关 pytest 623 passed + 2 subtests（GW_EXIT=0）；console vitest 595 + tsc + eslint（见收工回执）
