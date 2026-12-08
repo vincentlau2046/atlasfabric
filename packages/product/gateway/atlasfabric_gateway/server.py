@@ -130,6 +130,28 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     _cloud_candidates: dict[str, list] = {}
     _cloud_last_discovery: list = [None]
 
+    # 块1 T2/T4：实例标识与有效代令牌。实例标识每次 make_server 重生成——
+    # 重启/回滚后客户端按「实例 + 版本」重取基线，不比较单调数字；令牌只含
+    # 实例标识与三域 revision，不含任何秘密/凭据摘要（识别摘要本就不出 HTTP 面）。
+    _instance_id = secrets.token_hex(4)
+
+    def _generation_meta_locked() -> dict:
+        # 调用方须已持有 _ADMIN_WRITE_LOCK：三域 revision 与域体同锁同快照。
+        revs = {"profiles": config.read_profiles(root)["revision"],
+                "bindings": config.read_bindings(root)["revision"],
+                "keys": config.read_keys(root)["revision"]}
+        return {"instance": _instance_id, "revisions": revs,
+                "config_version": "cfg-{i}-p{p}-b{b}-k{k}".format(
+                    i=_instance_id, p=revs["profiles"],
+                    b=revs["bindings"], k=revs["keys"])}
+
+    def _domain_revision(domain: str) -> int:
+        if domain == "profiles":
+            return config.read_profiles(root)["revision"]
+        if domain == "bindings":
+            return config.read_bindings(root)["revision"]
+        return config.read_keys(root)["revision"]
+
     # 观测面脱敏（终审 Important）：model 值若与任何已知凭据相同（客户端误配置把
     # 密钥填进模型字段），日志/异常/指标一律以 [redacted] 呈现；路由仍用原值。
     # 凭据集带 1s TTL 缓存：避免每请求三次配置读，密钥轮换 1s 内生效。
@@ -304,25 +326,45 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     "upstreams_health": health_mon.snapshot(),
                 })
             elif path == "/admin/profiles":
-                self._json(200, config.read_profiles(root))
+                # 块1 T4：域体与有效代令牌同锁同快照——管理读不得高于/低于
+                # 同代数据面所见。
+                with _ADMIN_WRITE_LOCK:
+                    view = config.read_profiles(root)
+                    meta = _generation_meta_locked()
+                self._json(200, {**view, "instance": meta["instance"],
+                                 "config_version": meta["config_version"]})
             elif path == "/admin/bindings":
-                self._json(200, config.read_bindings(root))
+                with _ADMIN_WRITE_LOCK:
+                    view = config.read_bindings(root)
+                    meta = _generation_meta_locked()
+                self._json(200, {**view, "instance": meta["instance"],
+                                 "config_version": meta["config_version"]})
             elif path == "/admin/cloud/providers":
                 self._json(200, self._cloud_view())
             elif path == "/admin/cloud/presets":
                 presets = cloud_mod.load_presets(root)
                 self._json(200, {"presets": [dict(p, id=pid, model_count=len(p.get("models") or {}))
                                              for pid, p in presets.items()]})
+            elif path == "/admin/config/version":
+                # 块1 T4：轻量版本端点——前台轮询「版本没变不取正文」的基础；
+                # 只含实例标识与三域 revision，无任何秘密。
+                with _ADMIN_WRITE_LOCK:
+                    meta = _generation_meta_locked()
+                self._json(200, meta, headers={"Cache-Control": "no-store"})
             elif path == "/admin/keys":
                 # 终审 I-D：密钥清单（含明文域）不进任何缓存。
                 # A2：读侧零明文——条目只出 ref；key_digest 是值的 sha256 前缀，
                 # admin 无鉴权（回环裁定）下不给本地进程离线猜测 oracle，
                 # 识别摘要不出 HTTP 面（盘上保留供对账；安全评审 #3）
-                view = config.read_keys(root)
+                with _ADMIN_WRITE_LOCK:
+                    view = config.read_keys(root)
+                    meta = _generation_meta_locked()
                 safe = [{k: v for k, v in e.items()
                          if k not in ("key", "key_digest")}
                         for e in view.get("keys", [])]
-                self._json(200, {"revision": view["revision"], "keys": safe},
+                self._json(200, {"revision": view["revision"], "keys": safe,
+                                 "instance": meta["instance"],
+                                 "config_version": meta["config_version"]},
                            headers={"Cache-Control": "no-store"})
             elif path == "/admin/security/status":
                 self._handle_security_status()
@@ -400,6 +442,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._handle_put_bindings(body)
             elif path == "/admin/keys":
                 self._handle_put_keys(body)
+            elif path == "/admin/config":
+                self._handle_put_config(body)
             elif path == "/admin/engines":
                 self._handle_put_engines(body)
             else:
@@ -501,29 +545,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # Task 6 前置（评审裁决）：write-only key 通道（A2 同则，与
             # /admin/keys 一致）——旧形输入契约携带明文 key，落盘只存 ref，
             # 明文进 secrets/upstreams/<pid>；CAS 先行、落盘在后，409 零副作用。
+            # （通道抽取为模块级 _extract_profile_key_channel：与块1 T2 组合
+            # 提交 /admin/config 共用同一契约。）
             specs = payload.get("profiles")
             keys_in: dict[str, str] = {}
             issues: list[str] = []
             if isinstance(specs, dict):
-                stripped = {}
-                for pid, spec in specs.items():
-                    if isinstance(spec, dict) and "key" in spec:
-                        k = spec.pop("key")
-                        if not isinstance(k, str) or not k or \
-                                any(ord(c) < 32 or ord(c) == 127 for c in k):
-                            # 安全评审 #7-5：明文进 Authorization 头——空值与
-                            # 控制字符（含 CRLF 头注入形）写通道 fail-closed；
-                            # 错误信息只述形状不回显值本身。
-                            issues.append(f"{pid}: key 必须为不含控制字符的非空字符串（write-only 通道）")
-                            continue
-                        ref = spec.get("credential_ref")
-                        if ref is not None and ref != f"upstreams/{pid}":
-                            # key 通道只写本条目派生槽位；显式他指 ref 并存 → fail-closed
-                            issues.append(f"{pid}: key 与他指 credential_ref 不得并存")
-                            continue
-                        keys_in[pid] = k
-                        spec["credential_ref"] = f"upstreams/{pid}"
-                    stripped[pid] = spec
+                stripped, keys_in, issues = _extract_profile_key_channel(specs)
                 payload["profiles"] = stripped
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
@@ -648,6 +676,153 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "current_revision": exc.current_revision})
                 return
             self._json(200, {"revision": revision})
+
+        # ---------- 块1 T2：多域同代提交 ----------
+        def _handle_put_config(self, body: bytes) -> None:
+            """组合提交：一次用户操作涉及的多域改动 = 一个受校验的提交。
+
+            payload = {"expected": {域: revision}, "profiles"?, "bindings"?, "keys"?}
+            出现的域按全量替换（与各单域 PUT 同形同校验），expected 只须给出提交
+            域的 revision（保留各域 CAS；未提交域不受无关变更牵连）。
+            校验失败 → 400 零写入；任一提交域 CAS 冲突 → 409 零写入（回执带三域
+            当前 revision）；成功回执含三域 revision 与有效代令牌。
+            写序 keys→profiles→bindings→secrets（CAS 先行、明文落盘在后——与单域
+            PUT 同一已裁决中断窗口：fail-closed、重试收敛）。"""
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid_json"})
+                return
+            expected = payload.get("expected")
+            if not isinstance(expected, dict):
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["expected 必须是 {域: revision} 对象"]})
+                return
+            # 提交域集合：payload 中非 null 的域；expected 只须覆盖提交域
+            domains = [d for d in ("profiles", "bindings", "keys")
+                       if payload.get(d) is not None]
+            if not domains:
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["提交为空：至少携带一个域"]})
+                return
+            bad_exp = [d for d in domains
+                       if not isinstance(expected.get(d), int)
+                       or isinstance(expected.get(d), bool)]
+            if bad_exp:
+                self._json(400, {"error": "invalid_config",
+                                 "issues": [f"expected.{d} 必须是整数" for d in bad_exp]})
+                return
+            # ---- 校验阶段（零写入）：域内形状 + write-only 通道 + 派生 + 跨域 ----
+            issues: list[str] = []
+            profiles_in = payload.get("profiles")
+            bindings_in = payload.get("bindings")
+            keys_in = payload.get("keys")
+            stripped_profiles: dict | None = None
+            prof_keys_in: dict[str, str] = {}
+            if profiles_in is not None:
+                if not isinstance(profiles_in, dict):
+                    issues.append("profiles must be an object")
+                else:
+                    stripped_profiles, prof_keys_in, chan = \
+                        _extract_profile_key_channel(profiles_in)
+                    issues += chan
+            if bindings_in is not None and not isinstance(bindings_in, dict):
+                issues.append("bindings must be an object")
+            if keys_in is not None and not isinstance(keys_in, list):
+                issues.append("keys must be a list")
+            if not issues:
+                if stripped_profiles is not None:
+                    issues += _validate_profiles(stripped_profiles)
+                if isinstance(bindings_in, dict):
+                    issues += _validate_bindings(bindings_in)
+                if isinstance(keys_in, list):
+                    issues += _validate_keys(keys_in)
+            if not issues and stripped_profiles is not None:
+                # 大小写歧义 id fail-closed（安全评审，与单域 PUT 同则）
+                amb = config.case_collisions(stripped_profiles or {})
+                if amb:
+                    issues.append(f"id 大小写歧义（secrets 槽位互撞风险）：{amb}")
+            if not issues and isinstance(keys_in, list):
+                amb = config.case_collisions([e.get("id") for e in keys_in])
+                if amb:
+                    issues.append(f"id 重复或大小写歧义（secrets 槽位互撞风险）：{amb}")
+            if not issues and stripped_profiles is not None:
+                # 模型冲突双向 fail-closed（计划 R1，与单域 PUT 同则）
+                issues += _engine_upstream_model_conflicts(
+                    config.read_engines(root)["engines"], stripped_profiles)
+            if not issues and isinstance(bindings_in, dict):
+                # 跨域一致性：candidate bindings 引用的 profile 必须存在于
+                # candidate（该域未提交时为 current）——同代提交须完整。
+                known = set(config.read_profiles(root)["profiles"])
+                if stripped_profiles is not None:
+                    known |= set(stripped_profiles or {})
+                unknown = sorted(set(bindings_in) - known)
+                if unknown:
+                    issues.append(f"bindings 引用未声明 profile：{unknown}（同代提交须完整）")
+            if issues:
+                self._json(400, {"error": "invalid_config", "issues": issues})
+                return
+            # ---- CAS + 写入（进程内互斥；409/400 均零副作用）----
+            try:
+                with _ADMIN_WRITE_LOCK:
+                    # 全部提交域 CAS 先行：任一 stale → 整笔拒绝、零写入
+                    for d in domains:
+                        if _domain_revision(d) != expected[d]:
+                            current = {dd: _domain_revision(dd)
+                                       for dd in ("profiles", "bindings", "keys")}
+                            self._json(409, {"error": "revision_conflict",
+                                             "current": current})
+                            return
+                    if keys_in is not None:
+                        # A2：keys.json CAS 先提交，secrets 落盘在后；全量替换
+                        # 清不再在册的槽位（防孤儿明文累积，与单域 PUT 同则）
+                        entries = []
+                        for e in keys_in:
+                            stored = {k: v for k, v in e.items()
+                                      if k not in ("key", "ref", "key_digest")}
+                            stored["ref"] = f"keys/{e['id']}"
+                            stored["key_digest"] = config.key_digest(e["key"])
+                            entries.append(stored)
+                        config.write_keys(root, entries, expected["keys"])
+                        for e, stored in zip(keys_in, entries):
+                            config.write_secret(root, stored["ref"], e["key"])
+                        keep = {e["ref"] for e in entries}
+                        kdir = root / "secrets" / "keys"
+                        if kdir.is_dir():
+                            for p in kdir.iterdir():
+                                if p.is_file() and f"keys/{p.name}" not in keep:
+                                    p.unlink()
+                    if stripped_profiles is not None:
+                        config.write_profiles(root, stripped_profiles,
+                                              expected["profiles"])
+                        for pid, k in prof_keys_in.items():
+                            config.write_secret(root, f"upstreams/{pid}", k)
+                        udir = root / "secrets" / "upstreams"
+                        if udir.is_dir():
+                            # 孤儿判定按「已提交 credential_ref 引用集」（安全评审 #7-2）
+                            keep = {
+                                str(spec.get("credential_ref")).split("/")[-1]
+                                for spec in stripped_profiles.values()
+                                if isinstance(spec, dict)
+                                and isinstance(spec.get("credential_ref"), str)
+                            }
+                            for p in udir.iterdir():
+                                if p.is_file() and p.name not in keep:
+                                    p.unlink()
+                    if isinstance(bindings_in, dict):
+                        config.write_bindings(root, bindings_in, expected["bindings"])
+            except config.RevisionConflict:
+                # CAS 预检与写入间被外部手改抢先（进程锁不覆盖外部写）：整笔作废
+                with _ADMIN_WRITE_LOCK:
+                    current = {dd: _domain_revision(dd)
+                               for dd in ("profiles", "bindings", "keys")}
+                self._json(409, {"error": "revision_conflict", "current": current})
+                return
+            with _ADMIN_WRITE_LOCK:
+                meta = _generation_meta_locked()
+            self._json(200, {"revisions": meta["revisions"],
+                             "instance": meta["instance"],
+                             "config_version": meta["config_version"]})
 
         # ---------- P2 安全深化：/admin/security/*（console schema.ts 契约） ----------
 
@@ -1770,7 +1945,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     upstream_path = path
                     bridge = False
             else:
-                view = config.read_effective_upstreams(root)
+                # 块1 T4：有效代快照与提交互斥（同一 _ADMIN_WRITE_LOCK）——
+                # profiles/bindings/凭据一次读全，管理读与新请求同一有效代；
+                # 在途请求保持捕获时的目标与凭据（旧在途不换 stub 不换凭据）。
+                with _ADMIN_WRITE_LOCK:
+                    view = config.read_effective_upstreams(root)
                 found = next(((uid, spec) for uid, spec in view["upstreams"].items()
                               if model in spec.get("models", [])), None)
                 if found is None:
@@ -2423,6 +2602,35 @@ def _host_header_name(value: str) -> str:
     if v.count(":") == 1:  # host:port（IPv4/主机名）
         return v.rsplit(":", 1)[0]
     return v
+
+
+def _extract_profile_key_channel(specs: dict) -> tuple[dict, dict[str, str], list[str]]:
+    """write-only key 通道（A2 同则，与 /admin/keys 一致）——输入契约携带明文
+    key，落盘只存 ref，明文进 secrets/upstreams/<pid>；CAS 先行、落盘在后，
+    409 零副作用。单域 PUT /admin/profiles 与组合提交 /admin/config 共用
+    （块1 T2）。调用方保证 specs 是 dict。返回 (stripped, keys_in, issues)。"""
+    keys_in: dict[str, str] = {}
+    issues: list[str] = []
+    stripped: dict = {}
+    for pid, spec in specs.items():
+        if isinstance(spec, dict) and "key" in spec:
+            k = spec.pop("key")
+            if not isinstance(k, str) or not k or \
+                    any(ord(c) < 32 or ord(c) == 127 for c in k):
+                # 安全评审 #7-5：明文进 Authorization 头——空值与
+                # 控制字符（含 CRLF 头注入形）写通道 fail-closed；
+                # 错误信息只述形状不回显值本身。
+                issues.append(f"{pid}: key 必须为不含控制字符的非空字符串（write-only 通道）")
+                continue
+            ref = spec.get("credential_ref")
+            if ref is not None and ref != f"upstreams/{pid}":
+                # key 通道只写本条目派生槽位；显式他指 ref 并存 → fail-closed
+                issues.append(f"{pid}: key 与他指 credential_ref 不得并存")
+                continue
+            keys_in[pid] = k
+            spec["credential_ref"] = f"upstreams/{pid}"
+        stripped[pid] = spec
+    return stripped, keys_in, issues
 
 
 def _validate_keys(keys) -> list[str]:
