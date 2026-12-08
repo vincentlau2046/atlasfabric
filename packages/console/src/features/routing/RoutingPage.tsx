@@ -13,10 +13,11 @@ import {
 } from "../../api/af/upstreams";
 import { fetchGatewayStatus } from "../../api/af/status";
 
-/** 健康徽标（Task 5/6）：ok/down/unbound/disabled → 中文徽标；
- * down/unbound 条目操作置灰（计划 §C）。 */
+/** 健康徽标（块1 T5）：ok=已验证 / down=已探测失败 / pending=待探测（未测
+ * 不冒充已测失败）/ unbound / disabled；非 ok 态操作置灰（计划 §C fail-closed）。 */
 const HEALTH_LABEL: Record<UpstreamHealthState, string> = {
   ok: "正常",
+  pending: "待探测",
   down: "不可达",
   unbound: "未绑定",
   disabled: "已停用",
@@ -217,9 +218,10 @@ export function RoutingPage() {
 
   const rows = view?.rows ?? [];
   // 行状态单源：/api/status 在册值优先；status 缺失时客户端降级派生
-  //（enabled→down fail-closed，disabled→disabled 不置灰可再启用）。
+  //（enabled→pending fail-closed（未探测不冒充已测失败），disabled→disabled
+  // 不置灰可再启用）。
   const rowState = (row: UpstreamRow): UpstreamHealthState =>
-    health.get(row.id) ?? (row.enabled ? "down" : "disabled");
+    health.get(row.id) ?? (row.enabled ? "pending" : "disabled");
 
   return (
     <div className="af-product">
@@ -238,7 +240,7 @@ export function RoutingPage() {
             <tbody>
               {rows.map((row) => {
                 const state = rowState(row);
-                const greyed = state === "down" || state === "unbound";
+                const greyed = state !== "ok" && state !== "disabled";
                 return (
                   <tr key={row.id}>
                     <td>{row.id}</td>
@@ -276,6 +278,12 @@ export function RoutingPage() {
         <p className="af-product__muted">
           当前 revision：profiles {view?.profilesView.revision ?? "—"} / bindings {view?.bindingsView.revision ?? "—"}
         </p>
+        {status?.health_probe && (
+          <p className="af-product__muted" data-testid="route-health-beat">
+            健康节拍：每 {status.health_probe.interval_s}s 探测一次
+            （{status.health_probe.note}）
+          </p>
+        )}
       </Card>
 
       <Card title={editingId ? `编辑上游 ${editingId}` : "添加上游"}>

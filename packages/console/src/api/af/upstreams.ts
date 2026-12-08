@@ -39,8 +39,10 @@ export interface BindingsView {
   bindings: Record<string, BindingSpec>;
 }
 
-/** /api/status upstreams_health 行（探测态，Task 5 语义） */
-export type UpstreamHealthState = "ok" | "down" | "unbound" | "disabled";
+/** /api/status upstreams_health 行（块1 T5 语义）：ok=已验证；down=已探测
+ * 失败；pending=启用+绑定但尚未探测（区别于 down——未测不冒充已测失败）；
+ * unbound/disabled = 配置派生 */
+export type UpstreamHealthState = "ok" | "down" | "pending" | "unbound" | "disabled";
 
 /** 页面上游表一行：profiles ∘ bindings 合并投影（凭据只显有无） */
 export interface UpstreamRow {

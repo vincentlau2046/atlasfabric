@@ -322,8 +322,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                          or sys.platform.startswith("linux"),
                         "gpu": _gpu_capability(),
                     },
-                    # C 逐上游健康：ok/down=探测结果；unbound/disabled=配置派生
+                    # 逐上游健康：ok=已验证 / down=已探测失败 / pending=待探测
+                    # （块1 T5 三态）；unbound/disabled=配置派生
                     "upstreams_health": health_mon.snapshot(),
+                    # 健康节拍回执（块1 T5）：interval_s 构造时读一次，暂不
+                    # 支持热改——回执明示需重启，不得显示为即时生效。
+                    "health_probe": {
+                        "interval_s": health_mon.interval_s,
+                        "hot_reload": False,
+                        "note": "interval_s 修改需重启网关进程生效（监视器构造时读一次）",
+                    },
                 })
             elif path == "/admin/profiles":
                 # 块1 T4：域体与有效代令牌同锁同快照——管理读不得高于/低于

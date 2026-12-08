@@ -1,7 +1,9 @@
 # 上游健康周期探测（0.1.9 C）：TCP 探活（云/本地同规则），独立线程，
 # 绝不阻塞转发路径与启动；失败指数退避（2^n × interval，封顶 16×）。
-# 状态语义（plan §C）：ok/down = 探测结果；unbound/disabled = 配置派生（不探测）。
-# 未探测的启用上游如实呈现 down（fail-closed），启动即发的首个探测拍数秒内纠正。
+# 状态语义（块1 T5 三态区分）：ok=已验证 / down=已探测失败 / pending=待探测
+# （启用+绑定未测，不冒充已测失败）；unbound/disabled = 配置派生（不探测）。
+# clock/prober 可注入（假时钟验节拍、合成探针），interval_s 构造时读一次
+# （暂不支持热改——/api/status health_probe 回执明示需重启监视器）。
 from __future__ import annotations
 
 import socket
@@ -34,7 +36,9 @@ class UpstreamHealthMonitor:
     """逐上游健康态缓存 + 周期探测线程。
 
     - snapshot()：全部 profile 的 {id, state, last_checked}——unbound/disabled
-      配置派生；启用且有 binding 者取探测结果（未探测呈现 down）。
+      配置派生；启用且有 binding 者取探测结果。块1 T5 三态区分（审计 health
+      行：「down 且无检查时间不等于已测失败」）：pending=待探测（未测），
+      down=已探测失败，ok=已验证；未探测不再冒充已测失败。
     - probe_once()：只探「到期」的启用+绑定上游（线程拍调用；测试可手动驱动）。
     - 退避：连续失败 delay = min(interval × 2^fails, 16×interval)；成功归零。
       死端点（连接拒绝）即时收敛，超时类收敛于 timeout；退避只为不持续打扰。
@@ -70,11 +74,12 @@ class UpstreamHealthMonitor:
                     else:
                         st = self._state.get(pid)
                         if st is None:
-                            state, checked = "down", None
+                            # 块1 T5：未测 = 待探测（pending），不冒充已测失败
+                            state, checked = "pending", None
                         elif st.get("base") != base:
                             # 评审 #6：结果归属被探端点——binding 换端点后旧结果
-                            # 不得记在新端点头上（unverified → down，待重探）
-                            state, checked = "down", None
+                            # 不得记在新端点头上（unverified → pending，待重探）
+                            state, checked = "pending", None
                         else:
                             state, checked = st["state"], st.get("last_checked")
                 rows.append({"id": pid, "state": state, "last_checked": checked})

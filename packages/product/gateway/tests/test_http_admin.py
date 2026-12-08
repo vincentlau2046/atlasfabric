@@ -134,6 +134,15 @@ class AdminApiTest(unittest.TestCase):
         finally:
             srv.close()
 
+    def test_status_health_probe_receipt(self):
+        # 块1 T5：健康节拍回执——interval_s 构造时读一次，暂不支持热改；
+        # 回执必须明示需重启，不得显示为即时生效。
+        _c, status = call(f"{self.gw.base_url}/api/status")
+        hp = status["health_probe"]
+        self.assertEqual(hp["interval_s"], 60)  # GatewayFixture 缺省根无 health.json
+        self.assertIs(hp["hot_reload"], False)
+        self.assertIn("重启", hp["note"])
+
     def test_put_revision_conflict_409(self):
         ok_body = {"expected_revision": 0, "profiles": {"u1": {
             "kind": "cloud", "models": ["demo-model"], "credential_ref": None,

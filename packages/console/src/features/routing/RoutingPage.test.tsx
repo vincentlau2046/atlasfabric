@@ -78,6 +78,7 @@ describe("RoutingPage（分层事实源 + 健康徽标 + 接入声明；块1 T2/
 
   it.each([
     ["ok", "正常", false],
+    ["pending", "待探测", true],
     ["down", "不可达", true],
     ["unbound", "未绑定", true],
     ["disabled", "已停用", false],
@@ -94,13 +95,22 @@ describe("RoutingPage（分层事实源 + 健康徽标 + 接入声明；块1 T2/
     else expect(toggle).not.toBeDisabled();
   });
 
-  it("未探测过的活跃上游呈 down（fail-closed）且操作置灰", async () => {
+  it("未探测过的活跃上游呈 pending（待探测，区别于已测失败 down）且操作置灰", async () => {
     vi.stubGlobal("fetch", stubDefault({
       status: { ...STATUS_OK, upstreams_health: [] },
     }));
     renderPage();
-    expect(await screen.findByTestId("route-health-u1")).toHaveTextContent("不可达");
+    expect(await screen.findByTestId("route-health-u1")).toHaveTextContent("待探测");
     expect(screen.getByTestId("route-toggle-u1")).toBeDisabled();
+  });
+
+  it("健康节拍回执：/api/status health_probe 在场 → 显示间隔与需重启语义", async () => {
+    vi.stubGlobal("fetch", stubDefault({
+      status: { ...STATUS_OK, health_probe: { interval_s: 60, hot_reload: false, note: "interval_s 修改需重启网关进程生效" } },
+    }));
+    renderPage();
+    expect(await screen.findByTestId("route-health-beat")).toHaveTextContent("60");
+    expect(screen.getByTestId("route-health-beat")).toHaveTextContent("重启");
   });
 
   it("添加成功：一次 /admin/config 组合提交带 ingress/key + 端点，桥接（无 anthropic 端点）默认", async () => {

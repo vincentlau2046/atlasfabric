@@ -1,0 +1,40 @@
+# 配置域读写者与生效矩阵（块1 T6，2026-12-08）
+
+依据：定稿路线图 §1.2 审查表四行（profiles/bindings/secrets、keys/security、
+health、engines/packs）+ 块1 实现与裁决（SDD ledger
+`docs/sdd/2026-12-08-config-commit-and-effect/progress.md`）。本文回答一个问题：
+**每个配置域，谁能写、谁在读、改动何时生效**——热生效 / 按周期 / 需重启三种
+结果必须可区分；手动刷新网页不能代替后两者。行内语义以实现为准，代码定位写
+函数名（行号随分支漂移）。
+
+## 矩阵
+
+| 域（盘上位置） | 写入者 | 读取者 | 生效时点 | 中断/冲突语义 |
+|---|---|---|---|---|
+| **profiles**（`config/profiles.json` + `secrets/upstreams/<pid>`） | 控制台路由页（`PUT /admin/config` 组合提交或 `PUT /admin/profiles` 单域）；持明文方（CLI/导入）走单域全量 PUT | 数据面（`read_effective_upstreams` 有效代快照）；管理面 GET（含 instance + config_version） | **热生效**：提交成功后首个新请求即新代；在途请求保持捕获代（不换目标不换凭据） | JSON 三域先落定、明文后置（fail-closed：中断 → 上游 401 显性失败，重试收敛）；校验失败/409 零写入 |
+| **bindings**（`config/bindings.json`） | 同上（组合提交或单域 PUT） | 同上 | **热生效**（同 profiles；端点+凭据同代替换，只允许旧+旧或新+新） | binding→profile 跨域校验在锁内终审：提交 profiles 时以 candidate 全集为准，删除不得留悬挂 binding（S1/test_r7） |
+| **keys**（`config/keys.json` + `secrets/keys/<id>`） | 控制台设置页按意图写（`POST /admin/security/keys` 生成、`/admin/security/keys/revoke` 吊销）；持明文方走 `PUT /admin/keys` 全量替换；组合提交可携 keys 域 | 数据面鉴权（每请求与有效上游**同锁同代**读全——S2 修复）；管理面 GET 只回脱敏元数据（`{id, ref, name?, created_at?}`，明文与 key_digest 永不出 HTTP 面） | **热生效**：吊销后新请求 401 且不转发；已入场请求按既定语义完成（不声称终止活动流） | GET 明文缺失 = 旧形兼容回落；意图写由服务端生成值并一次性回显 |
+| **security（policy）**（`config/security.json`） | 管理面（既有 /admin/security 面） | 数据面鉴权（每请求读 policy） | **热生效**（逐请求读，无缓存） | policy off 跳过鉴权仍记账；enabled=false/过期拒绝 |
+| **health**（`config/health.json`，仅 `interval_s`） | 无 HTTP 写面——用户手改文件 | 监视器**构造时读一次**（make_server） | **需重启网关进程**；`/api/status` `health_probe` 回执明示（`hot_reload: false` + note，不显示为即时生效） | 探测节拍按 interval 周期（假时钟可验）；失败指数退避 2^n 封顶 16×；损坏 fail-closed（装载校验拒绝 5–3600 之外值） |
+| **engines / packs**（`config/engines.json`、packs 账本） | 管理面引擎域（声明写、异步安装、启动/停止） | 引擎管理器（进程内单实例） | **声明 ≠ 运行值**：声明-only 变更只在显式重新部署后成为运行值；UI 刷新从不动引擎（块1 T7 钉语义） | 卸包 stop 前校验所有权；stub 期间改声明 → 卸包报冲突并保留新声明（T7） |
+| **cloud providers**（`config/cloud.json`） | 云端页 | 数据面 cloud fallback（模型未命中上游时逐请求解析） | 热生效（逐请求读） | 连接测试结果会过期——测试 A 时改输入为 B，A 的迟到响应不得放行 B（WebUI 审视项，块2 范围） |
+
+## 有效代与组合提交（本块新增语义）
+
+- **`PUT /admin/config`**：`{expected: {域: revision}, profiles?, bindings?, keys?}`
+  ——出现的域全量替换（与单域 PUT 同形同校验），`expected` 只须覆盖提交域
+  （子集语义，T2-a）；校验阶段零写入；CAS 预检任一 stale → 409 回执三域
+  current、零写入；跨域校验锁内终审（S1）；写序 keys→profiles→bindings
+  JSON 先行、明文与孤儿清理后置（S3）。
+- **代令牌**：`cfg-<inst8hex>-p<rev>-b<rev>-k<rev>` + 三域 GET/版本端点
+  （`GET /admin/config/version`，no-store）。实例标识每进程唯一——重启/回滚
+  后客户端按实例+版本重取基线，不得跨实例比较单调数字（T4-a）。
+- **快照一致性**：管理读（三域 GET + 版本端点）与数据面（鉴权+路由）均持
+  `_ADMIN_WRITE_LOCK` 读全；全体管理写方持锁——进程内无半代可见。
+
+## 外部直改（T8 承接，本块边界）
+
+不持进程锁的盘上手改：CAS 预检与写入间被抢先 → 整笔 409 作废（进程锁不覆盖
+外部写）。**「内容变 revision 不变」的识别、坏候选不发布半代、修复入口标注**
+未在本块实现——归 T8（块1 剩余任务）。单域 bindings PUT 无跨域校验系旧 API
+兼容语义（组合提交才做完整校验）；是否收紧单域语义归后续块裁决。

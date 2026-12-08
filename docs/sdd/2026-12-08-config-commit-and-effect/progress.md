@@ -21,8 +21,11 @@
 - [x] T4 有效代一致: 管理读与新请求看到同一有效代；保存后首个新请求命中新 stub；旧在途请求不换目标；不透明版本令牌（实例标识 + 变更域，不含秘密）。
   - 实现: 数据面 `read_effective_upstreams` 快照改持 `_ADMIN_WRITE_LOCK`（与提交互斥，profiles/bindings/凭据一次读全）；实例标识 `_instance_id = secrets.token_hex(4)` 每次 make_server 重生成（重启/回滚 → 客户端按实例+版本重取基线）；令牌 `cfg-<inst>-p<rev>-b<rev>-k<rev>`（变更域可由分量对比得出，无秘密）。
   - 证据: R1（在途不换目标不换凭据、新请求命中新 stub 新凭据、旧入场密钥 401 且不转发）、R4（提交回执/三域 GET/版本端点同 config_version）在 /tmp/af-011-green2.log；全量回归 /tmp/af-011-gw-full2.log（587 passed, 2 subtests, GW_EXIT=0）。首跑 /tmp/af-011-gw-full.log 1 失败（test_config_layering test_profiles_get_put 对 GET 整字典相等断言未纳入 T4 新增 instance/config_version 字段）——断言改超集形式并显式断言新字段存在后全绿，属契约测试随契约更新，非实现缺陷。
-- [ ] T5 健康节拍垫片: 可注入时钟/探测器的测试垫片；区分待探测/已验证/探测失败；间隔暂不支持热改时回执标明需重启监视器。
-- [ ] T6 域矩阵文档: 各域读写者与热生效/按周期/需重启矩阵落盘（docs/architecture/）。
+- [x] T5 健康节拍垫片: 可注入时钟/探测器的测试垫片；区分待探测/已验证/探测失败；间隔暂不支持热改时回执标明需重启监视器。
+  - 现状核实: clock/prober 注入点与假时钟节拍/退避测试（到期不重探、到期重探、退避 2^n 封顶 16×、binding 换端点即刻重探）0.1.9 C 已有——本块增量 = 三态区分 + 回执。
+  - 实现: health.py snapshot 未探测（含 binding 换端点失效）→ `pending`（不再冒充已测失败 down；审计「down 且无检查时间不等于已测失败」）；`/api/status` 增 `health_probe` 回执 `{interval_s, hot_reload: false, note 需重启}`；console `pending` 徽标「待探测」+ 非 ok 态置灰 + status 缺失降级派生 pending + 节拍回执行（route-health-beat）。
+  - 证据: 旧契约测试先红（test_snapshot_states_before_probe / test_binding_change_invalidates_stale_result 断言未探测=down，2 failed）→ 更新 + 新增 test_pending_distinguished_from_probe_failed（未测 pending 无 last_checked；已测失败 down 有）+ test_status_health_probe_receipt（interval_s=60、hot_reload false、note 含「重启」）→ test_health+test_http_admin 34 passed（/tmp/af-011-green6.log）；console RED 3 failed（/tmp/af-011-red5.log）→ GREEN 19/19；console 全套 568 + tsc/lint 0 错（/tmp/af-011-console-full.log）；网关全量 590 passed（/tmp/af-011-gw-full4.log, GW_EXIT=0）。
+- [x] T6 域矩阵文档: docs/architecture/config-domain-effect-matrix.md——七域（profiles/bindings/keys/security/health/engines/cloud）读写者与热生效/按周期/需重启矩阵 + 有效代/组合提交语义 + 外部直改边界（T8 承接项标明）。
 - [ ] T7 引擎声明语义: 声明-only 变更不成为运行值（需显式重新部署）；stub 期间改声明的卸包冲突语义。
 - [ ] T8 外部变更识别: 合法原子替换 + revision 变化可识别；坏候选（内容变 revision 不变/损坏）不发布半代，可诊断。
 
