@@ -108,3 +108,15 @@
 - 记录（测试事故，非产品缺陷）: ext0 首跑 keys 误报 unknown——自查为测试
   setUp 漏 write_keys（CommitTestBase 有、本类漏），keys.json 未落盘时
   unknown 是 read_integrity 的正确诊断。产品码零改动，测试补播种后 4/4 绿。
+
+## 收工回执（2026-12-08，vince-pc 主写端）
+
+- **块1 全部交付**（T1–T8 [x]，四条放行证据自测通过）；版本位 0.1.11（产品包）
+  + 根 CHANGELOG 0.1.19 已入 PR。
+- **PR #73 已转 ready-for-review**：CI 三查全绿（af-mainline / impl-line-gate /
+  test-build）；正文含逐项证据表与验收门勾选。
+- **待办交接**：① Mac 端支援角色 fresh-context 评审 + 同份合成验收独立复核
+  （意见走 PR review，不直推）；② 合入须用户批准（红线：merge 由用户执行或
+  按该次明确授权执行）；③ 合入后发版按授权触发 publish.yml，首发前
+  `npm publish --dry-run`，双端对同一 SHA256 验收后 tag。
+- 本端无受阻项；worktree /tmp/af-011-config 保持（PR 评审迭代用）。
