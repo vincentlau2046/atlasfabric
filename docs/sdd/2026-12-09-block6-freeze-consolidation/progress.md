@@ -134,7 +134,7 @@
   ForwardWatchdogCancelCoverageTest）；残留挂账：watchdog 线程形态的传输层
   深度问题（DNS 无界、跨线程收口竞态余量）**转 0.1.18 Q6 评估**（终态裁定：
   有界无害、非阻断）。
-- [ ] T8 版本位 0.1.17 三镜像 + 双 CHANGELOG + e2e 回归
+- [x] T8 版本位 0.1.17 三镜像 + 双 CHANGELOG + e2e 回归（@37d84c5；0.1.17 候选制品 e2e 47 步 PASS，sha256 2c441278…1f5d；版本镜像测试绿）
 
 ## Rulings（用户 12-09 追加裁决）
 
