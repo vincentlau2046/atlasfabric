@@ -3439,6 +3439,18 @@ def _packs_install_worker(root, pid: str, manifest: dict) -> None:
                     message=str(exc), action="检查日志后重试")
 
 
+def _valid_health_request_target(hu: str) -> bool:
+    """A-ENG5 安全评审 M1：health_url 是 HTTP request-target——原始空格与
+    控制字符拒绝（request line 注入面）、非 ASCII 必须百分号编码（raw 非
+    ASCII 非合法 request-target）。写入侧 400 拒绝；探测期同类残错由
+    engines.probe_health 映射为非就绪（不逃逸回滚机制）。"""
+    try:
+        hu.encode("ascii")
+    except UnicodeEncodeError:
+        return False
+    return all(ord(c) > 0x20 and ord(c) != 0x7F for c in hu)
+
+
 def _validate_engines(engines) -> list[str]:
     if not isinstance(engines, dict):
         return ["engines must be an object"]
@@ -3508,10 +3520,12 @@ def _validate_engines(engines) -> list[str]:
         hu = spec.get("health_url")  # A-ENG5：可选健康端点覆盖（相对路径）
         if hu is not None and (
                 not isinstance(hu, str) or not hu.startswith("/")
-                or hu.startswith("//") or len(hu) < 2):
+                or hu.startswith("//") or len(hu) < 2
+                or not _valid_health_request_target(hu)):
             issues.append(
-                f"{eid}: health_url must be a relative path starting with '/'"
-                "（探活端点覆盖；绝对/协议相对 URL 拒绝——探针只打引擎本机端口）")
+                f"{eid}: health_url must be a relative request-target starting"
+                " with '/'（探活端点覆盖；绝对/协议相对 URL、原始空格/控制"
+                "字符、未编码非 ASCII 拒绝——探针只打引擎本机端口）")
     return issues
 
 

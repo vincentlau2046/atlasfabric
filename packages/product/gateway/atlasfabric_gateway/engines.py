@@ -3,6 +3,7 @@
 # 探针 fail-visible（IF platform/probe.py 教训：吞异常会把在跑引擎误报 stopped）。
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import signal
@@ -18,6 +19,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """A-ENG5 安全评审 M2①：健康探针不跟随重定向——redirect_request 返回
+    None 使 urlopen 对 3xx 抛 HTTPError（URLError 子类，探针按非就绪处理），
+    健康判定绝不来自重定向目标。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _no_redirect_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(_NoRedirectHandler)
+
+
+_HEALTH_PROBE_TIMEOUT_S = 2.0  # 单探针 socket 超时（既有值显式化）
 
 
 class EngineOpError(Exception):
@@ -259,7 +276,9 @@ class EngineManager:
             if proc is not None and proc.poll() is not None:
                 raise StartFailed(f"引擎进程启动早期退出（exit={proc.returncode}）"
                                   f"{self._log_tail_block(engine_id)}")
-            last = self.probe_health(spec)
+            # A-ENG5 安全评审 M2③：探测绝对截止 = ready_timeout 剩余预算——
+            # 探针自身不得拖穿启动预算（多端点/慢响应累计同样受钳）
+            last = self.probe_health(spec, budget=deadline - time.monotonic())
             if last == "healthy":
                 return
             time.sleep(0.2)
@@ -282,26 +301,45 @@ class EngineManager:
         return f"\n日志尾：\n{tail}" if tail.strip() else ""
 
     # ---- 健康 ----
-    def probe_health(self, spec: dict) -> str:
+    def probe_health(self, spec: dict, *, budget: float | None = None) -> str:
         """healthy（健康端点 200）｜starting（端口在、HTTP 未就绪）｜
         unreachable（端口不在）。进程已起 ≠ 模型就绪：三态如实。
         A-ENG5（excluded A-2）：spec.health_url 覆盖探活端点——IF 每引擎健康
         端点不同（/system_stats、自定义路径等），通用端点集覆盖不了该类引擎
         （就绪门恒判 starting）。有 health_url 只探它（IF 同构：
         cfg.health_url or 默认端点——覆盖而非追加）；缺省走既有
-        (/health, /v1/models) 集不变。"""
+        (/health, /v1/models) 集不变。
+        安全评审处置（块6 T9）：① 不跟随重定向（3xx=非就绪，健康判定绝不
+        来自重定向目标）；② 状态检查后连接即闭（with 块收口，不排空 body）；
+        ③ budget=探测绝对截止时限（秒；就绪门传 ready_timeout 剩余预算，
+        累计探针耗时超预算即停——探针自身不得拖穿启动预算）；④ 畸形
+        request-target（控制字符等；写入校验已拒、存量/桥写兜底）映射为
+        非就绪，不逃逸回滚机制。"""
         port = spec["port"]
         if not _port_listening(port):
             return "unreachable"
         health_url = spec.get("health_url")
         paths = ((health_url,) if health_url else ("/health", "/v1/models"))
+        deadline = ((time.monotonic() + float(budget))
+                    if budget is not None else None)
+        opener = _no_redirect_opener()
         for path in paths:
+            timeout = _HEALTH_PROBE_TIMEOUT_S
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break  # 探测预算耗尽：非就绪（就绪门超时回滚收口）
+                timeout = min(timeout, remaining)
             try:
-                with urllib.request.urlopen(
-                        f"http://127.0.0.1:{port}{path}", timeout=2) as r:
+                # with 块：status 检查后连接即闭（不排空 body）
+                with opener.open(f"http://127.0.0.1:{port}{path}",
+                                 timeout=timeout) as r:
                     if r.status == 200:
                         return "healthy"
-            except (urllib.error.URLError, OSError):
+            except (urllib.error.URLError, OSError,
+                    http.client.HTTPException, ValueError):
+                # HTTPError（含 3xx 拒跟随）/连接失败/畸形 request-target
+                #（http.client.InvalidURL 等）→ 一律非就绪，不外逃
                 continue
         return "starting"
 

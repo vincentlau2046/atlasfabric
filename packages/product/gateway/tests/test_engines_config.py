@@ -69,6 +69,9 @@ class EnginesConfigTest(unittest.TestCase):
             ("health_url 非相对路径", eng(health_url="http://127.0.0.1:9/health")),
             ("health_url 协议相对", eng(health_url="//host/path")),
             ("health_url 空串", eng(health_url="")),
+            ("health_url 原始空格", eng(health_url="/he alth")),  # 安全评审 M1
+            ("health_url 控制字符", eng(health_url="/he\talth")),  # 安全评审 M1
+            ("health_url 非 ASCII 未编码", eng(health_url="/héalth")),  # 安全评审 M1
             ("引擎 id 保留字 idle", None),  # 单独断言（id 层校验，见下）
         ]
         for name, spec in cases[:-1]:

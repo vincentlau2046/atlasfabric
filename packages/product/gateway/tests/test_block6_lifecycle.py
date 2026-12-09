@@ -3,10 +3,11 @@
 # 就绪口径（A-ENG2）；config.py:30,776-782 env 保护键（A-ENG3）；process_manager
 # 启动轮询 poll + 失败带日志尾（A-ENG4，excluded-domains A-3）。
 # TDD：先 RED 后 GREEN；stub 契约见 tests/_stub_engine.py（A-ENG2 增 unhealthy mode）。
+import sys
 import time
 import unittest
 
-from tests._harness import GatewayFixture, engine_spec, fresh_port
+from tests._harness import GatewayFixture, STUB_ENGINE, engine_spec, fresh_port
 from tests.test_lifecycle import call
 
 SWITCH = "/admin/engines/switch"
@@ -179,6 +180,32 @@ class T9HealthUrlOverrideTest(Block6LifecycleBase):
         code, out, _ = self.start("e1")
         self.assertEqual((code, out["error"]), (502, "engine_start_failed"), out)
         self.assertIn("HTTP", out.get("detail", ""))
+        self.assertEqual(self.ownership("e1"), "stopped")
+
+    def test_redirect_health_not_followed(self):
+        # 安全评审 M2①（随 A-ENG5 处置）：健康探针不跟随重定向——
+        # /health 302 → /ok-health 200，跟随即误判 healthy；3xx = 非就绪
+        self.put_engines({"e1": engine_spec(
+            self.ports["e1"], "redirect-health", models=["m1"],
+            ready_timeout=3)})
+        code, out, _ = self.start("e1")
+        self.assertEqual((code, out["error"]), (502, "engine_start_failed"), out)
+        self.assertEqual(self.ownership("e1"), "stopped")
+
+    def test_probe_budget_not_exceed_ready_timeout(self):
+        # 安全评审 M2③（随 A-ENG5 处置）：双端点慢响应——累计探测耗时
+        # 不得拖穿 ready_timeout（探测绝对截止 = min(累计探针, 剩余预算)；
+        # 超时回滚收场，而非探针回来后误判 healthy 拖 3s 提交）
+        self.put_engines({"e1": engine_spec(
+            self.ports["e1"], "slow-health", models=["m1"], ready_timeout=2,
+            launch={"argv": [sys.executable, STUB_ENGINE,
+                             str(self.ports["e1"]), "slow-health", "3"]})})
+        t0 = time.monotonic()
+        code, out, _ = self.start("e1")
+        elapsed = time.monotonic() - t0
+        self.assertEqual((code, out["error"]), (502, "engine_start_failed"), out)
+        self.assertLess(elapsed, 4.0,
+                        f"探针不得拖穿 ready_timeout（实际 {elapsed:.1f}s）")
         self.assertEqual(self.ownership("e1"), "stopped")
 
 
