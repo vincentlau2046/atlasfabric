@@ -194,3 +194,48 @@ class ProxyPassthroughTest(ProxyTestBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ForwardWatchdogCancelCoverageTest(unittest.TestCase):
+    """T9 收口（安全评审 12 波 #6 独立确认）：watchdog.cancel 只盖住
+    getresponse 的 finally——connect/send 阶段失败路径 timer 存活至到点
+    （对已关连接空触发，线程至多滞留一个完整预算窗）。外层 finally 收口。"""
+
+    def _timer_cancelled_on_failure(self, port_open: bool) -> bool:
+        import threading as _th
+        import time as _t
+        from atlasfabric_gateway import proxy as proxy_mod
+        captured = {}
+        real_timer = _th.Timer
+
+        class SpyTimer(real_timer):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                captured["t"] = self
+
+            def cancel(self):
+                captured["cancelled"] = True
+                super().cancel()
+
+        _th.Timer = SpyTimer
+        try:
+            deadline = _t.monotonic() + 30
+            try:
+                if port_open:
+                    # connect 成功但上游不回 headers → getresponse 抛（读超时路径）
+                    proxy_mod.forward("http://127.0.0.1:1", "/x", b"{}", {},
+                                      timeout=1, deadline=deadline)
+                else:
+                    # connect 直接失败（拒连）→ connect 失败路径
+                    proxy_mod.forward("http://127.0.0.1:1", "/x", b"{}", {},
+                                      timeout=1, deadline=deadline)
+            except proxy_mod.UpstreamUnreachable:
+                pass
+        finally:
+            _th.Timer = real_timer
+        t = captured.get("t")
+        self.assertIsNotNone(t, "失败路径也应创建过 watchdog")
+        return bool(captured.get("cancelled"))
+
+    def test_watchdog_cancelled_on_connect_failure(self):
+        self.assertTrue(self._timer_cancelled_on_failure(port_open=False))

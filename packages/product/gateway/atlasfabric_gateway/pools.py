@@ -290,22 +290,29 @@ def parse_retry_after(raw, *, now=None):
     """
     if not raw:
         return None
+    text = str(raw).strip()
+    # delay-seconds 文法 = 1*DIGIT：任意精度 int 解析（不经过 float——天文数字
+    # 串 float 溢出 inf 曾折 None 回默认 10s 同目标重试，fail-open；T9 收口：
+    # 有效但超上限 → 钳 3600 恒触发 run_attempts 的 MAX_RETRY_WAIT_S 切候选）。
+    if text.isascii() and text.isdigit():
+        return float(min(int(text), 3600))
     try:
+        val = float(text)
+    except (TypeError, ValueError):
+        # HTTP-date 形式（now 为 wall epoch 秒，测试可注入）
         try:
-            val = float(str(raw).strip())
-        except (TypeError, ValueError):
-            # HTTP-date 形式（now 为 wall epoch 秒，测试可注入）
-            dt = parsedate_to_datetime(str(raw))
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            now_dt = (datetime.now(timezone.utc) if now is None
-                      else datetime.fromtimestamp(now, tz=timezone.utc))
-            val = (dt - now_dt).total_seconds()
-        if not math.isfinite(val) or val < 0:
+            dt = parsedate_to_datetime(text)
+        except (TypeError, ValueError, OverflowError):
             return None
-        return val if val <= 3600 else 3600.0
-    except (TypeError, ValueError, OverflowError):
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        now_dt = (datetime.now(timezone.utc) if now is None
+                  else datetime.fromtimestamp(now, tz=timezone.utc))
+        val = (dt - now_dt).total_seconds()
+    # 非文法 float 字面量（inf/nan）与负值（过去时刻）= 畸形 → None 回默认
+    if not math.isfinite(val) or val < 0:
         return None
+    return val if val <= 3600 else 3600.0
 
 
 # A-B5（块6 T9，IF dispatch.py@35aeb10:60 同名同集）：上游错误码 → 「候选能力

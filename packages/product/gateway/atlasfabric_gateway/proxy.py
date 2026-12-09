@@ -139,39 +139,42 @@ def forward(base_url: str, path: str, body: bytes, headers: dict[str, str],
             watchdog.daemon = True
             watchdog.start()
     try:
-        # A-B3 安全评审 M3：connect 显式分相——连接失败 = 请求零发送（重放安全）
-        conn.connect()
-    except (OSError, http.client.HTTPException) as exc:
-        _close_conn_quietly(conn)
-        raise UpstreamUnreachable(str(exc), phase="connect") from exc
-    if deadline is not None:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            _close_conn_quietly(conn)
-            # 请求可能已发出（connect 已成）→ 重放歧义面，不重试
-            raise UpstreamUnreachable(
-                "pre-response deadline exhausted after connect",
-                phase="send", timed_out=True)
+        # T9 收口（安全评审 12 波 #6）：watchdog.cancel 由外层 finally 统一
+        # 保证——connect/send 失败路径此前不取消，timer 存活至到点空触发。
         try:
-            conn.sock.settimeout(min(timeout, remaining))
-        except (OSError, AttributeError, ValueError):
-            pass  # 拿不到 socket 保留创建时超时（不阻断转发）
-    try:
-        conn.request("POST", prefix + path, body=body, headers=headers)
-    except (OSError, http.client.HTTPException) as exc:
-        _close_conn_quietly(conn)
-        # 发送中途失败：请求可能已部分送达（重放歧义，M3 不重试）
-        raise UpstreamUnreachable(str(exc), phase="send") from exc
-    try:
-        resp = conn.getresponse()
-    except (OSError, http.client.HTTPException) as exc:
-        _close_conn_quietly(conn)
-        # headers 等待中连接死亡或读超时（含 watchdog 到点关连的渐进式
-        # 头交付）：请求已完整送达，上游可能已执行（重放歧义，二轮收紧
-        # 不重试）
-        raise UpstreamUnreachable(
-            str(exc), phase="read",
-            timed_out=isinstance(exc, TimeoutError)) from exc
+            # A-B3 安全评审 M3：connect 显式分相——连接失败 = 请求零发送（重放安全）
+            conn.connect()
+        except (OSError, http.client.HTTPException) as exc:
+            _close_conn_quietly(conn)
+            raise UpstreamUnreachable(str(exc), phase="connect") from exc
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _close_conn_quietly(conn)
+                # 请求可能已发出（connect 已成）→ 重放歧义面，不重试
+                raise UpstreamUnreachable(
+                    "pre-response deadline exhausted after connect",
+                    phase="send", timed_out=True)
+            try:
+                conn.sock.settimeout(min(timeout, remaining))
+            except (OSError, AttributeError, ValueError):
+                pass  # 拿不到 socket 保留创建时超时（不阻断转发）
+        try:
+            conn.request("POST", prefix + path, body=body, headers=headers)
+        except (OSError, http.client.HTTPException) as exc:
+            _close_conn_quietly(conn)
+            # 发送中途失败：请求可能已部分送达（重放歧义，M3 不重试）
+            raise UpstreamUnreachable(str(exc), phase="send") from exc
+        try:
+            resp = conn.getresponse()
+        except (OSError, http.client.HTTPException) as exc:
+            _close_conn_quietly(conn)
+            # headers 等待中连接死亡或读超时（含 watchdog 到点关连的渐进式
+            # 头交付）：请求已完整送达，上游可能已执行（重放歧义，二轮收紧
+            # 不重试）
+            raise UpstreamUnreachable(
+                str(exc), phase="read",
+                timed_out=isinstance(exc, TimeoutError)) from exc
     finally:
         if watchdog is not None:
             watchdog.cancel()

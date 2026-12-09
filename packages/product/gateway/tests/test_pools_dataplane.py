@@ -970,3 +970,23 @@ class PoolLocalCandidateTest(unittest.TestCase):
         self.assertEqual(row["status"], 200)
         # A-PS3（R-T9-2）：local 候选物理目标 = 引擎 model_name（无 provider 维）
         self.assertEqual(row["model"], "engine-m")
+
+
+class ParseRetryAfterOverflowTest(unittest.TestCase):
+    """T9 收口（安全评审 9-12 波残留）：天文数字秒串被 float 溢出成 inf →
+    非有限分支折 None → 默认 10s 同目标重试——fail-open 从超大值侧面回归。
+    正向溢出=有效但超上限 → 钳 3600（与 9223ac3 语义同侧）；nan/负值仍 None。"""
+
+    def test_huge_digit_string_clamps_not_fails_open(self):
+        from atlasfabric_gateway import pools as pools_mod
+        # 纯数字文法（1*DIGIT）：任意精度 int，超大=有效超上限 → 钳 3600
+        self.assertEqual(pools_mod.parse_retry_after("1" * 400), 3600.0)
+        self.assertEqual(pools_mod.parse_retry_after("7200"), 3600.0)
+        # 非文法 float 字面量（inf/科学计数）= 畸形 → None（默认等待）
+        self.assertIsNone(pools_mod.parse_retry_after("1e400"))
+        self.assertIsNone(pools_mod.parse_retry_after("inf"))
+
+    def test_nan_and_negative_stay_none(self):
+        from atlasfabric_gateway import pools as pools_mod
+        self.assertIsNone(pools_mod.parse_retry_after("nan"))
+        self.assertIsNone(pools_mod.parse_retry_after("-5"))

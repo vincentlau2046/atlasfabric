@@ -73,8 +73,8 @@
   0.1.17 不夹带升级——**挂 0.1.18+ 队列（vitest 5 升级专项，带三轮绿门）**
 - [x] T7 **能力包+本地推理文档收口**（@65ffee7）：就绪三态/不重启/漂移/安装桥语义
   写入 config-reference（用户可见面）；5a 边界用例补齐**拆出归 T3**（F-7）
-- [ ] T9 **A 类等价性回归收口（T1 产出→0.1.17 实施主体）**：22 项按模块分组
-  TDD RED→GREEN——
+- [x] T9 **A 类等价性回归收口（T1 产出→0.1.17 实施主体）**：22 项全闭合（五组 +
+  收口修复，@8cebcf2..a5a2f58 + 收口 commit）——
   1. **观测计账组 ✅（@116df9c/c70cfad/d237218/a58164a）**：A-B6（Anthropic tokens_in
      =input+cache_read+cache_creation，cache_creation 不再丢）/A-B7（_merge_usage
      按字段 max-not-sum、零值不覆盖）/A-B8（TTFT=首个内容 delta，IF v6.1 同构，
@@ -126,6 +126,14 @@
      watchdog）有界信封、关前快照元数据+原地清 accumulator+跳过 usage
      parse、逐尝试异常环记账、MSG_PEEK EOF 不作取消信号）；全量
      **876+10 绿**；e2e 实跑 PASS
+  **收口修复（vince-pc 终态独立复核，挂起队列 34 项裁决）**：① Retry-After
+  文法精化——`1*DIGIT` 任意精度 int（天文数字串不再经 float 溢出折 None 的
+  fail-open 回归），`inf`/`1e400` 类非文法字面量=畸形 None（RED→GREEN，
+  test_pools_dataplane.ParseRetryAfterOverflowTest）；② proxy watchdog cancel
+  外层 finally 统一保证（connect/send 失败路径不再滞留 timer 至到点空触发；
+  ForwardWatchdogCancelCoverageTest）；残留挂账：watchdog 线程形态的传输层
+  深度问题（DNS 无界、跨线程收口竞态余量）**转 0.1.18 Q6 评估**（终态裁定：
+  有界无害、非阻断）。
 - [ ] T8 版本位 0.1.17 三镜像 + 双 CHANGELOG + e2e 回归
 
 ## Rulings（用户 12-09 追加裁决）
