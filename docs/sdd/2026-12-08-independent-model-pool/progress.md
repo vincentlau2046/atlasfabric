@@ -239,3 +239,25 @@ target, payload, *, path, model, t0) -> AttemptResult`，复用既有原语
 4. local 候选传输（引擎分支复用）+ build_runtime_view 接 mgr 快照；
 5. _record 增 pool_summary kwarg（requestlog metadata JSON，A07 纪律）+
    直路由回归钉（全量 + e2e 直路由步骤不动）。
+
+- [x] T5 数据面接入（R5，cloud 候选全链；local 候选待步骤 4）：`fabric-` 分支
+  先于 engine/upstream/cloud 三级（与 keys 同锁同代快照）；D5 unknown_pool 400；
+  select 错误 → 503 结构化码（pool_disabled/no_ready_target/fallback_disabled/
+  no_compatible_target 可区分）；`_pool_forward_once` 池模式传输（连接失败/
+  非 200 缓冲不落笔交动作表、200 落笔即 committed、Retry-After 头捕获）；
+  requestlog v5 迁移列 pool_summary（C1 固定码）+ /api/requests 透出；
+  7 用例 RED→GREEN → 全量 707+10 绿。
+
+### Rulings（T5 期）
+
+- Ruling B4-10（fallback_disabled 口径）: fallback_disabled 是**选择时**状态
+  （first_only 链首未就绪，IF WS2 同判）；转发期连接失败属动作表域 →
+  pool_unavailable。两类失败对客户端可区分（503 error 码）。
+- Ruling B4-11（腐坏防线）: 池传输落笔后异常一律以 committed 形态收场——
+  绝不在同一连接写第二响应（200 无 CL + 错误响应拼接 = 协议腐坏，施工中
+  实证）。I7 保守语义与防线合成：未落笔异常交动作表，落笔异常 committed。
+- Ruling B4-12（别名改写恒需）: 池候选转发恒重组 body（请求 model=池名 ≠
+  目标模型）——块3 直路由「客户端用全名则 verbatim」语义在池路径不适用，
+  直通仍不走转换桥（字节保真限于目标协议原语）。
+- 施工教训: 多方法插入脚本的锚点行被替换体吞没（status 端点响应写丢失 →
+  静默无响应断连）——大段插入必须 diff 自检「锚点行是否在替换体中重现」。
