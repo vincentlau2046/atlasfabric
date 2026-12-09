@@ -1735,13 +1735,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return pools_mod.AttemptResult(status=None, error="unreachable")
             if resp.status != 200:
                 # 动作表候选失败：捕获 Retry-After 后不落笔（iter_chunks finally 收口）
-                retry_after = None
-                ra = resp.header("Retry-After")
-                if ra:
-                    try:
-                        retry_after = float(int(ra.strip()))
-                    except ValueError:
-                        retry_after = None  # HTTP-date 形 → 默认等待
+                # A-B4（块6 T9）：双形解析（延迟秒数 + HTTP-date）+ 0..3600 钳制
+                retry_after = pools_mod.parse_retry_after(resp.header("Retry-After"))
                 for _ in resp.iter_chunks():
                     pass  # 排空收口（失败候选体不采——usage 不入账）
                 return pools_mod.AttemptResult(status=resp.status,

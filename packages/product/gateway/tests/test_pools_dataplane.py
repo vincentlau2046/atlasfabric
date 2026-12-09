@@ -2,6 +2,7 @@
 #   D5：unknown_pool 400（唯一数据面可观测变化）；select 错误 → 503 结构化码；
 #   实发经 run_attempts 动作表（连接失败切换 / first_only 不切换）；
 #   pool_summary v1 入请求账（recent() 透出）。
+import email.utils
 import json
 import time
 import unittest
@@ -253,6 +254,62 @@ class PoolTimeoutPropagationTest(unittest.TestCase):
         # committed 后：post-commit idle 独立 = max(remaining, 300)
         self.assertEqual(captured.get("post_commit_idle"), 300.0)  # RED：缺参
         self.assertEqual(captured["path"], CHAT)
+
+
+class PoolRetryAfterDateTest(unittest.TestCase):
+    """A-B4（块6 T9，IF forwarder.py:82-105 终审 #12 同构）：HTTP-date 形
+    Retry-After 正确解析——date=+120s 解析为 120s > 30s 上限 → 不等待直接切
+    下一候选。date 形若被当缺失（float(int(...)) 静默丢弃）→ 默认 10s 等待后
+    同目标重试：A 桩计数为 2 且耗时 ≈10s，两种劣化路径均被本断言排除。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub429 = BodyStub({CHAT: ("jsonh", (429, {"error": {"message": "quota"}},
+                                                 {"Retry-After": email.utils.formatdate(
+                                                     time.time() + 120, usegmt=True)}))})
+        self.stub429.start()
+        self.stub_ok = BodyStub({CHAT: ("json", (200, _UPSTREAM_OK))})
+        self.stub_ok.start()
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-429date": {"enabled": True,
+                                 "openai_base": self.stub429.base_url,
+                                 "anthropic_base": None,
+                                 "enabled_models": ["cloud-model"],
+                                 "model_specs": {}, "aliases": {}},
+                "prov-ok": {"enabled": True,
+                            "openai_base": self.stub_ok.base_url,
+                            "anthropic_base": None,
+                            "enabled_models": ["cloud-model"],
+                            "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 0,
+                          "pools": {"fabric-ra": _pool(candidates=[
+                              _cloud("c1", 1, "prov-429date", "cloud-model"),
+                              _cloud("c2", 2, "prov-ok", "cloud-model")])}})
+        self.assertEqual(code, 200, out)
+
+    def tearDown(self):
+        self.stub429.stop()
+        self.stub_ok.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_http_date_over_cap_switches_immediately(self):
+        t0 = time.monotonic()
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-ra", "messages": []})
+        elapsed = time.monotonic() - t0
+        self.assertEqual(code, 200, out)
+        self.assertEqual(len(self.stub429.received), 1)  # 不等待、不同目标重试
+        self.assertLess(elapsed, 5.0,
+                        f"耗时 {elapsed:.1f}s——date 形被当缺失走了默认 10s 等待")
+        self.assertEqual(len(self.stub_ok.received), 1)  # 切至 c2 成功
 
 
 if __name__ == "__main__":

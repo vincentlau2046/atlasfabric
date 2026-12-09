@@ -2,6 +2,8 @@
 #   spec §6.2 固定动作表 + §6.3 预算（首试占槽、同目标重试不占、≤2×max_attempts、
 #   deadline 全局硬上限）+ CooldownStore（401/403 冷却 60s、404 隔离 1800s、
 #   半开单飞）+ pool_summary v1（N7：固定码、无上游原文）。
+import email.utils
+import time
 import unittest
 
 from atlasfabric_gateway import pools
@@ -248,6 +250,40 @@ class ActionTableTest(ForwardBase):
         self.assertEqual([e[0] for e in self.events], ["c2"])  # c1 准入跳过
         rec = next(r for r in out.attempts if r.admitted)
         self.assertEqual(rec.candidate_id, "c2")
+
+
+class ParseRetryAfterTest(unittest.TestCase):
+    """A-B4（块6 T9，IF forwarder.py:82-105 终审 #12 同构）：Retry-After 双形
+    解析——延迟秒数（含小数）与 HTTP-date；0..3600 钳制，缺失/非法/超长 →
+    None（调用方回退默认等待）。部分 provider 返回 date 形，float(int(...))
+    解析会静默丢弃 → 池层拿不到等待时长、长等待窗内过早打同一候选。"""
+
+    def test_integer_and_float_seconds(self):
+        self.assertEqual(pools.parse_retry_after("120"), 120.0)
+        self.assertEqual(pools.parse_retry_after("1.5"), 1.5)
+        self.assertEqual(pools.parse_retry_after(" 30 "), 30.0)
+
+    def test_http_date_future(self):
+        future = email.utils.formatdate(time.time() + 120, usegmt=True)
+        self.assertAlmostEqual(pools.parse_retry_after(future), 120.0, delta=2.0)
+
+    def test_http_date_past_is_none(self):
+        past = email.utils.formatdate(time.time() - 30, usegmt=True)
+        self.assertIsNone(pools.parse_retry_after(past))
+
+    def test_clamp_beyond_3600_is_none(self):
+        # 0..3600 钳制：超长（date 形 +2h / 整数 99999）→ None（默认等待）
+        far = email.utils.formatdate(time.time() + 7200, usegmt=True)
+        self.assertIsNone(pools.parse_retry_after(far))
+        self.assertIsNone(pools.parse_retry_after("99999"))
+
+    def test_negative_is_none(self):
+        self.assertIsNone(pools.parse_retry_after("-5"))
+
+    def test_garbage_and_missing(self):
+        self.assertIsNone(pools.parse_retry_after("not-a-date"))
+        self.assertIsNone(pools.parse_retry_after(None))
+        self.assertIsNone(pools.parse_retry_after(""))
 
 
 class CooldownStoreTest(unittest.TestCase):

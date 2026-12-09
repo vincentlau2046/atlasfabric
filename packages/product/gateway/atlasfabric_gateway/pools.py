@@ -263,11 +263,40 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
 
 import threading
 import time as _time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 DEFAULT_COOLDOWN_TTL_S = 60.0       # 401/403 端点冷却
 QUARANTINE_TTL_S = 1800.0           # 404 隔离（模型/路由不存在，长冷却）
 DEFAULT_RETRY_WAIT_S = 10.0         # 429 无 Retry-After 头默认等待
 MAX_RETRY_WAIT_S = 30.0             # Retry-After 上限：超过 → 直接切下候选（不缩短）
+
+
+def parse_retry_after(raw, *, now=None):
+    """A-B4（块6 T9，IF forwarder.py:82-105 终审 #12 同构）：解析 Retry-After
+    秒数；缺失/非法/超长 → None（调用方用默认值）。
+
+    支持 RFC 7231 两种格式：延迟秒数（"120"，含小数）与 HTTP-date（部分
+    provider 返回日期形式，float(int(...)) 解析会静默丢弃 → 池层拿不到等待
+    时长，长等待窗内过早打同一候选）。HTTP-date 取 (date - now) 秒数；
+    0..3600 钳制——过去/负值/超 1h → None。
+    """
+    if not raw:
+        return None
+    try:
+        try:
+            val = float(str(raw).strip())
+        except (TypeError, ValueError):
+            # HTTP-date 形式（now 为 wall epoch 秒，测试可注入）
+            dt = parsedate_to_datetime(str(raw))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            now_dt = (datetime.now(timezone.utc) if now is None
+                      else datetime.fromtimestamp(now, tz=timezone.utc))
+            val = (dt - now_dt).total_seconds()
+        return val if 0 <= val <= 3600 else None
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 @dataclass(frozen=True)
