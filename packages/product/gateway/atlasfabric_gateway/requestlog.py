@@ -117,11 +117,14 @@ class RequestLog:
             return int(cur.fetchone()[0])
 
     def recent(self, limit: int = 50) -> list[dict]:
+        # ORDER BY rowid（非 id）：v0 夹具库经启动迁移无显式 id 列（迁移仅
+        # ALTER 补列），rowid 对两种表形语义一致（T8 e2e 步 30 暴露的 0.1.8
+        # 起潜伏缺陷——首列 PRIMARY KEY 库形 id≡rowid 别名，无 id 库形用隐式 rowid）。
         with self._write_lock:
             cur = self._conn.execute(
                 "SELECT ts, route, model, upstream, status, duration_ms, request_bytes, response_bytes, error,"
                 " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary "
-                "FROM requests ORDER BY id DESC LIMIT ?",
+                "FROM requests ORDER BY rowid DESC LIMIT ?",
                 (int(limit),),
             )
             cols = ["ts", "route", "model", "upstream", "status", "duration_ms", "request_bytes", "response_bytes", "error",
@@ -143,7 +146,7 @@ class RequestLog:
             if from_ts is None:
                 cur = self._conn.execute(
                     "SELECT ts, model, status, duration_ms, ttft_ms, tokens_in, tokens_in_cached, tokens_out, error "
-                    "FROM requests ORDER BY id ASC")
+                    "FROM requests ORDER BY rowid ASC")
             else:
                 cur = self._conn.execute(
                     "SELECT ts, model, status, duration_ms, ttft_ms, tokens_in, tokens_in_cached, tokens_out, error "

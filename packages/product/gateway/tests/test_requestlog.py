@@ -103,5 +103,47 @@ class RequestLogPermsTest(unittest.TestCase):
             os.umask(old)
 
 
+class LegacySchemaMigrationTest(unittest.TestCase):
+    """T8 e2e 暴露（原 0.1.8 起潜伏）：v0 夹具库（9 列无 id）经启动迁移后
+    recent()/window_rows() 的 ORDER BY id 崩——id 列从不被迁移补齐。
+    rowid 语义对两种表形一致（id INTEGER PRIMARY KEY 即 rowid 别名；
+    无显式 id 时隐式 rowid 仍单调），读路径改 rowid 修复。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="af-reqlog-legacy-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _legacy_db(self):
+        import sqlite3
+        db = Path(self.tmp) / "requests.db"
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE requests (ts TEXT, route TEXT, model TEXT,"
+                    " upstream TEXT, status INTEGER, duration_ms INTEGER,"
+                    " request_bytes INTEGER, response_bytes INTEGER, error TEXT)")
+        con.execute("INSERT INTO requests VALUES ('2026-12-01T00:00:00Z',"
+                    "'/v1/chat','if-model-a','u-a',200,10,10,10,NULL)")
+        con.execute("PRAGMA user_version = 0")
+        con.commit()
+        con.close()
+        return db
+
+    def test_recent_on_migrated_legacy_db(self):
+        rl = RequestLog(self._legacy_db())
+        rl.record("/v1/chat/completions", "fabric-x", "pool:c1", 200, 1, 0, 0,
+                  pool_summary={"v": 1, "pool": "fabric-x"})
+        rows = rl.recent(limit=10)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["upstream"], "pool:c1")  # 最新在前
+        self.assertEqual(rows[1]["model"], "if-model-a")  # 迁移旧行在列
+        self.assertIsNone(rows[1]["pool_summary"])
+
+    def test_window_rows_on_migrated_legacy_db(self):
+        rl = RequestLog(self._legacy_db())
+        rl.record("/v1/chat/completions", None, None, 200, 1, 0, 0)
+        rows = rl.window_rows(None)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[-1]["model"], None)  # 新行在尾（ASC）
+
+
 if __name__ == "__main__":
     unittest.main()
