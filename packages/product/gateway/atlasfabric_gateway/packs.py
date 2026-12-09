@@ -129,6 +129,56 @@ def write_state(root: Path, packs: dict[str, Any]) -> None:
         _atomic_write(state_path(root), {"packs": packs})
 
 
+def converge_orphan_uninstalls(root: Path, mgr) -> list[str]:
+    """块5a T3：网关重启后 stage=removing 的记录无 worker（worker 随进程亡）——
+    孤儿账本若不收敛，数据面永久 503 pack_uninstalling。reconcile 显式收敛：
+    停-if-owned → snap 相同摘声明 → 记录 removed；声明被外部改 → 收敛 failed
+    保留现场（与卸载器同一所有权守卫）。"""
+    from . import config
+    actions: list[str] = []
+    state = read_state(root)["packs"]
+    orphans = {pid: rec for pid, rec in state.items()
+               if rec.get("status") == "removing"}
+    if not orphans:
+        return actions
+    for _ in range(3):
+        view = config.read_engines(root)
+        engines = dict(view["engines"])
+        changed = False
+        for pid, rec in orphans.items():
+            if rec.get("status") != "removing":
+                continue  # 同轮守卫命中后改 failed，不再重复处理
+            snap = rec.get("engine_spec")
+            es = engines.get(pid)
+            if es is not None and es != snap:
+                rec["status"] = "failed"
+                rec["stage"] = "failed"
+                rec["error"] = "engine_modified_since_install"
+                actions.append(
+                    f"pack {pid}: orphan uninstall converged to failed "
+                    "(声明在卸载窗后被外部修改，保留现场)")
+                changed = True
+                continue
+            if es is not None:
+                try:
+                    mgr.stop(pid, es)  # 尽力停（仅 owned 生效）
+                except Exception:  # noqa: BLE001 — 已停/不存在均可收敛
+                    pass
+                engines.pop(pid, None)
+            rec["status"] = "removed"
+            rec["stage"] = "removed"
+            actions.append(f"pack {pid}: orphan uninstall converged to removed")
+            changed = True
+        try:
+            if engines != view["engines"]:
+                config.write_engines(root, engines, view["revision"])
+            write_state(root, state)
+            break
+        except config.RevisionConflict:
+            continue  # CAS 争用：对下个 revision 重分析
+    return actions
+
+
 def active_record(root: Path, pack_id: str) -> dict[str, Any] | None:
     """已装或在装（409 判据）：removed/failed 终态不算（failed 行重装即恢复）。"""
     rec = read_state(root)["packs"].get(pack_id)

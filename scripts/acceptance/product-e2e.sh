@@ -49,6 +49,7 @@ trap 'kill "$STUB_PID" 2>/dev/null || true
       pkill -f "stub-upstream.py --port $STUB_PORT" 2>/dev/null || true
       pkill -f "stub-upstream.py --port $PF_PORT" 2>/dev/null || true
       pkill -f "stub-upstream.py --port $FO_PORT" 2>/dev/null || true
+      pkill -f "stub-engine.py" 2>/dev/null || true
       rm -rf "$T"' EXIT
 
 echo "== e2e root: $T"
@@ -184,6 +185,8 @@ pass "10 重入 exit 4 / 端口冲突 exit 3"
 ENG1_PORT=9187
 ENG2_PORT=9188
 ENG3_PORT=9189
+pkill -f "stub-engine.py" 2>/dev/null || true
+sleep 0.3
 
 # 11. 引擎配置 + start/stop 生命周期（AF 自有账本）
 ENGINES_PUT="$(curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/engines" \
@@ -1024,5 +1027,55 @@ pass "30f 409 竞争零写入（conflict 携 current）"
 kill "$STUB_PF_PID" "$STUB_FO_PID" 2>/dev/null || true
 wait "$STUB_PF_PID" "$STUB_FO_PID" 2>/dev/null || true
 pass "30 池数据面全链（dry-run==实发/调序/按序切/不改投/429 重试后切/400 不回落/409 零写入）"
+
+# ── 块5a 生命周期硬化（0.1.16：步 31）──
+# 31. stub 异常注入：switch 失败自动回滚 / 卸包孤儿收敛 / 配置漂移不重启
+ENG1_PORT=9187
+ENG3_PORT=9189
+# 31a switch 失败自动回滚：e1 healthy 起 → switch 到 e3（hang，ready_timeout=3）
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/e1/start" >/dev/null
+SW31="$(curl -s -o "$T/sw31" -w '%{http_code}' --max-time 20 -X POST "http://127.0.0.1:$GW_PORT/admin/engines/switch" \
+  -H 'Content-Type: application/json' -d '{"target":"e3"}')"
+expect_eq "$SW31" "502" "31a switch 到 hang 引擎期望 502 engine_start_failed"
+node -e "const j=JSON.parse(require('fs').readFileSync('$T/sw31','utf8'));const rb=(j.rollback||[]).find(r=>r.engine==='e1');if(!rb||rb.status!=='succeeded')process.exit(1)" || fail_exit "31a 回滚清单缺 e1 succeeded"
+OWN31="$(curl -sf "http://127.0.0.1:$GW_PORT/api/engines" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).engines.e1.ownership)})")"
+expect_eq "$OWN31" "owned" "31a 回滚后旧引擎应重新 owned"
+pass "31a switch 失败自动回滚（rollback e1 succeeded + 旧引擎 owned）"
+# 31b 孤儿卸载收敛：注入 packs-state removing + 引擎声明 → reconcile 摘净
+PROF31="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/engines" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j.revision+' '+JSON.stringify(j.engines))})")"
+REV31="$(echo "$PROF31" | cut -d' ' -f1)"
+ENGS31="$(echo "$PROF31" | cut -d' ' -f2-)"
+echo "$ENGS31" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const e=JSON.parse(s);e['llm.stub-echo']={type:'generic',models:['stub-pack-model'],port:9195,gpu_role:'none',launch:{argv:['x']}};require('fs').writeFileSync('$T/eng31.json',JSON.stringify({expected_revision:Number(process.argv[1]),engines:e}))})" "$REV31" || fail_exit "31b 夹具构造失败"
+curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/engines" -H 'Content-Type: application/json' -d @"$T/eng31.json" >/dev/null
+python3 - "$GW_ROOT" <<'PY'
+import json, sys
+p = sys.argv[1] + "/data/packs-state.json"
+json.dump({"packs": {"llm.stub-echo": {"pack_id": "llm.stub-echo",
+            "status": "removing", "stage": "removing",
+            "engine_spec": {"type": "generic", "models": ["stub-pack-model"],
+                            "port": 9195, "gpu_role": "none",
+                            "launch": {"argv": ["x"]}}}}}, open(p, "w"))
+PY
+CODE503="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
+  -d '{"model":"stub-pack-model","messages":[]}')"
+expect_eq "$CODE503" "503" "31b 孤儿 removing 窗口数据面应 503 pack_uninstalling"
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/ops/reconcile" | grep -q "converged to removed" || fail_exit "31b reconcile 未收敛孤儿卸载"
+GONE31="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/engines" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(String('llm.stub-echo' in JSON.parse(s).engines))})")"
+expect_eq "$GONE31" "false" "31b 收敛后包引擎声明应摘除"
+STATE31="$(node -e "const j=JSON.parse(require('fs').readFileSync('$GW_ROOT/data/packs-state.json','utf8'));console.log(j.packs['llm.stub-echo'].status)")"
+expect_eq "$STATE31" "removed" "31b 孤儿记录应收敛 removed"
+pass "31b 卸包孤儿收敛（reconcile：removed + 声明摘除）"
+# 31c 配置漂移不重启：owned 引擎 PUT 改声明 → pid 不变 + 漂移事件
+PID31A="$(curl -sf "http://127.0.0.1:$GW_PORT/api/engines" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).engines.e1.pid)})")"
+PROF31C="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/engines" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j.revision+' '+JSON.stringify(j.engines))})")"
+REV31C="$(echo "$PROF31C" | cut -d' ' -f1)"
+echo "$PROF31C" | cut -d' ' -f2- | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const e=JSON.parse(s);e.e1.models=['engine-model-1-drifted'];require('fs').writeFileSync('$T/eng31c.json',JSON.stringify({expected_revision:Number(process.argv[1]),engines:e}))})" "$REV31C" || fail_exit "31c 夹具构造失败"
+curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/engines" -H 'Content-Type: application/json' -d @"$T/eng31c.json" >/dev/null
+PID31B="$(curl -sf "http://127.0.0.1:$GW_PORT/api/engines" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const e=JSON.parse(s).engines.e1;console.log(e.ownership+':'+e.pid)})")"
+expect_eq "$PID31B" "owned:$PID31A" "31c 声明漂移不得重启 owned 引擎"
+curl -sf "http://127.0.0.1:$GW_PORT/api/anomalies?limit=50" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const hit=j.events.some(e=>e.category==='config'&&(e.message||'').includes('漂移'));if(!hit)process.exit(1)})" || fail_exit "31c 缺漂移诊断事件"
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/e1/stop" >/dev/null
+pass "31c 配置漂移不重启（pid 保持）+ 漂移诊断事件"
 
 echo "PRODUCT-E2E PASS"

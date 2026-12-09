@@ -2,6 +2,15 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.16] — 2026-12-09
+
+### 块5a 生命周期硬化（stub 异常路径钉死）
+
+**网关**
+- reconcile 收敛孤儿卸载：网关重启后 stage=removing 无 worker 的记录（数据面永久 503 pack_uninstalling）→ 停-if-owned、snap 相同摘声明、收敛 removed；声明被外部改 → 收敛 failed 保留现场（与卸载器同一所有权守卫）。
+- 配置变更不自动重启语义显式化：PUT /admin/engines 改 owned 引擎声明 → 漂移诊断事件（config info：声明与运行态漂移，重启前按旧进程实发）；引擎生命周期操作与配置写分离（A08 对齐）。
+- 生命周期异常路径回归钉：switch 失败自动回滚（rollback 清单 + 旧引擎重拉 owned + 互斥清空）、目标 foreign 短路不停自有、start 失败账本无残留、probe_health//api/engines 两方同源、E7 removing 窗口、failed 重装恢复。
+
 ## [0.1.15] — 2026-12-09（正式发布）
 
 ### 块4 独立模型池（fabric-* 数据面 + 管理面 + 控制台）

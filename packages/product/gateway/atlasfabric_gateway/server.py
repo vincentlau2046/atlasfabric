@@ -524,7 +524,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path == "/admin/engines/switch":
                 self._handle_engines_switch(self._read_body())
             elif path == "/admin/ops/reconcile":
-                self._eng_call(lambda: mgr.reconcile(config.read_engines(root)["engines"]))
+                self._eng_call(lambda: self._reconcile_with_packs())
             elif path == "/admin/ops/reset":
                 self._eng_call(lambda: mgr.reset(config.read_engines(root)["engines"]))
             elif path == "/admin/security/enable":
@@ -1891,12 +1891,28 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
+            old_engines = config.read_engines(root)["engines"]
             try:
                 revision = config.write_engines(root, payload["engines"], expected)
             except config.RevisionConflict as exc:
                 self._json(409, {"error": "revision_conflict",
                                  "current_revision": exc.current_revision})
                 return
+            # 块5a T4：配置变更不自动重启——owned 引擎声明被改 → 漂移诊断事件
+            # （漂移可见；实发继续按旧进程直至显式 stop/start，A08 语义对齐）
+            for eid, new_spec in payload["engines"].items():
+                old_spec = old_engines.get(eid)
+                if old_spec is None or old_spec == new_spec:
+                    continue
+                try:
+                    kind, _ = mgr.classify(eid, old_spec)
+                except Exception:  # noqa: BLE001 — 探针失败不影响配置写
+                    continue
+                if kind == "owned":
+                    self._emit("config", "info", None, 200,
+                               "engine_spec_drift（声明与运行态漂移，重启前按旧进程实发）",
+                               "配置写不触发自动重启（块5a T4 语义显式化）",
+                               f"engine={eid}")
             self._json(200, {"revision": revision})
 
         # ---------- 引擎生命周期（③-2 Task 3） ----------
@@ -1925,6 +1941,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(404, {"error": "no_such_engine", "engine": eid})
                 return
             self._eng_call(lambda: getattr(mgr, action)(eid, spec))
+
+        def _reconcile_with_packs(self) -> dict:
+            """块5a T3：reconcile 同时收敛孤儿卸载（removing 记录无 worker）。"""
+            out = mgr.reconcile(config.read_engines(root)["engines"])
+            out["actions"] = (out.get("actions") or []) + \
+                packs_mod.converge_orphan_uninstalls(root, mgr)
+            return out
 
         def _handle_engines_switch(self, body: bytes) -> None:
             try:

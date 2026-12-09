@@ -61,6 +61,30 @@
 - Ruling B5-8（F-5/F-6 澄清）: NInfer 走 packs-catalog manifest 桥不新增引擎 id（5b 定稿细化）；
   e2e 步 12/13/14 在 product-e2e.sh 在案（Mac banner 检索形态漏检，附步名）。
 
+## Rulings（5a 实施期）
+
+- Ruling B5-9（e2e 残留卫生）: 成功轮 31c 残留 owned 引擎（trap 不含 stub-engine）会令
+  **下一轮**步 11 后的 start 桩绑口失败 502（PUT 不校验端口占用——探针实证 200）。
+  三重修复：31c 收尾停 e1（消残留源）+ trap 增 stub-engine 清理 + 步 11 预清。
+  教训：pkill 模式在 wrapper 命令行携带同字面量时会自杀（exit 144 ×3）——e2e 脚本
+  内清理必须独立执行，不在携带 pkill 文本的复合命令里跑。
+- Ruling B5-10（钉性质）: T1/T2 六例即刻全绿——既有机械正确，性质为回归钉
+  （characterization）非 RED；5a 的 RED 面在 T3 孤儿收敛与 T4 漂移事件（新增行为）。
+- Ruling B5-11（31c 断言口径）: 漂移事件含中文——e2e 原文 grep 会被 JSON 转义
+  （ensure_ascii）糊掉，改 node 解析式断言（category=config ∧ message 含「漂移」）。
+
+## 5a 交付记录（2026-12-09）
+
+- [x] T1 回归钉 3 例（switch 失败回滚/foreign 短路/start 无残留）——即刻绿
+- [x] T2 回归钉 3 例（healthy/unreachable/slowbind 两方同源）——即刻绿
+- [x] T3 RED→GREEN 4 例（E7 窗口钉 / failed 重装钉 / **孤儿 removing reconcile
+  收敛 removed** / **改声明收敛 failed 保留现场**——converge_orphan_uninstalls）
+- [x] T4 RED→GREEN 2 例（PUT 不重启 pid 钉 / **漂移诊断事件**——PUT engines
+  对 owned 引擎声明变更发 config info）
+- [x] T5 e2e 步 31（31a/31b/31c）+ trap/预清卫生 + 版本位 0.1.16 三镜像 +
+  双 CHANGELOG；gateway **736+10 绿**；product-e2e **双连跑 47 步 exit 0**
+  （tgz 84de4203…d9dd）
+
 ## 任务分解（5a，TDD）
 
 - [ ] T1 回滚矩阵 stub 用例（RED 3 例：switch 失败回滚/抢注回滚/start 失败清理）
