@@ -1,7 +1,9 @@
 # AtlasFabric 网关强化、对等路由池、双硬件引擎与人性化 UI 演进方案
 
-**状态：定稿 v1（2026-12-09 用户确认推荐路线 D1–D7）**  
-**取证基线**：AF `origin/main` `e4987a3`（`v0.1.16` 已发布，块 5 `5a` 已合入；同时已核对在途 PR #91 `0.1.17` 冻结夯实范围以避免重复建设）；IF 冻结基线 `8c9f490`（池域参考 `35aeb10`）。  
+**状态：定稿 v1（2026-12-09 用户确认推荐路线 D1–D7）**
+
+**取证基线**：AF `origin/main` `e4987a3`（`v0.1.16` 已发布，块 5 `5a` 已合入；同时已核对在途 PR #91 `0.1.17` 冻结夯实范围以避免重复建设）；IF 冻结基线 `8c9f490`（池域参考 `35aeb10`）。
+
 **双机职责分工（按 [dual-machine-collaboration.md](../dual-machine-collaboration.md)）**：
 - **实施主体**：`vince-pc`（Linux x86_64 + NVIDIA GPU）——按单活跃实现线逐块认领 `feat/<块名>`、维护分支内 `docs/sdd/<块名>/progress.md` 台账、执行 Linux 全量测试与 NVIDIA 真机窗口签收；
 - **支援复核与 Mac 验证端**：`Mac`（macOS arm64 Apple Silicon）——负责本 `docs PR` 落盘、`fabric-reviewer` 方案/代码评审、Playwright 四视口 × 双主题门禁、Darwin 同制品验收及 Apple Silicon（Metal / 统一内存）真机签收。
@@ -48,9 +50,9 @@
    - **四段超时契约**：
      - `connect`: 远程默认 `5.0s`、回环 `2.0s`（死端点秒级切流）；
      - `write`: `30.0s`；
-     - `read`（首包/流式帧间）：直路由默认 `120.0s`；**池路径强制绑定剩余预算 `read = max(1.0, min(remaining, 120.0))`**（修复 `server.py:1716` 未传 `remaining` 导致单次尝试最长挂起 `610s` 击穿 `deadline_ms` 的问题）；
+     - `read`：直路由默认 `120.0s`；池路径在**响应提交前**取 `min(remaining, 120.0)`，预算耗尽不发起尝试；池路径在**响应已提交后**沿用 #91 `A-B2` 的独立帧间空闲超时 `max(remaining, 300.0)`，不以尝试预算截断或重放已提交的流；
      - `pool`: `5.0s`。
-   - **流式首帧零缓冲保持**：采用 `resp.iter_raw(chunk_size=8192)` 保持与 `read1` 同等的首帧即刻交付语义，TTFT 与 `SseUsageScanner` 口径不变。
+   - **流式首帧零缓冲保持**：用 `resp.iter_raw()` 不指定固定分块大小，避免小帧等待凑满缓冲；验收钉住小首帧在后续帧到达前已交付、字节透传不变，TTFT 沿用 #91 首内容 delta 口径。
    - **构建与白名单审计**：在 `scripts/build-product.mjs` 装配 SHA256 固定的纯 Python wheel 树（`httpx`, `httpcore`, `h11`, `certifi`, `idna`, `anyio`, `sniffio`）至 vendored gateway `_vendor`，并在白名单门禁追加禁止原生二进制扩展（`.so`/`.dylib`/`.pyd`）断言。
 
 2. **`CooldownStore` 粒度拆分与被动阶梯短熔断（`pools.py`）**：
@@ -59,7 +61,7 @@
      - `404` → 仅隔离 **`target_fingerprint`**（`1800s`），修复单个失效模型 ID 连坐封杀同 Provider 全部正常模型的问题；
      - `401 / 403` → 冷却 **`endpoint_fingerprint`**（`60s`）；
      - **连续瞬态失败短熔断**：同一 `endpoint_fingerprint` 连续 2 次连接失败/超时，或连续 3 次 `502/503/504`，触发阶梯短冷却 `15s → 30s → 60s`（封顶 `60s`），到期后走既有 `claim_probe()` 半开单飞验证恢复，成功即清零计数。
-   - **`400 incompatible` 能力回退接线**：`_pool_forward_once` 在 `resp.status == 400` 时截取前 `4096` 字节错误体识别明确的能力不匹配特征（如不支持图像/多模态块、不支持 `thinking`/`reasoning_effort`、不支持 `parallel_tool_calls`），置 `AttemptResult(status=400, incompatible=True)` 自动切池内下一候选。
+   - **`400 incompatible` 能力回退扩展**：复用 #91 `A-B5` 已落的有界错误体采样及 `incompatible=True` 切候选不冷却机制，不重接路由。O1 任务分解钉死采样上限与明确的能力不匹配码（图像/多模态、`thinking`/`reasoning_effort`、并行工具调用等）；普通 400 不回退。
 
 3. **模型池同端口双入口（`server.py`）**：
    - 维持 `:9200` 单端口：
@@ -109,7 +111,7 @@
    - **`NvidiaCudaAdapter`（`linux-x64`）**：`nvidia-smi` 读取型号、VRAM 已用/总量、利用率与 `external_hint`。
 2. **与块 5 `5a/5b` 的补充衔接**：
    - 补齐 `engines.py` `switch()` 对 `OSError`（如可执行文件缺失）的捕获回滚；
-   - 在块 5 `5a` 钉死 `probe_health` 三态后，于块 6 / O3 收口将 `pools.py` `build_runtime_view` 升级为 `owned and health == "healthy"`（加载权重 `starting` 期间不误吸池流量，自动切云端备用）；
+   - 在块 5 `5a` 钉死 `probe_health` 三态后，于 O3 将 `pools.py` `build_runtime_view` 升级为 `owned and health == "healthy"`（加载权重 `starting` 期间不误吸池流量，自动切云端备用）；以 #91 的 `excluded A-2` 落账为前置，验证非默认健康端点也能进入 healthy 后再启用联动；
    - `packs_catalog.json` 增加 `platforms` 与内存预算字段，`/admin/packs/catalog` 按当前宿主平台过滤或标注兼容性；引擎可选支持 `idle_timeout_s` 空闲自动 `sleep/stop` 归还显存/内存。
 
 ---
