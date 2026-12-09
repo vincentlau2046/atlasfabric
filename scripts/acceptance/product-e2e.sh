@@ -451,7 +451,7 @@ PACKS_JQ() { node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{co
 CAT_N="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/catalog" | PACKS_JQ "j=>{const p=j.packs;return [p.length,p[0].pack_id,p[0].manifest.model.id].join(' ')}")"
 expect_eq "$CAT_N" "1 llm.stub-echo stub-pack-model" "目录缺项"
 POL0="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/policy" | PACKS_JQ "j=>[j.max_model_parameters_b,j.system_reserved_memory_mb].join(' ')")"
-expect_eq "$POL0" "65536 8192" "策略默认缺项"
+expect_eq "$POL0" "4 8192" "策略默认缺项"
 INST="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/packs/install" -H 'Content-Type: application/json' \
   -d '{"pack_id":"llm.stub-echo"}' | PACKS_JQ "j=>[j.pack_id,j.status].join(' ')")"
 expect_eq "$INST" "llm.stub-echo preflight" "安装受理缺项"

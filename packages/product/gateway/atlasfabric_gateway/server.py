@@ -1334,12 +1334,22 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                             "包不得占用（请改名或先移除该声明）"})
                 return
             manifest = entry["manifest"]
-            decision = packs_mod.admit(manifest, packs_mod.read_policy(root),
-                                       _disk_free_mb(root))
-            if decision is not None:
+            # A-B9/A-B10 准入：拒绝与降级均发诊断事件（fail-visible）；
+            # 缺事实（未声明 peak_memory 等）降级放行不静默（B5-14 处置）
+            verdict = packs_mod.admit(manifest, packs_mod.read_policy(root),
+                                      _disk_free_mb(root))
+            for warning in verdict["warnings"]:
+                self._emit("config", "warning", None, None,
+                           f"能力包 {pid} 降级放行：{warning['message']}",
+                           warning["reason"], detail=f"dimension={warning['dimension']}")
+            if not verdict["allowed"]:
+                d = verdict["decision"]
+                self._emit("config", "warning", None, 422,
+                           f"能力包 {pid} 拒绝安装：{d['message']}",
+                           d["reason"], detail=f"dimension={d['dimension']}")
                 self._json(422, {"error": "admission_rejected", "pack_id": pid,
-                                 "message": decision.get("message", "准入拒绝"),
-                                 "decision": decision})
+                                 "message": d.get("message", "准入拒绝"),
+                                 "decision": d})
                 return
             # 记账先于响应：所有权登记（installed_at 先空，worker 完成时补）
             state = packs_mod.read_state(root)["packs"]

@@ -47,7 +47,7 @@ _ALLOWED = {
 }
 _MODEL_ALLOWED = {"id", "parameter_count_b"}
 _RUNTIME_ALLOWED = {"engine", "launch_argv"}
-_RESOURCES_ALLOWED = {"gpu_role", "disk_mb"}
+_RESOURCES_ALLOWED = {"gpu_role", "disk_mb", "peak_memory_mb"}
 _LIFECYCLE_ALLOWED = {"mode"}
 
 
@@ -99,6 +99,10 @@ def validate_manifest(m: dict[str, Any]) -> None:
     disk = resources.get("disk_mb")
     if not isinstance(disk, int) or isinstance(disk, bool) or disk <= 0:
         raise ManifestError("resources.disk_mb", "必须是正整数")
+    peak = resources.get("peak_memory_mb")
+    if peak is not None and (not isinstance(peak, int) or isinstance(peak, bool)
+                             or peak <= 0):
+        raise ManifestError("resources.peak_memory_mb", "必须是正整数")
     lifecycle = m.get("lifecycle")
     if not isinstance(lifecycle, dict):
         raise ManifestError("lifecycle", "必须是对象")
@@ -199,9 +203,11 @@ def active_record(root: Path, pack_id: str) -> dict[str, Any] | None:
 
 
 # ---------- 策略（data/packs-policy.json，E8） ----------
+# A-B10（D4-5）对齐 IF packs/policy.py：默认 4B/8192MiB；下限 1（4B 可达，
+# 旧默认 65536B 在 [1024,65536] 内不可达致参数门形同虚设）；上限保留 AF 自有区间。
 
-POLICY_MIN, POLICY_MAX = 1024, 65536
-POLICY_DEFAULT = {"max_model_parameters_b": 65536, "system_reserved_memory_mb": 8192}
+POLICY_MIN, POLICY_MAX = 1, 65536
+POLICY_DEFAULT = {"max_model_parameters_b": 4, "system_reserved_memory_mb": 8192}
 
 
 def policy_path(root: Path) -> Path:
@@ -227,21 +233,53 @@ def write_policy(root: Path, policy: dict[str, int]) -> None:
         _atomic_write(policy_path(root), policy)
 
 
-# ---------- 准入（E5：平台 + 资源两维；沙箱维裁） ----------
+# ---------- 准入（E5：平台 + 参数/内存/磁盘维；隔离/沙箱维在案裁剪 D4-6/D4-7） ----------
+
+# 参数门仅对话类能力（IF packs/policy.check_param_gate 同构：llm/vl；
+# ASR/TTS/Embedding/Rerank/OCR 按内存门，不设参数门槛）
+_PARAM_GATED = ("llm", "vl")
+
 
 def admit(manifest: dict[str, Any], policy: dict[str, int],
-          disk_free_mb: int, *, platform: str = "generic") -> dict[str, Any] | None:
-    """通过返回 None；拒绝返回 decision dict（422 载荷）。"""
+          disk_free_mb: int, *, platform: str = "unknown") -> dict[str, Any]:
+    """三维准入（平台 > 参数/内存 > 磁盘；A-B9/A-B10）。
+
+    返回 {"allowed": bool, "decision": dict | None, "warnings": list}：
+    decision 是拒绝载荷（{"dimension","reason","message"}，platform 维 → 409、
+    resources 维 → 422）；warnings 是降级放行的 fail-visible 告警（同形）——
+    调用方负责发诊断事件，缺事实不静默（B5-14 处置）。
+    """
     resources = manifest.get("resources") or {}
     model = manifest.get("model") or {}
-    if model.get("parameter_count_b", 0) > policy["max_model_parameters_b"]:
-        return {"dimension": "resources", "reason": "model_too_large",
-                "message": f"模型参数量 {model.get('parameter_count_b')}B 超过策略上限 "
-                           f"{policy['max_model_parameters_b']}B"}
-    if resources.get("disk_mb", 0) > disk_free_mb:
-        return {"dimension": "resources", "reason": "insufficient_disk",
-                "message": f"磁盘剩余 {disk_free_mb}MB 不足（需 {resources.get('disk_mb')}MB）"}
-    return None
+    decision: dict[str, Any] | None = None
+    warnings: list[dict[str, Any]] = []
+    # 参数门：仅对话类 llm/vl（基线 IF 同构；其余能力型不设参数门槛）
+    if manifest.get("capability") in _PARAM_GATED:
+        pcb = model.get("parameter_count_b", 0)
+        if pcb > policy["max_model_parameters_b"]:
+            decision = {"dimension": "resources", "reason": "model_too_large",
+                        "message": f"模型参数量 {pcb}B 超过策略上限 "
+                                   f"{policy['max_model_parameters_b']}B"}
+    # 内存门：声明峰值内存对照策略保留内存（IF _resource_dim 同构）；
+    # 未声明 = 缺事实 → 降级放行 + 告警（AF 处置：无遥测管道，与 IF
+    # resource_unknown 拒绝的基线差异在案 B5-14）
+    if decision is None:
+        peak = resources.get("peak_memory_mb")
+        if peak is not None:
+            if peak > policy["system_reserved_memory_mb"]:
+                decision = {"dimension": "resources", "reason": "insufficient_memory",
+                            "message": f"声明峰值内存 {peak}MB 超过策略保留内存 "
+                                       f"{policy['system_reserved_memory_mb']}MB"}
+        else:
+            warnings.append({"dimension": "resources", "reason": "resource_unknown",
+                             "message": "manifest 未声明 peak_memory_mb，"
+                                        "内存门缺事实，降级放行"})
+    # 磁盘门：全能力型
+    if decision is None and resources.get("disk_mb", 0) > disk_free_mb:
+        decision = {"dimension": "resources", "reason": "insufficient_disk",
+                    "message": f"磁盘剩余 {disk_free_mb}MB 不足（需 {resources.get('disk_mb')}MB）"}
+    return {"allowed": decision is None, "decision": decision,
+            "warnings": warnings}
 
 
 # ---------- 引擎 spec 生成（E6 桥；端口/argv 由调用方解析注入） ----------

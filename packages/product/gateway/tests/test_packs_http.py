@@ -74,16 +74,21 @@ class PacksHttpTest(unittest.TestCase):
         self.assertEqual(body["packs"], [])
 
     def test_policy_default_and_validation(self):
+        # A-B10（D4-5）：默认对齐 IF（4B/8192MiB）；区间下限 1（4B 可达）
         _, body = call(f"{self.base}/admin/packs/policy")
-        self.assertEqual(body, {"max_model_parameters_b": 65536,
+        self.assertEqual(body, {"max_model_parameters_b": 4,
                                 "system_reserved_memory_mb": 8192})
         code, saved = call(f"{self.base}/admin/packs/policy", "POST",
                            {"max_model_parameters_b": 4096,
                             "system_reserved_memory_mb": 2048})
         self.assertEqual(code, 200)
         self.assertEqual(saved["max_model_parameters_b"], 4096)
+        code, saved = call(f"{self.base}/admin/packs/policy", "POST",
+                           {"max_model_parameters_b": 1, "system_reserved_memory_mb": 8192})
+        self.assertEqual(code, 200)
+        self.assertEqual(saved["max_model_parameters_b"], 1)
         code, _ = call(f"{self.base}/admin/packs/policy", "POST",
-                       {"max_model_parameters_b": 1, "system_reserved_memory_mb": 8192})
+                       {"max_model_parameters_b": 0, "system_reserved_memory_mb": 8192})
         self.assertEqual(code, 400)
 
     # ---------- install（桥） ----------
