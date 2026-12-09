@@ -186,7 +186,10 @@ function deterministicRepack(tgzIn) {
   fs.writeFileSync(tgzIn, gz);
 }
 function zlibGzipSync(input) {
-  return gzipSync(input, { mtime: 0 });
+  const gz = gzipSync(input, { mtime: 0 });
+  gz[9] = 0x03; // gzip OS 字节跨平台归一（unix）——0.1.15 双端验收实证：tar 层
+  // 逐字节一致而 tgz 差 1 字节（darwin 0x13 / linux 0x03，PR #85 处置裁决 B）
+  return gz;
 }
 
 // ---------- ④¾ 跨读取器回读门禁（0.1.4 终审 Critical）----------
