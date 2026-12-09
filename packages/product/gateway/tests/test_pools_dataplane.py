@@ -312,6 +312,104 @@ class PoolRetryAfterDateTest(unittest.TestCase):
         self.assertEqual(len(self.stub_ok.received), 1)  # 切至 c2 成功
 
 
+class PoolIncompatibleSignalTest(unittest.TestCase):
+    """A-B5（块6 T9；IF dispatch.py@35aeb10:60,627-634 同构；池 SDD R4）：
+    池转发收 400 且 body error.code ∈ 能力不匹配集（parallel_tool_use 类）→
+    incompatible 信号 → 切下一候选、不冷却端点。其他 400（无 code / 不在集内）
+    维持「终止不回退」既有语义（spec §6.2 不回退类不动）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub_ptu = BodyStub({CHAT: ("json", (400, {
+            "error": {"code": "parallel_tool_use_not_supported",
+                      "message": "ptu unsupported"}}))})
+        self.stub_other = BodyStub({CHAT: ("json", (400, {
+            "error": {"code": "context_length_exceeded",
+                      "message": "ctx too long"}}))})
+        self.stub_plain = BodyStub({CHAT: ("json", (400, {
+            "error": {"message": "bad request without code"}}))})
+        self.stub_ok = BodyStub({CHAT: ("json", (200, _UPSTREAM_OK))})
+        for s in (self.stub_ptu, self.stub_other, self.stub_plain, self.stub_ok):
+            s.start()
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-ptu": {"enabled": True,
+                             "openai_base": self.stub_ptu.base_url,
+                             "anthropic_base": None,
+                             "enabled_models": ["cloud-model"],
+                             "model_specs": {}, "aliases": {}},
+                "prov-other": {"enabled": True,
+                               "openai_base": self.stub_other.base_url,
+                               "anthropic_base": None,
+                               "enabled_models": ["cloud-model"],
+                               "model_specs": {}, "aliases": {}},
+                "prov-plain": {"enabled": True,
+                               "openai_base": self.stub_plain.base_url,
+                               "anthropic_base": None,
+                               "enabled_models": ["cloud-model"],
+                               "model_specs": {}, "aliases": {}},
+                "prov-ok": {"enabled": True,
+                            "openai_base": self.stub_ok.base_url,
+                            "anthropic_base": None,
+                            "enabled_models": ["cloud-model"],
+                            "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+
+    def tearDown(self):
+        for s in (self.stub_ptu, self.stub_other, self.stub_plain, self.stub_ok):
+            s.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _put(self, first_provider):
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 0,
+                          "pools": {"fabric-inc": _pool(candidates=[
+                              _cloud("c1", 1, first_provider, "cloud-model"),
+                              _cloud("c2", 2, "prov-ok", "cloud-model")])}})
+        self.assertEqual(code, 200, out)
+
+    def test_incompatible_400_switches_without_cooldown(self):
+        self._put("prov-ptu")
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-inc", "messages": []})
+        self.assertEqual(code, 200, out)  # RED：无信号 → 400 终止整池
+        row = _latest_row(self, self.gw)
+        self.assertEqual(row["upstream"], "pool:c2")
+        s = row.get("pool_summary") or {}
+        self.assertEqual(s.get("fallback_count"), 1)
+        self.assertEqual(s["attempts"][0]["error"], "upstream_400")
+        # 不冷却端点：dry-run 决策表 c1 仍 ok（401/403 类才会 cooldown）
+        _, dry = call(f"{self.gw.base_url}/admin/pools/dry-run", "POST",
+                      {"pool": "fabric-inc", "protocol": "openai"})
+        reasons = {d["candidate_id"]: d["reason"] for d in dry["decisions"]}
+        self.assertEqual(reasons["c1"], "ok")
+        # 不冷却实证：第二请求仍先打 c1（再失败再切）
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-inc", "messages": []})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(len(self.stub_ptu.received), 2)
+
+    def test_other_400_code_terminates_no_fallback(self):
+        """不在判定集的 error.code（context_length 类）= 真实畸形请求 → 终止。"""
+        self._put("prov-other")
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-inc", "messages": []})
+        self.assertEqual(code, 400)
+        self.assertEqual(len(self.stub_ok.received), 0)  # 未触达 c2
+
+    def test_400_without_error_code_terminates(self):
+        self._put("prov-plain")
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-inc", "messages": []})
+        self.assertEqual(code, 400)
+        self.assertEqual(len(self.stub_ok.received), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
 

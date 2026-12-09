@@ -1737,10 +1737,20 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 动作表候选失败：捕获 Retry-After 后不落笔（iter_chunks finally 收口）
                 # A-B4（块6 T9）：双形解析（延迟秒数 + HTTP-date）+ 0..3600 钳制
                 retry_after = pools_mod.parse_retry_after(resp.header("Retry-After"))
-                for _ in resp.iter_chunks():
-                    pass  # 排空收口（失败候选体不采——usage 不入账）
+                # A-B5（块6 T9）：400 体 error.code ∈ 能力不匹配集 → incompatible
+                # 信号（动作表切下一候选不冷却，池 SDD R4）；排空收口同前，
+                # 失败候选体不采 usage，仅在 64KB 上限内采样供码提取
+                err_body = bytearray()
+                for chunk in resp.iter_chunks():
+                    if len(err_body) < 65536:
+                        err_body += chunk
+                incompatible = (
+                    resp.status == 400
+                    and pools_mod.upstream_error_code(bytes(err_body))
+                    in pools_mod.INCOMPATIBLE_UPSTREAM_CODES)
                 return pools_mod.AttemptResult(status=resp.status,
-                                               retry_after=retry_after)
+                                               retry_after=retry_after,
+                                               incompatible=incompatible)
             is_sse = "event-stream" in (resp.content_type or "").lower()
             scanner = obs.SseUsageScanner(t0)
             acc = bytearray()

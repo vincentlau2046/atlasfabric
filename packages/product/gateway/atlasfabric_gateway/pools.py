@@ -299,6 +299,28 @@ def parse_retry_after(raw, *, now=None):
         return None
 
 
+# A-B5（块6 T9，IF dispatch.py@35aeb10:60 同名同集）：上游错误码 → 「候选能力
+# 不匹配本请求」——本地引擎不支持请求中的某个 API 选项，换候选（云）可解。
+# 真实畸形请求（其他 code / 无 code）不在此列——维持「终止不回退」既有语义
+#（spec §6.2 不回退类不动）。
+INCOMPATIBLE_UPSTREAM_CODES = frozenset({"parallel_tool_use_not_supported"})
+
+
+def upstream_error_code(raw: bytes):
+    """上游错误体 → error.code（IF forwarder._upstream_error_code 同构）。"""
+    import json
+    try:
+        parsed = json.loads(raw.decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 — 非 JSON 体无码
+        return None
+    err = parsed.get("error") if isinstance(parsed, dict) else None
+    if isinstance(err, dict):
+        code = err.get("code")
+        if isinstance(code, str) and code:
+            return code
+    return None
+
+
 @dataclass(frozen=True)
 class AttemptCandidate:
     """run_attempts 的候选单元：候选体 + 端点指纹（冷却键，T3 视图派生）。"""
