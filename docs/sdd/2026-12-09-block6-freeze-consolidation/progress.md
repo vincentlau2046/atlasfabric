@@ -1,6 +1,6 @@
 # SDD ledger — plan: 块6 前移·0.1.17 冻结夯实（用户 2026-12-09 裁决：5b 推后，先夯实）
 
-设计状态：**草案 v1（2026-12-09，vince-pc 执笔；待 Mac 评审定稿）**｜
+设计状态：**定稿 v2（2026-12-09；Mac 评审通过，F-1..F-8 全采纳已落文）**｜
 范围：A09/A10/A11 + B 系夯实项 + **冻结基线逐域对标审计**（用户问询转需求：吸收范围内
 逐域对标 8c9f490/池 35aeb10，差异三态挂账——等价/有意差异/缺口）｜版本 0.1.17。
 
@@ -9,16 +9,34 @@
 - [ ] T1 **冻结基线对标审计（全量）**：逐域语义对照（配置分层/双协议桥/引擎生命周期/
   能力包桥/pools/导入域 + **框架引擎适配器/vllm/sglang/comfyui 包化等原排除项** vs
   冻结 IF 8c9f490+35aeb10），产出三态对标报告入 ledger（等价/有意差异/缺口→补）；
-  用户 12-09 裁决：0.2.x 不开 → 原排除项全部回到 0.1.x 对标与实施队列
-- [ ] T2 **A10 测试隔离**：岛测试统一清理（10 文件各自为政 → 公共 test-setup 复位）；
+  用户 12-09 裁决：0.2.x 不开 → 原排除项全部回到 0.1.x 对标与实施队列。
+  **闭合边界（F-3）**：0.1.17 只闭合「已实现但与冻结基线语义不一致」的缺口（等价性
+  回归）；「基线有而 AF 完全没有」的功能域一律外拆 0.1.18+ patch 队列——本条是
+  T1 报告的验收判据，不是开工许可证。
+  **基线读取约束（F-1）**：8c9f490/35aeb10 只存在于相邻 IF 仓（Mac
+  `/Users/Apple/Projects/InferFabric`、vince-pc `/home/vince/projects/InferFabric`），
+  AF 仓不可达；读取方式限定**对象级只读**（`git -C <IF仓> cat-file` /
+  `git -C <IF仓> show <sha>:<path>`）——**不 checkout、不建 worktree、不跑其测试、
+  不进 :8999**（IF 生产树红线）。
+- [ ] T2 **A10 测试隔离**（F-5 修正口径）：`src/test-setup.ts` 加全局 afterEach 复位
+  （cleanup + restoreAllMocks + useRealTimers）——67 测试文件中 63 个已有自清理
+  **不改它们**；3 个无清理纯函数测试（cssIntegrity/poolLogic/previewGate）作抽查；
   连续三轮全链绿门（验收门 = vince-pc 三轮 + PR 回填）
-- [ ] T3 **回归前移**：块1–5a 回归矩阵进 CI 常驻（product-e2e 全量入 required checks 评估）
-- [ ] T4 **双端同制品回退演练**：0.1.16 → 0.1.15 实测（隔离根装旧版→数据面/管理面行为钉）
-- [ ] T5 **A09 夯实**：console 类型再生与 parity 测试去「相邻 IF」依赖——仓内快照生成
-  （发布链去 IF 隐患）
+- [ ] T3 **回归前移**：块1–5a 回归矩阵进 CI 常驻（含 5a 边界用例补齐，自 T7 拆入）。
+  **前置（F-4，不解决则评估无输入）**：① CI 内先跑 build-product.mjs 产 tgz
+  （product-e2e.sh 默认 TGZ 停在 0.1.6 且 ci.yml 的 test-build 不产 tgz，直接调
+  e2e 第一步就败）② 实测单次 e2e 时长定预算，再评估入 required checks
+- [ ] T4 **双端同制品回退演练**：0.1.16 → 0.1.15 实测。**执行约束（F-8）**：只在隔离
+  mktemp 根执行（绝不碰生产根）；显式 `@0.1.15` 安装（dist-tags.latest 已是 0.1.16）；
+  断言三层——旧版能读新状态目录、revision/digest 基线不破坏、数据面与管理面行为钉
+- [ ] T5 **A09 夯实**：去「相邻 IF」依赖（F-6 三件套，缺一不算去依赖）：① 快照落
+  AF 仓 `api-spec/openapi.yaml`（当前无此目录；schema.ts 是已提交生成产物且 CI 不跑
+  gen:api——静默漂移现已可行）② `gen:api` 改读仓内快照 ③ CI 漂移检测
+  （再生后 `git diff --exit-code`）
 - [ ] T6 **A11 依赖审计**：dev-only 漏洞面处置（升级/豁免逐条记录；生产 0 漏洞维持）
 - [ ] T7 **能力包+本地推理文档收口**：就绪三态/不重启/漂移/安装桥语义写入
-  config-reference（用户可见面）；5a 边界用例补齐延续
+  config-reference（用户可见面）；5a 边界用例补齐**拆出归 T3**（F-7：文档任务不混
+  测试任务，验收标准单一）
 - [ ] T8 版本位 0.1.17 三镜像 + 双 CHANGELOG + e2e 回归
 
 ## Rulings（用户 12-09 追加裁决）
@@ -35,6 +53,15 @@
 ## Rulings（草案期）
 
 - B6-1：5b 推后挂起（PR #90 关闭保留设计稿；B5-14 平台分化修正持续有效）
-- B6-2：冻结对标范围=吸收范围内（completion doc §0.4 分步裁决口径）；
-  ComfyUI/vllm 等包化/框架适配器不参与等价宣称
+- B6-2：~~冻结对标范围=吸收范围内；ComfyUI/vllm 等包化/框架适配器不参与等价宣称~~
+  **已被 B6-5/B6-6 取代（2026-12-09 用户裁决；F-2 消矛盾，现行口径以 B6-5 为准）**
 - B6-3：对标报告为「活文档」——后续块沿用其框架增量更新
+
+## 评审处置（Mac fabric-main @ origin/main e4987a3，2026-12-09）
+
+F-1..F-4 Important + F-5..F-7 Minor 全采纳，逐条落入 T1/T2/T3/T4/T5/T7 条目与
+B6-2 标注；F-8 记账入 T4 执行约束。评审确认的事实基线（已对码）：config-reference
+9 节无三态/漂移字样（T7 范围真实）；product-e2e 无 docker/nvidia/sudo 依赖（T3
+可行）；packs.read_state 宽容降级 + 配置域 revision/digest CAS（T4 回退面可行）；
+package.json:18 硬编码相对 IF 路径（T5 前提真实）。实施期 Mac 盯三条：T1 不越
+IF 红线（对象级只读）、T2 按 test-setup 全局复位做、T5 必带 CI 漂移检测。
