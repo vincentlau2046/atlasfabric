@@ -6,9 +6,9 @@
 
 | 域 | 等价 | 有意差异 | 缺口 A | 缺口 B |
 |---|---|---|---|---|
-| 域3 双协议桥 | 6 | 5 | 8 | 6 |
-| 域4 能力包桥 | 6 | 4 | 3 | 5 |
-| 合计 | **12** | **9** | **11** | **11** |
+| 域3 双协议桥 | 6 | 5 | 9 | 5 |
+| 域4 能力包桥 | 6 | 4 | 2 | 5 |
+| 合计 | **12** | **9** | **11** | **10** |
 
 ## 域3 双协议桥（Anthropic↔OpenAI 翻译与转发）
 
@@ -23,6 +23,7 @@
 | D3-7 | 超时/流空闲/预算传导 | **缺口 A** | `forwarder.py:184-239`（LOCAL_STREAM_IDLE_TIMEOUT=300 + post-commit relax=max(remaining,idle)）；池剩余预算=socket 超时（IF `proxy/chat_handlers.py:472-490` 注释、终审 #7） | `proxy.py:52`（固定 610s）；`server.py:1632,1716`（`remaining` 参数收下不用，`proxy.forward` 不传 timeout） | IF：committed 前 connect/headers 由剩余预算保护、committed 后独立 idle（#42/#41 在案）；AF 全路径固定 610s——池 `deadline_ms`（默认 60s，`pools.py:448-449`）可被单次传输超限 10 倍，且无 post-commit idle 解耦 |
 | D3-8 | 直路重试/退避 | **缺口 A**（待裁决，见注） | `forwarder.py:427-467`（云 3 次、0.5/1/2s 指数退避，429/5xx/连接错）；`forwarder.py:630-668`（本地重试链） | `server.py:2821-2834`（单次尝试，失败即 502/透传） | AF 直路（引擎/upstream/cloud）零重试零退避；池路径（fabric-*）才有动作表。注：§1.1 只裁决「直路不改投第二目标」，未裁决取消同目标重试——按 A 挂账，亦可裁决并入池语义转有意差异 |
 | D3-9 | Retry-After 解析 | **缺口 A** | `forwarder.py:82-105`（整数秒+HTTP-date 双形，0..3600 钳制，终审 #12） | `server.py:1720-1727`（仅 `float(int(...))`，date 形→None→按默认 10s 同目标重试） | 部分 provider 返回 date 形；AF 误当缺省，长等待窗内过早打同一候选 |
+| D3-9b | 云 anthropic base 约定 | **缺口 A** | `forwarder.py:375-379`（双约定：尾 `/v1`→拼 `/messages`，裸 base→拼 `/v1/messages`，Anthropic SDK 惯例兼容） | `server.py:1650,2717-2722`（无条件拼 `/messages`） | 用户照抄厂商文档贴裸 base 时 AF 拼出错误 URL（直路与池路径同病）；预设流程不受影响，手工录入路径与基线不一致 |
 | D3-10 | 池动作表与常量 | 等价 | `model_pool/pool_forward.py:36-47,595-620` | `pools.py:267-270,417-588` | 常量逐值相等（60/1800/10/30s）、动作表同构（429 等待同目标、5xx 一次重试、401/403 冷却、4xx/501 终止不回退、404 隔离、committed 永不重放、预算 2×上限）；`2026-12-08-independent-model-pool/progress.md` R4 在案 |
 | D3-11 | incompatible 信号（能力不匹配 400 切候选） | **缺口 A** | `model_pool/dispatch.py:60,627-634`（error.code→incompatible，切候选不冷却） | `pools.py:302,542-546`（信号已消费）；`server.py:1632-1774`（**传输回调从不置位**） | AF 设计（R4：「incompatible 信号……切候选不冷却」）已落 pools 消费端，但 `_pool_forward_once` 不解析 400 体 error.code → parallel_tool_use 类拒绝按 4xx 终止整池，基线语义是切下一候选 |
 | D3-12 | 入口限流（RPM 令牌桶+并发门） | **缺口 B** | `ratelimit.py:1-110,188-347`（observe/reject 双模、server/model 二级）；`proxy/handler.py:1099-1104,4095-4097`（双入口 429 gate） | 无对应（全仓无 ratelimit/semaphore；grep 证实） | AF 网关不限流不限并发；基线 observe 模式至少记录不拒绝的观测面也无 |
@@ -85,7 +86,7 @@
 4. anthropic 出口净化层——D3-16。
 5. 非流式响应缓存——D3-14。
 6. CORS/OPTIONS——D3-15。
-7. key 模型白名单（per-key models）——见 D3 附注。
+7. key 模型白名单（per-key models）——备忘行（归配置域审计，不计入本域 B 计数）。
 8. 自定义包通道——D4-9。
 9. 包升级/多版本回退窗——D4-10。
 10. 错误分类统一目录——D4-11（小，可搭车）。
