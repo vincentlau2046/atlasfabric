@@ -23,6 +23,7 @@ dry-run / status 与真实选择共用同一函数（零副差别名，R2）。
   no_compatible_target（unknown_pool 在 dispatch/端点层产生）。
 """
 
+import json
 from dataclasses import dataclass
 
 
@@ -316,7 +317,6 @@ INCOMPATIBLE_UPSTREAM_CODES = frozenset({"parallel_tool_use_not_supported"})
 
 def upstream_error_code(raw: bytes):
     """上游错误体 → error.code（IF forwarder._upstream_error_code 同构）。"""
-    import json
     try:
         parsed = json.loads(raw.decode("utf-8", "replace"))
     except Exception:  # noqa: BLE001 — 非 JSON 体无码
