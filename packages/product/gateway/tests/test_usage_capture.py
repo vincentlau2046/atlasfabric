@@ -29,8 +29,16 @@ class ParseUsageTest(unittest.TestCase):
         self.assertEqual(parse_usage(body, "application/json"), (10, 4, 5))
 
     def test_anthropic_non_stream(self):
+        # A-B6（块6 T1 审计 D3-18，IF proxy/usage.py@8c9f490:37-81 normalize
+        # 语义）：Anthropic input_tokens 仅是未缓存新增输入——tokens_in 总量
+        # = input + cache_read + cache_creation；cached 仍单列 cache_read。
+        body = (b'{"usage":{"input_tokens":7,"output_tokens":3,'
+                b'"cache_read_input_tokens":2,"cache_creation_input_tokens":5}}')
+        self.assertEqual(parse_usage(body, "application/json"), (14, 2, 3))
+
+    def test_anthropic_non_stream_without_cache_creation(self):
         body = b'{"usage":{"input_tokens":7,"output_tokens":3,"cache_read_input_tokens":2}}'
-        self.assertEqual(parse_usage(body, "application/json"), (7, 2, 3))
+        self.assertEqual(parse_usage(body, "application/json"), (9, 2, 3))
 
     def test_missing_or_malformed_yields_zero(self):
         self.assertEqual(parse_usage(b'{"choices":[]}', "application/json"), (0, 0, 0))
@@ -74,7 +82,15 @@ class SseUsageScannerTest(unittest.TestCase):
                b'"cache_read_input_tokens":4}}}\n\n')
         s.feed(b'event: message_delta\n')
         s.feed(b'data: {"type":"message_delta","usage":{"output_tokens":17}}\n\n')
-        self.assertEqual(s.result, (25, 4, 17))
+        self.assertEqual(s.result, (29, 4, 17))  # A-B6：25 input + 4 cache_read 总量口径
+
+    def test_anthropic_stream_cache_creation_counted(self):
+        # A-B6：cache_creation_input_tokens 不再全链丢弃——计入 tokens_in 总量
+        # （requestlog 无独立列，不单列存储、不扩 schema）
+        s = SseUsageScanner()
+        s.feed(b'data: {"type":"message_start","message":{"usage":{"input_tokens":25,'
+               b'"cache_read_input_tokens":4,"cache_creation_input_tokens":6}}}\n\n')
+        self.assertEqual(s.result, (35, 4, 0))
 
     def test_plain_text_stream_yields_zero(self):
         s = SseUsageScanner()
@@ -190,7 +206,7 @@ class UsageCaptureHttpTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body, b"".join(self.SSE_CHUNKS))  # 旁路采集不破坏透传字节序
         row = self._latest_row()
-        self.assertEqual(row["tokens_in"], 25)
+        self.assertEqual(row["tokens_in"], 29)  # A-B6：input 25 + cache_read 4 总量口径
         self.assertEqual(row["tokens_in_cached"], 4)
         self.assertEqual(row["tokens_out"], 17)
 
