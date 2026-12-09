@@ -92,6 +92,42 @@ class SseUsageScannerTest(unittest.TestCase):
                b'"cache_read_input_tokens":4,"cache_creation_input_tokens":6}}}\n\n')
         self.assertEqual(s.result, (35, 4, 0))
 
+    def test_openai_stream_zero_usage_does_not_clobber(self):
+        # A-B7（块6 T1 审计 D3-19，IF proxy/sse_buffer.py@8c9f490:146-158
+        # PR#17 H1 同构）：分片/重复/缺字段 usage 块不得把已计 tokens 打回 0。
+        s = SseUsageScanner()
+        s.feed(b'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8,'
+               b'"prompt_tokens_details":{"cached_tokens":6}}}\n\n')
+        s.feed(b'data: {"choices":[],"usage":{}}\n\n')
+        s.feed(b'data: {"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0}}\n\n')
+        self.assertEqual(s.result, (12, 6, 8))
+
+    def test_openai_stream_smaller_usage_does_not_reduce(self):
+        # A-B7：按字段 max-not-sum——后到的小值帧不得压低已计字段。
+        s = SseUsageScanner()
+        s.feed(b'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8}}\n\n')
+        s.feed(b'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}\n\n')
+        self.assertEqual(s.result, (12, 0, 8))
+
+    def test_anthropic_stream_delta_zero_output_not_clobber(self):
+        # A-B7：message_delta output_tokens 为累计值——0 帧不得打回。
+        s = SseUsageScanner()
+        s.feed(b'data: {"type":"message_start","message":{"usage":'
+               b'{"input_tokens":25,"output_tokens":1}}}\n\n')
+        s.feed(b'data: {"type":"message_delta","usage":{"output_tokens":17}}\n\n')
+        s.feed(b'data: {"type":"message_delta","usage":{"output_tokens":0}}\n\n')
+        self.assertEqual(s.result, (25, 0, 17))
+
+    def test_anthropic_stream_delta_repeated_input_keeps_total(self):
+        # A-B7：IF 生产实证（sse_buffer.py:146-158 注释）——message_delta 常只报
+        # input+output，last-wins 会把含缓存总量打回未含缓存小值；max 保真。
+        s = SseUsageScanner()
+        s.feed(b'data: {"type":"message_start","message":{"usage":{"input_tokens":25,'
+               b'"cache_read_input_tokens":4,"output_tokens":1}}}\n\n')
+        s.feed(b'data: {"type":"message_delta","usage":{"input_tokens":25,'
+               b'"output_tokens":17}}\n\n')
+        self.assertEqual(s.result, (29, 4, 17))
+
     def test_plain_text_stream_yields_zero(self):
         s = SseUsageScanner()
         s.feed(b'data: hello\n\n')

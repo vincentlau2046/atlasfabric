@@ -353,6 +353,18 @@ class SseUsageScanner:
     def ttft_ms(self) -> int | None:
         return self._ttft_ms
 
+    def _merge_usage(self, usage: dict) -> None:
+        """按字段 max 合并单帧 usage（A-B7，块6 T1 审计 D3-19）——对齐 IF
+        proxy/sse_buffer.py@8c9f490:146-158（PR#17 H1）：单请求内 token 计数
+        单调不减，分片/重复 usage 块不得把已计 tokens 打回小值/0；零值/缺失
+        帧自然不覆盖（max(x, 0)=x）。Anthropic message_delta 的 output_tokens
+        为累计值，max 同样保真。字段口径同 parse_usage（A-B6：Anthropic 形
+        补回 cache_read+cache_creation 成总输入，cached 单列 cache_read）。"""
+        t_in, cached, t_out = _usage_fields(usage)
+        self._tokens_in = max(self._tokens_in, t_in)
+        self._tokens_in_cached = max(self._tokens_in_cached, cached)
+        self._tokens_out = max(self._tokens_out, t_out)
+
     @property
     def result(self) -> tuple[int, int, int]:
         return (self._tokens_in, self._tokens_in_cached, self._tokens_out)
@@ -487,29 +499,15 @@ class SseUsageScanner:
             message = payload.get("message")
             usage = message.get("usage") if isinstance(message, dict) else None
             if isinstance(usage, dict):
-                # A-B6：与 parse_usage/_usage_fields 同口径——总量含 cache_read
-                # 与 cache_creation（IF usage.py normalize 语义）。
-                self._tokens_in = (_as_int(usage.get("input_tokens"))
-                                   + _as_int(usage.get("cache_read_input_tokens"))
-                                   + _as_int(usage.get("cache_creation_input_tokens")))
-                self._tokens_in_cached = _as_int(usage.get("cache_read_input_tokens"))
+                # A-B6/A-B7：与 parse_usage 同口径（总量含 cache_read 与
+                # cache_creation）+ 按字段 max 合并。
+                self._merge_usage(usage)
             return
         if msg_type == "message_delta" and self._anthropic_started:
             usage = payload.get("usage")
-            if isinstance(usage, dict) and "output_tokens" in usage:
-                self._tokens_out = _as_int(usage.get("output_tokens"))
+            if isinstance(usage, dict):
+                self._merge_usage(usage)
             return
         if "usage" in payload and isinstance(payload.get("usage"), dict):
-            usage = payload["usage"]
-            self._tokens_in = _as_int(usage.get("prompt_tokens"))
-            tokens_out = _as_int(usage.get("completion_tokens"))
-            if tokens_out:
-                self._tokens_out = tokens_out
-            cached = 0
-            details = usage.get("prompt_tokens_details")
-            if isinstance(details, dict):
-                cached = _as_int(details.get("cached_tokens"))
-            if not cached:
-                cached = _as_int(usage.get("prompt_tokens_cached"))
-            self._tokens_in_cached = cached
+            self._merge_usage(payload["usage"])
             self._openai_seen = True
