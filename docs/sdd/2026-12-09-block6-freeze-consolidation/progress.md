@@ -40,10 +40,12 @@
   探针 `src/test-isolation.probe.test.ts` TDD RED（3 败=残留实证）→GREEN（4/4）；
   三轮全链绿门实测：console 612/612 ×3 连跑 + lint 0 + gateway 738+10 subtests
   （验收门 vince-pc 侧已过，PR CI 回填待合入前）
-- [ ] T3 **回归前移**：块1–5a 回归矩阵进 CI 常驻（含 5a 边界用例补齐，自 T7 拆入）。
-  **前置（F-4，不解决则评估无输入）**：① CI 内先跑 build-product.mjs 产 tgz
-  （product-e2e.sh 默认 TGZ 停在 0.1.6 且 ci.yml 的 test-build 不产 tgz，直接调
-  e2e 第一步就败）② 实测单次 e2e 时长定预算，再评估入 required checks
+- [ ] T3 **回归前移**（F-4 前置已闭合）：块1–5a 回归矩阵进 CI 常驻。实测与落点：
+  ① e2e TGZ 缺省随 packages/product/package.json 动态取版（0.1.6 钉死修复）；
+  ② 时长预算实测 **47 步 / wall clock 30.9s**（0.1.16 候选制品，隔离根）——预算可行；
+  ③ ci.yml 增 `product-e2e` job（checkout→setup-node→npm ci→build-product→e2e，
+  timeout 15min）；④ A08 矩阵补齐格：并发切换只启动一次（T5ConcurrencyPinTest，
+  回归钉 15/15，gateway 全量后台复验中）
 - [x] T4 **双端同制品回退演练**（2026-12-09 vince-pc，PASS=17/0）：已发布制品
   npm pack 双版（sha256 与发布记录一致：0.1.16=7adb298f…b400f、
   0.1.15=439b18e2…60c2）→ 双隔离 prefix 安装 → 0.1.16 首建（管理面写入+数据面
@@ -85,6 +87,17 @@
   patch 队列（0.1.18+，逐块评审实施）；12-08「暂不规划 0.2.x」裁决继续成立。
 - B6-6（ComfyUI 延期解除）: 12-08 ComfyUI 延期裁决由本条覆盖——按 T1 审计结果
   排入 patch 队列（真机 I1 图像窗口届时另约）。
+
+## Rulings（实施期，2026-12-09）
+
+- R-T9-1（A-B3 直路云重试）: **收口对齐 IF**——直路云分支补同目标重试+指数退避
+  （3 次 0.5/1/2s，429/5xx/连接错；IF forwarder.py:427-467 同构）。理由：IF 实证
+  云入口 429/5xx 真实发生且退避有效；§1.1 只裁过「不改投第二目标」，同目标重试
+  与之不冲突。代价：直路延迟上限 +3.5s（仅故障窗）。
+- R-T9-2（A-PS3 请求账 model 列）: **对齐基线**——池转发请求账 model 列记
+  物理目标+provider 形态（IF 同构），池名保留在既有池字段。理由：by_model 聚合
+  与冷却归因需要物理目标；逻辑池名抽象属查询层职责。代价：请求账消费方读数
+  变化（CHANGELOG 注明）。
 
 ## Rulings（草案期）
 

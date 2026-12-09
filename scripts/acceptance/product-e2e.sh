@@ -8,7 +8,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-TGZ="${1:-$ROOT_DIR/.product-cache/atlaswork-atlasfabric-0.1.6.tgz}"
+# 块6 T3（F-4①）：缺省 TGZ 版本随 packages/product/package.json 动态取——不再钉死旧版本。
+TGZ="${1:-$ROOT_DIR/.product-cache/atlaswork-atlasfabric-$(node -p "require('$ROOT_DIR/packages/product/package.json').version").tgz}"
 GW_PORT=9185
 STUB_PORT=9186
 PF_PORT=9190   # 块4 步 30：池首选桩（模式可注入）
