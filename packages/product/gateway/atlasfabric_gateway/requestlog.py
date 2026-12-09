@@ -150,7 +150,7 @@ class RequestLog:
             else:
                 cur = self._conn.execute(
                     "SELECT ts, model, status, duration_ms, ttft_ms, tokens_in, tokens_in_cached, tokens_out, error "
-                    "FROM requests WHERE ts >= ? ORDER BY id ASC", (from_ts,))
+                    "FROM requests WHERE ts >= ? ORDER BY rowid ASC", (from_ts,))
             cols = ["ts", "model", "status", "duration_ms", "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out", "error"]
             return [dict(zip(cols, row)) for row in cur.fetchall()]
 

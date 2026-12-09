@@ -144,6 +144,15 @@ class LegacySchemaMigrationTest(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[-1]["model"], None)  # 新行在尾（ASC）
 
+    def test_window_rows_with_from_ts_on_migrated_legacy_db(self):
+        """安全评审补充：带时间窗分支同崩（WHERE ts >= ? ORDER BY id）。"""
+        rl = RequestLog(self._legacy_db())
+        rl.record("/v1/chat/completions", None, None, 200, 1, 0, 0)
+        rows = rl.window_rows("2026-12-01T00:00:00Z")
+        self.assertEqual(len(rows), 2)
+        rows = rl.window_rows("2030-01-01T00:00:00Z")
+        self.assertEqual(rows, [])
+
 
 if __name__ == "__main__":
     unittest.main()
