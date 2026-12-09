@@ -12,6 +12,7 @@ import urllib.request
 from atlasfabric_gateway import cloud as cloud_mod
 from atlasfabric_gateway import config
 from atlasfabric_gateway import proxy as proxy_mod
+from atlasfabric_gateway import server as server_mod
 from tests._harness import GatewayFixture, engine_spec, fresh_port
 from tests.test_bridge_http import CHAT, KEY, MSG, BodyStub, call
 from tests.test_pools_config import _pool
@@ -234,6 +235,19 @@ class PoolDataPlaneTest(unittest.TestCase):
         row = self._latest()
         self.assertEqual(row["model"], "fabric-web")
         self.assertEqual(row["upstream"], "pool:c1")
+
+    def test_pool_cloud_candidate_sends_user_agent(self):
+        """A-B1（块6 T9，D3-6）：池云候选同属云出口——IF forward_to_cloud
+        恒带显式 UA（suppress 池模式同一组装），缺 UA 同样暴露于云入口
+        边缘 CDN 客户端签名封禁。"""
+        self._put({"fabric-web": _pool(candidates=[
+            _cloud("c1", 1, "prov-ok", "cloud-model")])})
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-web", "messages": []})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(len(self.stub.received), 1)
+        self.assertEqual(self.stub.received[0]["headers"].get("user-agent"),
+                         server_mod.CLOUD_USER_AGENT)
 
     def test_first_only_does_not_switch(self):
         self._put({"fabric-web": _pool(strategy="first_only", candidates=[

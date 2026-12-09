@@ -45,6 +45,14 @@ CHAT_COMPLETIONS = "/v1/chat/completions"
 ANTHROPIC_MESSAGES = "/v1/messages"
 INFERENCE_PATHS = (CHAT_COMPLETIONS, ANTHROPIC_MESSAGES)
 
+# A-B1（块6 T9，bridge-packs D3-6）：云出站显式 User-Agent（IF
+# forwarder.py:33-36 同构——缺 UA 被云入口边缘 CDN 判客户端签名封禁
+# 403/1010，urllib/http.client 缺省不发 UA 或发解释器签名）。仅云分支携带
+#（直路云分支 + 池云候选）；本地/引擎/upstream 直路不带（IF local 分支
+# 无 UA 同构）。值 = 产品标识 + 版本号，不含版本号以外可识别主机信息
+#（fixture 脱敏口径）。
+CLOUD_USER_AGENT = f"atlasfabric-gateway/{__version__}"
+
 
 def _anthropic_messages_path(base_url: str) -> str:
     """A-B11（块6 T9，IF forwarder.py:375-379 同构）：云 anthropic base 双约定
@@ -1808,6 +1816,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 headers = {"Content-Type": "application/json"}
                 if eng_key:
                     headers["Authorization"] = f"Bearer {eng_key}"
+            if c.get("kind") == "cloud":
+                # A-B1（块6 T9，D3-6）：池云候选同属云出口（IF forward_to_cloud
+                # 恒带显式 UA，suppress 池模式同一组装）——缺 UA 同样暴露于
+                # 云入口边缘 CDN 客户端签名封禁
+                headers["User-Agent"] = CLOUD_USER_AGENT
             try:
                 # A-B2（块6 T9）：池路径剩余预算传导——pre-commit（connect/
                 # headers）socket 超时 = 剩余预算（IF 终审 #7 同构，排队堆积
@@ -2756,6 +2769,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
             # 引擎路由优先（③-2）：模型被自有引擎声明时按引擎态处置，不落 upstream
             bridge = False  # 云路由分支不转换（per-protocol base 即协议声明）
+            cloud_route = False  # A-B1/A-B3：云分支旗标（显式 UA / 同目标重试）
             engines_cfg = config.read_engines(root)["engines"]
             eng_id = next((eid for eid, s in engines_cfg.items()
                            if model in s.get("models", [])), None)
@@ -2850,6 +2864,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     provider_name, target_model = hit
                     crec = cproviders[provider_name]
                     target_id = f"cloud:{provider_name}"
+                    cloud_route = True
                     eng_key = self._cloud_key(crec)
                     aliased = target_model != model
                     if aliased:
@@ -2966,6 +2981,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 headers = {"Content-Type": "application/json"}
                 if eng_key:
                     headers["Authorization"] = f"Bearer {eng_key}"
+            if cloud_route:
+                # A-B1（块6 T9，D3-6）：云出站显式 UA（缺 UA 被云入口边缘
+                # CDN 判客户端签名封禁，IF 实证）；本地/引擎/upstream 直路
+                # 不带（IF local 分支无 UA 同构）
+                headers["User-Agent"] = CLOUD_USER_AGENT
 
             try:
                 resp = proxy.forward(base_url, upstream_path, upstream_body, headers)

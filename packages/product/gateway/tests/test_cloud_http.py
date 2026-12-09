@@ -11,6 +11,8 @@ from pathlib import Path
 
 from tests._harness import GatewayFixture, seed_upstreams
 from tests.test_bridge_http import BodyStub, _SSE_STREAM
+from atlasfabric_gateway import __version__ as gw_version
+from atlasfabric_gateway import server as server_mod
 
 
 def call(url: str, method: str = "GET", body: dict | None = None):
@@ -483,6 +485,28 @@ class CloudHttpTest(unittest.TestCase):
                                   "content_block_stop", "message_delta",
                                   "message_stop"])
         self.assertNotIn("chat.completion.chunk", text)
+
+    def test_cloud_direct_route_sends_explicit_user_agent(self):
+        # A-B1（块6 T9，D3-6）：云出站显式 User-Agent——IF 实证缺 UA 被云入口
+        # 边缘 CDN 判客户端签名封禁（403/1010，forwarder.py:33-36）。形态=
+        # 产品标识+版本号，不含版本号以外可识别主机信息（脱敏口径）；
+        # 仅云分支携带（IF local 分支无 UA 同构）。
+        stub = BodyStub({"/v1/chat/completions":
+                         ("json", (200, {"id": "chatcmpl-ua"}))})
+        stub.start()
+        self.addCleanup(stub.stop)
+        call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+             {"name": "relay-ua", "api_key": "cloud-key-ua",
+              "openai_base": stub.base_url + "/v1"})
+        call(f"{self.gw.base_url}/admin/cloud/provider-models", "POST",
+             {"provider": "relay-ua", "action": "enable", "model": "ua-model"})
+        status, out = self._post_data(
+            "/v1/chat/completions", {"model": "ua-model", "messages": []})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(len(stub.received), 1)
+        ua = stub.received[0]["headers"].get("user-agent")
+        self.assertEqual(ua, server_mod.CLOUD_USER_AGENT)
+        self.assertEqual(ua, f"atlasfabric-gateway/{gw_version}")
 
     def test_cloud_anthropic_upstream_error_mapped(self):
         # 桥接错误映射：上游 429 → anthropic error 信封（rate_limit_error）。
