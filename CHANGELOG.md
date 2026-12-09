@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.25] - 2026-12-10
+
+- 产品包 0.1.17（块6 冻结夯实）：冻结基线全量对标审计（4 域，A 类 22 项全闭合）——观测计账口径对齐（Anthropic tokens 含 cache_creation、SSE usage max-not-sum、TTFT=首内容 delta）+ 池转发语义加固（传输超时两段传导/Retry-After 双形解析与钳制/400 incompatible 切候选/云 base 双约定/池错误信封双协议/max_attempts 自动扩展）+ 引擎生命周期对齐（切换转移表/HTTP healthy 就绪门/env 保护键/秒退日志尾/health_url/并发切换钉）+ 能力包准入三维化（platforms 三态/参数门分能力型/内存门 fail-closed）+ 直路云重试（安全评审收口）+ 请求账 model 列记物理目标 + 契约快照内化（api-spec 入仓 + CI 漂移门）+ 测试隔离全局复位 + 块1–5a 回归矩阵进 CI。
+
 ## [0.1.24] - 2026-12-09
 
 - 产品包 0.1.16（块5a 生命周期硬化）：reconcile 收敛孤儿卸载（重启后 removing 孤儿不再永久 503）+ 配置变更不自动重启语义显式化（漂移诊断事件）+ switch/start/卸载异常路径 stub 回归矩阵；e2e 步 31。
