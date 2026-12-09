@@ -74,8 +74,15 @@
      按字段 max-not-sum、零值不覆盖）/A-B8（TTFT=首个内容 delta，IF v6.1 同构，
      server 4 处 mark_first_byte 移除）/A-PS4（池 openai 流式 setdefault 注入
      include_usage）；全量 **757+10 绿**；scanner 只读旁路字节零改动钉保持
-  2. **池转发语义组（实施中，agent @组2）**：A-B2/A-B4/A-B5/A-B11 + A-PS1/A-PS2/A-PS6（pools.py/server.py/proxy.py）；
-  3. 生命周期组：A-ENG1/A-ENG2/A-ENG3/A-ENG4（engines.py/server.py）；
+  2. **池转发语义组 ✅（@dafaaef/49c9a9d/f6491c7/2a278c3/bbf1ad7/e79b3f4/9223ac3/
+     c1632c4）**：A-B2（remaining→socket 超时+post-commit idle=300 解耦）/A-B4
+     （Retry-After HTTP-date+0..3600 钳制；**安全评审处置 @9223ac3**：超限不折
+     None 防同目标 10s 重打，inf/nan 拒）/A-B5（400 能力不匹配→切候选不冷却，
+     R4 接线）/A-B11（云 anthropic base 双约定）/A-PS1/PS2（双协议错误信封+
+     503 Retry-After:10+no_compatible_target 归 400）/A-PS6（max_attempts 自动
+     扩展+诊断事件；校验器落 config.py——audit A-6 明示，超清单一项已认）；
+     全量 **790+10 绿**；e2e 邻接面自查零影响
+  3. **生命周期组（实施中，agent @组3）**：A-ENG1/A-ENG2/A-ENG3/A-ENG4（engines.py/server.py）；
   4. 准入组：A-B9/A-B10（packs.py，B5-14 平台门禁 fail-visible）；
   5. 杂项组：A-B1（云 UA）/ A-B3（**裁决**）/ A-PS3（**裁决**）/ A-PS5（MANAGED_STORES）。
   每组独立 commit + gateway 全量 pytest 绿；裁决项先在 ledger 记 Ruling 再实施。
@@ -102,6 +109,9 @@
   物理目标+provider 形态（IF 同构），池名保留在既有池字段。理由：by_model 聚合
   与冷却归因需要物理目标；逻辑池名抽象属查询层职责。代价：请求账消费方读数
   变化（CHANGELOG 注明）。
+- R-T9-3（A-B11 闭合面扩展）: cloud.py:353 云探针与直路/池路径同病（裸 base
+  无条件拼 /messages；组2 上报、audit 未列）——**并入 A-B11 闭合**（@本块 commit），
+  两例 RED→GREEN（裸 base→/v1/messages、尾 /v1 防双前缀）。
 
 ## Rulings（草案期）
 
