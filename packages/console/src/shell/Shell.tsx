@@ -6,6 +6,7 @@ import { ModelsPage } from "../features/models/ModelsPage";
 import { RequestsPage } from "../features/requests/RequestsPage";
 import { UsagePage } from "../features/usage/UsagePage";
 import { RoutingPage } from "../features/routing/RoutingPage";
+import { PoolsPage } from "../features/pools/PoolsPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
 import { CloudPanel } from "../features/cloud/CloudPanel";
 import { AnomalyPanel } from "../features/anomaly/AnomalyPanel";
@@ -23,6 +24,7 @@ const PRIMARY: { route: string; label: string }[] = [
   { route: "requests", label: "请求" },
   { route: "usage", label: "用量" },
   { route: "routing", label: "路由" },
+  { route: "pools", label: "模型池" },
   { route: "settings", label: "配置" },
 ];
 
@@ -40,6 +42,7 @@ const PAGES: Record<string, () => JSX.Element> = {
   requests: () => <RequestsPage />,
   usage: () => <UsagePage />,
   routing: () => <RoutingPage />,
+  pools: () => <PoolsPage />,
   settings: () => <SettingsPage />,
   cloud: () => <CloudPage />,
   security: () => <SecurityPanel />,

@@ -105,7 +105,23 @@
 - T5 数据面接入（R5）：fabric- 分支 + 同代快照 + unknown_pool 语义 + 直路由回归钉。
 - [x] T6 `/v1/models`（R7）：四源合并 + 去重 + 协议宣告 + 无泄露 + 401 契约；
   ModelsEndpointTest 4 例 RED→GREEN；全量 717+10 绿（B4-15 口径）。
-- T7 控制台（R8）。
+- [x] T7 控制台（R8）：features/pools（PoolsPage + api/pools.ts 类型化客户端）+
+  Shell 路由「模型池」（routing 区邻位）。池卡（候选序▲▼/开关/策略/预算）+
+  catalog 候选编辑 + dry-run 双协议预览 + 409 冲突横幅 + stale 提示；
+  af- 前缀查询键走块2 同步层（无自建定时器）。vitest 13 例新 + 全量 608 绿 +
+  lint/tsc 清。
+
+### Rulings（T7 期）
+
+- Ruling B4-16（开关/策略=全量 CAS）: AF 池域定稿无 toggle/strategy 子端点
+  （方案五端点封闭），页面开关/策略/调序/增删候选一律「读当前视图 → 结构化
+  改 → 整域 PUT（expected_revision 绑定读取代）」；409 → 横幅 + 重取，不自动
+  重放用户改动（静默覆盖违背 CAS 本意）。代价：并发写窗略大（全量替换 vs
+  原子翻转），由写校验器 fail-closed 兜底。
+- Ruling B4-17（dry-run 只对已发布快照）: AF dry-run 端点无 config 预览形
+  （T3 定稿零副差别名），页面预览即「已发布配置的双协议现判」；编辑中未发布
+  草稿以「应用后可见判定」为契约，页面文案不承诺草稿预览。
+
 - T8 e2e 门禁 + 版本位 **0.1.15（按合入序；0.1.14 已被块3 修复批 PR#82 占用并发布——评审 I4）** + 双 CHANGELOG（R9）；**dry-run 决策表与实发落点显式相等断言（评审增补）**。
 
 ## 放行证据（未执行的新门禁，隔离根合成验收）
