@@ -103,7 +103,8 @@
 - T3 选择器（R3）：移植 + runtime_view + 快照路由 + 错误分类（fallback_disabled 区分）。
 - T4 转发（R4）：动作表全分支假时钟用例（**429 Retry-After 两分支按冻结语义钉死：有头按头等待、无头默认 10s cap 30s——评审增补**）+ CooldownStore + pool_summary 记账 + 桥分支。
 - T5 数据面接入（R5）：fabric- 分支 + 同代快照 + unknown_pool 语义 + 直路由回归钉。
-- T6 `/v1/models`（R7）。
+- [x] T6 `/v1/models`（R7）：四源合并 + 去重 + 协议宣告 + 无泄露 + 401 契约；
+  ModelsEndpointTest 4 例 RED→GREEN；全量 717+10 绿（B4-15 口径）。
 - T7 控制台（R8）。
 - T8 e2e 门禁 + 版本位 **0.1.15（按合入序；0.1.14 已被块3 修复批 PR#82 占用并发布——评审 I4）** + 双 CHANGELOG（R9）；**dry-run 决策表与实发落点显式相等断言（评审增补）**。
 
@@ -266,6 +267,13 @@ pool:l1 记账）；`_engine_runtime_states` 快照接 build_runtime_view 三处
   从 server.py 下沉 config.py（D6/I3 守卫本属 config 写校验域；importer 不可反向依赖
   server——server→importer 已有边，下沉后三写路径与导入 apply 四处共用单实现）。
   代价：T1 既有测试导入路径不变（server re-import），无行为差异。
+- Ruling B4-15（/v1/models 口径）: ①引擎/档案/云按**声明**列出（发现面诚实于
+  各自契约；stopped 引擎推理仍 503，声明与运行态分离），池按**选择函数现判**列出
+  （disabled/无就绪候选不宣告——池的语义就是「现在可选」）；②发现面不入请求账
+  （可被客户端轮询，记账会淹没推理观测；401 走 anomalies 不走 _record）；
+  ③响应形 = {id, object:"model", protocols, sources}，不造 created/owned_by；
+  ④鉴权与数据面同契约（401 invalid_api_key，头优先级一致）。
+
 - Ruling B4-14（运行态快照语义）: `_engine_runtime_states` 每次 pool 请求/管理面决策
   现场构建（classify 纯读探针 + switch_target/sleeping/packs removing 三旗标）；
   classify 探针失败保守按 stopped（不可观测 ≠ 就绪）。与直路由引擎分支同一判定源，

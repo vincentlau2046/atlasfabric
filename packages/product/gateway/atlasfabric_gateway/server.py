@@ -489,6 +489,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+            elif path == "/v1/models":
+                self._handle_v1_models()
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
@@ -1446,6 +1448,105 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     "removing": eid in removing,
                 }
             return states
+
+        def _handle_v1_models(self) -> None:
+            """块4 T6（R7/N5）：数据面模型发现——四源合并（engines 声明 +
+            profiles 有效视图 + cloud 启用模型 + 池名 fabric-*），每项暴露
+            可服务协议（openai/anthropic；桥语义计入：openai 形端点在场即
+            双协议可服务，与直路由 A1b/池 N1 同判）。池项协议=选择函数逐
+            协议判定（disabled/无可服务候选不列出）。无凭据/内部端点字段
+            （观测脱敏同级）；鉴权与数据面同契约（401 invalid_api_key）。
+            发现面不入请求账（可被客户端轮询，记账会淹没推理观测）。"""
+            auth = self.headers.get("Authorization")
+            key = ""
+            if auth is not None:
+                if auth.startswith("Bearer "):
+                    key = auth[len("Bearer "):].strip()
+            else:
+                xkey = self.headers.get_all("x-api-key") or []
+                key = (xkey[0] if xkey else "").strip()
+            with _ADMIN_WRITE_LOCK:
+                sec_policy = (config.read_security(root)["security"] or {}).get("policy")
+                kentries = config.read_keys(root).get("keys", [])
+                kmatch = next((e for e in kentries
+                               if key and config.key_value(root, e) == key), None)
+            if sec_policy != "off":
+                reject = None
+                if kmatch is None:
+                    reject = "密钥缺失或不在授权清单（检查 agent 配置的 key）"
+                elif kmatch.get("enabled") is False:
+                    reject = "密钥已停用（enabled=false）"
+                else:
+                    exp = _parse_expires_at(kmatch.get("expires_at"))
+                    if exp is None and kmatch.get("expires_at") is not None:
+                        reject = "密钥过期时间非法（fail-closed）"
+                    elif exp is not None and exp <= datetime.now(timezone.utc):
+                        reject = "密钥已过期（expires_at）"
+                if reject is not None:
+                    self._emit("auth", "warning", "/v1/models", 401,
+                               "invalid_api_key 拒绝", reject)
+                    self._json(401, {"error": "invalid_api_key"})
+                    return
+
+            merged: dict[str, dict] = {}
+
+            def add(mid: str, source: str, protocols) -> None:
+                e = merged.setdefault(mid, {"protocols": set(), "sources": set()})
+                e["protocols"] |= set(protocols)
+                e["sources"].add(source)
+
+            # 源 1：engines 声明（运行态不入 models 列表——声明面与池的
+            # 选择面各自诚实；stopped 引擎推理仍 503，发现面列声明模型）
+            engines_cfg = config.read_engines(root)["engines"]
+            for es in engines_cfg.values():
+                if not isinstance(es, dict):
+                    continue
+                for m in es.get("models") or []:
+                    if isinstance(m, str) and m:
+                        add(m, "engine", ("openai", "anthropic"))
+            # 源 2：profiles 有效视图（路由同源——disabled/unbound 不列）
+            view = config.read_effective_upstreams(root)
+            for us in view["upstreams"].values():
+                for m in us.get("models") or []:
+                    if isinstance(m, str) and m:
+                        add(m, "profile", ("openai", "anthropic"))
+            # 源 3：cloud 启用模型（anthropic = 双 base 原生或经桥，N1）
+            cproviders = cloud_mod.read_cloud(root)["providers"]
+            for rec in cproviders.values():
+                if not isinstance(rec, dict) or not rec.get("enabled"):
+                    continue
+                protos = []
+                if rec.get("openai_base"):
+                    protos.append("openai")
+                if rec.get("anthropic_base") or rec.get("openai_base"):
+                    protos.append("anthropic")
+                for m in rec.get("enabled_models") or []:
+                    if isinstance(m, str) and m:
+                        add(m, "cloud", protos)
+            # 源 4：池名（选择函数逐协议判定——pool_disabled/无就绪候选不列）
+            pools_map = config.read_pools(root)["pools"]
+            if pools_map:
+                runtime = pools_mod.build_runtime_view(
+                    root, engine_states=self._engine_runtime_states())
+                cand_view = pools_mod.build_candidates_view(root, pools_map)
+                for pname, pool_body in pools_map.items():
+                    if not isinstance(pool_body, dict):
+                        continue
+                    protos = []
+                    for proto in ("openai", "anthropic"):
+                        sel = pools_mod.select_pool(
+                            {**pool_body, "name": pname}, cand_view.get(pname, {}),
+                            pools_mod.RequestRequirements(proto), runtime)
+                        if sel.error is None:
+                            protos.append(proto)
+                    if protos:
+                        add(pname, "pool", protos)
+
+            data = [{"id": mid, "object": "model",
+                     "protocols": sorted(e["protocols"]),
+                     "sources": sorted(e["sources"])}
+                    for mid, e in sorted(merged.items())]
+            self._json(200, {"object": "list", "data": data})
 
         def _handle_pools_dry_run(self, body: bytes) -> None:
             """块4 T3：dry-run = 真实选择函数的零副差别名（R2）。
