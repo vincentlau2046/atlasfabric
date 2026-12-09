@@ -2,6 +2,7 @@
 # 桥重定义：manifest → engines.json engine spec（CAS）→ 既有引擎路由（E6）。
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,11 @@ _packs_lock = threading.Lock()
 
 CAPABILITIES = ("llm", "vl", "embedding", "rerank", "asr", "tts", "ocr")
 GPU_ROLES = ("exclusive", "shared", "none")
+
+# 平台键白名单（A-B9/D4-4；IF packs/schema.PLATFORM_KEYS 同词汇）。
+# B5-14 域裁决：Mac 不支持 NInfer，NInfer=linux-* 路径；darwin-x86/探测失败
+# 不在词汇内（事实不足 → unknown，不是不兼容）。
+PLATFORM_KEYS = frozenset({"linux-nvidia", "linux-cpu", "darwin-arm"})
 
 
 class ManifestError(Exception):
@@ -42,7 +48,7 @@ def load_catalog() -> list[dict[str, Any]]:
 # ---------- manifest 严格解析（AF 子集，E2；未知键任何层级拒绝） ----------
 
 _ALLOWED = {
-    "pack_id": str, "pack_version": str, "capability": str,
+    "pack_id": str, "pack_version": str, "capability": str, "platforms": list,
     "model": dict, "runtime": dict, "resources": dict, "lifecycle": dict,
 }
 _MODEL_ALLOWED = {"id", "parameter_count_b"}
@@ -71,6 +77,20 @@ def validate_manifest(m: dict[str, Any]) -> None:
         raise ManifestError("pack_version", "必须是非空字符串")
     if m.get("capability") != cap:
         raise ManifestError("capability", "与 pack_id 前缀不一致")
+    platforms = m.get("platforms")
+    if platforms is not None:
+        # platforms（可选）：缺省 None = 全平台兼容降级（AF 处置）；出现时必须
+        # 非空 list[str]，键严格白名单、无重复、无 "any" 通配（IF schema §3 同规）
+        if (not isinstance(platforms, list) or not platforms
+                or not all(isinstance(p, str) and p for p in platforms)):
+            raise ManifestError("platforms", "必须是非空字符串数组")
+        if len(set(platforms)) != len(platforms):
+            raise ManifestError("platforms", "平台键重复")
+        unknown_plats = set(platforms) - PLATFORM_KEYS
+        if unknown_plats:
+            raise ManifestError("platforms",
+                                f"{sorted(unknown_plats)} 不在平台键白名单 "
+                                f"{sorted(PLATFORM_KEYS)} 内")
     model = m.get("model")
     if not isinstance(model, dict):
         raise ManifestError("model", "必须是对象")
@@ -100,9 +120,10 @@ def validate_manifest(m: dict[str, Any]) -> None:
     if not isinstance(disk, int) or isinstance(disk, bool) or disk <= 0:
         raise ManifestError("resources.disk_mb", "必须是正整数")
     peak = resources.get("peak_memory_mb")
-    if peak is not None and (not isinstance(peak, int) or isinstance(peak, bool)
-                             or peak <= 0):
-        raise ManifestError("resources.peak_memory_mb", "必须是正整数")
+    # 必填（评审 R-T9-4 收口）：内存门事实来源，缺失/不可信在校验即拒绝
+    if not isinstance(peak, int) or isinstance(peak, bool) or peak <= 0:
+        raise ManifestError("resources.peak_memory_mb",
+                            "必须是正整数（内存门事实来源，缺失不受理）")
     lifecycle = m.get("lifecycle")
     if not isinstance(lifecycle, dict):
         raise ManifestError("lifecycle", "必须是对象")
@@ -240,40 +261,127 @@ def write_policy(root: Path, policy: dict[str, int]) -> None:
 _PARAM_GATED = ("llm", "vl")
 
 
+def _nvidia_state(run=None) -> str:
+    """有界 nvidia-smi 探测（IF platform.pack_probe 纪律同构：失败=unknown
+    不抛不猜）。返回 "nvidia" | "none" | "unknown"——命令缺失=驱动确定
+    不存在（none）；超时/非零退出/异常=事实不足（unknown）。"""
+    import subprocess
+    run = run or subprocess.run
+    try:
+        r = run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=3)
+    except FileNotFoundError:
+        return "none"
+    except Exception:  # noqa: BLE001 — 超时/OSError 等 = 事实不足，保守 unknown
+        return "unknown"
+    if getattr(r, "returncode", 1) != 0:
+        return "unknown"
+    return "nvidia" if any(ln.strip().startswith("GPU")
+                           for ln in (r.stdout or "").splitlines()) else "none"
+
+
+def detect_platform(*, os_name: str | None = None, arch: str | None = None,
+                    nvidia_state: str | None = None) -> str:
+    """本机平台键（PLATFORM_KEYS 词汇；IF platform.pack_probe.platform_key
+    同构）。事实不足一律 "unknown"——保守，不猜。注入参数仅供测试。"""
+    import platform as _pyplatform
+    os_resolved = (os_name if os_name is not None
+                   else _pyplatform.system().lower())
+    arch_resolved = (arch if arch is not None
+                     else _pyplatform.machine().lower())
+    if os_resolved == "darwin":
+        return "darwin-arm" if arch_resolved in ("arm64", "aarch64") else "unknown"
+    if os_resolved == "linux":
+        state = nvidia_state if nvidia_state is not None else _nvidia_state()
+        if state == "unknown":
+            return "unknown"
+        return "linux-nvidia" if state == "nvidia" else "linux-cpu"
+    return "unknown"  # Windows / 其他 OS：事实不足（不猜）
+
+
+def detect_total_memory_mb(*, os_name: str | None = None,
+                           sysctl_run=None) -> int | None:
+    """物理总内存有界探测（MB）；失败返回 None = 事实不足，绝不猜（评审
+    R-T9-4：上游 admit 接 fail-closed resource_unknown）。darwin 走
+    `sysctl hw.memsize`（有界 3s），linux 走 sysconf 物理页换算；其余 OS
+    与任何异常一律 None。注入参数仅供测试。"""
+    import platform as _pyplatform
+    import subprocess
+    os_resolved = os_name if os_name is not None else _pyplatform.system().lower()
+    try:
+        if os_resolved == "darwin":
+            run = sysctl_run or subprocess.run
+            r = run(["sysctl", "-n", "hw.memsize"], capture_output=True,
+                    text=True, timeout=3)
+            if getattr(r, "returncode", 1) != 0:
+                return None
+            value = int((r.stdout or "").strip() or 0)
+            return value // (1024 * 1024) or None
+        page = os.sysconf("SC_PAGE_SIZE")
+        pages = os.sysconf("SC_PHYS_PAGES")
+        return (page * pages) // (1024 * 1024) or None
+    except Exception:  # noqa: BLE001 — 探测失败 = 事实不足（不抛不猜）
+        return None
+
+
 def admit(manifest: dict[str, Any], policy: dict[str, int],
-          disk_free_mb: int, *, platform: str = "unknown") -> dict[str, Any]:
+          disk_free_mb: int, *, platform: str = "unknown",
+          total_memory_mb: int | None = None) -> dict[str, Any]:
     """三维准入（平台 > 参数/内存 > 磁盘；A-B9/A-B10）。
 
     返回 {"allowed": bool, "decision": dict | None, "warnings": list}：
     decision 是拒绝载荷（{"dimension","reason","message"}，platform 维 → 409、
     resources 维 → 422）；warnings 是降级放行的 fail-visible 告警（同形）——
-    调用方负责发诊断事件，缺事实不静默（B5-14 处置）。
+    调用方负责发诊断事件。内存门 fail-closed（评审 R-T9-4）：峰值/物理内存
+    缺事实 → resource_unknown 拒绝，不放行不启 worker。
     """
     resources = manifest.get("resources") or {}
     model = manifest.get("model") or {}
     decision: dict[str, Any] | None = None
     warnings: list[dict[str, Any]] = []
+    # 平台维（优先级最高，IF 平台>隔离>资源）：有声明 = 三态判定（声明键
+    # 白名单已在 manifest 校验收敛）；无声明 = AF 处置降级放行 + 告警
+    # （与 IF「缺事实=unknown 不放行」的基线差异在案 B5-14，否则 builtin
+    # stub 条目装不上；告警不因本机键不可核验而消失）。
+    platforms = manifest.get("platforms")
+    if not platforms:
+        warnings.append({"dimension": "platform", "reason": "platform_undeclared",
+                         "message": f"manifest 未声明 platforms，按全平台兼容"
+                                    f"降级放行（本机 {platform}）"})
+    elif platform not in PLATFORM_KEYS:
+        decision = {"dimension": "platform", "reason": "platform_unverified",
+                    "message": f"本机平台事实不足（{platform}），无法核验包声明"
+                               f"平台 {sorted(platforms)}，拒绝安装"}
+    elif platform not in platforms:
+        decision = {"dimension": "platform", "reason": "platform_mismatch",
+                    "message": f"本机平台 {platform} 不在包声明平台 "
+                               f"{sorted(platforms)} 内"}
     # 参数门：仅对话类 llm/vl（基线 IF 同构；其余能力型不设参数门槛）
-    if manifest.get("capability") in _PARAM_GATED:
+    if decision is None and manifest.get("capability") in _PARAM_GATED:
         pcb = model.get("parameter_count_b", 0)
         if pcb > policy["max_model_parameters_b"]:
             decision = {"dimension": "resources", "reason": "model_too_large",
                         "message": f"模型参数量 {pcb}B 超过策略上限 "
                                    f"{policy['max_model_parameters_b']}B"}
-    # 内存门：声明峰值内存对照策略保留内存（IF _resource_dim 同构）；
-    # 未声明 = 缺事实 → 降级放行 + 告警（AF 处置：无遥测管道，与 IF
-    # resource_unknown 拒绝的基线差异在案 B5-14）
+    # 内存门（评审 R-T9-4 收口，fail-closed）：声明峰值对照物理可用预算
+    # available = max(0, 物理总内存 − system_reserved_memory_mb)；峰值缺失/
+    # 不可信或物理内存探测失败 → resource_unknown 拒绝（IF 缺遥测不放行
+    # 同语义），不放行、不启 worker。
     if decision is None:
         peak = resources.get("peak_memory_mb")
-        if peak is not None:
-            if peak > policy["system_reserved_memory_mb"]:
-                decision = {"dimension": "resources", "reason": "insufficient_memory",
-                            "message": f"声明峰值内存 {peak}MB 超过策略保留内存 "
-                                       f"{policy['system_reserved_memory_mb']}MB"}
+        total = (total_memory_mb if total_memory_mb is not None
+                 else detect_total_memory_mb())
+        if not isinstance(peak, (int, float)) or isinstance(peak, bool) \
+                or total is None:
+            decision = {"dimension": "resources", "reason": "resource_unknown",
+                        "message": "内存事实缺失（manifest.peak_memory_mb 未声明"
+                                   "或本机物理内存探测失败），拒绝安装"}
         else:
-            warnings.append({"dimension": "resources", "reason": "resource_unknown",
-                             "message": "manifest 未声明 peak_memory_mb，"
-                                        "内存门缺事实，降级放行"})
+            available_mb = max(0, total - policy["system_reserved_memory_mb"])
+            if peak > available_mb:
+                decision = {"dimension": "resources", "reason": "insufficient_memory",
+                            "message": f"声明峰值内存 {peak}MB 超过可用预算 "
+                                       f"{available_mb}MB（物理 {total}MB − 保留 "
+                                       f"{policy['system_reserved_memory_mb']}MB）"}
     # 磁盘门：全能力型
     if decision is None and resources.get("disk_mb", 0) > disk_free_mb:
         decision = {"dimension": "resources", "reason": "insufficient_disk",

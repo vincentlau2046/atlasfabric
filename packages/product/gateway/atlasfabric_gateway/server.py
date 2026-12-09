@@ -1335,21 +1335,32 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             manifest = entry["manifest"]
             # A-B9/A-B10 准入：拒绝与降级均发诊断事件（fail-visible）；
-            # 缺事实（未声明 peak_memory 等）降级放行不静默（B5-14 处置）
+            # platform/total_memory 传真实本机探测事实（D4-4：形参收下不用 →
+            # 参与判定）；内存门 fail-closed（评审 R-T9-4）——峰值/物理内存
+            # 缺事实 resource_unknown 拒绝；platforms 未声明降级放行 + 告警
+            # （B5-14 处置，基线差异在案）
             verdict = packs_mod.admit(manifest, packs_mod.read_policy(root),
-                                      _disk_free_mb(root))
+                                      _disk_free_mb(root),
+                                      platform=packs_mod.detect_platform(),
+                                      total_memory_mb=packs_mod.detect_total_memory_mb())
             for warning in verdict["warnings"]:
                 self._emit("config", "warning", None, None,
                            f"能力包 {pid} 降级放行：{warning['message']}",
                            warning["reason"], detail=f"dimension={warning['dimension']}")
             if not verdict["allowed"]:
                 d = verdict["decision"]
-                self._emit("config", "warning", None, 422,
+                if d["dimension"] == "platform":
+                    # platform∉声明 → 409 platform_mismatch；本机事实不足且有
+                    # 声明 → 409 platform_unverified（IF 判定语义同构）
+                    code, err = 409, d["reason"]
+                else:
+                    code, err = 422, "admission_rejected"
+                self._emit("config", "warning", None, code,
                            f"能力包 {pid} 拒绝安装：{d['message']}",
                            d["reason"], detail=f"dimension={d['dimension']}")
-                self._json(422, {"error": "admission_rejected", "pack_id": pid,
-                                 "message": d.get("message", "准入拒绝"),
-                                 "decision": d})
+                self._json(code, {"error": err, "pack_id": pid,
+                                  "message": d.get("message", "准入拒绝"),
+                                  "decision": d})
                 return
             # 记账先于响应：所有权登记（installed_at 先空，worker 完成时补）
             state = packs_mod.read_state(root)["packs"]
