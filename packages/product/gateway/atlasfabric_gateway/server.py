@@ -1722,7 +1722,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 if eng_key:
                     headers["Authorization"] = f"Bearer {eng_key}"
             try:
-                resp = proxy.forward(base_url, upstream_path, upstream_body, headers)
+                # A-B2（块6 T9）：池路径剩余预算传导——pre-commit（connect/
+                # headers）socket 超时 = 剩余预算（IF 终审 #7 同构，排队堆积
+                # 防线，替换固定 610s）；committed 后独立 idle =
+                # max(remaining, LOCAL_STREAM_IDLE_TIMEOUT=300)（IF
+                # forwarder.py:184-239 #41/#42 同构），长推理静默不截断已提交流
+                resp = proxy.forward(
+                    base_url, upstream_path, upstream_body, headers,
+                    timeout=remaining,
+                    post_commit_idle=proxy.effective_post_commit_idle(remaining))
             except proxy.UpstreamUnreachable:
                 return pools_mod.AttemptResult(status=None, error="unreachable")
             if resp.status != 200:

@@ -8,6 +8,7 @@ import unittest
 
 from atlasfabric_gateway import cloud as cloud_mod
 from atlasfabric_gateway import config
+from atlasfabric_gateway import proxy as proxy_mod
 from tests._harness import GatewayFixture, engine_spec, fresh_port
 from tests.test_bridge_http import CHAT, KEY, MSG, BodyStub, call
 from tests.test_pools_config import _pool
@@ -194,6 +195,64 @@ class PoolDataPlaneTest(unittest.TestCase):
         self.assertEqual(code, 503)
         self.assertEqual(out["error"], "pool_unavailable")
         self.assertEqual(self.stub.received, [])  # c2 未被尝试（不切换）
+
+
+class PoolTimeoutPropagationTest(unittest.TestCase):
+    """A-B2（块6 T9；IF proxy/chat_handlers.py:472-490 终审 #7 同构）：池路径
+    把剩余预算传导为传输 socket 超时（pre-commit 界面），committed 后
+    post-commit idle 独立（max(remaining, LOCAL_STREAM_IDLE_TIMEOUT=300)）。
+    固定 610s 下池 deadline 可被单次传输超限且无解耦（D3-7 缺口本体）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub = BodyStub({CHAT: ("json", (200, _UPSTREAM_OK))})
+        self.stub.start()
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-ok": {"enabled": True,
+                            "openai_base": self.stub.base_url,
+                            "anthropic_base": None,
+                            "enabled_models": ["cloud-model"],
+                            "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 0,
+                          "pools": {"fabric-pf": _pool(candidates=[
+                              _cloud("c1", 1, "prov-ok", "cloud-model")])}})
+        self.assertEqual(code, 200, out)
+
+    def tearDown(self):
+        self.stub.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_remaining_propagates_as_socket_timeout_and_idle_relaxed(self):
+        captured = {}
+        orig = proxy_mod.forward
+
+        def spy(base_url, path, body, headers, **kw):
+            captured.update(kw)
+            captured["path"] = path
+            return orig(base_url, path, body, headers, **kw)
+
+        proxy_mod.forward = spy
+        try:
+            code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                             {"model": "fabric-pf", "messages": []})
+        finally:
+            proxy_mod.forward = orig
+        self.assertEqual(code, 200, out)
+        # pre-commit：剩余预算（deadline 60s，扣除受理毫秒）作为 socket 超时下发
+        self.assertIn("timeout", captured)  # RED：池转发从不传 timeout（固定 610s）
+        self.assertGreater(captured["timeout"], 50.0)
+        self.assertLessEqual(captured["timeout"], 60.0)
+        # committed 后：post-commit idle 独立 = max(remaining, 300)
+        self.assertEqual(captured.get("post_commit_idle"), 300.0)  # RED：缺参
+        self.assertEqual(captured["path"], CHAT)
 
 
 if __name__ == "__main__":
