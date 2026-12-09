@@ -35,10 +35,11 @@
   Q4 ComfyUI（真机 I1）→ Q5 asr·tts → Q6 观测与 GPU 治理（纯软件先行）→ Q7 发现/长任务 →
   Q8 调优/benchmarks（只留方法学）；桥 B 队列（限流/responses 桥/净化/缓存/CORS/自定义包/
   包升级/隔离维）随域并入。
-- [ ] T2 **A10 测试隔离**（F-5 修正口径）：`src/test-setup.ts` 加全局 afterEach 复位
-  （cleanup + restoreAllMocks + useRealTimers）——67 测试文件中 63 个已有自清理
-  **不改它们**；3 个无清理纯函数测试（cssIntegrity/poolLogic/previewGate）作抽查；
-  连续三轮全链绿门（验收门 = vince-pc 三轮 + PR 回填）
+- [x] T2 **A10 测试隔离**（F-5 口径）：`src/test-setup.ts` 全局 afterEach 复位
+  （cleanup + restoreAllMocks + unstubAllGlobals + useRealTimers，63 自清理文件不动）；
+  探针 `src/test-isolation.probe.test.ts` TDD RED（3 败=残留实证）→GREEN（4/4）；
+  三轮全链绿门实测：console 612/612 ×3 连跑 + lint 0 + gateway 738+10 subtests
+  （验收门 vince-pc 侧已过，PR CI 回填待合入前）
 - [ ] T3 **回归前移**：块1–5a 回归矩阵进 CI 常驻（含 5a 边界用例补齐，自 T7 拆入）。
   **前置（F-4，不解决则评估无输入）**：① CI 内先跑 build-product.mjs 产 tgz
   （product-e2e.sh 默认 TGZ 停在 0.1.6 且 ci.yml 的 test-build 不产 tgz，直接调
