@@ -40,7 +40,7 @@
   探针 `src/test-isolation.probe.test.ts` TDD RED（3 败=残留实证）→GREEN（4/4）；
   三轮全链绿门实测：console 612/612 ×3 连跑 + lint 0 + gateway 738+10 subtests
   （验收门 vince-pc 侧已过，PR CI 回填待合入前）
-- [ ] T3 **回归前移**（F-4 前置已闭合）：块1–5a 回归矩阵进 CI 常驻。实测与落点：
+- [x] T3 **回归前移**（@4ccfcae；F-4 前置已闭合）：块1–5a 回归矩阵进 CI 常驻。实测与落点：
   ① e2e TGZ 缺省随 packages/product/package.json 动态取版（0.1.6 钉死修复）；
   ② 时长预算实测 **47 步 / wall clock 30.9s**（0.1.16 候选制品，隔离根）——预算可行；
   ③ ci.yml 增 `product-e2e` job（checkout→setup-node→npm ci→build-product→e2e，
@@ -69,7 +69,7 @@
   写入 config-reference（用户可见面）；5a 边界用例补齐**拆出归 T3**（F-7）
 - [ ] T9 **A 类等价性回归收口（T1 产出→0.1.17 实施主体）**：22 项按模块分组
   TDD RED→GREEN——
-  1. 观测计账组：A-B6/A-B7/A-B8 + A-PS4（observability.py + 池 SSE）；
+  1. **观测计账组（实施中，agent @组1）**：A-B6/A-B7/A-B8 + A-PS4（observability.py + 池 SSE）；
   2. 池转发语义组：A-B2/A-B4/A-B5/A-B11 + A-PS1/A-PS2/A-PS6（pools.py/server.py）；
   3. 生命周期组：A-ENG1/A-ENG2/A-ENG3/A-ENG4（engines.py/server.py）；
   4. 准入组：A-B9/A-B10（packs.py，B5-14 平台门禁 fail-visible）；
