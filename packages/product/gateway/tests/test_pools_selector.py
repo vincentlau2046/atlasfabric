@@ -186,25 +186,25 @@ class SelectorValidationTightenTest(unittest.TestCase):
 
     def test_allowed_locations_enum(self):
         with self.assertRaises(config.PoolsValidationError):
-            config.validate_pools({"web": _pool(allowed_locations=["mars"])})
+            config.validate_pools({"fabric-web": _pool(allowed_locations=["mars"])})
 
     def test_cross_location_requires_both_local_and_cloud(self):
         with self.assertRaises(config.PoolsValidationError):
-            config.validate_pools({"web": _pool(
+            config.validate_pools({"fabric-web": _pool(
                 allow_cross_location=True,
                 allowed_locations=["local", "edge"])})
-        out = config.validate_pools({"web": _pool(
+        out = config.validate_pools({"fabric-web": _pool(
             allow_cross_location=True,
             allowed_locations=["local", "cloud"])})
-        self.assertTrue(out["web"]["allow_cross_location"])
+        self.assertTrue(out["fabric-web"]["allow_cross_location"])
 
     def test_accept_declared_false_rejected(self):
         with self.assertRaises(config.PoolsValidationError) as cm:
-            config.validate_pools({"web": _pool(accept_declared=False)})
+            config.validate_pools({"fabric-web": _pool(accept_declared=False)})
         self.assertTrue(any("accept_declared" in i for i in cm.exception.issues))
         # 缺省/true → round-trip 保留（未知字段原则）
-        out = config.validate_pools({"web": _pool(accept_declared=True)})
-        self.assertTrue(out["web"]["accept_declared"])
+        out = config.validate_pools({"fabric-web": _pool(accept_declared=True)})
+        self.assertTrue(out["fabric-web"]["accept_declared"])
 
 
 class SelectorHttpTest(unittest.TestCase):

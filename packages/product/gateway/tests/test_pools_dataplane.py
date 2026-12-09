@@ -47,8 +47,21 @@ class PoolDataPlaneTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.stub = BodyStub({CHAT: ("json", (200, _UPSTREAM_OK))})
         self.stub.start()
+        self.stub401 = BodyStub({CHAT: ("json",
+                                        (401, {"error": {"message": "denied"}}))})
+        self.stub401.start()
         cloud_mod.write_cloud(self.gw.root, {
             "providers": {
+                "prov-401": {"enabled": True,
+                             "openai_base": self.stub401.base_url,
+                             "anthropic_base": None,
+                             "enabled_models": ["cloud-model"],
+                             "model_specs": {}, "aliases": {}},
+                "prov-401b": {"enabled": True,
+                              "openai_base": self.stub401.base_url,
+                              "anthropic_base": None,
+                              "enabled_models": ["cloud-model"],
+                              "model_specs": {}, "aliases": {}},
                 "prov-dead": {"enabled": True,
                               "openai_base": "http://127.0.0.1:1",
                               "anthropic_base": None,
@@ -63,6 +76,7 @@ class PoolDataPlaneTest(unittest.TestCase):
 
     def tearDown(self):
         self.stub.stop()
+        self.stub401.stop()
         self.gw.stop()
         self.gw.cleanup()
 
@@ -72,6 +86,37 @@ class PoolDataPlaneTest(unittest.TestCase):
 
     def _latest(self):
         return _latest_row(self, self.gw)
+
+    def test_dry_run_shows_cooldown_after_failure(self):
+        """评审 F-1：传输失败冷却须呈现于 dry-run 决策表（此前四处调用
+        未注入 cooling_fingerprints，决策表永不出现 cooldown）。"""
+        self._put({"fabric-pf": _pool(candidates=[
+            _cloud("c1", 1, "prov-401", "cloud-model"),
+            _cloud("c2", 2, "prov-ok", "cloud-model")])})
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-pf", "messages": []})
+        self.assertEqual(code, 200, out)  # 401 冷却后按序切 c2 成功
+        _, out = call(f"{self.gw.base_url}/admin/pools/dry-run", "POST",
+                      {"pool": "fabric-pf", "protocol": "openai"})
+        reasons = {d["candidate_id"]: d["reason"] for d in out["decisions"]}
+        self.assertEqual(reasons["c1"], "cooldown")
+        self.assertEqual(reasons["c2"], "ok")
+
+    def test_first_only_cooled_head_fallback_disabled(self):
+        """评审 F-1/B4-10 口径端到端：first_only 链首冷却 → 503
+        fallback_disabled（此前选择层判 ok → 准入层拒绝 → pool_unavailable）。"""
+        self._put({"fabric-fo": _pool(strategy="first_only", candidates=[
+            _cloud("c1", 1, "prov-401b", "cloud-model")])})
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-fo", "messages": []})
+        self.assertEqual(code, 503)
+        self.assertEqual(out["error"], "pool_unavailable")  # 首请求：无冷却，尝试后失败
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-fo", "messages": []})
+        self.assertEqual(code, 503)
+        # 次请求：首请求 401 已给 cloud:prov-401b 上冷却 → 选择层排除链首
+        #（独立指纹：CooldownStore 进程级共享，不与他用例串扰）
+        self.assertEqual(out["error"], "fallback_disabled")
 
     def test_unknown_pool_400(self):
         """D5 RED：fabric-* 无池命中 → 400 unknown_pool（唯一数据面行为变化）。"""

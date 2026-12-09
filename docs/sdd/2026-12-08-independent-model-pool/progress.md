@@ -126,6 +126,34 @@
   （cloud:<provider>）上冷却——步 30 各相以独立 provider 名（pool-relay-a..d
   指向同端口）取新指纹，避免上一相冷却遮蔽下一相动作表路径；首杀相
   （30c）保留同指纹以同时验证「冷却后不改投」的真实行为面。
+- Ruling B4-21（评审 F-1 采纳——冷却注入选择层）: Mac 评审抓实现与 B4-8 自述不符：
+  四处 build_runtime_view 调用均未传 cooling_fingerprints（决策表永不出现 cooldown；
+  first_only 链首冷却误报 pool_unavailable 而非 fallback_disabled）。修=四处注入
+  _POOL_COOLDOWNS.cooling_fingerprints()（半开单飞/到期语义不动）；RED 端到端 2 例
+  （dry-run 决策表呈现冷却 / first_only 冷却链首次 pool_unavailable 次 fallback_disabled）。
+  测试注记：CooldownStore 进程级共享——跨用例以独立 provider 指纹隔离；连接失败
+  不加冷却（动作表实义），冷却仅 401/403（404 隔离）。
+- Ruling B4-22（评审 F-2 采纳——池名强制 fabric- 前缀）: validate_pools 增前缀校验
+  （非前缀 fail-closed 400）——数据面只路由 fabric-*（D5），非前缀池名经 /v1/models
+  广告不可路由模型（发现面与路由面不自洽）；夹具 "web" → "fabric-web" 三文件 47 处
+  随版。教训：夹具改名脚本须在追加新用例**之前**跑（本批先追加后改名，误伤 RED 用例
+  自身——锚点自检救回）。
+
+## 评审处置（Mac fresh-context @3805128，2026-12-09 落 PR）
+
+- **0 Critical；F-1/F-2 Important 本批修复**（RED→GREEN，全量 724+10 绿；e2e 复跑见
+  交付记录）。
+- F-3（记账，块6 并发窗口前置）：数据面/管理 dry-run/status 在 _ADMIN_WRITE_LOCK 内
+  跑引擎探针（lsof ~0.04s/次）——运行态快照纯读与 pools 代无耦合，届时移锁外。
+- F-4（记账）：pool_summary.config_revision 取转发后 revision——快照时连 revision
+  一并取传（下批顺手）。
+- F-5（备案）：incompatible 无生产端——T5 ledger 已记，动作表分支+守卫测试保持。
+- F-6（定位确认）：控制台池页无建池入口——T7 定位即「编辑页」（R8 原文），建池经
+  API（A03 验收面「npm 用户可建池」指 API）；控制台建池 UI 归后续块按需。
+- F-7（本批顺手修复）：with 块续行缩进——F-1 注入时同点重排，三处一并归位。
+- 独立复跑证据：Mac darwin-arm 导出树 @3805128 → pytest 720+10 / console 608/0/0 /
+  CI 三查全绿，与本端自报一致。
+
 - Ruling B4-20（迁移读路径 rowid）: T8 e2e 步 30 暴露 0.1.8 起潜伏缺陷——
   v0 夹具库（无 id 列）迁移后 recent()/window_rows() ORDER BY id 崩
   （迁移仅 ALTER 补列；此前迁移后无调用方故未爆）。修=读路径 rowid

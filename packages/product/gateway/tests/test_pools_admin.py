@@ -49,15 +49,15 @@ class PoolsAdminHttpTest(unittest.TestCase):
         self.assertIn("config_version", out)
 
     def test_put_roundtrip_get_and_409(self):
-        code, out = self._put({"web": _pool()})
+        code, out = self._put({"fabric-web": _pool()})
         self.assertEqual(code, 200, out)
         self.assertEqual(out["revision"], 1)
         code, view = call(f"{self.gw.base_url}/admin/pools")
-        self.assertEqual((view["revision"], view["pools"]["web"]["strategy"]),
+        self.assertEqual((view["revision"], view["pools"]["fabric-web"]["strategy"]),
                          (1, "priority_failover"))
         self.assertTrue(view["config_version"].endswith("-o1"))
         # stale CAS → 409 零写入
-        code, out = self._put({"web": _pool(enabled=False)}, 0)
+        code, out = self._put({"fabric-web": _pool(enabled=False)}, 0)
         self.assertEqual((code, out["error"], out["current_revision"]),
                          (409, "revision_conflict", 1))
         _, view = call(f"{self.gw.base_url}/admin/pools")
@@ -65,7 +65,7 @@ class PoolsAdminHttpTest(unittest.TestCase):
 
     def test_put_invalid_400_issues_zero_write(self):
         bad = _pool(strategy="round_robin")
-        code, out = self._put({"web": bad})
+        code, out = self._put({"fabric-web": bad})
         self.assertEqual(code, 400)
         self.assertEqual(out["error"], "invalid_config")
         self.assertTrue(any("strategy" in i for i in out["issues"]))
@@ -74,12 +74,12 @@ class PoolsAdminHttpTest(unittest.TestCase):
 
     def test_validate_endpoint(self):
         code, out = call(f"{self.gw.base_url}/admin/pools/validate", "POST",
-                         {"pools": {"web": _pool(strategy="priority")}})
+                         {"pools": {"fabric-web": _pool(strategy="priority")}})
         self.assertEqual(code, 200)
         self.assertTrue(out["valid"])
-        self.assertEqual(out["pools"]["web"]["strategy"], "priority_failover")
+        self.assertEqual(out["pools"]["fabric-web"]["strategy"], "priority_failover")
         code, out = call(f"{self.gw.base_url}/admin/pools/validate", "POST",
-                         {"pools": {"web": _pool(strategy="round_robin")}})
+                         {"pools": {"fabric-web": _pool(strategy="round_robin")}})
         self.assertEqual(code, 400)
         self.assertEqual(out["error"], "invalid_config")
         _, view = call(f"{self.gw.base_url}/admin/pools")
@@ -107,13 +107,13 @@ class PoolsAdminHttpTest(unittest.TestCase):
         self.assertNotIn("key", json.dumps(out).lower().replace("model_spec_ids", ""))
 
     def test_integrity_covers_pools_domain(self):
-        self._put({"web": _pool()})
+        self._put({"fabric-web": _pool()})
         _, out = call(f"{self.gw.base_url}/admin/config/version")
         self.assertEqual(out["integrity"]["pools"], "ok")
         # 外部改内容、revision 不动 → external_unversioned（坏候选）
         path = self.gw.root / "config" / "pools.json"
         data = json.loads(path.read_text(encoding="utf-8"))
-        data["pools"]["web"]["note"] = "tampered"
+        data["pools"]["fabric-web"]["note"] = "tampered"
         path.write_text(json.dumps(data), encoding="utf-8")
         _, out = call(f"{self.gw.base_url}/admin/config/version")
         self.assertEqual(out["integrity"]["pools"], "external_unversioned")
@@ -152,7 +152,7 @@ class AffectedPoolsE4Test(unittest.TestCase):
         spec = engines["engines"]["llm.stub-echo"]
         self.assertTrue(spec.get("models"))
         self.model = spec["models"][0]
-        body = config.validate_pools({"web": _pool(candidates=[
+        body = config.validate_pools({"fabric-web": _pool(candidates=[
             {"id": "c1", "priority": 1, "kind": "local",
              "model_name": self.model}])})
         config.write_pools(self.gw.root, body, 0)
@@ -165,19 +165,19 @@ class AffectedPoolsE4Test(unittest.TestCase):
         code, out = call(
             f"{self.gw.base_url}/admin/packs/uninstall-preview?pack_id=llm.stub-echo")
         self.assertEqual(code, 200)
-        self.assertEqual(out["affected_pools"], ["web"])
+        self.assertEqual(out["affected_pools"], ["fabric-web"])
 
     def test_uninstall_unconfirmed_409_carries_affected_pools(self):
         code, out = call(f"{self.gw.base_url}/admin/packs/uninstall", "POST",
                          {"pack_id": "llm.stub-echo"})
         self.assertEqual(code, 409)
-        self.assertEqual(out["affected_pools"], ["web"])
+        self.assertEqual(out["affected_pools"], ["fabric-web"])
 
     def test_uninstall_success_reports_affected_pools(self):
         code, out = call(f"{self.gw.base_url}/admin/packs/uninstall", "POST",
                          {"pack_id": "llm.stub-echo", "confirmed": True})
         self.assertEqual(code, 200)
-        self.assertEqual(out["affected_pools"], ["web"])
+        self.assertEqual(out["affected_pools"], ["fabric-web"])
 
     def test_packs_status_record_carries_affected_pools(self):
         code, out = call(f"{self.gw.base_url}/admin/packs/uninstall", "POST",
@@ -185,7 +185,7 @@ class AffectedPoolsE4Test(unittest.TestCase):
         self.assertEqual(code, 200)
         _, packs = call(f"{self.gw.base_url}/admin/packs/status")
         rec = next(r for r in packs["packs"] if r["pack_id"] == "llm.stub-echo")
-        self.assertEqual(rec["affected_pools"], ["web"])
+        self.assertEqual(rec["affected_pools"], ["fabric-web"])
 
 
 if __name__ == "__main__":

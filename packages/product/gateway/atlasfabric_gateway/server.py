@@ -1527,7 +1527,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             pools_map = config.read_pools(root)["pools"]
             if pools_map:
                 runtime = pools_mod.build_runtime_view(
-                    root, engine_states=self._engine_runtime_states())
+                    root, engine_states=self._engine_runtime_states(),
+                    cooling_fingerprints=_POOL_COOLDOWNS.cooling_fingerprints())
                 cand_view = pools_mod.build_candidates_view(root, pools_map)
                 for pname, pool_body in pools_map.items():
                     if not isinstance(pool_body, dict):
@@ -1570,7 +1571,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             with _ADMIN_WRITE_LOCK:
                 runtime = pools_mod.build_runtime_view(
-                root, engine_states=self._engine_runtime_states())
+                    root, engine_states=self._engine_runtime_states(),
+                    cooling_fingerprints=_POOL_COOLDOWNS.cooling_fingerprints())
             cand_view = pools_mod.build_candidates_view(root, {pool_name: pool_body})
             sel = pools_mod.select_pool(
                 {**pool_body, "name": pool_name}, cand_view.get(pool_name, {}),
@@ -1582,7 +1584,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             pools_map = config.read_pools(root)["pools"]
             with _ADMIN_WRITE_LOCK:
                 runtime = pools_mod.build_runtime_view(
-                root, engine_states=self._engine_runtime_states())
+                    root, engine_states=self._engine_runtime_states(),
+                    cooling_fingerprints=_POOL_COOLDOWNS.cooling_fingerprints())
             cand_view = pools_mod.build_candidates_view(root, pools_map)
             out = {}
             for pname, pool_body in pools_map.items():
@@ -1787,7 +1790,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             with _ADMIN_WRITE_LOCK:
                 runtime = pools_mod.build_runtime_view(
-                root, engine_states=self._engine_runtime_states())
+                    root, engine_states=self._engine_runtime_states(),
+                    cooling_fingerprints=_POOL_COOLDOWNS.cooling_fingerprints())
             cand_view = pools_mod.build_candidates_view(
                 root, {model: pool_body}).get(model, {})
             sel = pools_mod.select_pool(

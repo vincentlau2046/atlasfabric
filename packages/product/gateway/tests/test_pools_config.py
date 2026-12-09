@@ -52,24 +52,24 @@ class PoolsDomainTest(unittest.TestCase):
                          {"revision": 0, "pools": {}})
 
     def test_write_read_roundtrip_and_cas_conflict(self):
-        rev = config.write_pools(self.root, {"web": _pool()}, 0)
+        rev = config.write_pools(self.root, {"fabric-web": _pool()}, 0)
         self.assertEqual(rev, 1)
         view = config.read_pools(self.root)
         self.assertEqual(view["revision"], 1)
-        self.assertEqual(view["pools"]["web"]["strategy"], "priority_failover")
+        self.assertEqual(view["pools"]["fabric-web"]["strategy"], "priority_failover")
         with self.assertRaises(config.RevisionConflict):
-            config.write_pools(self.root, {"web": _pool()}, 0)
+            config.write_pools(self.root, {"fabric-web": _pool()}, 0)
 
     def test_validate_normalizes_legacy_strategy_and_deadline_default(self):
         pool = _pool(strategy="priority")
         del pool["deadline_ms"]
-        out = config.validate_pools({"web": pool})
-        self.assertEqual(out["web"]["strategy"], "priority_failover")
-        self.assertEqual(out["web"]["deadline_ms"], 60000)
+        out = config.validate_pools({"fabric-web": pool})
+        self.assertEqual(out["fabric-web"]["strategy"], "priority_failover")
+        self.assertEqual(out["fabric-web"]["deadline_ms"], 60000)
 
     def test_validate_rejects_unknown_strategy(self):
         with self.assertRaises(config.PoolsValidationError) as cm:
-            config.validate_pools({"web": _pool(strategy="round_robin")})
+            config.validate_pools({"fabric-web": _pool(strategy="round_robin")})
         self.assertTrue(any("strategy" in i for i in cm.exception.issues))
 
     def test_validate_rejects_slash_in_name(self):
@@ -81,25 +81,25 @@ class PoolsDomainTest(unittest.TestCase):
                      {"max_attempts": True}, {"deadline_ms": 60.5}):
             with self.subTest(over=over):
                 with self.assertRaises(config.PoolsValidationError):
-                    config.validate_pools({"web": _pool(**over)})
+                    config.validate_pools({"fabric-web": _pool(**over)})
 
     def test_validate_max_attempts_range(self):
         for bad in (0, 11):
             with self.subTest(max_attempts=bad):
                 with self.assertRaises(config.PoolsValidationError):
-                    config.validate_pools({"web": _pool(max_attempts=bad)})
+                    config.validate_pools({"fabric-web": _pool(max_attempts=bad)})
 
     def test_validate_deadline_range(self):
         for bad in (999, 300001):
             with self.subTest(deadline_ms=bad):
                 with self.assertRaises(config.PoolsValidationError):
-                    config.validate_pools({"web": _pool(deadline_ms=bad)})
+                    config.validate_pools({"fabric-web": _pool(deadline_ms=bad)})
 
     def test_validate_priority_unique_within_pool(self):
         pool = _pool()
         pool["candidates"][1]["priority"] = 1
         with self.assertRaises(config.PoolsValidationError):
-            config.validate_pools({"web": pool})
+            config.validate_pools({"fabric-web": pool})
 
     def test_validate_candidate_ids_globally_unique_across_pools(self):
         with self.assertRaises(config.PoolsValidationError):
@@ -109,43 +109,43 @@ class PoolsDomainTest(unittest.TestCase):
         cpool = _pool()
         cpool["candidates"][0]["model_id"] = "fabric-x"
         with self.assertRaises(config.PoolsValidationError):
-            config.validate_pools({"web": cpool})
+            config.validate_pools({"fabric-web": cpool})
         lpool = _pool(candidates=[{"id": "l1", "priority": 1, "kind": "local",
                                    "model_name": "fabric-y"}])
         with self.assertRaises(config.PoolsValidationError):
-            config.validate_pools({"web": lpool})
+            config.validate_pools({"fabric-web": lpool})
 
     def test_validate_kind_fields(self):
         with self.assertRaises(config.PoolsValidationError):
-            config.validate_pools({"web": _pool(candidates=[
+            config.validate_pools({"fabric-web": _pool(candidates=[
                 {"id": "c1", "priority": 1, "kind": "local"}])})
         with self.assertRaises(config.PoolsValidationError):
-            config.validate_pools({"web": _pool(candidates=[
+            config.validate_pools({"fabric-web": _pool(candidates=[
                 {"id": "c1", "priority": 1, "kind": "cloud", "provider": "p"}])})
         with self.assertRaises(config.PoolsValidationError):
-            config.validate_pools({"web": _pool(candidates=[
+            config.validate_pools({"fabric-web": _pool(candidates=[
                 {"id": "c1", "priority": 1, "kind": "cloud", "model_id": "m"}])})
         with self.assertRaises(config.PoolsValidationError):
-            config.validate_pools({"web": _pool(candidates=[
+            config.validate_pools({"fabric-web": _pool(candidates=[
                 {"id": "c1", "priority": 1, "kind": "container"}])})
 
     def test_validate_empty_candidates_forces_disabled(self):
-        out = config.validate_pools({"web": _pool(enabled=True, candidates=[])})
-        self.assertFalse(out["web"]["enabled"])
+        out = config.validate_pools({"fabric-web": _pool(enabled=True, candidates=[])})
+        self.assertFalse(out["fabric-web"]["enabled"])
 
     def test_validate_cross_location_requires_both_local_and_cloud(self):
         """T3 收紧（对齐 IF config.py:279）：cross 须双位置且为 local+cloud。"""
         with self.assertRaises(config.PoolsValidationError):
-            config.validate_pools({"web": _pool(allow_cross_location=True,
+            config.validate_pools({"fabric-web": _pool(allow_cross_location=True,
                                                 allowed_locations=["local"])})
         with self.assertRaises(config.PoolsValidationError):
-            config.validate_pools({"web": _pool(allow_cross_location=True,
+            config.validate_pools({"fabric-web": _pool(allow_cross_location=True,
                                                 allowed_locations=["local",
                                                                  "edge"])})
-        out = config.validate_pools({"web": _pool(
+        out = config.validate_pools({"fabric-web": _pool(
             allow_cross_location=True,
             allowed_locations=["local", "cloud"])})
-        self.assertTrue(out["web"]["allow_cross_location"])
+        self.assertTrue(out["fabric-web"]["allow_cross_location"])
 
 
 class NamespaceGuardHttpTest(unittest.TestCase):
@@ -224,14 +224,35 @@ class VersionTokenPoolsTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}/admin/config/version")
         cv0 = out["config_version"]
         self.assertTrue(cv0.endswith("-o0"), "追加式分量：无池域时 revision 0（D3 明文格式变化）")
-        config.write_pools(self.gw.root, {"web": _pool()}, 0)
+        config.write_pools(self.gw.root, {"fabric-web": _pool()}, 0)
         code, out = call(f"{self.gw.base_url}/admin/config/version")
         cv1 = out["config_version"]
         self.assertTrue(cv1.startswith(f"cfg-{out['instance']}-"))
         self.assertTrue(cv1.endswith("-o1"), cv1)
-        config.write_pools(self.gw.root, {"web": _pool()}, 1)
+        config.write_pools(self.gw.root, {"fabric-web": _pool()}, 1)
         _, out = call(f"{self.gw.base_url}/admin/config/version")
         self.assertTrue(out["config_version"].endswith("-o2"))
+
+
+class PoolNamePrefixTest(unittest.TestCase):
+    """评审 F-2：池名强制 fabric- 前缀——数据面只路由 fabric-*（D5），
+    /v1/models 源 4 按池名列出；非前缀池名会广告不可路由模型（发现面与
+    路由面不自洽）。fail-closed 一条校验。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        config.load_root(self.root)
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_non_fabric_name_rejected(self):
+        with self.assertRaises(config.PoolsValidationError) as ctx:
+            config.validate_pools({"web": _pool()})
+        self.assertTrue(any("fabric-" in i for i in ctx.exception.issues))
+
+    def test_fabric_prefix_accepted_and_roundtrip(self):
+        out = config.validate_pools({"fabric-web": _pool()})
+        self.assertIn("fabric-web", out)
 
 
 if __name__ == "__main__":

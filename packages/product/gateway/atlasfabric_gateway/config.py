@@ -303,6 +303,11 @@ def validate_pools(next_map: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(name, str) or not name or "/" in name:
             issues.append(f"{name!r}: 池名非法（非空字符串且禁 /）")
             continue
+        if not (isinstance(name, str) and name.startswith("fabric-")):
+            # 评审 F-2：数据面只路由 fabric-*（D5），/v1/models 源 4 按池名
+            # 列出——非前缀池名会广告不可路由模型（发现面与路由面不自洽）
+            issues.append(f"{name!r}: 池名必须以 fabric- 起头（数据面路由约定）")
+            continue
         if not isinstance(pool, dict):
             issues.append(f"{name}: pool must be an object")
             continue
