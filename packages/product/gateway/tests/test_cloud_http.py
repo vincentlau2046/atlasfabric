@@ -4,6 +4,7 @@ import json
 import stat
 import threading
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -77,6 +78,57 @@ class _StubUpstream(BaseHTTPRequestHandler):
 
 def start_stub():
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _StubUpstream)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+class _RetryStubHandler(BaseHTTPRequestHandler):
+    """A-B3（块6 T9，R-T9-1）测试桩：POST 前 fail_first 次按 fail_status
+    响应（可携 Retry-After 头），其后 200；hits 累计。conn_fail=True 时失败
+    尝试不回任何字节直接断连（连接错 → UpstreamUnreachable 形态）。"""
+    protocol_version = "HTTP/1.1"
+    hits = 0
+    fail_first = 0
+    fail_status = 429
+    retry_after: str | None = None
+    conn_fail = False
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        self.rfile.read(n)
+        type(self).hits += 1
+        if type(self).hits <= type(self).fail_first:
+            if type(self).conn_fail:
+                self.close_connection = True
+                try:
+                    self.connection.close()
+                except OSError:
+                    pass
+                return
+            body = json.dumps({"error": {"message": "retry-me"}}).encode()
+            self.send_response(type(self).fail_status)
+            if type(self).retry_after is not None:
+                self.send_header("Retry-After", type(self).retry_after)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        body = json.dumps({"id": "chatcmpl-retry-ok", "choices": [
+            {"message": {"role": "assistant", "content": "ok"}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def start_retry_stub():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _RetryStubHandler)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     return srv, f"http://127.0.0.1:{srv.server_address[1]}"
@@ -485,6 +537,84 @@ class CloudHttpTest(unittest.TestCase):
                                   "content_block_stop", "message_delta",
                                   "message_stop"])
         self.assertNotIn("chat.completion.chunk", text)
+
+    # ---------- A-B3（块6 T9，R-T9-1）：直路云分支同目标重试+退避 ----------
+
+    def _reset_retry_stub(self, fail_first, fail_status=429,
+                          retry_after=None, conn_fail=False):
+        h = _RetryStubHandler
+        h.hits = 0
+        h.fail_first = fail_first
+        h.fail_status = fail_status
+        h.retry_after = retry_after
+        h.conn_fail = conn_fail
+
+    def _start_retry_stub(self):
+        stub, base = start_retry_stub()
+        self.addCleanup(stub.server_close)
+        self.addCleanup(stub.shutdown)
+        return base
+
+    def _add_cloud_provider(self, name, base, model):
+        call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+             {"name": name, "api_key": "cloud-key-retry",
+              "openai_base": base + "/v1"})
+        call(f"{self.gw.base_url}/admin/cloud/provider-models", "POST",
+             {"provider": name, "action": "enable", "model": model})
+
+    def _post_retry(self, model):
+        return self._post_data("/v1/chat/completions",
+                               {"model": model, "messages": []})
+
+    def test_cloud_direct_retry_on_429_then_success(self):
+        # R-T9-1：429 → 同目标重试（指数退避后 200）——旧「单次尝试失败即
+        # 透传」删除；客户端只见最终 200
+        self._reset_retry_stub(fail_first=1, fail_status=429)
+        base = self._start_retry_stub()
+        self._add_cloud_provider("relay-retry", base, "retry-model")
+        status, out = self._post_retry("retry-model")
+        self.assertEqual(status, 200, out)
+        self.assertEqual(_RetryStubHandler.hits, 2)   # 初次 + 1 重试
+
+    def test_cloud_direct_retry_on_5xx(self):
+        self._reset_retry_stub(fail_first=1, fail_status=503)
+        base = self._start_retry_stub()
+        self._add_cloud_provider("relay-retry5", base, "retry-model")
+        status, out = self._post_retry("retry-model")
+        self.assertEqual(status, 200, out)
+        self.assertEqual(_RetryStubHandler.hits, 2)
+
+    def test_cloud_direct_no_retry_on_terminal_4xx(self):
+        # 终止类 4xx 不重试（R-T9-1 重试态 = 429/5xx/连接错；400 换请求
+        # 也无解，重试即重打）
+        self._reset_retry_stub(fail_first=5, fail_status=400)
+        base = self._start_retry_stub()
+        self._add_cloud_provider("relay-retry4", base, "retry-model")
+        status, out = self._post_retry("retry-model")
+        self.assertEqual(status, 400, out)
+        self.assertEqual(_RetryStubHandler.hits, 1)   # 单次尝试，零重试
+
+    def test_cloud_direct_429_honors_retry_after(self):
+        # A-B4 协同：429 带 Retry-After: 0 → 按其等待（0s 即重试）——退避
+        # 常量放大到 30s，实现若走退避本用例将等满 30s 超时失败（语义钉）
+        self._reset_retry_stub(fail_first=1, fail_status=429, retry_after="0")
+        base = self._start_retry_stub()
+        self._add_cloud_provider("relay-retry-ra", base, "retry-model")
+        with unittest.mock.patch.object(server_mod, "CLOUD_BACKOFF_BASE_S", 30.0), \
+                unittest.mock.patch.object(server_mod, "CLOUD_BACKOFF_MAX_S", 30.0):
+            status, out = self._post_retry("retry-model")
+        self.assertEqual(status, 200, out)
+        self.assertEqual(_RetryStubHandler.hits, 2)
+
+    def test_cloud_direct_retry_on_connection_error(self):
+        # 连接错（UpstreamUnreachable）同样同目标重试：首个连接断而不答 →
+        # 重试得 200；旧行为 502 直接透出
+        self._reset_retry_stub(fail_first=1, conn_fail=True)
+        base = self._start_retry_stub()
+        self._add_cloud_provider("relay-retry-conn", base, "retry-model")
+        status, out = self._post_retry("retry-model")
+        self.assertEqual(status, 200, out)
+        self.assertEqual(_RetryStubHandler.hits, 2)
 
     def test_cloud_direct_route_sends_explicit_user_agent(self):
         # A-B1（块6 T9，D3-6）：云出站显式 User-Agent——IF 实证缺 UA 被云入口

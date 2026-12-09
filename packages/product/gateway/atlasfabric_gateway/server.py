@@ -53,6 +53,28 @@ INFERENCE_PATHS = (CHAT_COMPLETIONS, ANTHROPIC_MESSAGES)
 #（fixture 脱敏口径）。
 CLOUD_USER_AGENT = f"atlasfabric-gateway/{__version__}"
 
+# A-B3（块6 T9，R-T9-1）：直路云分支同目标重试 + 指数退避（IF
+# forwarder.py:427-467 CCR 同构；裁决：3 次重试 0.5/1/2s——故障窗直路
+# 延迟上限 +3.5s）。重试态 = 429/5xx/连接错（UpstreamUnreachable）；
+# 429 带 Retry-After 按其等待（复用 pools.parse_retry_after，0..3600
+# 钳制同源，不复制实现）。本地/引擎/upstream 直路不重试（IF 同构：本地
+# 重试链是另一套，AF 已按池语义处理——池路径走 run_attempts 动作表）。
+CLOUD_DIRECT_RETRIES = 3
+CLOUD_BACKOFF_BASE_S = 0.5
+CLOUD_BACKOFF_MAX_S = 2.0
+_RETRY_DRAIN_CAP = 1 << 20  # 重试前排空旧响应体的上限（防恶意/损坏上游拖死）
+
+
+def _cloud_backoff(attempt: int) -> float:
+    """CCR 风格指数退避：base * 2^attempt，钳到 max（IF config.py:1059 同构）。"""
+    return min(CLOUD_BACKOFF_MAX_S, CLOUD_BACKOFF_BASE_S * (2 ** attempt))
+
+
+def _cloud_retryable_status(status: int) -> bool:
+    """R-T9-1 重试态：429/5xx（IF should_retry_on_status 的 408 不随本次
+    收口——裁决枚举为 429/5xx/连接错）。"""
+    return status == 429 or 500 <= status <= 599
+
 
 def _anthropic_messages_path(base_url: str) -> str:
     """A-B11（块6 T9，IF forwarder.py:375-379 同构）：云 anthropic base 双约定
@@ -2987,9 +3009,49 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 不带（IF local 分支无 UA 同构）
                 headers["User-Agent"] = CLOUD_USER_AGENT
 
-            try:
-                resp = proxy.forward(base_url, upstream_path, upstream_body, headers)
-            except proxy.UpstreamUnreachable as exc:
+            # A-B3（块6 T9，R-T9-1）：直路云分支同目标重试+指数退避——
+            # 429/5xx/连接错，初次 + 至多 CLOUD_DIRECT_RETRIES 次重试
+            # （0.5/1/2s，IF forwarder.py:427-467 CCR 同构；故障窗延迟上限
+            # +3.5s）。429 带 Retry-After 按其等待（A-B4 解析复用
+            # pools.parse_retry_after，0..3600 钳制同源）。重试只发生在
+            # 客户端未收任何字节之前（pre-pump），无 §6.4 重放面。
+            resp = None
+            unreachable: proxy.UpstreamUnreachable | None = None
+            attempts = (CLOUD_DIRECT_RETRIES + 1) if cloud_route else 1
+            for attempt in range(attempts):
+                try:
+                    resp = proxy.forward(base_url, upstream_path,
+                                         upstream_body, headers)
+                    unreachable = None
+                except proxy.UpstreamUnreachable as exc:
+                    unreachable, resp = exc, None
+                if unreachable is not None:
+                    if attempt < attempts - 1:
+                        time.sleep(_cloud_backoff(attempt))
+                        continue
+                    break
+                if attempt < attempts - 1 and _cloud_retryable_status(resp.status):
+                    wait = _cloud_backoff(attempt)
+                    if resp.status == 429:
+                        retry_after = pools_mod.parse_retry_after(
+                            resp.header("Retry-After"))
+                        if retry_after is not None:
+                            wait = retry_after
+                    # 排空旧响应体（钳制上限）后收口连接，再退避重试
+                    chunks = resp.iter_chunks()
+                    try:
+                        drained = 0
+                        for chunk in chunks:
+                            drained += len(chunk)
+                            if drained >= _RETRY_DRAIN_CAP:
+                                break
+                    finally:
+                        chunks.close()  # 生成器 finally 收口上游连接
+                    time.sleep(wait)
+                    continue
+                break
+
+            if unreachable is not None:
                 self._record(path, model, target_id, 502, _ms(t0), len(upstream_body), 0,
                              "upstream_unreachable")
                 self._emit("model", "error", model, 502, "upstream_unreachable",
@@ -2997,9 +3059,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 if bridge:
                     # Anthropic 客户端 → error 信封（不裸 {"error": …}）
                     self._json(502, translate_mod.map_upstream_error(
-                        502, f"upstream unreachable: {exc}".encode())[1])
+                        502, f"upstream unreachable: {unreachable}".encode())[1])
                     return
-                self._json(502, {"error": "upstream_unreachable", "detail": str(exc)})
+                self._json(502, {"error": "upstream_unreachable",
+                                 "detail": str(unreachable)})
                 return
 
             # 统一 close-delimited 透传：Content-Type 原样、逐块写回、字节序保真；
