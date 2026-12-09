@@ -240,13 +240,19 @@ target, payload, *, path, model, t0) -> AttemptResult`，复用既有原语
 5. _record 增 pool_summary kwarg（requestlog metadata JSON，A07 纪律）+
    直路由回归钉（全量 + e2e 直路由步骤不动）。
 
-- [x] T5 数据面接入（R5，cloud 候选全链；local 候选待步骤 4）：`fabric-` 分支
+- [x] T5 数据面接入（R5，cloud+local 候选全链；步骤4 2026-12-09 收口）：`fabric-` 分支
   先于 engine/upstream/cloud 三级（与 keys 同锁同代快照）；D5 unknown_pool 400；
   select 错误 → 503 结构化码（pool_disabled/no_ready_target/fallback_disabled/
   no_compatible_target 可区分）；`_pool_forward_once` 池模式传输（连接失败/
   非 200 缓冲不落笔交动作表、200 落笔即 committed、Retry-After 头捕获）；
   requestlog v5 迁移列 pool_summary（C1 固定码）+ /api/requests 透出；
   7 用例 RED→GREEN → 全量 707+10 绿。
+
+**步骤 4（2026-12-09，1f16eff）**：local 候选实发（stub 引擎真实启动 → 200 命中 +
+pool:l1 记账）；`_engine_runtime_states` 快照接 build_runtime_view 三处（dry-run
+联动引擎启停实测：stopped→local_not_ready / started→ok）；导入 apply 守卫收口
+（B4-1）——ApplyGuardTest 3 例（跨 profile 同名 / fabric- 前缀 / overwrite 不旁路，
+均零写入断言）。全量 713+10 绿。
 
 ### Rulings（T5 期）
 
