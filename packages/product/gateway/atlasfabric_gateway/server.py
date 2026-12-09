@@ -55,6 +55,43 @@ def _anthropic_messages_path(base_url: str) -> str:
     return "/messages" if stripped.endswith("/v1") else "/v1/messages"
 
 
+# ---------- A-PS1/A-PS2（块6 T9）：池错误契约（IF dispatch.py@35aeb10:47-58,
+# 249-256,373-392 _ERROR_CONTRACT/_ANTHROPIC_CONTRACT 同构）。unknown_pool
+# AF=400 为 D5 在案有意差异（IF=404）；no_compatible_target 归位 400（请求
+# 形状/协议对该池结构性无解），不随 select 错误一律 503。----------
+
+_POOL_ERROR_STATUS = {
+    "unknown_pool": 400,
+    "no_compatible_target": 400,
+    "pool_disabled": 503,
+    "no_ready_target": 503,
+    "fallback_disabled": 503,
+    "pool_unavailable": 503,
+}
+_POOL_RETRY_AFTER_S = 10  # IF _RETRY_AFTER_S
+_POOL_ANTHROPIC_ERROR_TYPES = {
+    # IF _ANTHROPIC_CONTRACT error type 分形；未列码（503 类）→ overloaded_error
+    "unknown_pool": "not_found_error",
+    "no_compatible_target": "invalid_request_error",
+}
+# 动作表终态（非回退类上游错误终止）→ Anthropic error type（IF
+# _ANTHROPIC_STATUS_TYPE 同构）
+_POOL_UPSTREAM_STATUS_TYPES = {
+    400: "invalid_request_error", 404: "invalid_request_error",
+    413: "request_too_large", 422: "invalid_request_error",
+    429: "rate_limit_error",
+}
+
+
+def _pool_no_eligible_message(model: str, sel) -> str:
+    """no eligible target 的自解释消息（IF _no_eligible_message 同构）：
+    逐候选列出排除理由，openai/anthropic 共用。"""
+    parts = [f"{d.candidate_id}: {d.reason}"
+             for d in sel.decisions if not d.included]
+    return (f"No eligible target for {model} "
+            f"({', '.join(parts) or 'no candidates'})")
+
+
 class GatewayServer(ThreadingHTTPServer):
     # SO_REUSEADDR：允许停启后立即重绑同口（前轮连接的 TIME_WAIT 不阻塞监听）；
     # 对「活监听」的占用仍报错（exit 3 语义不变，posix 不因 REUSEADDR 抢占监听）。
@@ -263,6 +300,25 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def _pool_error_json(self, path: str, status: int, code: str,
+                             model: str, message: str | None = None) -> None:
+            """A-PS1/A-PS2：池错误信封按入站协议成形 + 503 类附 Retry-After
+            （IF _send_pool_error_openai/_anthropic 同构）——/v1/messages 回
+            Anthropic error 信封，openai 入口回 {"error","status"} 形。"""
+            headers = ({"Retry-After": str(_POOL_RETRY_AFTER_S)}
+                       if status == 503 else None)
+            if message is None:
+                message = code
+            if path == ANTHROPIC_MESSAGES:
+                etype = _POOL_ANTHROPIC_ERROR_TYPES.get(code, "overloaded_error")
+                self._json(status, {"type": "error",
+                                    "error": {"type": etype,
+                                              "message": message}},
+                           headers=headers)
+            else:
+                self._json(status, {"error": message, "status": code},
+                           headers=headers)
 
         def _read_body(self) -> bytes:
             try:
@@ -1818,7 +1874,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                              len(body), 0, "unknown_pool")
                 self._emit("routing", "warning", model, 400, "unknown_pool",
                            "fabric-* 请求未命中任何池（D5 唯一数据面行为变化）")
-                self._json(400, {"error": "unknown_pool", "model": model})
+                self._pool_error_json(path, 400, "unknown_pool", model,
+                                      message=f"Unknown logical model: {model}")
                 return
             with _ADMIN_WRITE_LOCK:
                 runtime = pools_mod.build_runtime_view(
@@ -1830,11 +1887,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 {**pool_body, "name": model}, cand_view,
                 pools_mod.RequestRequirements(protocol), runtime)
             if sel.error is not None:
-                self._record(path, model, f"pool:{model}", 503, _ms(t0),
+                # A-PS1/A-PS2：状态按契约归位（no_compatible_target=400）、
+                # 信封按入站协议成形、503 类附 Retry-After: 10
+                status = _POOL_ERROR_STATUS.get(sel.error, 503)
+                self._record(path, model, f"pool:{model}", status, _ms(t0),
                              len(body), 0, sel.error)
-                self._emit("routing", "warning", model, 503, sel.error,
+                self._emit("routing", "warning", model, status, sel.error,
                            "池选择无就绪目标（/admin/pools/dry-run 可诊断逐候选排除原因）")
-                self._json(503, {"error": sel.error, "pool": model})
+                self._pool_error_json(path, status, sel.error, model,
+                                      message=_pool_no_eligible_message(model,
+                                                                        sel))
                 return
             candidates = [
                 pools_mod.AttemptCandidate(
@@ -1886,20 +1948,27 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                              _ms(t0), len(body), int(usage.get("sent", 0)),
                              out.error or "committed_error", pool_summary=summary)
                 return
-            # 未提交失败 → 结构化错误信封（客户端未收任何字节）
-            status = out.status if out.status is not None else 503
-            error_code = (out.error_code or ("upstream_error" if out.status is not None
-                                             else "pool_unavailable"))
+            # 未提交失败 → 结构化错误信封（客户端未收任何字节）。
+            # A-PS1/A-PS2：pool_unavailable 走池契约（503 + Retry-After + 协议
+            # 信封）；动作表终态（非回退类终止）固定文案 + 协议信封（IF
+            # _finish_outcome_* 同构——上游错误体原文不回传客户端，C1）。
+            if out.status is None:
+                self._record(path, model, upstream, 503, _ms(t0), len(body), 0,
+                             "pool_unavailable", pool_summary=summary)
+                self._pool_error_json(path, 503, "pool_unavailable", model,
+                                      message=f"All targets failed for {model}")
+                return
+            status = out.status
             self._record(path, model, upstream, status, _ms(t0), len(body), 0,
-                         None if out.status is not None else error_code,
-                         pool_summary=summary)
-            detail = {"error": error_code, "pool": model,
-                      "candidate_id": out.candidate_id, "status": out.status}
+                         None, pool_summary=summary)
+            detail_msg = f"upstream returned HTTP {status}"
             if path == ANTHROPIC_MESSAGES:
-                self._json(status, translate_mod.map_upstream_error(
-                    status, json.dumps(detail).encode())[1])
+                self._json(status, {"type": "error", "error": {
+                    "type": _POOL_UPSTREAM_STATUS_TYPES.get(status, "api_error"),
+                    "message": detail_msg}})
             else:
-                self._json(status, detail)
+                self._json(status, {"error": detail_msg,
+                                    "status": out.error_code or "upstream_error"})
 
 
         def _handle_put_engines(self, body: bytes) -> None:

@@ -6,6 +6,8 @@ import email.utils
 import json
 import time
 import unittest
+import urllib.error
+import urllib.request
 
 from atlasfabric_gateway import cloud as cloud_mod
 from atlasfabric_gateway import config
@@ -31,6 +33,20 @@ def _latest_row(tc, gw):
         if time.time() >= deadline:
             tc.fail("记账行 2s 内未出现")
         time.sleep(0.05)
+
+
+def _call_hdrs(url, body=None):
+    """带响应头的推理调用（Retry-After 断言用）：返回 (status, obj, headers)。"""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method="POST")
+    if data:
+        req.add_header("Content-Type", "application/json")
+    req.add_header("Authorization", f"Bearer {KEY}")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, json.loads(r.read()), dict(r.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read()), dict(e.headers)
 
 
 _UPSTREAM_OK = {"id": "chatcmpl-p1", "model": "cloud-model",
@@ -112,13 +128,13 @@ class PoolDataPlaneTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-fo", "messages": []})
         self.assertEqual(code, 503)
-        self.assertEqual(out["error"], "pool_unavailable")  # 首请求：无冷却，尝试后失败
+        self.assertEqual(out["status"], "pool_unavailable")  # 首请求：无冷却，尝试后失败
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-fo", "messages": []})
         self.assertEqual(code, 503)
         # 次请求：首请求 401 已给 cloud:prov-401b 上冷却 → 选择层排除链首
         #（独立指纹：CooldownStore 进程级共享，不与他用例串扰）
-        self.assertEqual(out["error"], "fallback_disabled")
+        self.assertEqual(out["status"], "fallback_disabled")
 
     def test_unknown_pool_400(self):
         """D5 RED：fabric-* 无池命中 → 400 unknown_pool（唯一数据面行为变化）。"""
@@ -126,7 +142,7 @@ class PoolDataPlaneTest(unittest.TestCase):
                          {"model": "fabric-nope", "messages": [{"role": "user",
                                                                 "content": "hi"}]})
         self.assertEqual(code, 400)
-        self.assertEqual(out["error"], "unknown_pool")
+        self.assertEqual(out["status"], "unknown_pool")
         row = self._latest()
         self.assertEqual(row["error"], "unknown_pool")
 
@@ -143,7 +159,7 @@ class PoolDataPlaneTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-web", "messages": []})
         self.assertEqual(code, 503)
-        self.assertEqual(out["error"], "pool_disabled")
+        self.assertEqual(out["status"], "pool_disabled")
 
     def test_no_ready_target_503(self):
         """候选模型不在 provider 启用清单 → cloud_model_missing → no_ready_target。"""
@@ -152,7 +168,7 @@ class PoolDataPlaneTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-web", "messages": []})
         self.assertEqual(code, 503)
-        self.assertEqual(out["error"], "no_ready_target")
+        self.assertEqual(out["status"], "no_ready_target")
 
     def test_first_only_fallback_disabled_distinct(self):
         """WS2（选择时）：first_only 链首候选未就绪（cloud_model_missing）→
@@ -163,7 +179,7 @@ class PoolDataPlaneTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-web", "messages": []})
         self.assertEqual(code, 503)
-        self.assertEqual(out["error"], "fallback_disabled")
+        self.assertEqual(out["status"], "fallback_disabled")
 
     def test_failover_hits_healthy_candidate(self):
         """实发：c1 连接失败 → 动作表切换 → c2 命中 stub；账本 upstream=池:候选，
@@ -194,7 +210,7 @@ class PoolDataPlaneTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-web", "messages": []})
         self.assertEqual(code, 503)
-        self.assertEqual(out["error"], "pool_unavailable")
+        self.assertEqual(out["status"], "pool_unavailable")
         self.assertEqual(self.stub.received, [])  # c2 未被尝试（不切换）
 
 
@@ -477,6 +493,190 @@ class PoolIncompatibleSignalTest(unittest.TestCase):
         self.assertEqual(len(self.stub_ok.received), 0)
 
 
+class PoolErrorContractTest(unittest.TestCase):
+    """A-PS1/A-PS2（块6 T9；IF dispatch.py@35aeb10:47-58,249-256,373-392 同构）：
+    池错误信封按入站协议成形——/v1/messages 回 Anthropic error 信封
+    （{"type","error":{type,message}}）、openai 入口回 {"error","status"} 形；
+    503 类（pool_disabled/no_ready_target/fallback_disabled/pool_unavailable）
+    附 Retry-After: 10；no_compatible_target 归位 400（IF _ERROR_CONTRACT 同值，
+    非 503——请求形状/协议对该池结构性无解）；unknown_pool AF=400 为 D5 在案
+    有意差异（IF=404），信封仍按协议成形。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub_ok = BodyStub({CHAT: ("json", (200, _UPSTREAM_OK))})
+        self.stub_ok.start()
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-ok": {"enabled": True,
+                            "openai_base": self.stub_ok.base_url,
+                            "anthropic_base": None,
+                            "enabled_models": ["cloud-model"],
+                            "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+
+    def tearDown(self):
+        self.stub_ok.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _put(self, pools):
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 0, "pools": pools})
+        self.assertEqual(code, 200, out)
+
+    def test_anthropic_unknown_pool_envelope(self):
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{MSG}",
+            {"model": "fabric-nope", "max_tokens": 8,
+             "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 400)  # D5 在案有意差异（IF=404）
+        self.assertEqual(out, {"type": "error",
+                               "error": {"type": "not_found_error",
+                                         "message": "Unknown logical model: "
+                                                    "fabric-nope"}})
+        self.assertNotIn("Retry-After", hdrs)
+
+    def test_openai_unknown_pool_shape(self):
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{CHAT}", {"model": "fabric-nope", "messages": []})
+        self.assertEqual(status, 400)
+        self.assertEqual(out["status"], "unknown_pool")
+        self.assertEqual(out["error"], "Unknown logical model: fabric-nope")
+        self.assertNotIn("Retry-After", hdrs)
+
+    def test_anthropic_select_error_envelope_and_retry_after(self):
+        self._put({"fabric-web": _pool(enabled=False, candidates=[
+            _cloud("c1", 1, "prov-ok")])})
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{MSG}",
+            {"model": "fabric-web", "max_tokens": 8,
+             "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 503)
+        self.assertEqual(out["type"], "error")
+        self.assertEqual(out["error"]["type"], "overloaded_error")
+        self.assertIn("No eligible target", out["error"]["message"])
+        self.assertEqual(hdrs.get("Retry-After"), "10")  # A-PS2
+
+    def test_openai_select_error_shape_and_retry_after(self):
+        self._put({"fabric-web": _pool(enabled=False, candidates=[
+            _cloud("c1", 1, "prov-ok")])})
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{CHAT}", {"model": "fabric-web", "messages": []})
+        self.assertEqual(status, 503)
+        self.assertEqual(out["status"], "pool_disabled")
+        self.assertIn("No eligible target", out["error"])
+        self.assertEqual(hdrs.get("Retry-After"), "10")
+
+    def test_no_compatible_target_400_both_protocols(self):
+        """归位核对（audit/pools-storage #2）：no_compatible_target = 请求形状/
+        协议对该池结构性无解 → 400（IF 同值），非 503、无 Retry-After。"""
+        self._put({"fabric-web": _pool(
+            allowed_locations=["cloud"],
+            candidates=[{"id": "l1", "priority": 1, "kind": "local",
+                         "model_name": "engine-model"}])})
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{MSG}",
+            {"model": "fabric-web", "max_tokens": 8,
+             "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 400)  # RED：现状随 select 错误一律 503
+        self.assertEqual(out["error"]["type"], "invalid_request_error")
+        self.assertNotIn("Retry-After", hdrs)
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{CHAT}", {"model": "fabric-web", "messages": []})
+        self.assertEqual(status, 400)
+        self.assertEqual(out["status"], "no_compatible_target")
+        self.assertNotIn("Retry-After", hdrs)
+        row = _latest_row(self, self.gw)
+        self.assertEqual(row["status"], 400)
+        self.assertEqual(row["error"], "no_compatible_target")
+
+    def test_no_ready_target_anthropic_envelope(self):
+        self._put({"fabric-web": _pool(candidates=[
+            _cloud("c1", 1, "prov-ok", model_id="not-enabled")])})
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{MSG}",
+            {"model": "fabric-web", "max_tokens": 8,
+             "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 503)
+        self.assertEqual(out["error"]["type"], "overloaded_error")
+        self.assertEqual(hdrs.get("Retry-After"), "10")
+
+    def test_pool_unavailable_final_envelopes_and_retry_after(self):
+        """终局未提交失败（全候选连接失败 → pool_unavailable）同契约成形：
+        503 + Retry-After: 10 + 协议信封（IF _finish_outcome →
+        _send_pool_error_* 同构）。"""
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-dead": {"enabled": True,
+                              "openai_base": "http://127.0.0.1:1",
+                              "anthropic_base": None,
+                              "enabled_models": ["cloud-model"],
+                              "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 1)
+        self._put({"fabric-web": _pool(candidates=[
+            _cloud("c1", 1, "prov-dead")])})
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{MSG}",
+            {"model": "fabric-web", "max_tokens": 8,
+             "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 503)
+        self.assertEqual(out, {"type": "error",
+                               "error": {"type": "overloaded_error",
+                                         "message": "All targets failed for "
+                                                    "fabric-web"}})
+        self.assertEqual(hdrs.get("Retry-After"), "10")
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{CHAT}", {"model": "fabric-web", "messages": []})
+        self.assertEqual(status, 503)
+        self.assertEqual(out, {"error": "All targets failed for fabric-web",
+                               "status": "pool_unavailable"})
+        self.assertEqual(hdrs.get("Retry-After"), "10")
+
+    def test_terminated_upstream_error_envelopes(self):
+        """动作表终态（非回退 400 终止）：固定文案回客户端，协议信封按入口
+        成形（IF _finish_outcome_*：openai {"error","status":"upstream_error"} /
+        anthropic _ANTHROPIC_STATUS_TYPE），上游错误体原文不回传。"""
+        stub400 = BodyStub({CHAT: ("json", (400, {
+            "error": {"code": "context_length_exceeded",
+                      "message": "ctx too long secret-detail"}}))})
+        stub400.start()
+        try:
+            cloud_mod.write_cloud(self.gw.root, {
+                "providers": {
+                    "prov-400": {"enabled": True,
+                                 "openai_base": stub400.base_url,
+                                 "anthropic_base": None,
+                                 "enabled_models": ["cloud-model"],
+                                 "model_specs": {}, "aliases": {}}},
+                "retired_aliases": {}}, 1)
+            self._put({"fabric-web": _pool(candidates=[
+                _cloud("c1", 1, "prov-400")])})
+            status, out, hdrs = _call_hdrs(
+                f"{self.gw.base_url}{MSG}",
+                {"model": "fabric-web", "max_tokens": 8,
+                 "messages": [{"role": "user", "content": "hi"}]})
+            self.assertEqual(status, 400)
+            self.assertEqual(out, {"type": "error",
+                                   "error": {"type": "invalid_request_error",
+                                             "message": "upstream returned "
+                                                        "HTTP 400"}})
+            self.assertNotIn("Retry-After", hdrs)
+            status, out, hdrs = _call_hdrs(
+                f"{self.gw.base_url}{CHAT}",
+                {"model": "fabric-web", "messages": []})
+            self.assertEqual(status, 400)
+            self.assertEqual(out, {"error": "upstream returned HTTP 400",
+                                   "status": "upstream_error"})
+            self.assertNotIn("Retry-After", hdrs)
+        finally:
+            stub400.stop()
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -636,7 +836,7 @@ class PoolLocalCandidateTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-loc", "messages": []})
         self.assertEqual(code, 503)
-        self.assertEqual(out["error"], "no_ready_target")
+        self.assertEqual(out["status"], "no_ready_target")
 
     def test_dry_run_reflects_engine_state(self):
         self._put_pool()
