@@ -3485,6 +3485,13 @@ def _validate_engines(engines) -> list[str]:
         an = spec.get("anthropic_native")  # 0.1.6 桥：缺省容忍，非 bool 拒绝
         if an is not None and not isinstance(an, bool):
             issues.append(f"{eid}: anthropic_native must be a boolean")
+        hu = spec.get("health_url")  # A-ENG5：可选健康端点覆盖（相对路径）
+        if hu is not None and (
+                not isinstance(hu, str) or not hu.startswith("/")
+                or hu.startswith("//") or len(hu) < 2):
+            issues.append(
+                f"{eid}: health_url must be a relative path starting with '/'"
+                "（探活端点覆盖；绝对/协议相对 URL 拒绝——探针只打引擎本机端口）")
     return issues
 
 

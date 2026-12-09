@@ -155,6 +155,33 @@ class T8StartFailFastLogTailTest(Block6LifecycleBase):
         self.assertEqual(self.ownership("e1"), "stopped")
 
 
+class T9HealthUrlOverrideTest(Block6LifecycleBase):
+    """A-ENG5（excluded A-2 收口）：spec 可选 health_url 覆盖探活端点——IF 每
+    引擎健康端点不同（/system_stats、自定义路径等），AF 通用端点集（/health、
+    /v1/models）覆盖不了 → 该类引擎就绪门恒超时回滚。有 health_url 则只探它
+    （IF 同构：cfg.health_url or 默认端点——覆盖而非追加）；否则走既有端点集
+    （回归钉：不带 health_url 的引擎判定不变）。"""
+
+    def test_start_with_custom_health_url_succeeds(self):
+        self.put_engines({"e1": engine_spec(
+            self.ports["e1"], "custom-health", models=["m1"],
+            health_url="/custom/health")})
+        code, out, _ = self.start("e1")
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out.get("health"), "healthy")   # 就绪经自定义端点判定
+        self.assertEqual(self.ownership("e1"), "owned")
+
+    def test_custom_endpoint_engine_fails_without_health_url(self):
+        # 回归钉：同一 stub 不带 health_url → 通用端点集不覆盖自定义端点
+        # → 就绪门超时回滚（证明 200 判定来自 health_url 而非 stub 形态）
+        self.put_engines({"e1": engine_spec(
+            self.ports["e1"], "custom-health", models=["m1"], ready_timeout=3)})
+        code, out, _ = self.start("e1")
+        self.assertEqual((code, out["error"]), (502, "engine_start_failed"), out)
+        self.assertIn("HTTP", out.get("detail", ""))
+        self.assertEqual(self.ownership("e1"), "stopped")
+
+
 class T9ProtectedEnvKeysTest(Block6LifecycleBase):
     """A-ENG3（IF config.py@8c9f490:30,776-782）：launch.env 禁止覆盖保护键——
     声明校验 fail-closed 400 invalid_config，错误列出拒绝键；非保护键照常。"""

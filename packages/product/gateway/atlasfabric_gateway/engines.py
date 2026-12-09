@@ -283,12 +283,19 @@ class EngineManager:
 
     # ---- 健康 ----
     def probe_health(self, spec: dict) -> str:
-        """healthy（/health 或 /v1/models 200）｜starting（端口在、HTTP 未就绪）｜
-        unreachable（端口不在）。进程已起 ≠ 模型就绪：三态如实。"""
+        """healthy（健康端点 200）｜starting（端口在、HTTP 未就绪）｜
+        unreachable（端口不在）。进程已起 ≠ 模型就绪：三态如实。
+        A-ENG5（excluded A-2）：spec.health_url 覆盖探活端点——IF 每引擎健康
+        端点不同（/system_stats、自定义路径等），通用端点集覆盖不了该类引擎
+        （就绪门恒判 starting）。有 health_url 只探它（IF 同构：
+        cfg.health_url or 默认端点——覆盖而非追加）；缺省走既有
+        (/health, /v1/models) 集不变。"""
         port = spec["port"]
         if not _port_listening(port):
             return "unreachable"
-        for path in ("/health", "/v1/models"):
+        health_url = spec.get("health_url")
+        paths = ((health_url,) if health_url else ("/health", "/v1/models"))
+        for path in paths:
             try:
                 with urllib.request.urlopen(
                         f"http://127.0.0.1:{port}{path}", timeout=2) as r:

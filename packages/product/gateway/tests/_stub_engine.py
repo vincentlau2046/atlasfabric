@@ -8,6 +8,9 @@
 #   slowbind — 1.5s 后才 bind（start 就绪窗内并发读路径的竞态复现场景）
 #   unhealthy — 立即监听但 /health、/v1/models 恒 503（A-ENG2 就绪门：
 #               「端口已监听、HTTP 永不就绪」形态；既有 mode 语义不动）
+#   custom-health — 仅 /custom/health 返回 200，/health 与 /v1/models 恒 503
+#               （A-ENG5 health_url 覆盖：健康端点非通用端点集的引擎形态；
+#               既有 mode 语义不动）
 import http.server
 import json
 import signal
@@ -25,6 +28,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if mode == "custom-health":
+            self._custom_health()
+            return
         if mode == "unhealthy" and self.path in ("/health", "/v1/models"):
             self.send_response(503)
             self.send_header("Content-Length", "0")
@@ -41,6 +47,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(404)
             self.send_header("Content-Length", "0")
             self.end_headers()
+
+    def _custom_health(self):
+        # A-ENG5：健康端点在 /custom/health——通用端点集（/health、/v1/models）
+        # 恒 503，唯 spec.health_url 指向的路径 200
+        if self.path == "/custom/health":
+            self.send_response(200)
+        else:
+            self.send_response(503)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_POST(self):
         if mode == "sleepy" and self.path.startswith("/sleep"):
