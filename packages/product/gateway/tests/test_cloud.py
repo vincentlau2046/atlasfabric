@@ -220,3 +220,50 @@ class ResolveCloudModelTest(unittest.TestCase):
 
     def test_no_match_returns_none(self):
         self.assertIsNone(cloud.resolve_cloud_model(self.providers, "unknown"))
+
+
+class ProbeAnthropicBaseConventionTest(unittest.TestCase):
+    """A-B11 闭合面扩展（R-T9-3）：云探针 anthropic base 双约定——尾 /v1→+/messages、
+    裸 base→+/v1/messages（IF forwarder.py:375-379 同构；组2 2a278c3 修直路/池路径，
+    cloud.py:353 探针同病由本例钉）。"""
+
+    def _probe_path(self, base: str) -> str:
+        import json as _json
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        captured = {}
+
+        class H(BaseHTTPRequestHandler):
+            def do_POST(self):
+                captured["path"] = self.path
+                body = _json.dumps({"content": [{"type": "text", "text": "x"}],
+                                    "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), H)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            out = cloud.probe(base.format(port=port), api_key="sk-probe-x",
+                              protocol="anthropic", probe_model="p-model")
+            self.assertTrue(out.get("pass"), out)
+        finally:
+            srv.shutdown()
+        return captured["path"]
+
+    def test_bare_base_gets_v1_messages(self):
+        self.assertEqual(self._probe_path("http://127.0.0.1:{port}"),
+                         "/v1/messages")
+
+    def test_v1_tail_gets_messages_without_double_prefix(self):
+        # 尾 /v1 → base+/messages = /v1/messages；若双前缀会成 /v1/v1/messages
+        self.assertEqual(self._probe_path("http://127.0.0.1:{port}/v1"),
+                         "/v1/messages")
