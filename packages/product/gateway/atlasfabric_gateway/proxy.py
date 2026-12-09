@@ -22,6 +22,10 @@ class UpstreamResponse:
     def content_type(self) -> str | None:
         return self._resp.getheader("Content-Type")
 
+    def header(self, name: str) -> str | None:
+        """块4 T5：单头读取（池动作表捕获 429 Retry-After 用；大小写不敏感）。"""
+        return self._resp.getheader(name)
+
     def iter_chunks(self, size: int = 8192):
         """逐块读取上游响应；上游中途断流按 EOF 处理（首块已透传，收尾静默）。
 

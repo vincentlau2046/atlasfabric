@@ -280,13 +280,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     duration_ms: int, request_bytes: int, response_bytes: int,
                     error: str | None = None, *, ttft_ms: int | None = None,
                     tokens_in: int = 0, tokens_in_cached: int = 0,
-                    tokens_out: int = 0) -> None:
+                    tokens_out: int = 0,
+                    pool_summary: dict | None = None) -> None:
             log.record(route=route, model=_scrub_model(model), upstream=upstream, status=status,
                        duration_ms=duration_ms, request_bytes=request_bytes,
                        response_bytes=response_bytes, error=error, ttft_ms=ttft_ms,
                        tokens_in=tokens_in, tokens_in_cached=tokens_in_cached,
                        tokens_out=tokens_out,
-                       key_name=getattr(self, "_req_key_name", None))
+                       key_name=getattr(self, "_req_key_name", None),
+                       pool_summary=pool_summary)
 
         def _emit(self, category: str, severity: str, model, status_code,
                   message: str, possible_cause: str, detail: str | None = None) -> None:
@@ -1464,6 +1466,247 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 out[pname] = entry
             self._json(200, {"pools": out})
 
+        def _passthrough_pump(self, resp, scanner, acc, is_sse):
+            """块4 T5：池路径普通透传泵（直路由内联段零改动的同源复制；
+            语义 = 逐块写回 + scanner 喂送 + 断写/断流旗标）。"""
+            _USAGE_CAP = 1 << 20
+            sent = 0
+            client_broken = False
+            upstream_broken = False
+            first = True
+            self.send_response(resp.status)
+            self.send_header("Content-Type", resp.content_type or "application/json")
+            self.end_headers()
+            try:
+                for chunk in resp.iter_chunks():
+                    if first:
+                        scanner.mark_first_byte()
+                        first = False
+                    if is_sse:
+                        scanner.feed(chunk)
+                    elif len(acc) < _USAGE_CAP:
+                        acc += chunk
+                    try:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                    except OSError:
+                        client_broken = True
+                        break
+                    sent += len(chunk)
+            except OSError:
+                upstream_broken = True
+            return sent, client_broken, upstream_broken
+
+        def _pool_forward_once(self, cand, path: str, model: str, payload,
+                               body: bytes, t0: float, cproviders: dict,
+                               engines_cfg: dict,
+                               remaining: float) -> "pools_mod.AttemptResult":
+            """块4 T5（修订 A）：池候选单次传输——非 200 缓冲不落笔（交动作表）、
+            200 落笔即 committed、连接失败不写客户端；直路由转发段零改动。
+            本段实现 cloud 候选（base 判定序与直路由云分支同源：anthropic
+            双 base 原生直通 / 仅 openai 经桥；池候选恒需别名改写——请求
+            model=池名 ≠ 目标模型，重组 body）。local 候选在 runtime_view
+            接 mgr 运行态（步骤 4）前不可达，防御性返回未就绪。"""
+            c = cand.candidate
+            if c.get("kind") != "cloud":
+                return pools_mod.AttemptResult(status=None, error="local_not_ready")
+            crec = cproviders.get(c.get("provider")) or {}
+            target_model = c.get("model_id")
+            eng_key = self._cloud_key(crec)
+            if path == ANTHROPIC_MESSAGES:
+                anth_base = crec.get("anthropic_base")
+                if anth_base:
+                    base_url, bridge, upstream_path = anth_base, False, "/messages"
+                else:
+                    base_url = crec.get("openai_base")
+                    if not base_url:
+                        return pools_mod.AttemptResult(status=None,
+                                                       error="unreachable")
+                    base_url, bridge, upstream_path = base_url, True, CHAT_COMPLETIONS
+            else:
+                base_url = crec.get("openai_base")
+                if not base_url:
+                    return pools_mod.AttemptResult(status=None, error="unreachable")
+                bridge, upstream_path = False, CHAT_COMPLETIONS
+            pl = dict(payload) if isinstance(payload, dict) else {}
+            pl["model"] = target_model
+            if bridge:
+                upstream_body = self._translate_messages_or_none(pl)
+                if upstream_body is None:
+                    # 畸形 /v1/messages：请求形状问题对所有同形候选同样成立
+                    # → 400 交动作表（不回退类终止，与直路由 I18 同语义）
+                    return pools_mod.AttemptResult(status=400,
+                                                   error="invalid_request")
+            else:
+                upstream_body = json.dumps(pl).encode()
+            if bridge:
+                headers = {"Content-Type": "application/json"}
+                if eng_key:
+                    headers["Authorization"] = f"Bearer {eng_key}"
+            elif path == ANTHROPIC_MESSAGES:
+                headers = {"Content-Type": "application/json",
+                           "anthropic-version": "2023-06-01"}
+                if eng_key:
+                    headers["x-api-key"] = eng_key
+            else:
+                headers = {"Content-Type": "application/json"}
+                if eng_key:
+                    headers["Authorization"] = f"Bearer {eng_key}"
+            try:
+                resp = proxy.forward(base_url, upstream_path, upstream_body, headers)
+            except proxy.UpstreamUnreachable:
+                return pools_mod.AttemptResult(status=None, error="unreachable")
+            if resp.status != 200:
+                # 动作表候选失败：捕获 Retry-After 后不落笔（iter_chunks finally 收口）
+                retry_after = None
+                ra = resp.header("Retry-After")
+                if ra:
+                    try:
+                        retry_after = float(int(ra.strip()))
+                    except ValueError:
+                        retry_after = None  # HTTP-date 形 → 默认等待
+                for _ in resp.iter_chunks():
+                    pass  # 排空收口（失败候选体不采——usage 不入账）
+                return pools_mod.AttemptResult(status=resp.status,
+                                               retry_after=retry_after)
+            is_sse = "event-stream" in (resp.content_type or "").lower()
+            scanner = obs.SseUsageScanner(t0)
+            acc = bytearray()
+            self.close_connection = True
+            bridge_err = None  # 普通路径不经桥分支（直路由同形初始化）
+            rec_status = 200
+            # 落笔旗标：泵阶段一旦开始写客户端，后续异常一律按 committed 收场
+            #（防线：传输异常后绝不在同一连接写第二响应——协议腐坏防线）
+            self._pool_client_write = True
+            if bridge and is_sse:
+                sent, client_broken, upstream_broken, bridge_err = \
+                    self._bridge_sse_pump(
+                        resp, scanner, translate_mod.SseToAnthropic(model=target_model))
+                rec_status = 200
+            elif bridge:
+                sent, client_broken, upstream_broken, rec_status = \
+                    self._bridge_json_response(resp, scanner, target_model, acc)
+            else:
+                sent, client_broken, upstream_broken = self._passthrough_pump(
+                    resp, scanner, acc, is_sse)
+                rec_status = 200
+            if is_sse:
+                tokens_in, tokens_cached, tokens_out = scanner.result
+            else:
+                tokens_in, tokens_cached, tokens_out = obs.parse_usage(
+                    bytes(acc), resp.content_type or "")
+            scan_err = None
+            if scanner.error_seen:
+                scan_err = "inband_error"
+            elif scanner.overflow_seen:
+                scan_err = "sse_line_overflow"
+            premature = ("premature_eof"
+                         if is_sse and not scanner.completed and not bridge else None)
+            error = ("client_write_failed" if client_broken
+                     else ("upstream_disconnected" if upstream_broken
+                           else (bridge_err or scan_err or premature)))
+            ok = rec_status == 200 and error is None and not client_broken
+            committed = sent > 0
+            return pools_mod.AttemptResult(
+                ok=ok, committed=committed, status=rec_status, error=error,
+                ttft_ms=scanner.ttft_ms,
+                usage={"tokens_in": tokens_in, "tokens_in_cached": tokens_cached,
+                       "tokens_out": tokens_out, "sent": sent})
+
+        def _handle_pool_inference(self, path: str, model: str, payload,
+                                   body: bytes, t0: float,
+                                   pools_snap: dict) -> None:
+            """块4 T5（R5）：数据面池分支——fabric-* 已由派发最前分流至此。
+            快照与 keys 同锁同代（在途不换目标）；出口 _record 一次 +
+            pool_summary v1（N7）。"""
+            protocol = "anthropic" if path == ANTHROPIC_MESSAGES else "openai"
+            pool_body = pools_snap.get(model)
+            if not isinstance(pool_body, dict):
+                self._record(path, model, f"pool:{model}", 400, _ms(t0),
+                             len(body), 0, "unknown_pool")
+                self._emit("routing", "warning", model, 400, "unknown_pool",
+                           "fabric-* 请求未命中任何池（D5 唯一数据面行为变化）")
+                self._json(400, {"error": "unknown_pool", "model": model})
+                return
+            with _ADMIN_WRITE_LOCK:
+                runtime = pools_mod.build_runtime_view(root)
+            cand_view = pools_mod.build_candidates_view(
+                root, {model: pool_body}).get(model, {})
+            sel = pools_mod.select_pool(
+                {**pool_body, "name": model}, cand_view,
+                pools_mod.RequestRequirements(protocol), runtime)
+            if sel.error is not None:
+                self._record(path, model, f"pool:{model}", 503, _ms(t0),
+                             len(body), 0, sel.error)
+                self._emit("routing", "warning", model, 503, sel.error,
+                           "池选择无就绪目标（/admin/pools/dry-run 可诊断逐候选排除原因）")
+                self._json(503, {"error": sel.error, "pool": model})
+                return
+            candidates = [
+                pools_mod.AttemptCandidate(
+                    c, (cand_view.get(c.get("id")) or {}).get("fingerprint")
+                    or f"pool-cand:{c.get('id')}")
+                for c in sel.ordered]
+            cproviders = cloud_mod.read_cloud(root)["providers"]
+
+            self._pool_client_write = False
+
+            def transport(cand, remaining):
+                try:
+                    return self._pool_forward_once(
+                        cand, path, model, payload, body, t0, cproviders,
+                        None, remaining)
+                except Exception:
+                    # 终审 I7 保守语义的腐坏防线：落笔后异常 → committed 形态
+                    # 收场（绝不写第二响应）；未落笔异常照常交动作表
+                    if getattr(self, "_pool_client_write", False):
+                        return pools_mod.AttemptResult(
+                            ok=False, committed=True, status=200,
+                            error="pool_transport_error")
+                    raise
+
+            out = pools_mod.run_attempts(
+                {**pool_body, "name": model}, candidates, transport,
+                cooldowns=_POOL_COOLDOWNS, monotonic=time.monotonic,
+                deadline_start=t0)
+            summary = pools_mod.build_pool_summary(
+                out, pool_name=model, protocol=protocol,
+                config_revision=config.read_pools(root)["revision"],
+                requested_model=model, candidates=candidates)
+            usage = out.usage or {}
+            upstream = f"pool:{out.candidate_id}" if out.candidate_id else f"pool:{model}"
+            if out.ok:
+                self._record(path, model, upstream, out.status or 200, _ms(t0),
+                             len(body), int(usage.get("sent", 0)), None,
+                             ttft_ms=out.ttft_ms,
+                             tokens_in=int(usage.get("tokens_in", 0)),
+                             tokens_in_cached=int(usage.get("tokens_in_cached", 0)),
+                             tokens_out=int(usage.get("tokens_out", 0)),
+                             pool_summary=summary)
+                return
+            if out.committed:
+                # §6.4：已提交（含流中断）——客户端已收字节，不再写错误信封
+                self._record(path, model, upstream,
+                             out.status if out.status is not None else 200,
+                             _ms(t0), len(body), int(usage.get("sent", 0)),
+                             out.error or "committed_error", pool_summary=summary)
+                return
+            # 未提交失败 → 结构化错误信封（客户端未收任何字节）
+            status = out.status if out.status is not None else 503
+            error_code = (out.error_code or ("upstream_error" if out.status is not None
+                                             else "pool_unavailable"))
+            self._record(path, model, upstream, status, _ms(t0), len(body), 0,
+                         None if out.status is not None else error_code,
+                         pool_summary=summary)
+            detail = {"error": error_code, "pool": model,
+                      "candidate_id": out.candidate_id, "status": out.status}
+            if path == ANTHROPIC_MESSAGES:
+                self._json(status, translate_mod.map_upstream_error(
+                    status, json.dumps(detail).encode())[1])
+            else:
+                self._json(status, detail)
+
+
         def _handle_put_engines(self, body: bytes) -> None:
             try:
                 payload = json.loads(body)
@@ -2136,6 +2379,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 kmatch = next((e for e in kentries
                                if key and config.key_value(root, e) == key), None)
                 view = config.read_effective_upstreams(root)
+                pools_snap = config.read_pools(root)["pools"]  # 块4 T5：与 keys 同代
             # D5：本请求命中的 key 标识（审计列；name 优先、缺省回落 id——旧条目无 name；
             # 401 无身份行为 NULL，路由后续行沿用）
             self._req_key_name = (kmatch.get("name") or kmatch.get("id")) if kmatch else None
@@ -2156,6 +2400,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     self._emit("auth", "warning", model, 401, "invalid_api_key 拒绝", reject)
                     self._json(401, {"error": "invalid_api_key"})
                     return
+
+            # 块4 T5（R5）：池名分支先于 engine/upstream/cloud 三级——fabric- 前缀
+            # 判定最前（命名空间互斥由写校验保证，评审 I3）；快照与 keys 同锁同代。
+            if isinstance(model, str) and model.startswith("fabric-"):
+                return self._handle_pool_inference(
+                    path, model, payload, body, t0, pools_snap)
 
             # 引擎路由优先（③-2）：模型被自有引擎声明时按引擎态处置，不落 upstream
             bridge = False  # 云路由分支不转换（per-protocol base 即协议声明）
@@ -2695,6 +2945,11 @@ def _free_tcp_port() -> int:
 
 def _disk_free_mb(root) -> int:
     return shutil.disk_usage(root).free // (1024 * 1024)
+
+
+# 块4 T4/T5：进程内端点冷却库（401/403 冷却 + 404 隔离 + 半开单飞；
+# 键 = selector 派生的端点指纹；重启即清，IF N8 同构）
+_POOL_COOLDOWNS = pools_mod.CooldownStore()
 
 
 def _affected_pools_for_models(root, model_names) -> list[str]:
