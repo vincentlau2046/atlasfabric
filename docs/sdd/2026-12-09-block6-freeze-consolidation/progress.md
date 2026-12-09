@@ -9,7 +9,13 @@
 - [x] T1 **冻结基线对标审计（全量）**（2026-12-09，4 域并行审计入 `audit/`：config-lifecycle 126 行 / bridge-packs 94 行 / pools-storage 106 行 / excluded-domains 104 行；IF 侧全程对象级只读，脱敏过检）：
   **三态合计**：等价 42 ｜ 有意差异 33（均有在案裁决出处）｜ 缺口 A 22（去重后）+ B 27。
   **结构发现**：① 池族契约分支 `spec/model-pools-contract`（e3ef158→6e72775）**未并入 IF main**；
-  ② AF security 域契约精化只存在于 Mac IF 工作树未提交态——两者已随 T5 快照入仓挂账。
+  ② AF security 域契约精化已随 T5 快照入仓（AF 侧安全副本落地）；IF 侧源头
+  去向：Mac IF 工作树 2026-12-09 复核时已是干净态（精化不在工作树、未在
+  spec/model-pools-contract 分支顶点 6e72775 中）——0.1.18+ 回补 IF 主线时
+  以 AF 仓 `api-spec/` 快照为唯一事实源（Mac F-3 现状更新）。
+  **架构基线**：PR #92（gateway-pool-ux-optimization，D1–D7 定稿）已合入 main
+  @ab84cff——0.1.18+ 按 §3 单线序列 O1→O5 推进（T1 的 Q1-Q8 域拆分在 0.1.18
+  开线时与 O 块对账归并；5b Docker 发射并入 O3 或先行，届时裁）。
   **A 类（0.1.17 闭合队列，T9）**：
   - 生命周期域（audit/config-lifecycle）：A-ENG1 切换转移表（exclusive→shared 拒绝+先显式 idle）；
     A-ENG2 就绪门判据（TCP 监听→HTTP healthy，ready_timeout 超时走回滚；与 excluded A1 同源合并）；
@@ -88,9 +94,17 @@
      unhealthy mode——监听但不 200，既有 mode 语义不动）/A-ENG4（秒退 StartFailed
      带日志尾 20 行/2000 字符）；全量 **803+10 绿**；e2e 47 步实跑 PASS（vince-pc
      复验，非仅静态自查）；并发钉不受影响
-  4. **准入组（实施中，agent @组4）**：A-B9/A-B10（packs.py + server.py admit 调用点，B5-14 平台门禁 fail-visible）；
-  5. 杂项组：A-B1（云 UA）/ A-B3（**裁决**）/ A-PS3（**裁决**）/ A-PS5（MANAGED_STORES）。
-  每组独立 commit + gateway 全量 pytest 绿；裁决项先在 ledger 记 Ruling 再实施。
+  4. **准入组 ✅（@0c1614b/065ed64）**：A-B10（参数门仅 llm/vl、默认 4B 可达
+     [1,65536]）/A-B9（platforms 白名单三态判定 + detect_platform 真实探测，
+     无声明降级放行+告警——B5-14 处置；**安全评审 3 项处置 @065ed64**：
+     peak_memory_mb 必填 fail-closed、内存门 available=total−reserved、HTTP 级
+     409 先于任何 state 写入）；全量 **837+10 绿** + e2e 实跑 PASS；
+     邻接待办：console PacksPanel 客户端区间随 O5 对齐
+  5. **杂项组（实施中，agent @组5）**：A-B1（云 UA）/ A-B3（按 R-T9-1 直路云
+     重试）/ A-PS3（按 R-T9-2 model 列物理目标）/ A-PS5（MANAGED_STORES +
+     config/pools.json）+ **A-ENG5**（excluded A-2 掉队项收口：spec 可选
+     `health_url` + validate + probe_health 优先——Mac 复核升级为就绪门功能面
+     问题，T9 内闭合）。
 - [ ] T8 版本位 0.1.17 三镜像 + 双 CHANGELOG + e2e 回归
 
 ## Rulings（用户 12-09 追加裁决）
