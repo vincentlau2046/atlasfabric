@@ -26,13 +26,18 @@
   **前置（F-4，不解决则评估无输入）**：① CI 内先跑 build-product.mjs 产 tgz
   （product-e2e.sh 默认 TGZ 停在 0.1.6 且 ci.yml 的 test-build 不产 tgz，直接调
   e2e 第一步就败）② 实测单次 e2e 时长定预算，再评估入 required checks
-- [ ] T4 **双端同制品回退演练**：0.1.16 → 0.1.15 实测。**执行约束（F-8）**：只在隔离
-  mktemp 根执行（绝不碰生产根）；显式 `@0.1.15` 安装（dist-tags.latest 已是 0.1.16）；
-  断言三层——旧版能读新状态目录、revision/digest 基线不破坏、数据面与管理面行为钉
-- [ ] T5 **A09 夯实**：去「相邻 IF」依赖（F-6 三件套，缺一不算去依赖）：① 快照落
-  AF 仓 `api-spec/openapi.yaml`（当前无此目录；schema.ts 是已提交生成产物且 CI 不跑
-  gen:api——静默漂移现已可行）② `gen:api` 改读仓内快照 ③ CI 漂移检测
-  （再生后 `git diff --exit-code`）
+- [x] T4 **双端同制品回退演练**（2026-12-09 vince-pc，PASS=17/0）：已发布制品
+  npm pack 双版（sha256 与发布记录一致：0.1.16=7adb298f…b400f、
+  0.1.15=439b18e2…60c2）→ 双隔离 prefix 安装 → 0.1.16 首建（管理面写入+数据面
+  钉）→ **0.1.15 回退**：旧版读 0.1.16 状态目录（revision 同代无重置、profile
+  可读）、数据面转发命中（stub 计数 1→2）、管理面 CAS 写递增 → 前滚 0.1.16
+  读回 0.1.15 写入（状态双向穿越）；隔离 mktemp 根、显式 @0.1.15（F-8 全守）
+- [x] T5 **A09 夯实**（@f015837）：去「相邻 IF」依赖三件套全落：① 快照
+  `api-spec/`（IF 契约分支 spec/model-pools-contract 顶点 6e72775 + AF 实装精化
+  4 处；**发现**：池族契约分支未并入 IF main、AF 精化只存在于 Mac IF 工作树未提交
+  态——T1 审计挂账）② `gen:api` 改读仓内快照，再生与提交版 schema.ts 逐字节一致
+  （SCHEMA_IDENTICAL 实证）③ ci.yml api-contract drift check（再生后
+  `git diff --exit-code`）
 - [x] T6 **A11 依赖审计**（2026-12-09 vince-pc）：生产依赖 **0 漏洞**（console/
   atlasfabric/gateway 三包 `--omit=dev` 全绿；本地镜像无 audit 端点，对官方
   registry 只读复查）。dev 链 **3 条**（vitest ^3.0.0 依赖链：@vitest/mocker
