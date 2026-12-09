@@ -9,7 +9,7 @@ import unittest
 from atlasfabric_gateway import cloud as cloud_mod
 from atlasfabric_gateway import config
 from tests._harness import GatewayFixture, engine_spec, fresh_port
-from tests.test_bridge_http import CHAT, KEY, BodyStub, call
+from tests.test_bridge_http import CHAT, KEY, MSG, BodyStub, call
 from tests.test_pools_config import _pool
 
 
@@ -198,6 +198,100 @@ class PoolDataPlaneTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+_POOL_SSE = (b'data: {"id":"c1","choices":[{"delta":{"role":"assistant"}}]}\n\n'
+             b'data: {"id":"c1","choices":[{"delta":{"content":"pool-ok"}}]}\n\n'
+             b'data: {"choices":[],"usage":{"prompt_tokens":13,"completion_tokens":5,'
+             b'"prompt_tokens_details":{"cached_tokens":1}}}\n\n'
+             b'data: [DONE]\n\n')
+
+_POOL_ANTH_MSG = {"id": "msg-pool-1", "type": "message", "role": "assistant",
+                  "content": [{"type": "text", "text": "pool-ok"}],
+                  "stop_reason": "end_turn",
+                  "usage": {"input_tokens": 5, "output_tokens": 2}}
+
+
+class PoolIncludeUsageTest(unittest.TestCase):
+    """A-PS4（池域审计 A-4，IF dispatch.py@35aeb10:326-329 PR-G2 同构）：
+    池 openai 直通分支流式注入 stream_options.include_usage——OpenAI SSE
+    默认不回 usage 块，不注入则客户端未显式 opt-in 的池流式记账恒 0。
+    setdefault 不覆盖客户端显式值；非流式与 Anthropic 直通不注入。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub = BodyStub({CHAT: ("sse", _POOL_SSE)})
+        self.stub.start()
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-ok": {"enabled": True,
+                            "openai_base": self.stub.base_url,
+                            "anthropic_base": None,
+                            "enabled_models": ["cloud-model"],
+                            "model_specs": {}, "aliases": {}},
+                "prov-anth": {"enabled": True,
+                              "openai_base": None,
+                              "anthropic_base": self.stub.base_url,
+                              "enabled_models": ["cloud-model"],
+                              "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+
+    def tearDown(self):
+        self.stub.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _put(self, candidates):
+        return call(f"{self.gw.base_url}/admin/pools", "PUT",
+                    {"expected_revision": 0,
+                     "pools": {"fabric-pf": _pool(candidates=candidates)}})
+
+    def test_openai_stream_injects_include_usage(self):
+        self._put([_cloud("c1", 1, "prov-ok", "cloud-model")])
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-pf", "stream": True,
+                          "messages": [{"role": "user", "content": "hi"}]})[:2]
+        self.assertEqual(code, 200, out)
+        sent = json.loads(self.stub.received[0]["body"])
+        self.assertTrue(sent["stream_options"]["include_usage"])
+        row = _latest_row(self, self.gw)
+        self.assertEqual(row["upstream"], "pool:c1")
+        self.assertEqual((row["tokens_in"], row["tokens_in_cached"],
+                          row["tokens_out"]), (13, 1, 5))
+
+    def test_openai_stream_client_explicit_not_overridden(self):
+        self._put([_cloud("c1", 1, "prov-ok", "cloud-model")])
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-pf", "stream": True,
+                          "stream_options": {"include_usage": False},
+                          "messages": [{"role": "user", "content": "hi"}]})[:2]
+        self.assertEqual(code, 200, out)
+        sent = json.loads(self.stub.received[0]["body"])
+        self.assertEqual(sent["stream_options"], {"include_usage": False})
+
+    def test_openai_non_stream_not_injected(self):
+        self.stub.behavior = {CHAT: ("json", (200, _UPSTREAM_OK))}
+        self._put([_cloud("c1", 1, "prov-ok", "cloud-model")])
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-pf", "messages": []})
+        self.assertEqual(code, 200, out)
+        sent = json.loads(self.stub.received[0]["body"])
+        self.assertNotIn("stream_options", sent)
+
+    def test_anthropic_passthrough_not_injected(self):
+        self.stub.behavior = {"/messages": ("json", (200, _POOL_ANTH_MSG))}
+        self._put([_cloud("c1", 1, "prov-anth", "cloud-model")])
+        code, out = call(f"{self.gw.base_url}{MSG}", "POST",
+                         {"model": "fabric-pf", "max_tokens": 16,
+                          "stream": True,
+                          "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(code, 200, out)
+        sent = json.loads(self.stub.received[0]["body"])
+        self.assertNotIn("stream_options", sent)
 
 
 class PoolLocalCandidateTest(unittest.TestCase):

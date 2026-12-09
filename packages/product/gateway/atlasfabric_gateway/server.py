@@ -1694,6 +1694,19 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     return pools_mod.AttemptResult(status=400,
                                                    error="invalid_request")
             else:
+                # A-PS4（池域审计 A-4，块6 T9）：openai 直通流式注入
+                # stream_options.include_usage——对齐 IF dispatch.py@35aeb10:
+                # 326-329（PR-G2）。OpenAI SSE 默认不回 usage 块，不注入则客户端
+                # 未显式 opt-in 的池流式记账恒 0；setdefault 不覆盖客户端显式值。
+                # 仅 openai 流式（path==CHAT_COMPLETIONS 非桥）：Anthropic 直通
+                # 流恒带 usage（message_start/message_delta）无对应缺口；非流式
+                # 响应体自含 usage 不动。桥分支由 translate.anthropic_to_openai
+                # 注入（translate.py 先例），不经此处。
+                if path == CHAT_COMPLETIONS and pl.get("stream"):
+                    opts = pl.get("stream_options")
+                    opts = dict(opts) if isinstance(opts, dict) else {}
+                    opts.setdefault("include_usage", True)
+                    pl["stream_options"] = opts
                 upstream_body = json.dumps(pl).encode()
             if bridge:
                 headers = {"Content-Type": "application/json"}
