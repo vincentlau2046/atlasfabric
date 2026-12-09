@@ -82,8 +82,13 @@
      503 Retry-After:10+no_compatible_target 归 400）/A-PS6（max_attempts 自动
      扩展+诊断事件；校验器落 config.py——audit A-6 明示，超清单一项已认）；
      全量 **790+10 绿**；e2e 邻接面自查零影响
-  3. **生命周期组（实施中，agent @组3）**：A-ENG1/A-ENG2/A-ENG3/A-ENG4（engines.py/server.py）；
-  4. 准入组：A-B9/A-B10（packs.py，B5-14 平台门禁 fail-visible）；
+  3. **生命周期组 ✅（@dfcd2c5/8573ba0）**：A-ENG3（launch.env 保护键 400 列拒绝键，
+     IF 六键+NPU+LD_ 前缀）/A-ENG1（exclusive→shared/none 409 invalid_gpu_transition
+     指引先 idle）/A-ENG2（就绪门 probe healthy 超时走回滚；**stub 契约扩展**
+     unhealthy mode——监听但不 200，既有 mode 语义不动）/A-ENG4（秒退 StartFailed
+     带日志尾 20 行/2000 字符）；全量 **803+10 绿**；e2e 47 步实跑 PASS（vince-pc
+     复验，非仅静态自查）；并发钉不受影响
+  4. **准入组（实施中，agent @组4）**：A-B9/A-B10（packs.py + server.py admit 调用点，B5-14 平台门禁 fail-visible）；
   5. 杂项组：A-B1（云 UA）/ A-B3（**裁决**）/ A-PS3（**裁决**）/ A-PS5（MANAGED_STORES）。
   每组独立 commit + gateway 全量 pytest 绿；裁决项先在 ledger 记 Ruling 再实施。
 - [ ] T8 版本位 0.1.17 三镜像 + 双 CHANGELOG + e2e 回归
