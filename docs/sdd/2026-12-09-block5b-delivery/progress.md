@@ -78,3 +78,16 @@ volumes 条目 host/container 非空、host 必须绝对路径（原地模型引
 - [ ] T3 catalog 平台门禁 + 新条目（RED：平台不符拒装）
 - [ ] T4 原地引用校验（RED：路径缺失拒装；卸载不动模型）
 - [ ] T5 隔离 docker 验收脚本 + e2e 步 32 + 版本位 0.1.17 三镜像 + 双 CHANGELOG
+
+## 评审收编（Mac @5b133ae，2026-12-09；挂起前入稿）
+
+- **F-1（重要）**：「桥不变」改口径——**接口不变，解析/spec 生成按 runtime 类型分派**：
+  `_RUNTIME_ALLOWED` 放行 docker 字段、`launch_argv` 条件必填、install worker 按类型取
+  image/argv、`build_engine_spec` 出两形态（四项列 T3 必做）。
+- **F-2（重要）**：`_validate_engines` 现无条件要求 launch.argv——改**按类型条件必填**
+  （type==docker 校验 image/port/volumes，否则校验 launch）；T1 增 RED「docker spec
+  无 launch 可写入、进程 spec 无 launch 仍 400」。
+- **F-3（重要）**：发射串补 **GPU 映射**——`gpu_role != none` → `--gpus`（具体 all/
+  device=N 定稿时裁）；T2 增断言「exclusive 含 GPU 参数 / none 不含」（防管理面绿、
+  数据面错的占用未知镜像问题）。
+- F-4+（记录）：平台门禁落点与 platforms 声明位置定稿时写死；全文见 PR #90 评审帖。
