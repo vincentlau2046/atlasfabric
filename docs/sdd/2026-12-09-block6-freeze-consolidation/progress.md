@@ -69,8 +69,12 @@
   写入 config-reference（用户可见面）；5a 边界用例补齐**拆出归 T3**（F-7）
 - [ ] T9 **A 类等价性回归收口（T1 产出→0.1.17 实施主体）**：22 项按模块分组
   TDD RED→GREEN——
-  1. **观测计账组（实施中，agent @组1）**：A-B6/A-B7/A-B8 + A-PS4（observability.py + 池 SSE）；
-  2. 池转发语义组：A-B2/A-B4/A-B5/A-B11 + A-PS1/A-PS2/A-PS6（pools.py/server.py）；
+  1. **观测计账组 ✅（@116df9c/c70cfad/d237218/a58164a）**：A-B6（Anthropic tokens_in
+     =input+cache_read+cache_creation，cache_creation 不再丢）/A-B7（_merge_usage
+     按字段 max-not-sum、零值不覆盖）/A-B8（TTFT=首个内容 delta，IF v6.1 同构，
+     server 4 处 mark_first_byte 移除）/A-PS4（池 openai 流式 setdefault 注入
+     include_usage）；全量 **757+10 绿**；scanner 只读旁路字节零改动钉保持
+  2. **池转发语义组（实施中，agent @组2）**：A-B2/A-B4/A-B5/A-B11 + A-PS1/A-PS2/A-PS6（pools.py/server.py/proxy.py）；
   3. 生命周期组：A-ENG1/A-ENG2/A-ENG3/A-ENG4（engines.py/server.py）；
   4. 准入组：A-B9/A-B10（packs.py，B5-14 平台门禁 fail-visible）；
   5. 杂项组：A-B1（云 UA）/ A-B3（**裁决**）/ A-PS3（**裁决**）/ A-PS5（MANAGED_STORES）。
