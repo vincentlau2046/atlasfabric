@@ -22,6 +22,9 @@ from atlasfabric_gateway.requestlog import RequestLog
 # 0.1.9 A1：profiles/bindings 入册；upstreams.json.bak（0.1.7 回滚材料）一并保留
 # （.bak-N 历史副本不在册，主副本 .bak 已覆盖回滚路径）。
 # 0.1.9 A2：keys.json.bak 同则入册；secrets/ 域逐文件动态入代（见 backup/restore）。
+# 0.1.17 A-PS5（块6 T9，pools-storage audit #5）：config/pools.json 入册——
+# 池域已是第一类配置域（版本令牌分量/integrity 覆盖/CAS 写入均含池），
+# 备份漏池域 = 升级/回退演练对池域不成立「整代可恢复」。
 MANAGED_STORES = (
     "config/upstreams.json",
     "config/upstreams.json.bak",
@@ -31,6 +34,7 @@ MANAGED_STORES = (
     "config/keys.json.bak",
     "config/engines.json",
     "config/cloud.json",
+    "config/pools.json",
     "config/security.json",
     "data/requests.db",
     "data/packs-state.json",
