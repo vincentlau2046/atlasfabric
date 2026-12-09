@@ -1605,15 +1605,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             sent = 0
             client_broken = False
             upstream_broken = False
-            first = True
             self.send_response(resp.status)
             self.send_header("Content-Type", resp.content_type or "application/json")
             self.end_headers()
             try:
                 for chunk in resp.iter_chunks():
-                    if first:
-                        scanner.mark_first_byte()
-                        first = False
                     if is_sse:
                         scanner.feed(chunk)
                     elif len(acc) < _USAGE_CAP:
@@ -2857,12 +2853,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self.send_response(resp.status)
                 self.send_header("Content-Type", resp.content_type or "application/json")
                 self.end_headers()
-                first = True
                 try:
                     for chunk in resp.iter_chunks():
-                        if first:
-                            scanner.mark_first_byte()
-                            first = False
                         if is_sse:
                             scanner.feed(chunk)
                         elif len(acc) < _USAGE_CAP:
@@ -2923,7 +2915,6 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             upstream_broken = False
             buf = b""
             done = False
-            first = True
             err_kind = None  # 块3 T2：feed 来源=带内错误；finish 截断=流截断
 
             def emit(events, source="feed"):
@@ -2959,9 +2950,6 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             self.end_headers()
             try:
                 for chunk in resp.iter_chunks():
-                    if first:
-                        scanner.mark_first_byte()
-                        first = False
                     if done or client_broken:
                         break  # [DONE] 终态：其后字节不读不计账（I15）
                     buf += chunk
@@ -3007,7 +2995,6 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             cap = 1 << 20
             client_broken = False
             upstream_broken = False
-            scanner.mark_first_byte()
             try:
                 for chunk in resp.iter_chunks():
                     if len(acc) < cap:

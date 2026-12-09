@@ -312,8 +312,10 @@ class SseUsageScanner:
     """SSE 流旁路扫描器：只读旁路，透传字节零改动。
 
     OpenAI：取首个携带 usage 对象的 data 事件；Anthropic：message_start 取
-    input/cache，message_delta 累加 output_tokens。
-    TTFT = 请求起点 → 上游首字节，在首块到达时固定（终审 Important）。
+    input/cache，message_delta 累计 output_tokens（按字段 max 合并，A-B7）。
+    TTFT = 请求起点 → 首个生成内容 delta（A-B8，块6 T1 审计 D3-20）——
+    对齐 IF sse_buffer.py@8c9f490:14-18 v6.1：header/首字节/role-only 前言
+    不算 token，扫描器在 feed 中自检首个内容 delta 时固定。
     单行采集缓冲设 _MAX_LINE_BYTES 上限：超限丢弃采集缓冲直到下一换行，
     透传不受影响（终审 Important：无换行长事件每次 feed 复制全部字节会无界增长）。
     """
@@ -345,8 +347,52 @@ class SseUsageScanner:
         self._ttft_ms: int | None = None
 
     def mark_first_byte(self) -> None:
-        """server 在收到上游首字节（首 chunk 前沿）时调用一次；TTFT 就此固定。"""
+        """已废弃（0.1.17 A-B8）：TTFT 语义 = 首个生成内容 delta，不再由上游
+        首字节固定。IF v6.1（sse_buffer.py:14-18）明文判定首字节时刻为语义
+        错误——首 chunk 可能是 role-only/message_start 前言，或引擎缓冲后在
+        生成末才冲刷整段（首字节≈总耗时，聚合 TPOT 派生失真）。方法保留仅
+        兼容既有调用方/测试，server 各路径已不再调用；TTFT 由 feed 内
+        _mark_content_ttft 按首个内容 delta 自检固定。"""
         if self._ttft_ms is None:
+            self._ttft_ms = max(0, int((time.monotonic() - self._start) * 1000))
+
+    @staticmethod
+    def _is_content_delta(payload: dict) -> bool:
+        """SSE 事件是否携带生成内容（首个内容 token 判据，A-B8；IF v6.1
+        _has_content_token 同构并按任务口径扩 tool_calls/input_json）。
+
+        - OpenAI：choices[].delta.content / reasoning_content 非空，或
+          delta.tool_calls 非空；
+        - Anthropic：content_block_delta 且 delta.text / thinking / content /
+          partial_json（input_json_delta wire 键）/ input_json 非空。
+        非 dict / 无非空内容 → False。
+        """
+        choices = payload.get("choices")
+        if isinstance(choices, list):
+            for ch in choices:
+                delta = ch.get("delta") if isinstance(ch, dict) else None
+                if not isinstance(delta, dict):
+                    continue
+                for k in ("content", "reasoning_content"):
+                    v = delta.get(k)
+                    if isinstance(v, str) and v:
+                        return True
+                tc = delta.get("tool_calls")
+                if isinstance(tc, list) and tc:
+                    return True
+        if payload.get("type") == "content_block_delta":
+            delta = payload.get("delta")
+            if isinstance(delta, dict):
+                for k in ("text", "thinking", "content", "partial_json",
+                          "input_json"):
+                    v = delta.get(k)
+                    if isinstance(v, str) and v:
+                        return True
+        return False
+
+    def _mark_content_ttft(self, payload: dict) -> None:
+        """首个内容 delta 到达即固定 TTFT（A-B8）；一次性，其后不再更新。"""
+        if self._ttft_ms is None and self._is_content_delta(payload):
             self._ttft_ms = max(0, int((time.monotonic() - self._start) * 1000))
 
     @property
@@ -484,6 +530,8 @@ class SseUsageScanner:
             return
         if not isinstance(payload, dict):
             return
+        # A-B8：首个内容 delta 固定 TTFT（header/前言/空 delta 不触发）。
+        self._mark_content_ttft(payload)
         if payload.get("error") is not None or payload.get("type") == "error":
             self._error_seen = True
         if payload.get("type") == "message_stop":
