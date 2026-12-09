@@ -8,7 +8,7 @@ import unittest
 
 from atlasfabric_gateway import cloud as cloud_mod
 from atlasfabric_gateway import config
-from tests._harness import GatewayFixture
+from tests._harness import GatewayFixture, engine_spec, fresh_port
 from tests.test_bridge_http import CHAT, KEY, BodyStub, call
 from tests.test_pools_config import _pool
 
@@ -16,6 +16,19 @@ from tests.test_pools_config import _pool
 def _cloud(cid, priority, provider, model_id="cloud-model"):
     return {"id": cid, "priority": priority, "kind": "cloud",
             "provider": provider, "model_id": model_id}
+
+
+def _latest_row(tc, gw):
+    """最新记账行（2s 轮询；PoolDataPlaneTest/PoolLocalCandidateTest 共用）。"""
+    deadline = time.time() + 2.0
+    while True:
+        code, out = call(f"{gw.base_url}/api/requests?limit=1")
+        rows = out.get("requests") or []
+        if rows:
+            return rows[0]
+        if time.time() >= deadline:
+            tc.fail("记账行 2s 内未出现")
+        time.sleep(0.05)
 
 
 _UPSTREAM_OK = {"id": "chatcmpl-p1", "model": "cloud-model",
@@ -58,15 +71,7 @@ class PoolDataPlaneTest(unittest.TestCase):
                     {"expected_revision": expected_revision, "pools": pools})
 
     def _latest(self):
-        deadline = time.time() + 2.0
-        while True:
-            code, out = call(f"{self.gw.base_url}/api/requests?limit=1")
-            rows = out.get("requests") or []
-            if rows:
-                return rows[0]
-            if time.time() >= deadline:
-                self.fail("记账行 2s 内未出现")
-            time.sleep(0.05)
+        return _latest_row(self, self.gw)
 
     def test_unknown_pool_400(self):
         """D5 RED：fabric-* 无池命中 → 400 unknown_pool（唯一数据面行为变化）。"""
@@ -148,3 +153,77 @@ class PoolDataPlaneTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PoolLocalCandidateTest(unittest.TestCase):
+    """T5 步骤 4：local 候选实发（引擎运行态接线）——就绪 = classify owned
+    且非 switching/sleeping/removing（方案 R3）；未启动引擎 → local_not_ready。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.engine_port = fresh_port()
+        code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",
+                         {"expected_revision": 0,
+                          "engines": {"e1": engine_spec(
+                              self.engine_port, models=["engine-m"])}})
+        self.assertEqual(code, 200, out)
+
+    def tearDown(self):
+        try:
+            call(f"{self.gw.base_url}/admin/ops/reset", "POST")
+        except Exception:
+            pass
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _put_pool(self, **over):
+        body = _pool(candidates=[{"id": "l1", "priority": 1, "kind": "local",
+                                  "model_name": "engine-m"}],
+                     allowed_locations=["local"])
+        body.update(over)
+        return call(f"{self.gw.base_url}/admin/pools", "PUT",
+                    {"expected_revision": 0, "pools": {"fabric-loc": body}})
+
+    def _start_engine(self):
+        code, out = call(f"{self.gw.base_url}/admin/engines/e1/start", "POST")
+        self.assertEqual(code, 200, out)
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            code, view = call(f"{self.gw.base_url}/api/engines")
+            if view["engines"].get("e1", {}).get("ownership") == "owned":
+                return
+            time.sleep(0.1)
+        self.fail("引擎 10s 内未达 owned")
+
+    def test_stopped_engine_excluded_no_ready_target(self):
+        self._put_pool()
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-loc", "messages": []})
+        self.assertEqual(code, 503)
+        self.assertEqual(out["error"], "no_ready_target")
+
+    def test_dry_run_reflects_engine_state(self):
+        self._put_pool()
+        _, out = call(f"{self.gw.base_url}/admin/pools/dry-run", "POST",
+                      {"pool": "fabric-loc", "protocol": "openai"})
+        self.assertEqual(out["decisions"][0]["reason"], "local_not_ready")
+        self._start_engine()
+        _, out = call(f"{self.gw.base_url}/admin/pools/dry-run", "POST",
+                      {"pool": "fabric-loc", "protocol": "openai"})
+        self.assertEqual(out["decisions"][0]["reason"], "ok")
+        self.assertIsNotNone(out["chosen"])
+
+    def test_local_candidate_real_forward(self):
+        self._put_pool()
+        self._start_engine()
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-loc", "messages": [{"role": "user",
+                                                               "content": "hi"}]})
+        self.assertEqual(code, 200, out)
+        row = _latest_row(self, self.gw)
+        self.assertEqual(row["upstream"], "pool:l1")
+        self.assertEqual(row["status"], 200)

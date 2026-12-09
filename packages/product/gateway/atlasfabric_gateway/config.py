@@ -785,3 +785,34 @@ def read_engines(root: Path) -> dict[str, Any]:
 def write_engines(root: Path, engines: dict[str, Any], expected_revision: int) -> int:
     # 引擎 spec 可含 api_key/密钥 env——0600 与 keys.json 同级
     return _cas_write(engines_path(root), "engines", "engines", engines, expected_revision, mode=0o600)
+
+
+def _cross_profile_model_conflicts(profiles) -> list[str]:
+    """块4 D6：跨 profile 同名模型 fail-closed——写入时显式消解，不再默认
+    隐式字典序 first-match（存量容忍载入，诊断面点名；tie-break 明文化见契约）。
+    server（三条管理写路径）与 importer（apply 守卫，B4-1）共用本实现。"""
+    seen: dict[str, str] = {}
+    issues: list[str] = []
+    for pid, spec in (profiles or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        for m in spec.get("models", []) or []:
+            if m in seen:
+                issues.append(f"model_conflict: {m} declared in profiles "
+                              f"{seen[m]} and {pid}（跨 profile 同名须显式消解）")
+            else:
+                seen[m] = pid
+    return issues
+
+
+def _fabric_namespace_conflicts(specs, kind: str) -> list[str]:
+    """块4 评审 I3：物理模型名占用 `fabric-` 池名空间 → fail-closed——
+    命名空间互斥由写校验保证而非巧合，防物理模型被池分支静默遮蔽。"""
+    issues: list[str] = []
+    for sid, spec in (specs or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        for m in spec.get("models", []) or []:
+            if isinstance(m, str) and m.startswith("fabric-"):
+                issues.append(f"{kind} {sid}: 模型名 {m} 占用 fabric- 池名空间（保留前缀）")
+    return issues

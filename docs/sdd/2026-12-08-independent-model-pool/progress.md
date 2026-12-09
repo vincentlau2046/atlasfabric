@@ -256,6 +256,15 @@ target, payload, *, path, model, t0) -> AttemptResult`，复用既有原语
 - Ruling B4-11（腐坏防线）: 池传输落笔后异常一律以 committed 形态收场——
   绝不在同一连接写第二响应（200 无 CL + 错误响应拼接 = 协议腐坏，施工中
   实证）。I7 保守语义与防线合成：未落笔异常交动作表，落笔异常 committed。
+- Ruling B4-13（守卫归属地下沉）: `_cross_profile_model_conflicts`/`_fabric_namespace_conflicts`
+  从 server.py 下沉 config.py（D6/I3 守卫本属 config 写校验域；importer 不可反向依赖
+  server——server→importer 已有边，下沉后三写路径与导入 apply 四处共用单实现）。
+  代价：T1 既有测试导入路径不变（server re-import），无行为差异。
+- Ruling B4-14（运行态快照语义）: `_engine_runtime_states` 每次 pool 请求/管理面决策
+  现场构建（classify 纯读探针 + switch_target/sleeping/packs removing 三旗标）；
+  classify 探针失败保守按 stopped（不可观测 ≠ 就绪）。与直路由引擎分支同一判定源，
+  不引入缓存——代价是每请求 N 引擎次探针，与直路由同级，不额外劣化。
+
 - Ruling B4-12（别名改写恒需）: 池候选转发恒重组 body（请求 model=池名 ≠
   目标模型）——块3 直路由「客户端用全名则 verbatim」语义在池路径不适用，
   直通仍不走转换桥（字节保真限于目标协议原语）。

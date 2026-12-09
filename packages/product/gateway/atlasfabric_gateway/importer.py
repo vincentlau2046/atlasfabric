@@ -713,6 +713,14 @@ def _write_af_upstreams(root, cur, profs_expected, bnds_expected, source_host=No
             prof["credential_ref"] = None
         profs[pid] = prof
         bnds[pid] = bnd
+    # 块4 T5 步骤4（B4-1）：导入 apply 路径守卫收口——D6 跨 profile 同名模型
+    # 与 I3 fabric- 命名空间互斥，与 profiles PUT 同语义 fail-closed；
+    # 守卫先于 CAS 写（任一命中零写入，凭据槽位写在其后亦不触达）。
+    guard_issues = (config._cross_profile_model_conflicts(profs)
+                    + config._fabric_namespace_conflicts(profs, "profile"))
+    if guard_issues:
+        raise ImportConflict("导入将产生模型命名冲突（fail-closed）",
+                             [{"kind": "guard", "name": i} for i in guard_issues])
     config.write_profiles(root, profs, profs_expected)
     config.write_bindings(root, bnds, bnds_expected)
     # 终审 I7：凭据槽位写在双 CAS 全过之后——profiles 或 bindings 任一域冲突

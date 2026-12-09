@@ -20,6 +20,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, config, proxy
+from .config import _cross_profile_model_conflicts, \
+    _fabric_namespace_conflicts
 from . import cloud as cloud_mod
 from . import pools as pools_mod
 from . import engines as engine_mod
@@ -1421,6 +1423,30 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             self._json(200, {"valid": True, "pools": normalized})
 
+        def _engine_runtime_states(self) -> dict:
+            """块4 T5 步骤4：mgr 运行态快照 → pools.build_runtime_view 输入
+            （R3：local 就绪 = classify owned 且非 switching/sleeping/removing）。
+            classify 探针失败保守按 stopped（不可观测 ≠ 就绪）；纯读无副作用。"""
+            engines_cfg = config.read_engines(root)["engines"]
+            removing = {eid for eid, prec
+                        in packs_mod.read_state(root)["packs"].items()
+                        if isinstance(prec, dict) and prec.get("stage") == "removing"}
+            states = {}
+            for eid, es in engines_cfg.items():
+                if not isinstance(es, dict):
+                    continue
+                try:
+                    kind, _ = mgr.classify(eid, es)
+                except Exception:
+                    kind = "stopped"
+                states[eid] = {
+                    "ownership": kind,
+                    "sleeping": mgr.store.get_sleeping() == eid,
+                    "switching": mgr.switch_target == eid,
+                    "removing": eid in removing,
+                }
+            return states
+
         def _handle_pools_dry_run(self, body: bytes) -> None:
             """块4 T3：dry-run = 真实选择函数的零副差别名（R2）。
             管理面未知名 404 unknown_pool；数据面 fabric-* 未知名
@@ -1442,7 +1468,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(404, {"error": "unknown_pool", "pool": pool_name})
                 return
             with _ADMIN_WRITE_LOCK:
-                runtime = pools_mod.build_runtime_view(root)
+                runtime = pools_mod.build_runtime_view(
+                root, engine_states=self._engine_runtime_states())
             cand_view = pools_mod.build_candidates_view(root, {pool_name: pool_body})
             sel = pools_mod.select_pool(
                 {**pool_body, "name": pool_name}, cand_view.get(pool_name, {}),
@@ -1453,7 +1480,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             """块4 T3：全池双协议决策表（同一选择函数；T5 接入 mgr 运行态）。"""
             pools_map = config.read_pools(root)["pools"]
             with _ADMIN_WRITE_LOCK:
-                runtime = pools_mod.build_runtime_view(root)
+                runtime = pools_mod.build_runtime_view(
+                root, engine_states=self._engine_runtime_states())
             cand_view = pools_mod.build_candidates_view(root, pools_map)
             out = {}
             for pname, pool_body in pools_map.items():
@@ -1503,33 +1531,61 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                remaining: float) -> "pools_mod.AttemptResult":
             """块4 T5（修订 A）：池候选单次传输——非 200 缓冲不落笔（交动作表）、
             200 落笔即 committed、连接失败不写客户端；直路由转发段零改动。
-            本段实现 cloud 候选（base 判定序与直路由云分支同源：anthropic
-            双 base 原生直通 / 仅 openai 经桥；池候选恒需别名改写——请求
-            model=池名 ≠ 目标模型，重组 body）。local 候选在 runtime_view
-            接 mgr 运行态（步骤 4）前不可达，防御性返回未就绪。"""
+            本段实现 cloud 与 local 候选：base/协议判定序与直路由同源
+            （云：anthropic 双 base 原生直通 / 仅 openai 经桥；引擎：
+            anthropic_native verbatim 直通 / 否则经桥）。池候选恒需模型
+            改写——请求 model=池名 ≠ 目标模型，重组 body。"""
             c = cand.candidate
-            if c.get("kind") != "cloud":
-                return pools_mod.AttemptResult(status=None, error="local_not_ready")
-            crec = cproviders.get(c.get("provider")) or {}
-            target_model = c.get("model_id")
-            eng_key = self._cloud_key(crec)
-            if path == ANTHROPIC_MESSAGES:
-                anth_base = crec.get("anthropic_base")
-                if anth_base:
-                    base_url, bridge, upstream_path = anth_base, False, "/messages"
+            if c.get("kind") == "cloud":
+                crec = cproviders.get(c.get("provider")) or {}
+                target_model = c.get("model_id")
+                eng_key = self._cloud_key(crec)
+                if path == ANTHROPIC_MESSAGES:
+                    anth_base = crec.get("anthropic_base")
+                    if anth_base:
+                        base_url, bridge, upstream_path = anth_base, False, "/messages"
+                    else:
+                        base_url = crec.get("openai_base")
+                        if not base_url:
+                            return pools_mod.AttemptResult(status=None,
+                                                           error="unreachable")
+                        base_url, bridge, upstream_path = base_url, True, CHAT_COMPLETIONS
                 else:
                     base_url = crec.get("openai_base")
                     if not base_url:
-                        return pools_mod.AttemptResult(status=None,
-                                                       error="unreachable")
-                    base_url, bridge, upstream_path = base_url, True, CHAT_COMPLETIONS
+                        return pools_mod.AttemptResult(status=None, error="unreachable")
+                    bridge, upstream_path = False, CHAT_COMPLETIONS
+                pl = dict(payload) if isinstance(payload, dict) else {}
+                pl["model"] = target_model
+            elif c.get("kind") == "local":
+                # 引擎候选（T5 步骤4）：base/key 与直路由引擎分支同源；
+                # anthropic_native → verbatim 直通（判定序 2），否则桥接转
+                # OpenAI 形（判定序 3 同款桥）。选择层已保证引擎就绪；
+                # 配置在途变更（候选消失）→ local_not_ready 交动作表。
+                model_name = c.get("model_name")
+                eng_id = next((eid for eid, es in (engines_cfg or {}).items()
+                               if isinstance(es, dict)
+                               and model_name in (es.get("models") or [])), None)
+                if eng_id is None:
+                    return pools_mod.AttemptResult(status=None,
+                                                   error="local_not_ready")
+                es = engines_cfg[eng_id]
+                base_url = f"http://127.0.0.1:{es['port']}"
+                eng_key = es.get("api_key") or ""
+                pl = dict(payload) if isinstance(payload, dict) else {}
+                pl["model"] = model_name
+                if path == ANTHROPIC_MESSAGES and not es.get("anthropic_native"):
+                    upstream_body = self._translate_messages_or_none(pl)
+                    if upstream_body is None:
+                        # 畸形 /v1/messages：请求形状问题（与直路由 I18 同语义）
+                        return pools_mod.AttemptResult(status=400,
+                                                       error="invalid_request")
+                    bridge, upstream_path = True, CHAT_COMPLETIONS
+                else:
+                    bridge, upstream_path = False, path
+                    upstream_body = json.dumps(pl).encode()
             else:
-                base_url = crec.get("openai_base")
-                if not base_url:
-                    return pools_mod.AttemptResult(status=None, error="unreachable")
-                bridge, upstream_path = False, CHAT_COMPLETIONS
-            pl = dict(payload) if isinstance(payload, dict) else {}
-            pl["model"] = target_model
+                return pools_mod.AttemptResult(status=None, error="local_not_ready")
             if bridge:
                 upstream_body = self._translate_messages_or_none(pl)
                 if upstream_body is None:
@@ -1629,7 +1685,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(400, {"error": "unknown_pool", "model": model})
                 return
             with _ADMIN_WRITE_LOCK:
-                runtime = pools_mod.build_runtime_view(root)
+                runtime = pools_mod.build_runtime_view(
+                root, engine_states=self._engine_runtime_states())
             cand_view = pools_mod.build_candidates_view(
                 root, {model: pool_body}).get(model, {})
             sel = pools_mod.select_pool(
@@ -1648,6 +1705,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     or f"pool-cand:{c.get('id')}")
                 for c in sel.ordered]
             cproviders = cloud_mod.read_cloud(root)["providers"]
+            engines_cfg = config.read_engines(root)["engines"]
 
             self._pool_client_write = False
 
@@ -1655,7 +1713,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 try:
                     return self._pool_forward_once(
                         cand, path, model, payload, body, t0, cproviders,
-                        None, remaining)
+                        engines_cfg, remaining)
                 except Exception:
                     # 终审 I7 保守语义的腐坏防线：落笔后异常 → committed 形态
                     # 收场（绝不写第二响应）；未落笔异常照常交动作表
@@ -3135,36 +3193,6 @@ def _engine_upstream_model_conflicts(engines, upstreams) -> list[str]:
         for m in spec.get("models", []):
             if m in declared:
                 issues.append(f"model_conflict: {m} declared in engine {eid} and {declared[m]}")
-    return issues
-
-
-def _cross_profile_model_conflicts(profiles) -> list[str]:
-    """块4 D6：跨 profile 同名模型 fail-closed——写入时显式消解，不再默认
-    隐式字典序 first-match（存量容忍载入，诊断面点名；tie-break 明文化见契约）。"""
-    seen: dict[str, str] = {}
-    issues: list[str] = []
-    for pid, spec in (profiles or {}).items():
-        if not isinstance(spec, dict):
-            continue
-        for m in spec.get("models", []) or []:
-            if m in seen:
-                issues.append(f"model_conflict: {m} declared in profiles "
-                              f"{seen[m]} and {pid}（跨 profile 同名须显式消解）")
-            else:
-                seen[m] = pid
-    return issues
-
-
-def _fabric_namespace_conflicts(specs, kind: str) -> list[str]:
-    """块4 评审 I3：物理模型名占用 `fabric-` 池名空间 → fail-closed——
-    命名空间互斥由写校验保证而非巧合，防物理模型被池分支静默遮蔽。"""
-    issues: list[str] = []
-    for sid, spec in (specs or {}).items():
-        if not isinstance(spec, dict):
-            continue
-        for m in spec.get("models", []) or []:
-            if isinstance(m, str) and m.startswith("fabric-"):
-                issues.append(f"{kind} {sid}: 模型名 {m} 占用 fabric- 池名空间（保留前缀）")
     return issues
 
 
