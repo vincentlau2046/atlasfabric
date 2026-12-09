@@ -1968,8 +1968,18 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 requested_model=model, candidates=candidates)
             usage = out.usage or {}
             upstream = f"pool:{out.candidate_id}" if out.candidate_id else f"pool:{model}"
+            # A-PS3（R-T9-2，IF 终审 #15 同构）：请求账 model 列记物理目标——
+            # by_model 聚合与冷却归因按物理模型；逻辑池名保留在既有池字段
+            #（pool_summary.requested_model / upstream=pool:<candidate_id>）。
+            # AF 无独立 cloud_provider 列 → 云候选以 provider/model_id 入列
+            #（与选择器 cloud_models 同形），local 候选记引擎 model_name；
+            # 无 admitted 候选（pool_unavailable）回落逻辑池名（IF
+            # _send_pool_error_* 同构，物理身份无从谈起）。
+            phys = out.physical_model or model
+            if out.cloud_provider and out.physical_model:
+                phys = f"{out.cloud_provider}/{out.physical_model}"
             if out.ok:
-                self._record(path, model, upstream, out.status or 200, _ms(t0),
+                self._record(path, phys, upstream, out.status or 200, _ms(t0),
                              len(body), int(usage.get("sent", 0)), None,
                              ttft_ms=out.ttft_ms,
                              tokens_in=int(usage.get("tokens_in", 0)),
@@ -1979,7 +1989,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             if out.committed:
                 # §6.4：已提交（含流中断）——客户端已收字节，不再写错误信封
-                self._record(path, model, upstream,
+                self._record(path, phys, upstream,
                              out.status if out.status is not None else 200,
                              _ms(t0), len(body), int(usage.get("sent", 0)),
                              out.error or "committed_error", pool_summary=summary)
@@ -1995,7 +2005,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                       message=f"All targets failed for {model}")
                 return
             status = out.status
-            self._record(path, model, upstream, status, _ms(t0), len(body), 0,
+            self._record(path, phys, upstream, status, _ms(t0), len(body), 0,
                          None, pool_summary=summary)
             detail_msg = f"upstream returned HTTP {status}"
             if path == ANTHROPIC_MESSAGES:

@@ -905,7 +905,9 @@ curl -sf -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
 ROW30_CODE="$(curl -sS -o "$T/row30.json" -w '%{http_code}' "http://127.0.0.1:$GW_PORT/api/requests?limit=3")" || true
 [ "$ROW30_CODE" = "200" ] || fail_exit "30a GET /api/requests 状态 $ROW30_CODE（体：$(head -c 400 "$T/row30.json" 2>/dev/null)）"
 ROW30="$(node -e "const j=JSON.parse(require('fs').readFileSync('$T/row30.json','utf8'));const r=j.requests[0];console.log([r.model,r.upstream,r.status].join(' '))")"
-expect_eq "$ROW30" "fabric-pf pool:c1 200" "30a 实发记账缺项"
+# A-PS3（0.1.17）：请求账 model 列记物理目标（cloud=provider/model_id），
+# 池逻辑名在 upstream=pool:<候选> 与 pool_summary——物理落点可见语义保持
+expect_eq "$ROW30" "pool-relay-a/pool-model-a pool:c1 200" "30a 实发记账缺项"
 # 相等断言：dry-run chosen（c1）== 实发落点（pool:c1）
 [ "$(echo "$DRY30" | cut -d' ' -f1)" = "$(echo "$ROW30" | cut -d' ' -f2 | sed 's/^pool://')" ] \
   || fail_exit "30a dry-run 落点与实发不相等（评审增补断言）"

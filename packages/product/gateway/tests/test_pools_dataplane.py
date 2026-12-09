@@ -203,6 +203,38 @@ class PoolDataPlaneTest(unittest.TestCase):
         # 上游错误体原文不入摘要（C1）
         self.assertNotIn("refused", str(s))
 
+    def test_request_log_model_column_records_physical_target(self):
+        """A-PS3（R-T9-2，IF 终审 #15 同构）：池请求账 model 列记物理目标——
+        云候选按 provider/model_id provider 形态（AF 无独立 cloud_provider 列，
+        与选择器 cloud_models 同形）、by_model 聚合与费用归属按物理模型计价；
+        逻辑池名保留在 pool_summary.requested_model 与 upstream=pool:<candidate_id>
+        （既有承载不动）。"""
+        self._put({"fabric-web": _pool(candidates=[
+            _cloud("c1", 1, "prov-dead", "cloud-model"),
+            _cloud("c2", 2, "prov-ok", "cloud-model")])})
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-web", "messages": [{"role": "user",
+                                                               "content": "hi"}]})
+        self.assertEqual(code, 200, out)
+        row = self._latest()
+        self.assertEqual(row["model"], "prov-ok/cloud-model")
+        self.assertEqual(row["upstream"], "pool:c2")
+        s = row.get("pool_summary") or {}
+        self.assertEqual(s.get("requested_model"), "fabric-web")
+        self.assertEqual((s.get("final_target") or {}).get("provider"), "prov-ok")
+
+    def test_pool_unavailable_model_column_stays_logical(self):
+        """A-PS3：无 admitted 候选（pool_unavailable）回落逻辑池名（IF
+        _send_pool_error_* 同构——物理身份无从谈起，逻辑名即诊断主体）。"""
+        self._put({"fabric-web": _pool(candidates=[
+            _cloud("c1", 1, "prov-dead", "cloud-model")])})
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-web", "messages": []})
+        self.assertEqual(code, 503)
+        row = self._latest()
+        self.assertEqual(row["model"], "fabric-web")
+        self.assertEqual(row["upstream"], "pool:c1")
+
     def test_first_only_does_not_switch(self):
         self._put({"fabric-web": _pool(strategy="first_only", candidates=[
             _cloud("c1", 1, "prov-dead"),
@@ -922,3 +954,5 @@ class PoolLocalCandidateTest(unittest.TestCase):
         row = _latest_row(self, self.gw)
         self.assertEqual(row["upstream"], "pool:l1")
         self.assertEqual(row["status"], 200)
+        # A-PS3（R-T9-2）：local 候选物理目标 = 引擎 model_name（无 provider 维）
+        self.assertEqual(row["model"], "engine-m")
