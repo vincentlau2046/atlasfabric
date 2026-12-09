@@ -417,6 +417,25 @@ class CloudHttpTest(unittest.TestCase):
         self.assertEqual(out["id"], "msg-stub")  # 桩 /messages 原样响应
         self.assertEqual(_StubUpstream.seen_path[-1], "/v1/messages")
 
+    def test_cloud_anthropic_bare_base_sdk_convention(self):
+        # A-B11（块6 T9，IF forwarder.py:375-379 同构）：裸 anthropic_base
+        # （用户照抄厂商文档、无 /v1 尾）→ 拼 /v1/messages（Anthropic SDK
+        # 惯例）。无条件拼 /messages 会拼出错误 URL（直路与池路径同病）。
+        call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+             {"name": "relay-bare", "api_key": "cloud-key-9",
+              "openai_base": self.stub_base + "/v1",
+              "anthropic_base": self.stub_base})
+        call(f"{self.gw.base_url}/admin/cloud/provider-models", "POST",
+             {"provider": "relay-bare", "action": "enable", "model": "cloud-model-1"})
+        status, out = self._post_data(
+            "/v1/messages",
+            {"model": "cloud-model-1", "max_tokens": 5,
+             "messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual(status, 200)
+        self.assertEqual(out["id"], "msg-stub")
+        # RED：现状无条件拼 /messages——裸 base 应拼 /v1/messages
+        self.assertEqual(_StubUpstream.seen_path[-1], "/v1/messages")
+
     def test_cloud_native_passthrough_bytes_verbatim(self):
         # 终审 I5：原生直通逐字节 verbatim——客户端已用全名时不得重序列化
         #（json 重排会改分隔符/转义等字节形；Review Focus：直通绝不经过转换）。

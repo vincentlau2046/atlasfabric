@@ -198,6 +198,59 @@ class PoolDataPlaneTest(unittest.TestCase):
         self.assertEqual(self.stub.received, [])  # c2 未被尝试（不切换）
 
 
+class PoolAnthropicBaseConventionTest(unittest.TestCase):
+    """A-B11（块6 T9，IF forwarder.py:375-379 同构）：池云候选 anthropic base
+    双约定——尾带 /v1（预设惯例）→ 拼 /messages；裸 base（用户照抄厂商文档）
+    → 拼 /v1/messages（Anthropic SDK 惯例）。无条件拼 /messages 对裸 base
+    拼出错误 URL（与直路同病）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub = BodyStub({"/messages": ("json", (200, _POOL_ANTH_MSG)),
+                              "/v1/messages": ("json", (200, _POOL_ANTH_MSG))})
+        self.stub.start()
+
+    def tearDown(self):
+        self.stub.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _seed_and_post(self, anthropic_base):
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-ab": {"enabled": True,
+                            "openai_base": None,
+                            "anthropic_base": anthropic_base,
+                            "enabled_models": ["cloud-model"],
+                            "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 0,
+                          "pools": {"fabric-ab": _pool(candidates=[
+                              _cloud("c1", 1, "prov-ab", "cloud-model")])}})
+        self.assertEqual(code, 200, out)
+        return call(f"{self.gw.base_url}{MSG}", "POST",
+                    {"model": "fabric-ab", "max_tokens": 16,
+                     "messages": [{"role": "user", "content": "hi"}]})
+
+    def test_bare_base_appends_v1_messages(self):
+        code, out = self._seed_and_post(self.stub.base_url)  # 裸 base
+        self.assertEqual(code, 200, out)
+        # RED：现状无条件拼 /messages——裸 base 应拼 /v1/messages
+        self.assertEqual(self.stub.received[0]["path"], "/v1/messages")
+
+    def test_v1_suffixed_base_appends_messages(self):
+        code, out = self._seed_and_post(self.stub.base_url + "/v1")
+        self.assertEqual(code, 200, out)
+        # 线缆路径恒 /v1/messages（prefix 携带 /v1 + 拼 /messages）——钉不出现
+        # /v1/v1 双前缀（test_cloud_http 同款契约）
+        self.assertEqual(self.stub.received[0]["path"], "/v1/messages")
+
+
 class PoolTimeoutPropagationTest(unittest.TestCase):
     """A-B2（块6 T9；IF proxy/chat_handlers.py:472-490 终审 #7 同构）：池路径
     把剩余预算传导为传输 socket 超时（pre-commit 界面），committed 后
@@ -511,13 +564,25 @@ class PoolIncludeUsageTest(unittest.TestCase):
         self.assertNotIn("stream_options", sent)
 
     def test_anthropic_passthrough_not_injected(self):
-        self.stub.behavior = {"/messages": ("json", (200, _POOL_ANTH_MSG))}
+        # A-B11：anthropic_base 尾带 /v1（预设惯例）→ 线缆路径 /v1/messages
+        # （prefix 携 /v1 + 拼 /messages；本测试兼钉池路径 /v1 分支；裸 base
+        # 分支见 PoolAnthropicBaseConventionTest）
+        self.stub.behavior = {"/v1/messages": ("json", (200, _POOL_ANTH_MSG))}
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-anth": {"enabled": True,
+                              "openai_base": None,
+                              "anthropic_base": self.stub.base_url + "/v1",
+                              "enabled_models": ["cloud-model"],
+                              "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 1)
         self._put([_cloud("c1", 1, "prov-anth", "cloud-model")])
         code, out = call(f"{self.gw.base_url}{MSG}", "POST",
                          {"model": "fabric-pf", "max_tokens": 16,
                           "stream": True,
                           "messages": [{"role": "user", "content": "hi"}]})
         self.assertEqual(code, 200, out)
+        self.assertEqual(self.stub.received[0]["path"], "/v1/messages")
         sent = json.loads(self.stub.received[0]["body"])
         self.assertNotIn("stream_options", sent)
 

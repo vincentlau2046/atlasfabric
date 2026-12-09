@@ -46,6 +46,15 @@ ANTHROPIC_MESSAGES = "/v1/messages"
 INFERENCE_PATHS = (CHAT_COMPLETIONS, ANTHROPIC_MESSAGES)
 
 
+def _anthropic_messages_path(base_url: str) -> str:
+    """A-B11（块6 T9，IF forwarder.py:375-379 同构）：云 anthropic base 双约定
+    兼容（Anthropic SDK 行业惯例）——base 尾带 /v1（预设惯例）→ 拼 /messages；
+    裸 base（用户照抄厂商文档）→ 拼 /v1/messages。无条件拼 /messages 对裸
+    base 拼出错误 URL（直路与池路径同病）。"""
+    stripped = (base_url or "").rstrip("/")
+    return "/messages" if stripped.endswith("/v1") else "/v1/messages"
+
+
 class GatewayServer(ThreadingHTTPServer):
     # SO_REUSEADDR：允许停启后立即重绑同口（前轮连接的 TIME_WAIT 不阻塞监听）；
     # 对「活监听」的占用仍报错（exit 3 语义不变，posix 不因 REUSEADDR 抢占监听）。
@@ -1643,7 +1652,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 if path == ANTHROPIC_MESSAGES:
                     anth_base = crec.get("anthropic_base")
                     if anth_base:
-                        base_url, bridge, upstream_path = anth_base, False, "/messages"
+                        base_url, bridge, upstream_path = \
+                            anth_base, False, _anthropic_messages_path(anth_base)
                     else:
                         base_url = crec.get("openai_base")
                         if not base_url:
@@ -2741,7 +2751,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             # 客户端已用全名时 json 重序列化会改变字节形
                             #（Review Focus：直通绝不经过转换/重排）。
                             upstream_body = json.dumps(payload).encode() if aliased else body
-                            upstream_path = "/messages"
+                            # A-B11：双约定兼容（尾 /v1 → +/messages；裸 base →
+                            # +/v1/messages，IF forwarder.py:375-379 同构）
+                            upstream_path = _anthropic_messages_path(anth_base)
                             bridge = False
                         else:
                             base_url = crec.get("openai_base")
