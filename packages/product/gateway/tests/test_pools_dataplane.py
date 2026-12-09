@@ -311,6 +311,20 @@ class PoolRetryAfterDateTest(unittest.TestCase):
                         f"耗时 {elapsed:.1f}s——date 形被当缺失走了默认 10s 等待")
         self.assertEqual(len(self.stub_ok.received), 1)  # 切至 c2 成功
 
+    def test_http_date_beyond_clamp_still_switches(self):
+        """评审 fail-open 处置：date=+2h（>3600 钳界）钳到 3600 → 仍立即切
+        候选；不得折成 None 走默认 10s 同目标重试（A 桩计数 2 / 耗时 ≈10s）。"""
+        self.stub429.behavior = {CHAT: ("jsonh", (429, {"error": {"message": "quota"}},
+                                                {"Retry-After": email.utils.formatdate(
+                                                    time.time() + 7200, usegmt=True)}))}
+        t0 = time.monotonic()
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-ra", "messages": []})
+        elapsed = time.monotonic() - t0
+        self.assertEqual(code, 200, out)
+        self.assertEqual(len(self.stub429.received), 1)  # 不打回限流上游
+        self.assertLess(elapsed, 5.0, f"耗时 {elapsed:.1f}s——超长 date 折成了默认等待")
+
 
 class PoolIncompatibleSignalTest(unittest.TestCase):
     """A-B5（块6 T9；IF dispatch.py@35aeb10:60,627-634 同构；池 SDD R4）：

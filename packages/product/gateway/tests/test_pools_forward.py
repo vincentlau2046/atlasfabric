@@ -252,11 +252,13 @@ class ActionTableTest(ForwardBase):
         self.assertEqual(rec.candidate_id, "c2")
 
 
-class ParseRetryAfterTest(unittest.TestCase):
+class ParseRetryAfterTest(ForwardBase):
     """A-B4（块6 T9，IF forwarder.py:82-105 终审 #12 同构）：Retry-After 双形
-    解析——延迟秒数（含小数）与 HTTP-date；0..3600 钳制，缺失/非法/超长 →
-    None（调用方回退默认等待）。部分 provider 返回 date 形，float(int(...))
-    解析会静默丢弃 → 池层拿不到等待时长、长等待窗内过早打同一候选。"""
+    解析——延迟秒数（含小数）与 HTTP-date。缺失/畸形/非有限/负值 → None
+    （调用方回退默认等待）；0..3600 原值保留；超 3600 钳到 3600（不折 None，
+    保 run_attempts 30s failover 阈值生效——评审 2026-12-09 fail-open 处置）。
+    部分 provider 返回 date 形，float(int(...)) 解析会静默丢弃 → 池层拿不到
+    等待时长、长等待窗内过早打同一候选。"""
 
     def test_integer_and_float_seconds(self):
         self.assertEqual(pools.parse_retry_after("120"), 120.0)
@@ -271,11 +273,19 @@ class ParseRetryAfterTest(unittest.TestCase):
         past = email.utils.formatdate(time.time() - 30, usegmt=True)
         self.assertIsNone(pools.parse_retry_after(past))
 
-    def test_clamp_beyond_3600_is_none(self):
-        # 0..3600 钳制：超长（date 形 +2h / 整数 99999）→ None（默认等待）
+    def test_clamp_beyond_3600_caps_not_discards(self):
+        # 0..3600 钳制：超长值钳到 3600（不折 None）——超长 Retry-After 须走
+        # run_attempts 的 30s failover 阈值切候选，不得折成默认 10s 同目标
+        # 重试打回限流上游（评审 2026-12-09 fail-open 处置）
         far = email.utils.formatdate(time.time() + 7200, usegmt=True)
-        self.assertIsNone(pools.parse_retry_after(far))
-        self.assertIsNone(pools.parse_retry_after("99999"))
+        self.assertEqual(pools.parse_retry_after(far), 3600.0)
+        self.assertEqual(pools.parse_retry_after("99999"), 3600.0)
+
+    def test_non_finite_is_malformed_none(self):
+        # 非有限 float（inf/nan）视同畸形 → None（默认等待）
+        self.assertIsNone(pools.parse_retry_after("inf"))
+        self.assertIsNone(pools.parse_retry_after("nan"))
+        self.assertIsNone(pools.parse_retry_after("1e999"))
 
     def test_negative_is_none(self):
         self.assertIsNone(pools.parse_retry_after("-5"))
@@ -284,6 +294,19 @@ class ParseRetryAfterTest(unittest.TestCase):
         self.assertIsNone(pools.parse_retry_after("not-a-date"))
         self.assertIsNone(pools.parse_retry_after(None))
         self.assertIsNone(pools.parse_retry_after(""))
+
+    def test_clamped_value_drives_failover_switch(self):
+        """钳值经动作表生效：retry_after=3600（>30s 阈值）→ 立即切下一候选，
+        不等待、不同目标重试。"""
+        clock = FakeClock()
+        acs = [_ac("c1"), _ac("c2")]
+        tr = self.make_transport([_res(status=429, retry_after=3600.0),
+                                  _res(ok=True, status=200)])
+        out = pools.run_attempts(_pool_body(), acs, tr, monotonic=clock.mono,
+                                 sleep=clock.sleep)
+        self.assertTrue(out.ok)
+        self.assertEqual(out.candidate_id, "c2")
+        self.assertEqual(clock.t, 1000.0)  # 不等待
 
 
 class CooldownStoreTest(unittest.TestCase):

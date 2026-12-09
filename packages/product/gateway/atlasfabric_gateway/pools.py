@@ -261,6 +261,7 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
 
 # ---------- 转发与回退（T4：IF pool_forward.py @35aeb10 移植，方案 R4） ----------
 
+import math
 import threading
 import time as _time
 from datetime import datetime, timezone
@@ -274,12 +275,17 @@ MAX_RETRY_WAIT_S = 30.0             # Retry-After 上限：超过 → 直接切�
 
 def parse_retry_after(raw, *, now=None):
     """A-B4（块6 T9，IF forwarder.py:82-105 终审 #12 同构）：解析 Retry-After
-    秒数；缺失/非法/超长 → None（调用方用默认值）。
+    秒数；缺失/畸形 → None（调用方用默认值）。
 
     支持 RFC 7231 两种格式：延迟秒数（"120"，含小数）与 HTTP-date（部分
     provider 返回日期形式，float(int(...)) 解析会静默丢弃 → 池层拿不到等待
-    时长，长等待窗内过早打同一候选）。HTTP-date 取 (date - now) 秒数；
-    0..3600 钳制——过去/负值/超 1h → None。
+    时长，长等待窗内过早打同一候选）。HTTP-date 取 (date - now) 秒数。
+
+    钳制语义（评审 2026-12-09 fail-open 处置，较 IF 字面收紧）：缺失/畸形/
+    非有限值（inf/nan）/负值（过去时刻）→ None 回默认等待；0..3600 原值
+    保留；超 3600 **钳到 3600 不折 None**——超长 Retry-After（含恶意上游）
+    必须经 run_attempts 的 MAX_RETRY_WAIT_S 阈值切候选，不得折成默认 10s
+    同目标重试打回限流上游。
     """
     if not raw:
         return None
@@ -294,7 +300,9 @@ def parse_retry_after(raw, *, now=None):
             now_dt = (datetime.now(timezone.utc) if now is None
                       else datetime.fromtimestamp(now, tz=timezone.utc))
             val = (dt - now_dt).total_seconds()
-        return val if 0 <= val <= 3600 else None
+        if not math.isfinite(val) or val < 0:
+            return None
+        return val if val <= 3600 else 3600.0
     except (TypeError, ValueError, OverflowError):
         return None
 
