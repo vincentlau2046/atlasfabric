@@ -99,6 +99,26 @@
 write_state）记账——夹具层可接受，下次动改经 write_state；N-1（pkill 匹配面）
 记录。
 
+## 发版收口（0.1.16，2026-12-09）
+
+- **合入**：PR #88 → main `6c96948`；CI 三门 @c25b987 全绿（评审处置批后）。
+- **双端制品验收**：Mac 独立构建 @6c96948 → **tgz 全件跨平台逐字节相同**
+  （`7adb298f…b400f` 双端同；gzip 头 0x03 双侧——**B 归一化首版实测生效**，
+  判据回到 tgz 字面，tar 层判据保留兜底）。
+- **发布**：tag `v0.1.16` @ 6c96948 → GH Release（验收原件 + sha256 清单）→
+  publish.yml run **48297400645**：SHA256 校验 OK → `npm publish --provenance`
+  **受理成功**（12:02:17Z `+ @atlaswork/atlasfabric@0.1.16`）→ registry 复核窗
+  8 轮全 404 → **运行取消**（复核窗耗尽后人工取消以解锁日志；未重发防 409）。
+- **发布运维注记（npm 写路径异常窗）**：publish 受理与 packument 可见性分离
+  **约 80 分钟**（13:20Z 起 dist-tags.latest=0.1.16 可见；npm status 全程
+  Operational）。处置=等可见性、不重发（重发在版本迟到落地时 409、在真丢失时
+  才有效——以 packument 直查为判）。记账为发布操作规程增补：复核窗超时后先
+  packument 直查再决定，不自动重发。
+- **registry 三验**：①latest=0.1.16；②`dist.integrity`
+  sha512-1fVwx08B6lv…euw== == sha512(验收原件) 逐字节；③npm pack 取件
+  sha256 = `7adb298f…b400f` == 验收原件；④SLSA v1 provenance 在案。
+- **收口批**（本 PR）：CHANGELOG 翻「正式发布」+ 本节。
+
 ## 任务分解（5a，TDD）
 
 - [ ] T1 回滚矩阵 stub 用例（RED 3 例：switch 失败回滚/抢注回滚/start 失败清理）
