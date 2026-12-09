@@ -8,7 +8,7 @@
 
 - **版本**：`@atlaswork/*` 固定 `0.1.x` 只升 patch 位（0.1.0 → 0.1.1 → …），次/主位冻结；
   每轮修改一个 patch，PR 内 bump + CHANGELOG 加行；
-- **发布**：每个产品版本只有一位发版主责，统筹版本位、CHANGELOG、tag 和发布。指定已合入 `main` 的提交构建唯一最终 tgz；双端对同一 SHA256 验收后才给该提交打 tag。按当次授权触发 `publish.yml`，只校验并发布验收原件、不重打；首发前必须 `npm publish --dry-run`；
+- **发布**：每个产品版本只有一位发版主责，统筹版本位、CHANGELOG、tag 和发布。指定已合入 `main` 的提交构建唯一最终 tgz；双端对同一 SHA256 验收后才给该提交打 tag（跨平台判据 = tar 层同 sha：`gzip -dc X.tgz | sha256sum`——gzip 头 OS 字节由平台 zlib 写入，tgz 全件同 sha 仅同平台可比；0.1.15 验收实证）按当次授权触发 `publish.yml`，只校验并发布验收原件、不重打；首发前必须 `npm publish --dry-run`；
 - **唯一主线**：`origin/main` 是唯一长期开发主线；一切经目标为 `main` 的 PR，禁直推、强推或删除 `main`。发布 tag 不另开主线；任务分支合入后清理；commit 用 conventional commits；
 - **token 红线**：npm token 在 `~/.ssh/npmjs-atlas-token.txt`（用法
   `npm --userconfig ~/.ssh/npmrc-atlas <cmd>`）；内容永不打印、永不入库，文件 600；

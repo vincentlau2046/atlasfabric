@@ -174,6 +174,27 @@
   T8 过程修复（随步暴露）：requestlog 迁移库读路径 rowid（B4-20，
   639f0a3）；stub-upstream 增 --mode always-429/always-400 + /__count。
 
+## 发版收口（0.1.15，2026-12-09）
+
+- **合入**：PR #85 → main `afec5d2`（merge）；CI 三门 @3088e65 全绿。
+- **双端制品验收**：Mac 独立构建 @afec5d2 → tar 层逐字节相同（153 条目 /
+  61,161,472 B / 同 sha256 `244171e5…b6e0`）；tgz 层差 1 字节 = gzip 头 OS 字节
+  （darwin 0x13 / linux 0x03，平台 zlib 所写）。对照实验：单字节修补在 0.1.15 与
+  0.1.14 上均精确复现发布方哈希——非内容回归。**裁决 A+B**（PR #85 处置评论
+  7546933993）：以发布方件 `439b18e2…60c2` 放行；判据改 tar 层同 sha（跨平台字面
+  成立，CLAUDE.md 发布条已修）；B 归一化 `gz[9]=0x03` 本批落（build-product.mjs，
+  下一发版跨平台 tgz 同 sha 可达）。M-A2 演进记账：0.1.14 双端验收未做独立重建
+  （仅旁侧 shasum），此判据缺口本次首次暴露。
+- **发布**：tag `v0.1.15` @ afec5d2 → GH Release（验收原件 + sha256 清单）→
+  publish.yml run **48274281959 success**（expected_sha256 绑定原件；`npm publish
+  --provenance` 原件直发不重 pack）。
+- **registry 三验**：①`npm view version` = 0.1.15；②`dist.integrity`
+  sha512-6hrus…fA== == sha512(验收原件) 逐字节；③registry tarball 取件
+  sha256 = 439b18e2…60c2 == 验收原件（CDN 边缘滞后 ~6 分钟：元数据/integrity/
+  provenance 先可见、tarball 端点后至——退避重试即达，记账为三验操作注记）；
+  ④provenance SLSA v1 attestation 在案。
+- **收口批**（本 PR）：CHANGELOG 翻「正式发布」+ CLAUDE.md 判据修订 + B 归一化。
+
 ## 放行证据（未执行的新门禁，隔离根合成验收）
 
 路线图 §1.2 块4 行逐条：tgz 双 stub 建池、调序、409、限额重试与拒绝不回落；一个页改序，另页与下一请求观察到同一新落点；保留非池直路由。§1.1 行补充：dry-run 与真实推理命中同一目标；陈旧 revision 409 不改配置；模型发现、协议入口、显式拒绝不回落分别验。
