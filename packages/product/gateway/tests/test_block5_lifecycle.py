@@ -270,3 +270,67 @@ class T4ConfigDriftTest(Block5LifecycleBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class T4RemovedDriftTest(Block5LifecycleBase):
+    """评审 F-1：删除 owned 引擎声明 → 漂移事件（对称遍历）+ 不重启。"""
+
+    def test_remove_owned_declaration_emits_drift(self):
+        self.put_engines({"e1": engine_spec(self.ports["e1"], "healthy",
+                                            models=["m1"])})
+        code, out, _ = self.start("e1")
+        self.assertEqual(code, 200, out)
+        _, v1, _ = call(f"{self.gw.base_url}/api/engines")
+        pid1 = v1["engines"]["e1"]["pid"]
+        self.put_engines({})   # 声明整体删除（payload 不再有 e1）
+        _, v2, _ = call(f"{self.gw.base_url}/api/engines")
+        self.assertNotIn("e1", v2["engines"])   # 声明已删（漂移前提）
+        mgr = self.gw.server.mgr
+        self.assertEqual(mgr.probe_health({"port": self.ports["e1"]}),
+                         "healthy")   # 进程未被杀/未被重启——仍在跑
+        self.assertEqual(pid1, v1["engines"]["e1"]["pid"])
+        _, an, _ = call(f"{self.gw.base_url}/api/anomalies?limit=50")
+        self.assertTrue(any(
+            e.get("category") == "config"
+            and "removed_drift" in (e.get("message") or "")
+            for e in an.get("events", [])),
+            "删除 owned 声明应发 removed_drift 事件")
+
+
+class T3ConvergeIncompleteTest(Block5LifecycleBase):
+    """评审 F-2：CAS 耗尽 → converge_incomplete 可见（不再静默）。"""
+
+    PID = "llm.stub-echo"
+
+    def test_cas_exhaustion_reports_incomplete(self):
+        from atlasfabric_gateway import config, packs as packs_mod
+        spec = {"type": "generic", "models": ["stub-pack-model"],
+                "port": self.ports["e1"], "gpu_role": "none",
+                "launch": {"argv": ["x"]}}
+        packs_mod.write_state(self.gw.root,
+                              {self.PID: {"pack_id": self.PID,
+                                          "status": "removing",
+                                          "stage": "removing",
+                                          "engine_spec": spec}})
+        view = config.read_engines(self.gw.root)
+        config.write_engines(self.gw.root,
+                             {**view["engines"], self.PID: spec},
+                             view["revision"])
+        calls = {"n": 0}
+        real = config.write_engines
+
+        def always_conflict(*a, **k):
+            calls["n"] += 1
+            raise config.RevisionConflict(99)
+
+        config.write_engines = always_conflict
+        try:
+            actions = packs_mod.converge_orphan_uninstalls(self.gw.root,
+                                                           self.gw.server.mgr)
+        finally:
+            config.write_engines = real
+        self.assertGreaterEqual(calls["n"], 3)
+        self.assertTrue(any("converge_incomplete" in a for a in actions),
+                        actions)
+        state = packs_mod.read_state(self.gw.root)["packs"][self.PID]
+        self.assertEqual(state["status"], "removing")  # 未收敛，留待下次

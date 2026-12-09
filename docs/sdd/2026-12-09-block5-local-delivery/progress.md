@@ -85,6 +85,20 @@
   双 CHANGELOG；gateway **736+10 绿**；product-e2e **双连跑 47 步 exit 0**
   （tgz 84de4203…d9dd）
 
+## Rulings（评审处置批）
+
+- Ruling B5-12（F-1 采纳）: T4 漂移事件补对称遍历——删除 owned 声明同发
+  removed_drift 事件（最危险形态：操作者以为引擎已不存在而进程仍在跑）；
+  用例断言声明已删 + probe healthy（进程未被杀）+ 事件在场。
+- Ruling B5-13（F-2 采纳+深层缺陷）: converge CAS 耗尽 → converge_incomplete
+  可见；修复中发现并修掉**写前改内存态**缺陷（冲突后内存态与磁盘分叉 → 重试轮
+  静默跳过 = 静默不收敛同族）——重构为「engines CAS → rec 落账 → state 落盘」
+  顺序，rec 未脏可重试；用例 3-conflict 断言 incomplete + 状态未变。
+
+处置：F-1/F-2 采纳修复（14 例测试文件全绿）；F-3（e2e 直写 state 绕过
+write_state）记账——夹具层可接受，下次动改经 write_state；N-1（pkill 匹配面）
+记录。
+
 ## 任务分解（5a，TDD）
 
 - [ ] T1 回滚矩阵 stub 用例（RED 3 例：switch 失败回滚/抢注回滚/start 失败清理）

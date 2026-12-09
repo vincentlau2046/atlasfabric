@@ -144,20 +144,15 @@ def converge_orphan_uninstalls(root: Path, mgr) -> list[str]:
     for _ in range(3):
         view = config.read_engines(root)
         engines = dict(view["engines"])
-        changed = False
+        plan = []  # (pid, rec, outcome)：CAS 写成功后才落账（评审 F-2——
+        #            写前改内存态会让冲突后静默跳过，账本与内存态分叉）
         for pid, rec in orphans.items():
             if rec.get("status") != "removing":
-                continue  # 同轮守卫命中后改 failed，不再重复处理
+                continue
             snap = rec.get("engine_spec")
             es = engines.get(pid)
             if es is not None and es != snap:
-                rec["status"] = "failed"
-                rec["stage"] = "failed"
-                rec["error"] = "engine_modified_since_install"
-                actions.append(
-                    f"pack {pid}: orphan uninstall converged to failed "
-                    "(声明在卸载窗后被外部修改，保留现场)")
-                changed = True
+                plan.append((pid, rec, "failed"))   # 声明保留（不 pop）
                 continue
             if es is not None:
                 try:
@@ -165,17 +160,33 @@ def converge_orphan_uninstalls(root: Path, mgr) -> list[str]:
                 except Exception:  # noqa: BLE001 — 已停/不存在均可收敛
                     pass
                 engines.pop(pid, None)
-            rec["status"] = "removed"
-            rec["stage"] = "removed"
-            actions.append(f"pack {pid}: orphan uninstall converged to removed")
-            changed = True
+            plan.append((pid, rec, "removed"))
+        if not plan:
+            break
         try:
+            # 顺序：engines CAS（可抛）→ rec 落账（纯内存）→ state 落盘——
+            # rec 变更必须在引擎 CAS 成功之后（否则冲突后内存态与磁盘分叉，
+            # 重试轮把已改 removed 的记录跳过 = 静默不收敛，评审 F-2 同族）。
             if engines != view["engines"]:
                 config.write_engines(root, engines, view["revision"])
+            for pid, rec, outcome in plan:
+                rec["status"] = outcome
+                rec["stage"] = outcome
+                if outcome == "failed":
+                    rec["error"] = "engine_modified_since_install"
+                actions.append(f"pack {pid}: orphan uninstall converged "
+                               f"to {outcome}")
             write_state(root, state)
             break
         except config.RevisionConflict:
-            continue  # CAS 争用：对下个 revision 重分析
+            continue  # CAS 争用：对下个 revision 重分析（rec 未脏，可重试）
+    else:
+        # 评审 F-2：CAS 耗尽 ≠ 已收敛——静默返回会让「没收敛成功」不可见
+        #（reconcile 仍 200、数据面继续 503）。显式留痕，不新增错误码。
+        for pid, rec in orphans.items():
+            if rec.get("status") == "removing":
+                actions.append(f"pack {pid}: converge_incomplete "
+                               "(config CAS contention)")
     return actions
 
 

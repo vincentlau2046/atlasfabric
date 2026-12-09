@@ -1913,6 +1913,20 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                "engine_spec_drift（声明与运行态漂移，重启前按旧进程实发）",
                                "配置写不触发自动重启（块5a T4 语义显式化）",
                                f"engine={eid}")
+            # 评审 F-1：对称遍历——声明被删除的 owned 引擎同属漂移（最危险形态：
+            # 操作者以为引擎已不存在，进程还在跑）。漏发即「漂移可见」承诺失效。
+            for eid, old_spec in old_engines.items():
+                if eid in payload["engines"]:
+                    continue
+                try:
+                    kind, _ = mgr.classify(eid, old_spec)
+                except Exception:  # noqa: BLE001 — 探针失败不影响配置写
+                    continue
+                if kind == "owned":
+                    self._emit("config", "info", None, 200,
+                               "engine_spec_removed_drift（声明已删除而引擎仍运行，重启前按旧进程实发）",
+                               "配置写不触发自动重启（块5a T4 语义显式化）",
+                               f"engine={eid}")
             self._json(200, {"revision": revision})
 
         # ---------- 引擎生命周期（③-2 Task 3） ----------
