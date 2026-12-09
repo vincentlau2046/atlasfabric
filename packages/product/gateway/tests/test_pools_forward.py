@@ -216,6 +216,20 @@ class ActionTableTest(ForwardBase):
         self.assertEqual(len(self.events), 2)  # c3 未尝试
         self.assertEqual(out.error_code, "pool_unavailable")
 
+    def test_max_attempts_disk_stock_expands_effective_slots(self):
+        """A-PS6 生效路径（磁盘存量容忍）：池体全量候选数 > max_attempts →
+        有效槽位扩展到全覆盖——0.1.16 存量（未经写侧归一）的后续候选可达
+        （fabric-max 事故语义；IF config.py@35aeb10:298-309 同构）。"""
+        cands = [_cand("c1"), _cand("c2"), _cand("c3")]
+        pool = _pool_body(max_attempts=2, candidates=cands)
+        acs = [pools.AttemptCandidate(c, f"cloud:{c['id']}") for c in cands]
+        tr = self.make_transport([_res(status=None), _res(status=None),
+                                  _res(ok=True, status=200)])
+        out = pools.run_attempts(pool, acs, tr, monotonic=self.clock.mono,
+                                 sleep=self.clock.sleep)
+        self.assertTrue(out.ok)  # RED：现状 2 槽位后 break，c3 不可达
+        self.assertEqual([e[0] for e in self.events], ["c1", "c2", "c3"])
+
     def test_deadline_breaks_loop(self):
         acs = [_ac("c1"), _ac("c2")]
 

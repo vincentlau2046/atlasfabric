@@ -504,6 +504,13 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
     mono = monotonic or _time.monotonic
     do_sleep = sleep or _time.sleep
     max_attempts = max(1, int(pool.get("max_attempts") or 1))
+    # A-PS6 生效路径（磁盘存量容忍）：池体全量候选数 > max_attempts → 有效
+    # 槽位扩展到全覆盖（写侧归一后的运行时兜底防线；fabric-max 事故语义，
+    # IF config.py@35aeb10:298-309 同构）。告警由数据面发射（本层无事件面）。
+    n_all = len([c for c in (pool.get("candidates") or [])
+                 if isinstance(c, dict)])
+    if n_all > max_attempts:
+        max_attempts = n_all
     deadline = ((deadline_start if deadline_start is not None else mono())
                 + (pool.get("deadline_ms") or 60000) / 1000.0)
 

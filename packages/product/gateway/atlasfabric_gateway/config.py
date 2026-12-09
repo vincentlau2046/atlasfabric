@@ -409,6 +409,14 @@ def validate_pools(next_map: dict[str, Any]) -> dict[str, Any]:
             norm_cands.append(norm_cand)
         if issues:
             continue  # 已有 issue：不再产出该池（整体 raise）
+        if len(norm_cands) > max_attempts:
+            # A-PS6（fabric-max 事故 2026-11-21 修复同构，IF
+            # config.py@35aeb10:298-309；池 SDD R1；2026-11-24 用户裁决：
+            # 不得绑定配置迁移）——max_attempts < 候选数 = 后续候选结构性
+            # 不可达（同目标重试还会进一步挤压首试槽位）：写侧归一自动扩展
+            # 有效槽位到全覆盖；磁盘存量由 run_attempts 生效路径兜底，数据面
+            # 发射诊断事件（本函数无事件面）。
+            max_attempts = len(norm_cands)
         merged = dict(pool)  # 未知字段 round-trip 保留（A03 行原则）
         merged.update({"enabled": enabled and bool(norm_cands),
                        "strategy": strategy,

@@ -677,6 +677,69 @@ class PoolErrorContractTest(unittest.TestCase):
             stub400.stop()
 
 
+class PoolMaxAttemptsStockTest(unittest.TestCase):
+    """A-PS6 端到端（fabric-max 事故修复同构，IF config.py@35aeb10:298-309；
+    池 SDD R1）：磁盘存量（旧版写入、未经新写侧归一）max_attempts < 候选数
+    → 运行时扩展生效（后续候选可达）+ 诊断事件（IF 告警同构）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub_ok = BodyStub({CHAT: ("json", (200, _UPSTREAM_OK))})
+        self.stub_ok.start()
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-dead-a": {"enabled": True,
+                                "openai_base": "http://127.0.0.1:1",
+                                "anthropic_base": None,
+                                "enabled_models": ["cloud-model"],
+                                "model_specs": {}, "aliases": {}},
+                "prov-dead-b": {"enabled": True,
+                                "openai_base": "http://127.0.0.1:2",
+                                "anthropic_base": None,
+                                "enabled_models": ["cloud-model"],
+                                "model_specs": {}, "aliases": {}},
+                "prov-ok": {"enabled": True,
+                            "openai_base": self.stub_ok.base_url,
+                            "anthropic_base": None,
+                            "enabled_models": ["cloud-model"],
+                            "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+
+    def tearDown(self):
+        self.stub_ok.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_disk_stock_expansion_reaches_third_candidate_with_event(self):
+        # 直接 write_pools 原始体（绕过 validate_pools 写侧归一——模拟
+        # 0.1.16 存量文件；max_attempts=2 < 候选数 3）
+        stock = _pool(max_attempts=2, candidates=[
+            _cloud("c1", 1, "prov-dead-a", "cloud-model"),
+            _cloud("c2", 2, "prov-dead-b", "cloud-model"),
+            _cloud("c3", 3, "prov-ok", "cloud-model")])
+        config.write_pools(self.gw.root, {"fabric-web": stock}, 0)
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-web", "messages": [{"role": "user",
+                                                               "content": "hi"}]})
+        self.assertEqual(code, 200, out)  # RED：现状 2 槽位后 pool_unavailable 503
+        row = _latest_row(self, self.gw)
+        self.assertEqual(row["upstream"], "pool:c3")
+        s = row.get("pool_summary") or {}
+        self.assertEqual(s.get("attempt_count"), 3)
+        # 扩展生效须有诊断事件（IF 告警同构：提示择机对齐 max_attempts）
+        _, ev = call(f"{self.gw.base_url}/api/anomalies?limit=100")
+        hit = [e for e in ev["events"]
+               if e["category"] == "config"
+               and "max_attempts" in (e.get("message") or "")]
+        self.assertTrue(hit, "缺 max_attempts 扩展诊断事件")
+        self.assertIn("fabric-web", hit[0].get("detail") or "")
+        self.assertIn("auto-extended", hit[0]["message"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

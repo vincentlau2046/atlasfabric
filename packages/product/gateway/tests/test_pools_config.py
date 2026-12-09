@@ -89,6 +89,28 @@ class PoolsDomainTest(unittest.TestCase):
                 with self.assertRaises(config.PoolsValidationError):
                     config.validate_pools({"fabric-web": _pool(max_attempts=bad)})
 
+    def test_validate_max_attempts_expands_to_candidate_count(self):
+        """A-PS6（fabric-max 事故修复同构，IF config.py@35aeb10:298-309；池 SDD
+        R1）：max_attempts < 候选数 = 后续候选结构性不可达——写侧归一自动扩展
+        有效槽位到全覆盖（2026-11-24 用户裁决：不得绑定配置迁移）。"""
+        cands = [{"id": f"c{i}", "priority": i, "kind": "cloud",
+                  "provider": "prov", "model_id": f"m{i}"} for i in (1, 2, 3)]
+        out = config.validate_pools(
+            {"fabric-web": _pool(max_attempts=1, candidates=cands)})
+        self.assertEqual(out["fabric-web"]["max_attempts"], 3)  # RED：按原值保留
+        # 不小于候选数时不动
+        out = config.validate_pools({"fabric-web": _pool(max_attempts=5)})
+        self.assertEqual(out["fabric-web"]["max_attempts"], 5)
+
+    def test_validate_max_attempts_expansion_beyond_input_range(self):
+        """扩展不受 1..10 输入域约束（IF 同：扩展值=候选数，配置迁移豁免）。"""
+        cands = [{"id": f"c{i}", "priority": i, "kind": "cloud",
+                  "provider": "prov", "model_id": f"m{i}"}
+                 for i in range(1, 13)]
+        out = config.validate_pools(
+            {"fabric-web": _pool(max_attempts=2, candidates=cands)})
+        self.assertEqual(out["fabric-web"]["max_attempts"], 12)
+
     def test_validate_deadline_range(self):
         for bad in (999, 300001):
             with self.subTest(deadline_ms=bad):

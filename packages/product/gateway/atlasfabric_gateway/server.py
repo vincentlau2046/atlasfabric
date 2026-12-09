@@ -1903,6 +1903,21 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     c, (cand_view.get(c.get("id")) or {}).get("fingerprint")
                     or f"pool-cand:{c.get('id')}")
                 for c in sel.ordered]
+            # A-PS6：磁盘存量（未经写侧归一）max_attempts < 候选数 → 运行时
+            # 扩展生效并告警（IF config.py@35aeb10:298-309 告警同构，提示择机
+            # 对齐）；写侧归一后的配置不再触发（扩展值已入盘）
+            cfg_ma = pool_body.get("max_attempts")
+            n_cands = len([c for c in (pool_body.get("candidates") or [])
+                           if isinstance(c, dict)])
+            if (isinstance(cfg_ma, int) and not isinstance(cfg_ma, bool)
+                    and n_cands > cfg_ma):
+                self._emit(
+                    "config", "warning", model, None,
+                    f"max_attempts ({cfg_ma}) < candidate count ({n_cands})"
+                    f" — auto-extended to {n_cands}",
+                    "配置 max_attempts 低于候选数（fabric-max 事故同构，"
+                    "A-PS6 自动扩展生效；请择机对齐 max_attempts）",
+                    f"pool={model}")
             cproviders = cloud_mod.read_cloud(root)["providers"]
             engines_cfg = config.read_engines(root)["engines"]
 
