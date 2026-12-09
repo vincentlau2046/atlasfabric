@@ -118,11 +118,33 @@
   改 → 整域 PUT（expected_revision 绑定读取代）」；409 → 横幅 + 重取，不自动
   重放用户改动（静默覆盖违背 CAS 本意）。代价：并发写窗略大（全量替换 vs
   原子翻转），由写校验器 fail-closed 兜底。
+- Ruling B4-18（e2e 假时钟口径）: R9 的「429 Retry-After 假时钟用例」在单测层以
+  FakeClock 验收（T4 已交付）；tgz 制品级 e2e 用真时间轴（Retry-After: 1）观测
+  同款动作表路径（同目标重试恰 2 次触达后按序切）——制品级进程不可注入时钟，
+  语义等价、验收面互补。
+- Ruling B4-19（e2e 相间冷却隔离）: 连接失败/429 终局都会给候选指纹
+  （cloud:<provider>）上冷却——步 30 各相以独立 provider 名（pool-relay-a..d
+  指向同端口）取新指纹，避免上一相冷却遮蔽下一相动作表路径；首杀相
+  （30c）保留同指纹以同时验证「冷却后不改投」的真实行为面。
+- Ruling B4-20（迁移读路径 rowid）: T8 e2e 步 30 暴露 0.1.8 起潜伏缺陷——
+  v0 夹具库（无 id 列）迁移后 recent()/window_rows() ORDER BY id 崩
+  （迁移仅 ALTER 补列；此前迁移后无调用方故未爆）。修=读路径 rowid
+  （id≡rowid 别名/隐式 rowid 语义一致），LegacySchemaMigrationTest 2 例
+  RED→GREEN；main 上同伏（非本分支引入），独立 fix 提交 639f0a3。
+
 - Ruling B4-17（dry-run 只对已发布快照）: AF dry-run 端点无 config 预览形
   （T3 定稿零副差别名），页面预览即「已发布配置的双协议现判」；编辑中未发布
   草稿以「应用后可见判定」为契约，页面文案不承诺草稿预览。
 
-- T8 e2e 门禁 + 版本位 **0.1.15（按合入序；0.1.14 已被块3 修复批 PR#82 占用并发布——评审 I4）** + 双 CHANGELOG（R9）；**dry-run 决策表与实发落点显式相等断言（评审增补）**。
+- [x] T8 e2e 门禁 + 版本位 **0.1.15**（三镜像 pyproject/__init__/product package.json）+
+  双 CHANGELOG（根 0.1.23 + product 0.1.15）（R9）；dry-run 决策表与实发落点
+  **显式相等断言**落地（30a，评审增补）。product-e2e 步 30 全链绿
+  （30a..30f：dry-run==实发/调序+代令牌/按序切/first_only 不改投计数证/
+  429 重试后切/400 不回落/409 零写入）——44 步全绿 exit 0（2026-12-09，
+  第 9 轮收敛：步 28/28b schema 期望 v4→v5、30a 断言侧 String(null)、
+  步 30 桩 trap 收口、rowid 修复、30d/e 冷却相隔离）。
+  T8 过程修复（随步暴露）：requestlog 迁移库读路径 rowid（B4-20，
+  639f0a3）；stub-upstream 增 --mode always-429/always-400 + /__count。
 
 ## 放行证据（未执行的新门禁，隔离根合成验收）
 

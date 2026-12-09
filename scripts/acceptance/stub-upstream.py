@@ -8,13 +8,38 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+# 块4 T8：池动作表故障模式（全局开关，仅池步骤的新实例使用；
+# healthy 缺省 = 既有步骤零改动）。请求计数供 e2e 断言「未改投」。
+REQUEST_COUNT = {"n": 0}
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    mode = "healthy"  # healthy | always-429 | always-400
 
     def log_message(self, *args):
         pass
 
+    def _maybe_fail(self):
+        """故障模式注入：429 带 Retry-After（池同目标重试语义）；400 终止类
+        （池不回落语义）。healthy 恒 False——既有步骤零改动。"""
+        REQUEST_COUNT["n"] += 1
+        if self.mode == "always-429":
+            self._json(429, {"error": {"message": "stub rate-limited",
+                                       "type": "rate_limit_error"}},
+                       extra_headers={"Retry-After": "1"})
+            return True
+        if self.mode == "always-400":
+            self._json(400, {"error": {"message": "stub bad request",
+                                       "type": "invalid_request_error"}})
+            return True
+        return False
+
     def do_GET(self):
+        # 块4 T8：池改投断言读请求计数（e2e 断言「未改投」）
+        if self.path == "/__count":
+            self._json(200, {"requests": REQUEST_COUNT["n"]})
+            return
         # 云端块 e2e：discover/provider-test 探针打 /models 列表端点
         if self.path.endswith("/models"):
             b = json.dumps({"data": [{"id": "discovered-e2e-model"}]}).encode()
@@ -28,6 +53,8 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True, "stub": "upstream"})
 
     def do_POST(self):
+        if self._maybe_fail():
+            return
         n = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(n)
         try:
@@ -64,10 +91,12 @@ class Handler(BaseHTTPRequestHandler):
                              "usage": {"prompt_tokens": 11, "completion_tokens": 7,
                                        "prompt_tokens_details": {"cached_tokens": 3}}})
 
-    def _json(self, code, obj):
+    def _json(self, code, obj, extra_headers=None):
         b = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
@@ -76,5 +105,8 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--mode", choices=["healthy", "always-429", "always-400"],
+                    default="healthy")
     args = ap.parse_args()
+    Handler.mode = args.mode
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
