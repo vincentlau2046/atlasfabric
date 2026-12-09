@@ -1,6 +1,7 @@
 # 请求日志（实施计划 Task 3）：SQLite 元数据账——无请求体、无密钥。
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -35,6 +36,9 @@ _MIGRATION_COLUMNS: list[tuple[int, str, str]] = [
     (2, "tokens_out", "INTEGER"),
     # v4（P2 D5）：审计列——命中（或尝试）的 key 名；401 无身份行为 NULL
     (4, "key_name", "TEXT"),
+    # v5（块4 T5/N7）：pool_summary v1（JSON：动作表计数/目标身份/固定码，
+    # C1 纪律无上游原文）——池请求一行一摘要
+    (5, "pool_summary", "TEXT"),
 ]
 
 # v3：窗口查询时间索引（终审 Important——/metrics 抓取在写锁内，全表 SCAN 实测
@@ -45,7 +49,7 @@ _MIGRATION_INDEXES: list[tuple[int, str]] = [
 
 
 class RequestLog:
-    SCHEMA_VERSION = 4
+    SCHEMA_VERSION = 5
 
     def __init__(self, db_path: Path):
         # mode 0700：RequestLog 早于根布局初始化构造时父目录仍受控（正常流 data/ 已由
@@ -90,17 +94,20 @@ class RequestLog:
                response_bytes: int, error: str | None = None, *,
                ttft_ms: int | None = None, tokens_in: int = 0,
                tokens_in_cached: int = 0, tokens_out: int = 0,
-               key_name: str | None = None) -> None:
+               key_name: str | None = None,
+               pool_summary: dict | None = None) -> None:
         with self._write_lock:
             self._conn.execute(
                 "INSERT INTO requests (ts, route, model, upstream, status, duration_ms, request_bytes, response_bytes, error,"
-                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (now_iso(), route, model, upstream, int(status), int(duration_ms),
                  int(request_bytes), int(response_bytes), error,
                  None if ttft_ms is None else self._clamp_token(ttft_ms),
                  self._clamp_token(tokens_in), self._clamp_token(tokens_in_cached),
-                 self._clamp_token(tokens_out), key_name),
+                 self._clamp_token(tokens_out), key_name,
+                 json.dumps(pool_summary, ensure_ascii=False)
+                 if pool_summary is not None else None),
             )
             self._conn.commit()
 
@@ -110,16 +117,28 @@ class RequestLog:
             return int(cur.fetchone()[0])
 
     def recent(self, limit: int = 50) -> list[dict]:
+        # ORDER BY rowid（非 id）：v0 夹具库经启动迁移无显式 id 列（迁移仅
+        # ALTER 补列），rowid 对两种表形语义一致（T8 e2e 步 30 暴露的 0.1.8
+        # 起潜伏缺陷——首列 PRIMARY KEY 库形 id≡rowid 别名，无 id 库形用隐式 rowid）。
         with self._write_lock:
             cur = self._conn.execute(
                 "SELECT ts, route, model, upstream, status, duration_ms, request_bytes, response_bytes, error,"
-                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name "
-                "FROM requests ORDER BY id DESC LIMIT ?",
+                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary "
+                "FROM requests ORDER BY rowid DESC LIMIT ?",
                 (int(limit),),
             )
             cols = ["ts", "route", "model", "upstream", "status", "duration_ms", "request_bytes", "response_bytes", "error",
-                    "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out", "key_name"]
-            return [dict(zip(cols, row)) for row in cur.fetchall()]
+                    "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out", "key_name", "pool_summary"]
+            rows = []
+            for row in cur.fetchall():
+                d = dict(zip(cols, row))
+                if d.get("pool_summary"):
+                    try:
+                        d["pool_summary"] = json.loads(d["pool_summary"])
+                    except ValueError:
+                        pass  # 损坏摘要原样透出（诊断面不炸）
+                rows.append(d)
+            return rows
 
     def window_rows(self, from_ts: str | None) -> list[dict]:
         """按窗口起点取行（from_ts=None → 全历史），供 /api/metrics 聚合。"""
@@ -127,11 +146,11 @@ class RequestLog:
             if from_ts is None:
                 cur = self._conn.execute(
                     "SELECT ts, model, status, duration_ms, ttft_ms, tokens_in, tokens_in_cached, tokens_out, error "
-                    "FROM requests ORDER BY id ASC")
+                    "FROM requests ORDER BY rowid ASC")
             else:
                 cur = self._conn.execute(
                     "SELECT ts, model, status, duration_ms, ttft_ms, tokens_in, tokens_in_cached, tokens_out, error "
-                    "FROM requests WHERE ts >= ? ORDER BY id ASC", (from_ts,))
+                    "FROM requests WHERE ts >= ? ORDER BY rowid ASC", (from_ts,))
             cols = ["ts", "model", "status", "duration_ms", "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out", "error"]
             return [dict(zip(cols, row)) for row in cur.fetchall()]
 

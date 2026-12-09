@@ -1,0 +1,274 @@
+# 块4 T5 RED：数据面池分支——fabric-* 先于 engine/upstream/cloud 三级判定。
+#   D5：unknown_pool 400（唯一数据面可观测变化）；select 错误 → 503 结构化码；
+#   实发经 run_attempts 动作表（连接失败切换 / first_only 不切换）；
+#   pool_summary v1 入请求账（recent() 透出）。
+import json
+import time
+import unittest
+
+from atlasfabric_gateway import cloud as cloud_mod
+from atlasfabric_gateway import config
+from tests._harness import GatewayFixture, engine_spec, fresh_port
+from tests.test_bridge_http import CHAT, KEY, BodyStub, call
+from tests.test_pools_config import _pool
+
+
+def _cloud(cid, priority, provider, model_id="cloud-model"):
+    return {"id": cid, "priority": priority, "kind": "cloud",
+            "provider": provider, "model_id": model_id}
+
+
+def _latest_row(tc, gw):
+    """最新记账行（2s 轮询；PoolDataPlaneTest/PoolLocalCandidateTest 共用）。"""
+    deadline = time.time() + 2.0
+    while True:
+        code, out = call(f"{gw.base_url}/api/requests?limit=1")
+        rows = out.get("requests") or []
+        if rows:
+            return rows[0]
+        if time.time() >= deadline:
+            tc.fail("记账行 2s 内未出现")
+        time.sleep(0.05)
+
+
+_UPSTREAM_OK = {"id": "chatcmpl-p1", "model": "cloud-model",
+                "choices": [{"finish_reason": "stop",
+                             "message": {"role": "assistant",
+                                         "content": "pool-ok"}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2}}
+
+
+class PoolDataPlaneTest(unittest.TestCase):
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub = BodyStub({CHAT: ("json", (200, _UPSTREAM_OK))})
+        self.stub.start()
+        self.stub401 = BodyStub({CHAT: ("json",
+                                        (401, {"error": {"message": "denied"}}))})
+        self.stub401.start()
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-401": {"enabled": True,
+                             "openai_base": self.stub401.base_url,
+                             "anthropic_base": None,
+                             "enabled_models": ["cloud-model"],
+                             "model_specs": {}, "aliases": {}},
+                "prov-401b": {"enabled": True,
+                              "openai_base": self.stub401.base_url,
+                              "anthropic_base": None,
+                              "enabled_models": ["cloud-model"],
+                              "model_specs": {}, "aliases": {}},
+                "prov-dead": {"enabled": True,
+                              "openai_base": "http://127.0.0.1:1",
+                              "anthropic_base": None,
+                              "enabled_models": ["cloud-model"],
+                              "model_specs": {}, "aliases": {}},
+                "prov-ok": {"enabled": True,
+                            "openai_base": self.stub.base_url,
+                            "anthropic_base": None,
+                            "enabled_models": ["cloud-model"],
+                            "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+
+    def tearDown(self):
+        self.stub.stop()
+        self.stub401.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _put(self, pools, expected_revision=0):
+        return call(f"{self.gw.base_url}/admin/pools", "PUT",
+                    {"expected_revision": expected_revision, "pools": pools})
+
+    def _latest(self):
+        return _latest_row(self, self.gw)
+
+    def test_dry_run_shows_cooldown_after_failure(self):
+        """评审 F-1：传输失败冷却须呈现于 dry-run 决策表（此前四处调用
+        未注入 cooling_fingerprints，决策表永不出现 cooldown）。"""
+        self._put({"fabric-pf": _pool(candidates=[
+            _cloud("c1", 1, "prov-401", "cloud-model"),
+            _cloud("c2", 2, "prov-ok", "cloud-model")])})
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-pf", "messages": []})
+        self.assertEqual(code, 200, out)  # 401 冷却后按序切 c2 成功
+        _, out = call(f"{self.gw.base_url}/admin/pools/dry-run", "POST",
+                      {"pool": "fabric-pf", "protocol": "openai"})
+        reasons = {d["candidate_id"]: d["reason"] for d in out["decisions"]}
+        self.assertEqual(reasons["c1"], "cooldown")
+        self.assertEqual(reasons["c2"], "ok")
+
+    def test_first_only_cooled_head_fallback_disabled(self):
+        """评审 F-1/B4-10 口径端到端：first_only 链首冷却 → 503
+        fallback_disabled（此前选择层判 ok → 准入层拒绝 → pool_unavailable）。"""
+        self._put({"fabric-fo": _pool(strategy="first_only", candidates=[
+            _cloud("c1", 1, "prov-401b", "cloud-model")])})
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-fo", "messages": []})
+        self.assertEqual(code, 503)
+        self.assertEqual(out["error"], "pool_unavailable")  # 首请求：无冷却，尝试后失败
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-fo", "messages": []})
+        self.assertEqual(code, 503)
+        # 次请求：首请求 401 已给 cloud:prov-401b 上冷却 → 选择层排除链首
+        #（独立指纹：CooldownStore 进程级共享，不与他用例串扰）
+        self.assertEqual(out["error"], "fallback_disabled")
+
+    def test_unknown_pool_400(self):
+        """D5 RED：fabric-* 无池命中 → 400 unknown_pool（唯一数据面行为变化）。"""
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-nope", "messages": [{"role": "user",
+                                                                "content": "hi"}]})
+        self.assertEqual(code, 400)
+        self.assertEqual(out["error"], "unknown_pool")
+        row = self._latest()
+        self.assertEqual(row["error"], "unknown_pool")
+
+    def test_direct_route_unaffected(self):
+        """直路由回归钉：非 fabric- 模型未声明 → 404 no_route（现状不变）。"""
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "never-declared", "messages": []})
+        self.assertEqual(code, 404)
+        self.assertEqual(out["error"], "no_route")
+
+    def test_pool_disabled_503(self):
+        self._put({"fabric-web": _pool(enabled=False, candidates=[
+            _cloud("c1", 1, "prov-ok")])})
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-web", "messages": []})
+        self.assertEqual(code, 503)
+        self.assertEqual(out["error"], "pool_disabled")
+
+    def test_no_ready_target_503(self):
+        """候选模型不在 provider 启用清单 → cloud_model_missing → no_ready_target。"""
+        self._put({"fabric-web": _pool(candidates=[
+            _cloud("c1", 1, "prov-ok", model_id="not-enabled")])})
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-web", "messages": []})
+        self.assertEqual(code, 503)
+        self.assertEqual(out["error"], "no_ready_target")
+
+    def test_first_only_fallback_disabled_distinct(self):
+        """WS2（选择时）：first_only 链首候选未就绪（cloud_model_missing）→
+        fallback_disabled（与 no_ready_target 可区分——「回退已关、首选不可用」
+        明示）。转发期连接失败属动作表域 → pool_unavailable（IF 同口径）。"""
+        self._put({"fabric-web": _pool(strategy="first_only", candidates=[
+            _cloud("c1", 1, "prov-ok", model_id="not-enabled")])})
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-web", "messages": []})
+        self.assertEqual(code, 503)
+        self.assertEqual(out["error"], "fallback_disabled")
+
+    def test_failover_hits_healthy_candidate(self):
+        """实发：c1 连接失败 → 动作表切换 → c2 命中 stub；账本 upstream=池:候选，
+        pool_summary v1 计数与动作表一致。"""
+        self._put({"fabric-web": _pool(candidates=[
+            _cloud("c1", 1, "prov-dead"),
+            _cloud("c2", 2, "prov-ok")])})
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-web", "messages": [{"role": "user",
+                                                               "content": "hi"}]})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["choices"][0]["message"]["content"], "pool-ok")
+        row = self._latest()
+        self.assertEqual(row["status"], 200)
+        self.assertEqual(row["upstream"], "pool:c2")
+        s = row.get("pool_summary") or {}
+        self.assertEqual(s.get("attempt_count"), 2)
+        self.assertEqual(s.get("fallback_count"), 1)
+        self.assertEqual(s.get("outcome"), "ok")
+        self.assertEqual(s.get("requested_model"), "fabric-web")
+        # 上游错误体原文不入摘要（C1）
+        self.assertNotIn("refused", str(s))
+
+    def test_first_only_does_not_switch(self):
+        self._put({"fabric-web": _pool(strategy="first_only", candidates=[
+            _cloud("c1", 1, "prov-dead"),
+            _cloud("c2", 2, "prov-ok")])})
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-web", "messages": []})
+        self.assertEqual(code, 503)
+        self.assertEqual(out["error"], "pool_unavailable")
+        self.assertEqual(self.stub.received, [])  # c2 未被尝试（不切换）
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class PoolLocalCandidateTest(unittest.TestCase):
+    """T5 步骤 4：local 候选实发（引擎运行态接线）——就绪 = classify owned
+    且非 switching/sleeping/removing（方案 R3）；未启动引擎 → local_not_ready。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.engine_port = fresh_port()
+        code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",
+                         {"expected_revision": 0,
+                          "engines": {"e1": engine_spec(
+                              self.engine_port, models=["engine-m"])}})
+        self.assertEqual(code, 200, out)
+
+    def tearDown(self):
+        try:
+            call(f"{self.gw.base_url}/admin/ops/reset", "POST")
+        except Exception:
+            pass
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _put_pool(self, **over):
+        body = _pool(candidates=[{"id": "l1", "priority": 1, "kind": "local",
+                                  "model_name": "engine-m"}],
+                     allowed_locations=["local"])
+        body.update(over)
+        return call(f"{self.gw.base_url}/admin/pools", "PUT",
+                    {"expected_revision": 0, "pools": {"fabric-loc": body}})
+
+    def _start_engine(self):
+        code, out = call(f"{self.gw.base_url}/admin/engines/e1/start", "POST")
+        self.assertEqual(code, 200, out)
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            code, view = call(f"{self.gw.base_url}/api/engines")
+            if view["engines"].get("e1", {}).get("ownership") == "owned":
+                return
+            time.sleep(0.1)
+        self.fail("引擎 10s 内未达 owned")
+
+    def test_stopped_engine_excluded_no_ready_target(self):
+        self._put_pool()
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-loc", "messages": []})
+        self.assertEqual(code, 503)
+        self.assertEqual(out["error"], "no_ready_target")
+
+    def test_dry_run_reflects_engine_state(self):
+        self._put_pool()
+        _, out = call(f"{self.gw.base_url}/admin/pools/dry-run", "POST",
+                      {"pool": "fabric-loc", "protocol": "openai"})
+        self.assertEqual(out["decisions"][0]["reason"], "local_not_ready")
+        self._start_engine()
+        _, out = call(f"{self.gw.base_url}/admin/pools/dry-run", "POST",
+                      {"pool": "fabric-loc", "protocol": "openai"})
+        self.assertEqual(out["decisions"][0]["reason"], "ok")
+        self.assertIsNotNone(out["chosen"])
+
+    def test_local_candidate_real_forward(self):
+        self._put_pool()
+        self._start_engine()
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-loc", "messages": [{"role": "user",
+                                                               "content": "hi"}]})
+        self.assertEqual(code, 200, out)
+        row = _latest_row(self, self.gw)
+        self.assertEqual(row["upstream"], "pool:l1")
+        self.assertEqual(row["status"], 200)

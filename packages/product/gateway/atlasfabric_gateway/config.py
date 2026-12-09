@@ -178,6 +178,8 @@ def read_integrity(root: Path) -> dict[str, str]:
         # 块3 T6b（0.1.13 批 S4）：云域诊断——云写经 _cas_write 侧车基线已
         # 自动记录；云提交自有指纹 CAS（写门禁不扩展，Ruling B3-2）。
         "cloud": (cloud_path(root), _read_cloud_view),
+        # 块4 T2：pools 域诊断（CAS 写入侧车自动记录，同三域机制）。
+        "pools": (pools_path(root), read_pools),
     }
     for domain, (path, read) in domains.items():
         if not path.exists():
@@ -249,6 +251,176 @@ def write_profiles(root: Path, next_map: dict[str, Any], expected_revision: int)
 
 def write_bindings(root: Path, next_map: dict[str, Any], expected_revision: int) -> int:
     return _cas_write(bindings_path(root), "bindings", "bindings", next_map, expected_revision, mode=0o600)
+
+
+# ---------- pools 域（块4 独立模型池，定稿方案 R1/D3/D5/D6 + 评审 I3） ----------
+
+_POOL_LOCATIONS = {"local", "cloud"}  # IF 二值位置模型（config.py VALID_LOCATIONS）
+
+
+def pools_path(root: Path) -> Path:
+    return root / "config" / "pools.json"
+
+
+def read_pools(root: Path) -> dict[str, Any]:
+    path = pools_path(root)
+    if not path.exists():
+        return {"revision": 0, "pools": {}}
+    data = _read_json(path)
+    return {"revision": int(data.get("revision", 0)), "pools": data.get("pools", {})}
+
+
+def write_pools(root: Path, next_map: dict[str, Any], expected_revision: int) -> int:
+    # pools 不含凭据明文（候选只引用 engine/cloud 名，不内嵌凭据）；与 bindings 同级 0600
+    return _cas_write(pools_path(root), "pools", "pools", next_map, expected_revision, mode=0o600)
+
+
+class PoolsValidationError(ValueError):
+    """块4 R1：pools 域校验失败（fail-closed 拒收）；issues 逐条带诊断说明。"""
+
+    def __init__(self, issues: list[str]):
+        self.issues = issues
+        super().__init__("; ".join(issues))
+
+
+def _is_ns_int(value) -> bool:
+    # 严格类型纪律（IF 同构）：bool 是 int 子类必须排除；拒字符串强转
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def validate_pools(next_map: dict[str, Any]) -> dict[str, Any]:
+    """块4 T1：pools 域全量校验 + 规范化。返回规范化 map（legacy `priority`
+    策略归一为 priority_failover、deadline_ms 缺省 60000、空候选强制 disabled、
+    候选按 priority 升序、未知字段 round-trip 保留——A03 行原则）；失败抛
+    PoolsValidationError（issues 逐条）。候选 id 全局唯一（跨池）、priority 池内
+    唯一、候选目标禁 `fabric-` 前缀（池名空间保留，评审 I3 同源）。"""
+    issues: list[str] = []
+    if not isinstance(next_map, dict):
+        raise PoolsValidationError(["pools must be an object"])
+    out: dict[str, Any] = {}
+    seen_ids: dict[str, str] = {}
+    for name, pool in next_map.items():
+        if not isinstance(name, str) or not name or "/" in name:
+            issues.append(f"{name!r}: 池名非法（非空字符串且禁 /）")
+            continue
+        if not (isinstance(name, str) and name.startswith("fabric-")):
+            # 评审 F-2：数据面只路由 fabric-*（D5），/v1/models 源 4 按池名
+            # 列出——非前缀池名会广告不可路由模型（发现面与路由面不自洽）
+            issues.append(f"{name!r}: 池名必须以 fabric- 起头（数据面路由约定）")
+            continue
+        if not isinstance(pool, dict):
+            issues.append(f"{name}: pool must be an object")
+            continue
+        enabled = pool.get("enabled")
+        if not isinstance(enabled, bool):
+            issues.append(f"{name}: enabled 必须为 bool（拒字符串强转）")
+            continue
+        strategy = pool.get("strategy")
+        if strategy == "priority":  # legacy 归一化（IF 旧称，记录在案）
+            strategy = "priority_failover"
+        if strategy not in ("priority_failover", "first_only"):
+            issues.append(f"{name}: strategy 必须为 priority_failover|first_only"
+                          "（legacy priority 自动归一）")
+            continue
+        locs = pool.get("allowed_locations")
+        if not (isinstance(locs, list) and locs
+                and all(isinstance(x, str) and x for x in locs)):
+            issues.append(f"{name}: allowed_locations 必须为非空字符串列表")
+            continue
+        if any(x not in _POOL_LOCATIONS for x in locs):
+            issues.append(f"{name}: allowed_locations 取值限 "
+                          f"{sorted(_POOL_LOCATIONS)}（IF 二值位置模型）")
+            continue
+        cross = pool.get("allow_cross_location")
+        if not isinstance(cross, bool):
+            issues.append(f"{name}: allow_cross_location 必须为 bool")
+            continue
+        if cross and not {"local", "cloud"} <= set(locs):
+            issues.append(f"{name}: allow_cross_location=true 须 allowed_locations "
+                          "同时含 local 与 cloud（IF config.py:279 同则）")
+            continue
+        if pool.get("accept_declared") is False:
+            # N4：AF 证据机制简化为配置面可服务性，五态/开关不移植——
+            # 显式 400 拒绝（fail-closed），不静默 noop
+            issues.append(f"{name}: accept_declared=false 不支持（N4 简化裁决）")
+            continue
+        max_attempts = pool.get("max_attempts")
+        if not _is_ns_int(max_attempts) or not 1 <= max_attempts <= 10:
+            issues.append(f"{name}: max_attempts 必须为 int 1..10（拒 bool/字符串强转）")
+            continue
+        deadline = pool.get("deadline_ms", 60000)
+        if not _is_ns_int(deadline) or not 1000 <= deadline <= 300000:
+            issues.append(f"{name}: deadline_ms 必须为 int 1000..300000")
+            continue
+        candidates = pool.get("candidates")
+        if not isinstance(candidates, list):
+            issues.append(f"{name}: candidates 必须为列表")
+            continue
+        norm_cands: list[dict[str, Any]] = []
+        seen_priority: set[int] = set()
+        for cand in candidates:
+            if not isinstance(cand, dict):
+                issues.append(f"{name}: candidate must be an object")
+                continue
+            cid = cand.get("id")
+            if not isinstance(cid, str) or not cid:
+                issues.append(f"{name}: 候选 id 必须为非空字符串")
+                continue
+            if cid in seen_ids:
+                issues.append(f"{name}: 候选 id 全局唯一冲突：{cid} 已属池 {seen_ids[cid]}")
+                continue
+            priority = cand.get("priority")
+            if not _is_ns_int(priority):
+                issues.append(f"{name}: 候选 {cid} priority 必须为 int（拒 bool/字符串强转）")
+                continue
+            if priority in seen_priority:
+                issues.append(f"{name}: 候选 {cid} priority 池内唯一冲突：{priority}")
+                continue
+            kind = cand.get("kind")
+            if kind == "local":
+                model_name = cand.get("model_name")
+                if not isinstance(model_name, str) or not model_name:
+                    issues.append(f"{name}: local 候选 {cid} 须 model_name")
+                    continue
+                if model_name.startswith("fabric-"):
+                    issues.append(f"{name}: 候选 {cid} 目标禁 fabric- 前缀（池名空间保留）")
+                    continue
+                norm_cand = {"id": cid, "priority": priority,
+                             "kind": "local", "model_name": model_name}
+            elif kind == "cloud":
+                provider = cand.get("provider")
+                model_id = cand.get("model_id")
+                if not isinstance(provider, str) or not provider:
+                    issues.append(f"{name}: cloud 候选 {cid} 须 provider")
+                    continue
+                if not isinstance(model_id, str) or not model_id:
+                    issues.append(f"{name}: cloud 候选 {cid} 须 model_id")
+                    continue
+                if model_id.startswith("fabric-"):
+                    issues.append(f"{name}: 候选 {cid} 目标禁 fabric- 前缀（池名空间保留）")
+                    continue
+                norm_cand = {"id": cid, "priority": priority, "kind": "cloud",
+                             "provider": provider, "model_id": model_id}
+            else:
+                issues.append(f"{name}: 候选 {cid} kind 必须为 local|cloud")
+                continue
+            seen_ids[cid] = name
+            seen_priority.add(priority)
+            norm_cands.append(norm_cand)
+        if issues:
+            continue  # 已有 issue：不再产出该池（整体 raise）
+        merged = dict(pool)  # 未知字段 round-trip 保留（A03 行原则）
+        merged.update({"enabled": enabled and bool(norm_cands),
+                       "strategy": strategy,
+                       "allowed_locations": locs,
+                       "allow_cross_location": cross,
+                       "max_attempts": max_attempts,
+                       "deadline_ms": deadline,
+                       "candidates": sorted(norm_cands, key=lambda c: c["priority"])})
+        out[name] = merged
+    if issues:
+        raise PoolsValidationError(issues)
+    return out
 
 
 # ---------- secrets 相对名存取（A2：凭据明文只存在 secrets/，0600）----------
@@ -618,3 +790,34 @@ def read_engines(root: Path) -> dict[str, Any]:
 def write_engines(root: Path, engines: dict[str, Any], expected_revision: int) -> int:
     # 引擎 spec 可含 api_key/密钥 env——0600 与 keys.json 同级
     return _cas_write(engines_path(root), "engines", "engines", engines, expected_revision, mode=0o600)
+
+
+def _cross_profile_model_conflicts(profiles) -> list[str]:
+    """块4 D6：跨 profile 同名模型 fail-closed——写入时显式消解，不再默认
+    隐式字典序 first-match（存量容忍载入，诊断面点名；tie-break 明文化见契约）。
+    server（三条管理写路径）与 importer（apply 守卫，B4-1）共用本实现。"""
+    seen: dict[str, str] = {}
+    issues: list[str] = []
+    for pid, spec in (profiles or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        for m in spec.get("models", []) or []:
+            if m in seen:
+                issues.append(f"model_conflict: {m} declared in profiles "
+                              f"{seen[m]} and {pid}（跨 profile 同名须显式消解）")
+            else:
+                seen[m] = pid
+    return issues
+
+
+def _fabric_namespace_conflicts(specs, kind: str) -> list[str]:
+    """块4 评审 I3：物理模型名占用 `fabric-` 池名空间 → fail-closed——
+    命名空间互斥由写校验保证而非巧合，防物理模型被池分支静默遮蔽。"""
+    issues: list[str] = []
+    for sid, spec in (specs or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        for m in spec.get("models", []) or []:
+            if isinstance(m, str) and m.startswith("fabric-"):
+                issues.append(f"{kind} {sid}: 模型名 {m} 占用 fabric- 池名空间（保留前缀）")
+    return issues

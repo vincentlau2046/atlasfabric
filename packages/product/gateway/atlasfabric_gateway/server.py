@@ -20,7 +20,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, config, proxy
+from .config import _cross_profile_model_conflicts, \
+    _fabric_namespace_conflicts
 from . import cloud as cloud_mod
+from . import pools as pools_mod
 from . import engines as engine_mod
 from . import observability as obs
 from . import packs as packs_mod
@@ -139,11 +142,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
         # 调用方须已持有 _ADMIN_WRITE_LOCK：三域 revision 与域体同锁同快照。
         revs = {"profiles": config.read_profiles(root)["revision"],
                 "bindings": config.read_bindings(root)["revision"],
-                "keys": config.read_keys(root)["revision"]}
+                "keys": config.read_keys(root)["revision"],
+                "pools": config.read_pools(root)["revision"]}
         return {"instance": _instance_id, "revisions": revs,
-                "config_version": "cfg-{i}-p{p}-b{b}-k{k}".format(
+                "config_version": "cfg-{i}-p{p}-b{b}-k{k}-o{o}".format(
                     i=_instance_id, p=revs["profiles"],
-                    b=revs["bindings"], k=revs["keys"])}
+                    b=revs["bindings"], k=revs["keys"], o=revs["pools"])}
 
     def _domain_revision(domain: str) -> int:
         if domain == "profiles":
@@ -278,13 +282,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     duration_ms: int, request_bytes: int, response_bytes: int,
                     error: str | None = None, *, ttft_ms: int | None = None,
                     tokens_in: int = 0, tokens_in_cached: int = 0,
-                    tokens_out: int = 0) -> None:
+                    tokens_out: int = 0,
+                    pool_summary: dict | None = None) -> None:
             log.record(route=route, model=_scrub_model(model), upstream=upstream, status=status,
                        duration_ms=duration_ms, request_bytes=request_bytes,
                        response_bytes=response_bytes, error=error, ttft_ms=ttft_ms,
                        tokens_in=tokens_in, tokens_in_cached=tokens_in_cached,
                        tokens_out=tokens_out,
-                       key_name=getattr(self, "_req_key_name", None))
+                       key_name=getattr(self, "_req_key_name", None),
+                       pool_summary=pool_summary)
 
         def _emit(self, category: str, severity: str, model, status_code,
                   message: str, possible_cause: str, detail: str | None = None) -> None:
@@ -365,7 +371,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     except Exception:  # noqa: BLE001 — 诊断面永不 500（T8）
                         meta = {"instance": _instance_id,
                                 "revisions": {"profiles": None, "bindings": None,
-                                              "keys": None},
+                                              "keys": None, "pools": None},
                                 "config_version": f"cfg-{_instance_id}-degraded"}
                     integrity = config.read_integrity(root)
                 self._json(200, {**meta, "integrity": integrity},
@@ -401,9 +407,45 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 elif not any(p["pack_id"] == pack_id for p in packs_mod.load_catalog()):
                     self._json(404, {"error": "unknown_pack_id"})
                 else:
-                    self._json(200, {"affected_pools": []})  # AF 无路由池，诚实零（E4）
+                    # 块4 E4 兑现：真实披露将被池引用的引擎模型
+                    models = ((config.read_engines(root)["engines"].get(pack_id)
+                               or {}).get("models")) or []
+                    self._json(200, {"affected_pools":
+                                     _affected_pools_for_models(root, models)})
             elif path == "/admin/engines":
                 self._json(200, config.read_engines(root))
+            elif path == "/admin/pools/status":
+                # 块4 T3：全池双协议决策表（同一选择函数，R2；零副作用）
+                self._handle_pools_status()
+            elif path == "/admin/pools":
+                # 块4 T2：池域管理读（全保真 + revision + 版本代，与三域 GET 同形）
+                with _ADMIN_WRITE_LOCK:
+                    meta = _generation_meta_locked()
+                view = config.read_pools(root)
+                self._json(200, {**meta, "revision": view["revision"],
+                                 "pools": view["pools"]},
+                           headers={"Cache-Control": "no-store"})
+            elif path == "/admin/pools/catalog":                # 块4 R8 候选选择源：engines 声明 + cloud 启用模型（结构面，
+                # 无 base/凭据字段；就绪标注随 T3 runtime_view 收口）
+                engines = config.read_engines(root)["engines"]
+                eng = sorted(
+                    ({"id": eid,
+                      "models": sorted(m for m in (spec.get("models") or [])
+                                       if isinstance(m, str))}
+                     for eid, spec in engines.items() if isinstance(spec, dict)),
+                    key=lambda e: e["id"])
+                providers = cloud_mod.read_cloud(root)["providers"]
+                cld = sorted(
+                    ({"name": name, "enabled": bool(rec.get("enabled", True)),
+                      "models": sorted(str(m) for m in (rec.get("enabled_models") or [])
+                                       if m),
+                      "model_spec_ids": sorted(
+                          str(spec.get("model_id") or short)
+                          for short, spec in (rec.get("model_specs") or {}).items()
+                          if isinstance(spec, dict))}
+                     for name, rec in providers.items() if isinstance(rec, dict)),
+                    key=lambda c: c["name"])
+                self._json(200, {"engines": eng, "cloud": cld})
             elif path == "/admin/deploy/options":
                 # P4 向导（W2）：available 由 engines.json 声明派生；探测有界
                 self._json(200, deploy_wizard_mod.deploy_options(
@@ -447,6 +489,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+            elif path == "/v1/models":
+                self._handle_v1_models()
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
@@ -463,6 +507,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._handle_put_keys(body)
             elif path == "/admin/config":
                 self._handle_put_config(body)
+            elif path == "/admin/pools":
+                # 块4 T2：池域 CAS 全量替换（唯一池写者 = 管理API，R2）
+                self._handle_put_pools(body)
             elif path == "/admin/engines":
                 self._handle_put_engines(body)
             else:
@@ -488,6 +535,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._handle_security_revoke(self._read_body())
             elif path == "/admin/packs/policy":
                 self._handle_packs_policy(self._read_body())
+            elif path == "/admin/pools/validate":
+                # 块4 T2：只验不写（与 PUT 同一校验器、同一错误形状）
+                self._handle_validate_pools(self._read_body())
+            elif path == "/admin/pools/dry-run":
+                # 块4 T3：真实选择函数的零副差别名（R2）
+                self._handle_pools_dry_run(self._read_body())
             elif path == "/admin/packs/install":
                 self._handle_packs_install(self._read_body())
             elif path == "/admin/packs/uninstall":
@@ -586,6 +639,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 模型冲突双向 fail-closed（计划 R1）：profile 不得与自有引擎声明同一模型。
                 issues = _engine_upstream_model_conflicts(
                     config.read_engines(root)["engines"], payload.get("profiles"))
+            if not issues:
+                # 块4 D6：跨 profile 同名 fail-closed（写入时显式消解）。
+                issues = _cross_profile_model_conflicts(payload.get("profiles"))
+            if not issues:
+                # 块4 评审 I3：fabric- 池名空间写禁。
+                issues = _fabric_namespace_conflicts(payload.get("profiles"), "profile")
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
@@ -786,6 +845,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 模型冲突双向 fail-closed（计划 R1，与单域 PUT 同则）
                 issues += _engine_upstream_model_conflicts(
                     config.read_engines(root)["engines"], stripped_profiles)
+            if not issues and stripped_profiles is not None:
+                # 块4 D6 + 评审 I3（与单域 PUT 同则）
+                issues += _cross_profile_model_conflicts(stripped_profiles)
+                issues += _fabric_namespace_conflicts(stripped_profiles, "profile")
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
@@ -1158,7 +1221,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
         def _handle_packs_status(self) -> None:
             state = packs_mod.read_state(root)["packs"]
-            self._json(200, {"packs": [_packs_status_record(pid, rec)
+            self._json(200, {"packs": [_packs_status_record(pid, rec, root)
                                        for pid, rec in state.items()]})
 
         def _handle_packs_policy(self, body: bytes) -> None:
@@ -1246,12 +1309,19 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             if payload.get("confirmed") is not True:
                 # E4 安全默认（比 IF「无候选即执行」保守，记账）：未显式确认一律 409
-                self._json(409, {"affected_pools": []})
+                # 块4 E4 兑现：真实披露将被池引用的引擎模型
+                models = ((config.read_engines(root)["engines"].get(pid)
+                           or {}).get("models")) or []
+                self._json(409, {"affected_pools":
+                                 _affected_pools_for_models(root, models)})
                 return
             # 终审 C2 所有权核验：只删自己写入的 spec。engines 声明在安装后被
             # 外部改动（或包从未写入该声明）→ 拒卸并保留现场
             engines_view = config.read_engines(root)
             es = engines_view["engines"].get(pid)
+            # 块4 E4：spec 移除前计算受影响池（终态响应披露）
+            affected_pools = _affected_pools_for_models(
+                root, ((es or {}).get("models")) or [])
             snap = rec.get("engine_spec")
             if es is not None and (snap is None or es != snap):
                 self._json(409, {"error": "engine_modified_since_install", "pack_id": pid,
@@ -1309,9 +1379,497 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             state = packs_mod.read_state(root)["packs"]
             state[pid].update({"stage": "removed", "status": "removed"})
             packs_mod.write_state(root, state)
-            self._json(200, {"pack_id": pid, "status": "removed", "affected_pools": []})
+            self._json(200, {"pack_id": pid, "status": "removed",
+                             "affected_pools": affected_pools})
 
         # ---------- 引擎配置域（③-2 Task 1） ----------
+        def _handle_put_pools(self, body: bytes) -> None:
+            """块4 T2：池域 CAS 全量替换——validate_pools 同一校验器（fail-closed
+            400 issues）、stale 409 零写入、成功侧车自动记录（integrity）。"""
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid_json"})
+                return
+            expected = payload.get("expected_revision")
+            if not isinstance(expected, int) or isinstance(expected, bool):
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["expected_revision must be an integer"]})
+                return
+            try:
+                normalized = config.validate_pools(payload.get("pools"))
+            except config.PoolsValidationError as exc:
+                self._json(400, {"error": "invalid_config", "issues": exc.issues})
+                return
+            try:
+                revision = config.write_pools(root, normalized, expected)
+            except config.RevisionConflict as exc:
+                self._json(409, {"error": "revision_conflict",
+                                 "current_revision": exc.current_revision})
+                return
+            with _ADMIN_WRITE_LOCK:
+                meta = _generation_meta_locked()
+            self._json(200, {**meta, "revision": revision, "pools": normalized})
+
+        def _handle_validate_pools(self, body: bytes) -> None:
+            """块4 T2：只验不写（validate 永不动 revision）。"""
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid_json"})
+                return
+            try:
+                normalized = config.validate_pools(payload.get("pools"))
+            except config.PoolsValidationError as exc:
+                self._json(400, {"error": "invalid_config", "issues": exc.issues})
+                return
+            self._json(200, {"valid": True, "pools": normalized})
+
+        def _engine_runtime_states(self) -> dict:
+            """块4 T5 步骤4：mgr 运行态快照 → pools.build_runtime_view 输入
+            （R3：local 就绪 = classify owned 且非 switching/sleeping/removing）。
+            classify 探针失败保守按 stopped（不可观测 ≠ 就绪）；纯读无副作用。"""
+            engines_cfg = config.read_engines(root)["engines"]
+            removing = {eid for eid, prec
+                        in packs_mod.read_state(root)["packs"].items()
+                        if isinstance(prec, dict) and prec.get("stage") == "removing"}
+            states = {}
+            for eid, es in engines_cfg.items():
+                if not isinstance(es, dict):
+                    continue
+                try:
+                    kind, _ = mgr.classify(eid, es)
+                except Exception:
+                    kind = "stopped"
+                states[eid] = {
+                    "ownership": kind,
+                    "sleeping": mgr.store.get_sleeping() == eid,
+                    "switching": mgr.switch_target == eid,
+                    "removing": eid in removing,
+                }
+            return states
+
+        def _handle_v1_models(self) -> None:
+            """块4 T6（R7/N5）：数据面模型发现——四源合并（engines 声明 +
+            profiles 有效视图 + cloud 启用模型 + 池名 fabric-*），每项暴露
+            可服务协议（openai/anthropic；桥语义计入：openai 形端点在场即
+            双协议可服务，与直路由 A1b/池 N1 同判）。池项协议=选择函数逐
+            协议判定（disabled/无可服务候选不列出）。无凭据/内部端点字段
+            （观测脱敏同级）；鉴权与数据面同契约（401 invalid_api_key）。
+            发现面不入请求账（可被客户端轮询，记账会淹没推理观测）。"""
+            auth = self.headers.get("Authorization")
+            key = ""
+            if auth is not None:
+                if auth.startswith("Bearer "):
+                    key = auth[len("Bearer "):].strip()
+            else:
+                xkey = self.headers.get_all("x-api-key") or []
+                key = (xkey[0] if xkey else "").strip()
+            with _ADMIN_WRITE_LOCK:
+                sec_policy = (config.read_security(root)["security"] or {}).get("policy")
+                kentries = config.read_keys(root).get("keys", [])
+                kmatch = next((e for e in kentries
+                               if key and config.key_value(root, e) == key), None)
+            if sec_policy != "off":
+                reject = None
+                if kmatch is None:
+                    reject = "密钥缺失或不在授权清单（检查 agent 配置的 key）"
+                elif kmatch.get("enabled") is False:
+                    reject = "密钥已停用（enabled=false）"
+                else:
+                    exp = _parse_expires_at(kmatch.get("expires_at"))
+                    if exp is None and kmatch.get("expires_at") is not None:
+                        reject = "密钥过期时间非法（fail-closed）"
+                    elif exp is not None and exp <= datetime.now(timezone.utc):
+                        reject = "密钥已过期（expires_at）"
+                if reject is not None:
+                    self._emit("auth", "warning", "/v1/models", 401,
+                               "invalid_api_key 拒绝", reject)
+                    self._json(401, {"error": "invalid_api_key"})
+                    return
+
+            merged: dict[str, dict] = {}
+
+            def add(mid: str, source: str, protocols) -> None:
+                e = merged.setdefault(mid, {"protocols": set(), "sources": set()})
+                e["protocols"] |= set(protocols)
+                e["sources"].add(source)
+
+            # 源 1：engines 声明（运行态不入 models 列表——声明面与池的
+            # 选择面各自诚实；stopped 引擎推理仍 503，发现面列声明模型）
+            engines_cfg = config.read_engines(root)["engines"]
+            for es in engines_cfg.values():
+                if not isinstance(es, dict):
+                    continue
+                for m in es.get("models") or []:
+                    if isinstance(m, str) and m:
+                        add(m, "engine", ("openai", "anthropic"))
+            # 源 2：profiles 有效视图（路由同源——disabled/unbound 不列）
+            view = config.read_effective_upstreams(root)
+            for us in view["upstreams"].values():
+                for m in us.get("models") or []:
+                    if isinstance(m, str) and m:
+                        add(m, "profile", ("openai", "anthropic"))
+            # 源 3：cloud 启用模型（anthropic = 双 base 原生或经桥，N1）
+            cproviders = cloud_mod.read_cloud(root)["providers"]
+            for rec in cproviders.values():
+                if not isinstance(rec, dict) or not rec.get("enabled"):
+                    continue
+                protos = []
+                if rec.get("openai_base"):
+                    protos.append("openai")
+                if rec.get("anthropic_base") or rec.get("openai_base"):
+                    protos.append("anthropic")
+                for m in rec.get("enabled_models") or []:
+                    if isinstance(m, str) and m:
+                        add(m, "cloud", protos)
+            # 源 4：池名（选择函数逐协议判定——pool_disabled/无就绪候选不列）
+            pools_map = config.read_pools(root)["pools"]
+            if pools_map:
+                runtime = pools_mod.build_runtime_view(
+                    root, engine_states=self._engine_runtime_states(),
+                    cooling_fingerprints=_POOL_COOLDOWNS.cooling_fingerprints())
+                cand_view = pools_mod.build_candidates_view(root, pools_map)
+                for pname, pool_body in pools_map.items():
+                    if not isinstance(pool_body, dict):
+                        continue
+                    protos = []
+                    for proto in ("openai", "anthropic"):
+                        sel = pools_mod.select_pool(
+                            {**pool_body, "name": pname}, cand_view.get(pname, {}),
+                            pools_mod.RequestRequirements(proto), runtime)
+                        if sel.error is None:
+                            protos.append(proto)
+                    if protos:
+                        add(pname, "pool", protos)
+
+            data = [{"id": mid, "object": "model",
+                     "protocols": sorted(e["protocols"]),
+                     "sources": sorted(e["sources"])}
+                    for mid, e in sorted(merged.items())]
+            self._json(200, {"object": "list", "data": data})
+
+        def _handle_pools_dry_run(self, body: bytes) -> None:
+            """块4 T3：dry-run = 真实选择函数的零副差别名（R2）。
+            管理面未知名 404 unknown_pool；数据面 fabric-* 未知名
+            = 400 unknown_pool（D5 唯一行为变化，T5 接入）。"""
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid_json"})
+                return
+            pool_name = payload.get("pool")
+            protocol = payload.get("protocol") or "openai"
+            if protocol not in ("openai", "anthropic"):
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["protocol must be openai|anthropic"]})
+                return
+            pools_map = config.read_pools(root)["pools"]
+            pool_body = pools_map.get(pool_name)
+            if not isinstance(pool_body, dict):
+                self._json(404, {"error": "unknown_pool", "pool": pool_name})
+                return
+            with _ADMIN_WRITE_LOCK:
+                runtime = pools_mod.build_runtime_view(
+                    root, engine_states=self._engine_runtime_states(),
+                    cooling_fingerprints=_POOL_COOLDOWNS.cooling_fingerprints())
+            cand_view = pools_mod.build_candidates_view(root, {pool_name: pool_body})
+            sel = pools_mod.select_pool(
+                {**pool_body, "name": pool_name}, cand_view.get(pool_name, {}),
+                pools_mod.RequestRequirements(protocol), runtime)
+            self._json(200, sel.as_dict())
+
+        def _handle_pools_status(self) -> None:
+            """块4 T3：全池双协议决策表（同一选择函数；T5 接入 mgr 运行态）。"""
+            pools_map = config.read_pools(root)["pools"]
+            with _ADMIN_WRITE_LOCK:
+                runtime = pools_mod.build_runtime_view(
+                    root, engine_states=self._engine_runtime_states(),
+                    cooling_fingerprints=_POOL_COOLDOWNS.cooling_fingerprints())
+            cand_view = pools_mod.build_candidates_view(root, pools_map)
+            out = {}
+            for pname, pool_body in pools_map.items():
+                entry = {}
+                for proto in ("openai", "anthropic"):
+                    sel = pools_mod.select_pool(
+                        {**pool_body, "name": pname}, cand_view.get(pname, {}),
+                        pools_mod.RequestRequirements(proto), runtime)
+                    entry[proto] = sel.as_dict()
+                out[pname] = entry
+            self._json(200, {"pools": out})
+
+        def _passthrough_pump(self, resp, scanner, acc, is_sse):
+            """块4 T5：池路径普通透传泵（直路由内联段零改动的同源复制；
+            语义 = 逐块写回 + scanner 喂送 + 断写/断流旗标）。"""
+            _USAGE_CAP = 1 << 20
+            sent = 0
+            client_broken = False
+            upstream_broken = False
+            first = True
+            self.send_response(resp.status)
+            self.send_header("Content-Type", resp.content_type or "application/json")
+            self.end_headers()
+            try:
+                for chunk in resp.iter_chunks():
+                    if first:
+                        scanner.mark_first_byte()
+                        first = False
+                    if is_sse:
+                        scanner.feed(chunk)
+                    elif len(acc) < _USAGE_CAP:
+                        acc += chunk
+                    try:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                    except OSError:
+                        client_broken = True
+                        break
+                    sent += len(chunk)
+            except OSError:
+                upstream_broken = True
+            return sent, client_broken, upstream_broken
+
+        def _pool_forward_once(self, cand, path: str, model: str, payload,
+                               body: bytes, t0: float, cproviders: dict,
+                               engines_cfg: dict,
+                               remaining: float) -> "pools_mod.AttemptResult":
+            """块4 T5（修订 A）：池候选单次传输——非 200 缓冲不落笔（交动作表）、
+            200 落笔即 committed、连接失败不写客户端；直路由转发段零改动。
+            本段实现 cloud 与 local 候选：base/协议判定序与直路由同源
+            （云：anthropic 双 base 原生直通 / 仅 openai 经桥；引擎：
+            anthropic_native verbatim 直通 / 否则经桥）。池候选恒需模型
+            改写——请求 model=池名 ≠ 目标模型，重组 body。"""
+            c = cand.candidate
+            if c.get("kind") == "cloud":
+                crec = cproviders.get(c.get("provider")) or {}
+                target_model = c.get("model_id")
+                eng_key = self._cloud_key(crec)
+                if path == ANTHROPIC_MESSAGES:
+                    anth_base = crec.get("anthropic_base")
+                    if anth_base:
+                        base_url, bridge, upstream_path = anth_base, False, "/messages"
+                    else:
+                        base_url = crec.get("openai_base")
+                        if not base_url:
+                            return pools_mod.AttemptResult(status=None,
+                                                           error="unreachable")
+                        base_url, bridge, upstream_path = base_url, True, CHAT_COMPLETIONS
+                else:
+                    base_url = crec.get("openai_base")
+                    if not base_url:
+                        return pools_mod.AttemptResult(status=None, error="unreachable")
+                    bridge, upstream_path = False, CHAT_COMPLETIONS
+                pl = dict(payload) if isinstance(payload, dict) else {}
+                pl["model"] = target_model
+            elif c.get("kind") == "local":
+                # 引擎候选（T5 步骤4）：base/key 与直路由引擎分支同源；
+                # anthropic_native → verbatim 直通（判定序 2），否则桥接转
+                # OpenAI 形（判定序 3 同款桥）。选择层已保证引擎就绪；
+                # 配置在途变更（候选消失）→ local_not_ready 交动作表。
+                model_name = c.get("model_name")
+                eng_id = next((eid for eid, es in (engines_cfg or {}).items()
+                               if isinstance(es, dict)
+                               and model_name in (es.get("models") or [])), None)
+                if eng_id is None:
+                    return pools_mod.AttemptResult(status=None,
+                                                   error="local_not_ready")
+                es = engines_cfg[eng_id]
+                base_url = f"http://127.0.0.1:{es['port']}"
+                eng_key = es.get("api_key") or ""
+                pl = dict(payload) if isinstance(payload, dict) else {}
+                pl["model"] = model_name
+                if path == ANTHROPIC_MESSAGES and not es.get("anthropic_native"):
+                    upstream_body = self._translate_messages_or_none(pl)
+                    if upstream_body is None:
+                        # 畸形 /v1/messages：请求形状问题（与直路由 I18 同语义）
+                        return pools_mod.AttemptResult(status=400,
+                                                       error="invalid_request")
+                    bridge, upstream_path = True, CHAT_COMPLETIONS
+                else:
+                    bridge, upstream_path = False, path
+                    upstream_body = json.dumps(pl).encode()
+            else:
+                return pools_mod.AttemptResult(status=None, error="local_not_ready")
+            if bridge:
+                upstream_body = self._translate_messages_or_none(pl)
+                if upstream_body is None:
+                    # 畸形 /v1/messages：请求形状问题对所有同形候选同样成立
+                    # → 400 交动作表（不回退类终止，与直路由 I18 同语义）
+                    return pools_mod.AttemptResult(status=400,
+                                                   error="invalid_request")
+            else:
+                upstream_body = json.dumps(pl).encode()
+            if bridge:
+                headers = {"Content-Type": "application/json"}
+                if eng_key:
+                    headers["Authorization"] = f"Bearer {eng_key}"
+            elif path == ANTHROPIC_MESSAGES:
+                headers = {"Content-Type": "application/json",
+                           "anthropic-version": "2023-06-01"}
+                if eng_key:
+                    headers["x-api-key"] = eng_key
+            else:
+                headers = {"Content-Type": "application/json"}
+                if eng_key:
+                    headers["Authorization"] = f"Bearer {eng_key}"
+            try:
+                resp = proxy.forward(base_url, upstream_path, upstream_body, headers)
+            except proxy.UpstreamUnreachable:
+                return pools_mod.AttemptResult(status=None, error="unreachable")
+            if resp.status != 200:
+                # 动作表候选失败：捕获 Retry-After 后不落笔（iter_chunks finally 收口）
+                retry_after = None
+                ra = resp.header("Retry-After")
+                if ra:
+                    try:
+                        retry_after = float(int(ra.strip()))
+                    except ValueError:
+                        retry_after = None  # HTTP-date 形 → 默认等待
+                for _ in resp.iter_chunks():
+                    pass  # 排空收口（失败候选体不采——usage 不入账）
+                return pools_mod.AttemptResult(status=resp.status,
+                                               retry_after=retry_after)
+            is_sse = "event-stream" in (resp.content_type or "").lower()
+            scanner = obs.SseUsageScanner(t0)
+            acc = bytearray()
+            self.close_connection = True
+            bridge_err = None  # 普通路径不经桥分支（直路由同形初始化）
+            rec_status = 200
+            # 落笔旗标：泵阶段一旦开始写客户端，后续异常一律按 committed 收场
+            #（防线：传输异常后绝不在同一连接写第二响应——协议腐坏防线）
+            self._pool_client_write = True
+            if bridge and is_sse:
+                sent, client_broken, upstream_broken, bridge_err = \
+                    self._bridge_sse_pump(
+                        resp, scanner, translate_mod.SseToAnthropic(model=target_model))
+                rec_status = 200
+            elif bridge:
+                sent, client_broken, upstream_broken, rec_status = \
+                    self._bridge_json_response(resp, scanner, target_model, acc)
+            else:
+                sent, client_broken, upstream_broken = self._passthrough_pump(
+                    resp, scanner, acc, is_sse)
+                rec_status = 200
+            if is_sse:
+                tokens_in, tokens_cached, tokens_out = scanner.result
+            else:
+                tokens_in, tokens_cached, tokens_out = obs.parse_usage(
+                    bytes(acc), resp.content_type or "")
+            scan_err = None
+            if scanner.error_seen:
+                scan_err = "inband_error"
+            elif scanner.overflow_seen:
+                scan_err = "sse_line_overflow"
+            premature = ("premature_eof"
+                         if is_sse and not scanner.completed and not bridge else None)
+            error = ("client_write_failed" if client_broken
+                     else ("upstream_disconnected" if upstream_broken
+                           else (bridge_err or scan_err or premature)))
+            ok = rec_status == 200 and error is None and not client_broken
+            committed = sent > 0
+            return pools_mod.AttemptResult(
+                ok=ok, committed=committed, status=rec_status, error=error,
+                ttft_ms=scanner.ttft_ms,
+                usage={"tokens_in": tokens_in, "tokens_in_cached": tokens_cached,
+                       "tokens_out": tokens_out, "sent": sent})
+
+        def _handle_pool_inference(self, path: str, model: str, payload,
+                                   body: bytes, t0: float,
+                                   pools_snap: dict) -> None:
+            """块4 T5（R5）：数据面池分支——fabric-* 已由派发最前分流至此。
+            快照与 keys 同锁同代（在途不换目标）；出口 _record 一次 +
+            pool_summary v1（N7）。"""
+            protocol = "anthropic" if path == ANTHROPIC_MESSAGES else "openai"
+            pool_body = pools_snap.get(model)
+            if not isinstance(pool_body, dict):
+                self._record(path, model, f"pool:{model}", 400, _ms(t0),
+                             len(body), 0, "unknown_pool")
+                self._emit("routing", "warning", model, 400, "unknown_pool",
+                           "fabric-* 请求未命中任何池（D5 唯一数据面行为变化）")
+                self._json(400, {"error": "unknown_pool", "model": model})
+                return
+            with _ADMIN_WRITE_LOCK:
+                runtime = pools_mod.build_runtime_view(
+                    root, engine_states=self._engine_runtime_states(),
+                    cooling_fingerprints=_POOL_COOLDOWNS.cooling_fingerprints())
+            cand_view = pools_mod.build_candidates_view(
+                root, {model: pool_body}).get(model, {})
+            sel = pools_mod.select_pool(
+                {**pool_body, "name": model}, cand_view,
+                pools_mod.RequestRequirements(protocol), runtime)
+            if sel.error is not None:
+                self._record(path, model, f"pool:{model}", 503, _ms(t0),
+                             len(body), 0, sel.error)
+                self._emit("routing", "warning", model, 503, sel.error,
+                           "池选择无就绪目标（/admin/pools/dry-run 可诊断逐候选排除原因）")
+                self._json(503, {"error": sel.error, "pool": model})
+                return
+            candidates = [
+                pools_mod.AttemptCandidate(
+                    c, (cand_view.get(c.get("id")) or {}).get("fingerprint")
+                    or f"pool-cand:{c.get('id')}")
+                for c in sel.ordered]
+            cproviders = cloud_mod.read_cloud(root)["providers"]
+            engines_cfg = config.read_engines(root)["engines"]
+
+            self._pool_client_write = False
+
+            def transport(cand, remaining):
+                try:
+                    return self._pool_forward_once(
+                        cand, path, model, payload, body, t0, cproviders,
+                        engines_cfg, remaining)
+                except Exception:
+                    # 终审 I7 保守语义的腐坏防线：落笔后异常 → committed 形态
+                    # 收场（绝不写第二响应）；未落笔异常照常交动作表
+                    if getattr(self, "_pool_client_write", False):
+                        return pools_mod.AttemptResult(
+                            ok=False, committed=True, status=200,
+                            error="pool_transport_error")
+                    raise
+
+            out = pools_mod.run_attempts(
+                {**pool_body, "name": model}, candidates, transport,
+                cooldowns=_POOL_COOLDOWNS, monotonic=time.monotonic,
+                deadline_start=t0)
+            summary = pools_mod.build_pool_summary(
+                out, pool_name=model, protocol=protocol,
+                config_revision=config.read_pools(root)["revision"],
+                requested_model=model, candidates=candidates)
+            usage = out.usage or {}
+            upstream = f"pool:{out.candidate_id}" if out.candidate_id else f"pool:{model}"
+            if out.ok:
+                self._record(path, model, upstream, out.status or 200, _ms(t0),
+                             len(body), int(usage.get("sent", 0)), None,
+                             ttft_ms=out.ttft_ms,
+                             tokens_in=int(usage.get("tokens_in", 0)),
+                             tokens_in_cached=int(usage.get("tokens_in_cached", 0)),
+                             tokens_out=int(usage.get("tokens_out", 0)),
+                             pool_summary=summary)
+                return
+            if out.committed:
+                # §6.4：已提交（含流中断）——客户端已收字节，不再写错误信封
+                self._record(path, model, upstream,
+                             out.status if out.status is not None else 200,
+                             _ms(t0), len(body), int(usage.get("sent", 0)),
+                             out.error or "committed_error", pool_summary=summary)
+                return
+            # 未提交失败 → 结构化错误信封（客户端未收任何字节）
+            status = out.status if out.status is not None else 503
+            error_code = (out.error_code or ("upstream_error" if out.status is not None
+                                             else "pool_unavailable"))
+            self._record(path, model, upstream, status, _ms(t0), len(body), 0,
+                         None if out.status is not None else error_code,
+                         pool_summary=summary)
+            detail = {"error": error_code, "pool": model,
+                      "candidate_id": out.candidate_id, "status": out.status}
+            if path == ANTHROPIC_MESSAGES:
+                self._json(status, translate_mod.map_upstream_error(
+                    status, json.dumps(detail).encode())[1])
+            else:
+                self._json(status, detail)
+
+
         def _handle_put_engines(self, body: bytes) -> None:
             try:
                 payload = json.loads(body)
@@ -1327,6 +1885,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if not issues:
                 issues = _engine_upstream_model_conflicts(
                     payload.get("engines"), config.read_profiles(root)["profiles"])
+            if not issues:
+                # 块4 评审 I3：fabric- 池名空间写禁。
+                issues = _fabric_namespace_conflicts(payload.get("engines"), "engine")
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
@@ -1981,6 +2542,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 kmatch = next((e for e in kentries
                                if key and config.key_value(root, e) == key), None)
                 view = config.read_effective_upstreams(root)
+                pools_snap = config.read_pools(root)["pools"]  # 块4 T5：与 keys 同代
             # D5：本请求命中的 key 标识（审计列；name 优先、缺省回落 id——旧条目无 name；
             # 401 无身份行为 NULL，路由后续行沿用）
             self._req_key_name = (kmatch.get("name") or kmatch.get("id")) if kmatch else None
@@ -2001,6 +2563,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     self._emit("auth", "warning", model, 401, "invalid_api_key 拒绝", reject)
                     self._json(401, {"error": "invalid_api_key"})
                     return
+
+            # 块4 T5（R5）：池名分支先于 engine/upstream/cloud 三级——fabric- 前缀
+            # 判定最前（命名空间互斥由写校验保证，评审 I3）；快照与 keys 同锁同代。
+            if isinstance(model, str) and model.startswith("fabric-"):
+                return self._handle_pool_inference(
+                    path, model, payload, body, t0, pools_snap)
 
             # 引擎路由优先（③-2）：模型被自有引擎声明时按引擎态处置，不落 upstream
             bridge = False  # 云路由分支不转换（per-protocol base 即协议声明）
@@ -2542,7 +3110,37 @@ def _disk_free_mb(root) -> int:
     return shutil.disk_usage(root).free // (1024 * 1024)
 
 
-def _packs_status_record(pid: str, rec: dict) -> dict:
+# 块4 T4/T5：进程内端点冷却库（401/403 冷却 + 404 隔离 + 半开单飞；
+# 键 = selector 派生的端点指纹；重启即清，IF N8 同构）
+_POOL_COOLDOWNS = pools_mod.CooldownStore()
+
+
+def _affected_pools_for_models(root, model_names) -> list[str]:
+    """块4 E4 兑现：pools 域 local 候选引用给定引擎模型名的池名列表（packs
+    卸载链四处 affected_pools 的真实来源；pools 域损坏时诚实空列表——诊断面
+    不炸；advisory 语义见方案 R6，运行时排除是正确性保证）。"""
+    if not model_names:
+        return []
+    try:
+        pools = config.read_pools(root)["pools"]
+    except Exception:  # noqa: BLE001 — E4 是卸载披露面，损坏不阻塞卸载主流程
+        return []
+    names = {m for m in model_names if isinstance(m, str)}
+    if not names:
+        return []
+    out: list[str] = []
+    for pname, pool in pools.items():
+        if not isinstance(pool, dict):
+            continue
+        for cand in pool.get("candidates") or []:
+            if (isinstance(cand, dict) and cand.get("kind") == "local"
+                    and cand.get("model_name") in names):
+                out.append(pname)
+                break
+    return sorted(out)
+
+
+def _packs_status_record(pid: str, rec: dict, root=None) -> dict:
     out = {
         "pack_id": pid,
         "pack_version": rec.get("pack_version", ""),
@@ -2552,7 +3150,9 @@ def _packs_status_record(pid: str, rec: dict) -> dict:
         "sandbox_degraded": False,  # E5：沙箱维裁（SBPL macOS 特有）
         "install_path": None,
         "installed_at": rec.get("installed_at"),
-        "affected_pools": [],
+        "affected_pools": (_affected_pools_for_models(
+            root, (((rec.get("engine_spec") or {}).get("models")) or []))
+            if root is not None else []),
     }
     for k in ("reason", "kind", "message", "action"):
         if rec.get(k) is not None:

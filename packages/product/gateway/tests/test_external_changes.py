@@ -46,9 +46,10 @@ class ExternalChangesTest(unittest.TestCase):
         code, meta = _version(self.gw.base_url)
         self.assertEqual(code, 200)
         # 块3 T6b：integrity 增 cloud 域（未部署 → unknown，同 engines 形态）
+        # 块4 T2：integrity 覆盖面扩至 pools 域（未部署 → unknown，同 engines 形态）
         self.assertEqual(meta["integrity"], {"profiles": "ok", "bindings": "ok",
                                              "keys": "ok", "engines": "unknown",
-                                             "cloud": "unknown"})
+                                             "cloud": "unknown", "pools": "unknown"})
 
     def test_ext1_versioned_external_edit_identified_not_blocked(self):
         """合法外部改动：原子替换 profiles.json（revision+1、新增 u2）→

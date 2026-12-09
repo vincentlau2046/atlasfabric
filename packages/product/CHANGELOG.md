@@ -2,6 +2,24 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.15] — 2026-12-09
+
+### 块4 独立模型池（fabric-* 数据面 + 管理面 + 控制台）
+
+**网关**
+- pools.json 独立配置域（CAS 复用 config 写路径，0600；validate_pools 严格类型——拒 bool/字符串强转、legacy priority 归一、候选 id 跨池全局唯一、空候选强制 disabled、未知字段 round-trip）。
+- 管理面五端点：GET/PUT /admin/pools（全保真+revision+版本代/409 零写入/400 issues）、/admin/pools/validate（只验不写）、/admin/pools/dry-run（零副差别名；管理面未知名 404）、/admin/pools/status（双协议决策表）、/admin/pools/catalog（候选选择源，无凭据无端点）。
+- 数据面：fabric-* 请求进池分支（先于 engine/upstream/cloud 三级；unknown_pool 400 为唯一数据面行为变化——偏离 IF 404 契约已记账）；选择器逐候选排除原因可诊断（location/可服务性/冷却/first_only 截断）；动作表转发（连接失败切 / 429 Retry-After 同目标重试 ≤1 后切 / 5xx 重试 1 次后切 / 401·403 冷却+切 / 400·404·422·501 终止不回落 / committed 永不重放 / 预算 ≤2×max_attempts / deadline 硬上限）；local 候选接 mgr 运行态（classify owned 且非 switching/sleeping/removing）。
+- 版本令牌追加 pools 代（无池恒 -o0）；integrity 六域；requestlog v5 增 pool_summary 列；/api/requests 透出。
+- /v1/models 四源合并（engines 声明 + profiles 有效视图 + cloud 启用模型 + 启用池名）+ 每项可服务协议（桥语义计入）；发现面不入请求账。
+- 写路径守卫：跨 profile 同名模型与 fabric- 前缀占用 fail-closed（三条管理写路径 + 导入 apply，overwrite 不旁路）。
+
+**控制台**
+- 模型池编辑页（features/pools）：池卡（候选序/开关/策略/预算）+ catalog 候选编辑 + dry-run 双协议预览 + 409 冲突横幅；af- 前缀查询键走块2 同步层。
+
+**e2e**
+- product-e2e 步骤 30：双 stub 建池 → dry-run 与实发落点显式相等 → 调序命中新序（代令牌驱动）→ 杀首选（priority_failover 按序切 / first_only 不改投计数证）→ 429 Retry-After 同目标重试后切 → 400 终止不回落 → 409 竞争零写入。
+
 ## [0.1.14] — 2026-12-09（正式发布）
 
 ### 块3 评审修复批（Mac 独立评审 I-1/I-2 + Minor 处置）

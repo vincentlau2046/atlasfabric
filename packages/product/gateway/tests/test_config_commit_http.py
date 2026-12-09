@@ -32,8 +32,8 @@ def _revisions(base_url: str) -> dict:
     return out
 
 
-def _profile_candidate(key: str | None = None) -> dict:
-    p = {"kind": "cloud", "models": ["demo-model"], "credential_ref": None,
+def _profile_candidate(key: str | None = None, model: str = "demo-model") -> dict:
+    p = {"kind": "cloud", "models": [model], "credential_ref": None,
          "ingress": {"openai": True, "anthropic": True}, "enabled": True,
          "source": "user", "note": ""}
     if key is not None:
@@ -266,7 +266,8 @@ class CommitRouteAndRotateTest(CommitTestBase):
         exp = _revisions(self.gw.base_url)
         status, _o = _commit(
             self.gw.base_url, exp,
-            profiles={"u1": _profile_candidate(), "u2": _profile_candidate()},
+            profiles={"u1": _profile_candidate(),
+                      "u2": _profile_candidate(model="demo-model-u2")},
             bindings={"u1": _binding_candidate(self.stub_a.base_url),
                       "u2": _binding_candidate(self.stub_b.base_url)},
         )
@@ -305,7 +306,8 @@ class SecurityReviewFollowupsTest(CommitTestBase):
         exp = _revisions(self.gw.base_url)
         status, out = _commit(
             self.gw.base_url, exp,
-            profiles={"u1": _profile_candidate(), "u2": _profile_candidate()},
+            profiles={"u1": _profile_candidate(),
+                      "u2": _profile_candidate(model="demo-model-u2")},
             bindings={"u1": _binding_candidate(self.stub_a.base_url),
                       "u2": _binding_candidate(self.stub_b.base_url)},
         )

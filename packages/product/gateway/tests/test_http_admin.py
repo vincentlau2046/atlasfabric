@@ -109,10 +109,11 @@ class AdminApiTest(unittest.TestCase):
             prof = {"kind": "cloud", "models": ["demo-model"], "credential_ref": None,
                     "ingress": {"openai": True, "anthropic": True}, "enabled": True,
                     "source": "user", "note": ""}
-            off = dict(prof, enabled=False)
+            off = dict(prof, enabled=False, models=["demo-model-off"])
+            loose = dict(prof, models=["demo-model-loose"])
             code, _ = call(f"{self.gw.base_url}/admin/profiles", "PUT", {
                 "expected_revision": 0,
-                "profiles": {"live": prof, "off": off, "loose": prof}})
+                "profiles": {"live": prof, "off": off, "loose": loose}})
             self.assertEqual(code, 200)
             code, _ = call(f"{self.gw.base_url}/admin/bindings", "PUT", {
                 "expected_revision": 0,
@@ -171,7 +172,8 @@ class AdminApiTest(unittest.TestCase):
                 "source": "user", "note": ""}
         bnd = {"openai_base_url": "http://127.0.0.1:9", "host_scope": "this-host"}
         call(f"{self.gw.base_url}/admin/profiles", "PUT",
-             {"expected_revision": 0, "profiles": {"a": prof, "b": prof}})
+             {"expected_revision": 0,
+              "profiles": {"a": prof, "b": dict(prof, models=["demo-model-b"])}})
         call(f"{self.gw.base_url}/admin/bindings", "PUT",
              {"expected_revision": 0, "bindings": {"a": bnd, "b": bnd}})
         # F1 契约：删除仍被 binding 引用的 profile 须先摘其 binding
@@ -313,7 +315,8 @@ class ProfilesKeyChannelTest(unittest.TestCase):
 
     def test_orphan_slot_cleanup_on_full_replace(self):
         code, _ = self._put({"u1": dict(self.prof, key=self.KEY_A),
-                             "u2": dict(self.prof, key=self.KEY_B)}, 0)
+                             "u2": dict(self.prof, key=self.KEY_B,
+                                        models=["demo-model-u2"])}, 0)
         self.assertEqual(code, 200)
         udir = self.gw.root / "secrets" / "upstreams"
         self.assertEqual({p.name for p in udir.iterdir()}, {"u1", "u2"})
@@ -336,7 +339,8 @@ class ProfilesKeyChannelTest(unittest.TestCase):
         slot.write_text(self.KEY_A, encoding="utf-8")
         code, _ = self._put({
             "u1": dict(self.prof, credential_ref="upstreams/pool-slot"),
-            "u2": dict(self.prof, credential_ref="upstreams/pool-slot"),
+            "u2": dict(self.prof, credential_ref="upstreams/pool-slot",
+                       models=["demo-model-u2"]),
         }, 0)
         self.assertEqual(code, 200)
         self.assertTrue(slot.exists())  # 两 profile 仍引用共享槽位，不得清理

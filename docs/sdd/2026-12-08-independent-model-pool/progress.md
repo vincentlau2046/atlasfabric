@@ -103,9 +103,76 @@
 - T3 选择器（R3）：移植 + runtime_view + 快照路由 + 错误分类（fallback_disabled 区分）。
 - T4 转发（R4）：动作表全分支假时钟用例（**429 Retry-After 两分支按冻结语义钉死：有头按头等待、无头默认 10s cap 30s——评审增补**）+ CooldownStore + pool_summary 记账 + 桥分支。
 - T5 数据面接入（R5）：fabric- 分支 + 同代快照 + unknown_pool 语义 + 直路由回归钉。
-- T6 `/v1/models`（R7）。
-- T7 控制台（R8）。
-- T8 e2e 门禁 + 版本位 **0.1.15（按合入序；0.1.14 已被块3 修复批 PR#82 占用并发布——评审 I4）** + 双 CHANGELOG（R9）；**dry-run 决策表与实发落点显式相等断言（评审增补）**。
+- [x] T6 `/v1/models`（R7）：四源合并 + 去重 + 协议宣告 + 无泄露 + 401 契约；
+  ModelsEndpointTest 4 例 RED→GREEN；全量 717+10 绿（B4-15 口径）。
+- [x] T7 控制台（R8）：features/pools（PoolsPage + api/pools.ts 类型化客户端）+
+  Shell 路由「模型池」（routing 区邻位）。池卡（候选序▲▼/开关/策略/预算）+
+  catalog 候选编辑 + dry-run 双协议预览 + 409 冲突横幅 + stale 提示；
+  af- 前缀查询键走块2 同步层（无自建定时器）。vitest 13 例新 + 全量 608 绿 +
+  lint/tsc 清。
+
+### Rulings（T7 期）
+
+- Ruling B4-16（开关/策略=全量 CAS）: AF 池域定稿无 toggle/strategy 子端点
+  （方案五端点封闭），页面开关/策略/调序/增删候选一律「读当前视图 → 结构化
+  改 → 整域 PUT（expected_revision 绑定读取代）」；409 → 横幅 + 重取，不自动
+  重放用户改动（静默覆盖违背 CAS 本意）。代价：并发写窗略大（全量替换 vs
+  原子翻转），由写校验器 fail-closed 兜底。
+- Ruling B4-18（e2e 假时钟口径）: R9 的「429 Retry-After 假时钟用例」在单测层以
+  FakeClock 验收（T4 已交付）；tgz 制品级 e2e 用真时间轴（Retry-After: 1）观测
+  同款动作表路径（同目标重试恰 2 次触达后按序切）——制品级进程不可注入时钟，
+  语义等价、验收面互补。
+- Ruling B4-19（e2e 相间冷却隔离）: 连接失败/429 终局都会给候选指纹
+  （cloud:<provider>）上冷却——步 30 各相以独立 provider 名（pool-relay-a..d
+  指向同端口）取新指纹，避免上一相冷却遮蔽下一相动作表路径；首杀相
+  （30c）保留同指纹以同时验证「冷却后不改投」的真实行为面。
+- Ruling B4-21（评审 F-1 采纳——冷却注入选择层）: Mac 评审抓实现与 B4-8 自述不符：
+  四处 build_runtime_view 调用均未传 cooling_fingerprints（决策表永不出现 cooldown；
+  first_only 链首冷却误报 pool_unavailable 而非 fallback_disabled）。修=四处注入
+  _POOL_COOLDOWNS.cooling_fingerprints()（半开单飞/到期语义不动）；RED 端到端 2 例
+  （dry-run 决策表呈现冷却 / first_only 冷却链首次 pool_unavailable 次 fallback_disabled）。
+  测试注记：CooldownStore 进程级共享——跨用例以独立 provider 指纹隔离；连接失败
+  不加冷却（动作表实义），冷却仅 401/403（404 隔离）。
+- Ruling B4-22（评审 F-2 采纳——池名强制 fabric- 前缀）: validate_pools 增前缀校验
+  （非前缀 fail-closed 400）——数据面只路由 fabric-*（D5），非前缀池名经 /v1/models
+  广告不可路由模型（发现面与路由面不自洽）；夹具 "web" → "fabric-web" 三文件 47 处
+  随版。教训：夹具改名脚本须在追加新用例**之前**跑（本批先追加后改名，误伤 RED 用例
+  自身——锚点自检救回）。
+
+## 评审处置（Mac fresh-context @3805128，2026-12-09 落 PR）
+
+- **0 Critical；F-1/F-2 Important 本批修复**（RED→GREEN，全量 724+10 绿；e2e 复跑见
+  交付记录）。
+- F-3（记账，块6 并发窗口前置）：数据面/管理 dry-run/status 在 _ADMIN_WRITE_LOCK 内
+  跑引擎探针（lsof ~0.04s/次）——运行态快照纯读与 pools 代无耦合，届时移锁外。
+- F-4（记账）：pool_summary.config_revision 取转发后 revision——快照时连 revision
+  一并取传（下批顺手）。
+- F-5（备案）：incompatible 无生产端——T5 ledger 已记，动作表分支+守卫测试保持。
+- F-6（定位确认）：控制台池页无建池入口——T7 定位即「编辑页」（R8 原文），建池经
+  API（A03 验收面「npm 用户可建池」指 API）；控制台建池 UI 归后续块按需。
+- F-7（本批顺手修复）：with 块续行缩进——F-1 注入时同点重排，三处一并归位。
+- 独立复跑证据：Mac darwin-arm 导出树 @3805128 → pytest 720+10 / console 608/0/0 /
+  CI 三查全绿，与本端自报一致。
+
+- Ruling B4-20（迁移读路径 rowid）: T8 e2e 步 30 暴露 0.1.8 起潜伏缺陷——
+  v0 夹具库（无 id 列）迁移后 recent()/window_rows() ORDER BY id 崩
+  （迁移仅 ALTER 补列；此前迁移后无调用方故未爆）。修=读路径 rowid
+  （id≡rowid 别名/隐式 rowid 语义一致），LegacySchemaMigrationTest 2 例
+  RED→GREEN；main 上同伏（非本分支引入），独立 fix 提交 639f0a3。
+
+- Ruling B4-17（dry-run 只对已发布快照）: AF dry-run 端点无 config 预览形
+  （T3 定稿零副差别名），页面预览即「已发布配置的双协议现判」；编辑中未发布
+  草稿以「应用后可见判定」为契约，页面文案不承诺草稿预览。
+
+- [x] T8 e2e 门禁 + 版本位 **0.1.15**（三镜像 pyproject/__init__/product package.json）+
+  双 CHANGELOG（根 0.1.23 + product 0.1.15）（R9）；dry-run 决策表与实发落点
+  **显式相等断言**落地（30a，评审增补）。product-e2e 步 30 全链绿
+  （30a..30f：dry-run==实发/调序+代令牌/按序切/first_only 不改投计数证/
+  429 重试后切/400 不回落/409 零写入）——44 步全绿 exit 0（2026-12-09，
+  第 9 轮收敛：步 28/28b schema 期望 v4→v5、30a 断言侧 String(null)、
+  步 30 桩 trap 收口、rowid 修复、30d/e 冷却相隔离）。
+  T8 过程修复（随步暴露）：requestlog 迁移库读路径 rowid（B4-20，
+  639f0a3）；stub-upstream 增 --mode always-429/always-400 + /__count。
 
 ## 放行证据（未执行的新门禁，隔离根合成验收）
 
@@ -126,3 +193,160 @@
 - **评审结论链接**：[PR #80 代贴评论](https://github.com/vincentlau2046/atlasfabric/pull/80#issuecomment-7528189361)；
   作业证据 Mac `jobs/af-pr80-review-a2/`（meta/exit=0/report，700，单条回执 ping）。
 - 实施授权：用户完全托管（2026-12-09）——实现 PR 另开（feat/<块名>，版本位 0.1.15 按合入序）。
+
+## 实施进度（owner：vince-pc，分支 feat/model-pool，基点 7d80966）
+
+- [x] T1 域模型与校验（R1+D3）：config.py pools 域（read/write CAS 0600）+ `validate_pools`
+  （严格类型拒强转、legacy priority 归一、deadline 默认 60000、空候选强制 disabled、候选升序、
+  id 全局唯一/priority 池内唯一/目标禁 fabric-）；版本令牌追加 `-o<rev>`（追加式，无池恒 `-o0`）；
+  D6 跨 profile 同名写 400（单域 PUT + 组合提交两路）+ fabric- 写禁（profiles/engines 两路）；
+  20 用例 + 8 子测试 RED→GREEN（恰 23 失败确立）→ 全量 652+10 绿；既有夹具对齐 D6（异名模型，
+  断言零改动）。
+
+### Rulings（实施期）
+
+- Ruling B4-1（守卫接线范围）: D6/I3 守卫落三条管理写路径（单域 profiles PUT、engines PUT、
+  组合提交）；**导入器 apply 路径随 T5 池分支激活一并落守卫**——导入语义（overwrite 保留管理员态）
+  归 0.1.6 批契约，池分支未激活前物理模型名占用 fabric- 无行为影响，T5 激活时同步收口避免半支约束。
+- Ruling B4-2（令牌追加式）: 版本令牌无池域时恒带 `-o0`——D3 为明文格式变化（CHANGELOG 载明），
+  旧消费者前缀匹配不受影响；「无池行为与 0.1.13 逐字节一致」指数据面/管理面路由行为，不含令牌串。
+  既有块1 令牌断言（startswith 前缀式）零改动通过。
+- Ruling B4-3（T1 测试基线）: 单元测试裸根须预建 `config/`（init 产物）；`_atomic_write` 不改
+  父目录自建行为——域写契约维持「init 先行」，避免全域写路径行为外溢。
+
+- [x] T2 管理 API（R2+R6）：GET/PUT /admin/pools（全保真+revision+版本代/409 零写入/400 issues）、
+  POST /admin/pools/validate（同一校验器、永不动 revision）、GET /admin/pools/catalog（engines 声明 +
+  cloud 启用模型，无 base/凭据字段）；integrity 覆盖 pools 域（ok/unknown/external_versioned/
+  external_unversioned/corrupted 五态全用例）；E4 兑现——packs 卸载链四处 affected_pools 真实池名
+  （preview/409/success/status record，spec 移除前计算）；10 用例 RED→GREEN → 全量 662+10 绿；
+  ext0 integrity 形状断言随契约更新。
+
+### Rulings（T2 期）
+
+- Ruling B4-4（dry-run/status 端点顺延）: dry-run 与 status 的数据源 = 选择器/运行态视图（cooldown、
+  就绪标注）——R2「dry-run/status 与真实选择共用同一函数」约束下不得先于 T3/T4 落端点壳（防桩语义）；
+  随 T3 选择器内核 + T4 CooldownStore 一并交付，e2e 决策表断言（评审增补）随 T8。
+
+- [x] T3 选择器（R3）：`pools.py` 移植 IF selector.py @35aeb10（确定性排序
+  (priority,id) / first_only 截断 / cross_location home 规则 / 错误分级
+  pool_disabled·fallback_disabled·no_ready_target·no_compatible_target 可区分 /
+  决策表全量返回）；N4 简化（五态证据 → 配置面可服务性，no_evidence=协议不可服务；
+  accept_declared:false 显式 400）；dry-run（管理面未知名 404）与 status（双协议
+  决策表）随内核落地（R2 同一函数）；16 用例 RED→GREEN → 全量 678+10 绿。
+
+### Rulings（T3 期）
+
+- Ruling B4-5（位置模型二值）: allowed_locations 取值限 {local, cloud}（IF
+  config.py VALID_LOCATIONS 同则），cross_location=true 须双位置齐备（替换 T1 的
+  泛化「双位置」规则）；T1 测试助手杜撰位置 "home" 一并修正——吸收源语义优先于
+  实现期发明。
+- Ruling B4-6（运行态接线分期）: build_runtime_view 的 engine_states 由 server
+  传入（T5 数据面接 mgr 快照 classify/switching/sleeping/removing）；T3 期
+  dry-run/status 以全停机处理（未启动引擎 → local_not_ready 如实呈现）——
+  T8 e2e dry-run==实发断言时以真实运行态验收。
+- Ruling B4-7（no_evidence AF 语义）: IF 五态证据不移植（N4），`no_evidence`
+  排除码保留并重定义为「协议不可服务（配置面无可用 base）」；anthropic 对
+  openai-only 云候选经桥可服务（N1），不设「声明=原生端点」限定。
+
+- [x] T4 转发（R4）：`run_attempts` 动作表全分支移植（连接失败切 / 429 Retry-After
+  等待同目标重试〔不占槽、>30s 或超剩余预算或已重试→切〕/ 5xx 同目标重试 1 次后切 /
+  401·403 冷却+切 / 400·404·422·501 终止不回退〔404 另加隔离 1800s〕/ 已提交永不重放 /
+  incompatible 只对 400 生效绕过守卫 / 预算 ≤2×max_attempts + deadline 全局硬上限）；
+  CooldownStore 最小版（半开单飞：到期不上报+claim_probe 单飞+失败重冷+健康放行）；
+  pool_summary v1（N7：attempt_count=真实上游调用、retry/fallback 计数、C1 固定码
+  无上游原文、四字段目标身份）；22 用例假时钟 RED→GREEN → 全量 700+10 绿。
+
+### Rulings（T4 期）
+
+- Ruling B4-8（观测增强延期）: CooldownStore 事件环/最近失败展示/latency 环不移植
+  （IF P3 观测面归块6 按需另裁，方案 D7）；`record_attempt` 随之不移植——半开探测
+  回写仅 finish_probe。运行态视图的冷却展示随 status 端点的 cooling_fingerprints
+  集合呈现（够诊断，无时间线）。
+- Ruling B4-9（attempt 语义）: attempt_count 口径 = 真实上游调用数（含同目标重试，
+  IF build_pool_summary 同构）；传输异常保守计 admitted=True（终审 I7：连接失败与
+  发送后超时在传输层不可区分）。
+
+## T5 设计落盘（2026-12-09，施工前置；基线 2b8876b；修订 A 同日）
+
+### 传输方案（修订 A：池路径自建转发，直路由零改动）
+
+~~抽取 _forward_once(account 模式)~~ → **否决**：公共转发段与 self/记账/
+三 Pump 强耦合，抽取触碰直路由热路径（流式保真敏感）风险大于收益。
+
+改采：直路由转发段**零改动**；池路径新建 `_pool_forward_once(candidate,
+target, payload, *, path, model, t0) -> AttemptResult`，复用既有原语
+（proxy.forward、_bridge_sse_pump、_bridge_json_response 均已是独立方法；
+普通透传泵 ~25 行为池路径复制为 `_passthrough_pump`——重复换隔离，
+后续统一另裁）。池模式语义：
+
+- 连接失败（UpstreamUnreachable）→ AttemptResult(status=None)——不写
+  客户端、不 _record（动作表切下一候选）；
+- 上游非 200 → **缓冲不落笔**（整读上限内），AttemptResult(status=…) 交
+  动作表；Retry-After 从响应头捕获（秒值；HTTP-date 形忽略走默认）；
+- 200 桥接/SSE/普通 → 逐泵落笔客户端（首字节 = committed）；200 SSE 内
+  带错误帧 → committed_error 出口（§6.4 终止）；
+- incompatible 信号 T5 恒 False（IF 引擎适配器信号，AF 引擎分支无此分类；
+  动作表缺省行为安全——400 走终止类），ledger 记账 T5 顺延。
+
+池分支接线（派发最前，_handle_inference 内）：
+- `model.startswith("fabric-")` → 与 keys 同锁捕获 pools 快照（同代性）；
+- 未知名 → 400 unknown_pool（D5，_record error="unknown_pool"）；
+- select_pool 错误 → 503 + 结构化错误码（pool_disabled/no_ready_target/
+  fallback_disabled/no_compatible_target），_record 留痕；
+- 链非空 → run_attempts(transport=候选按 kind 组 target 调
+  _pool_forward_once)；出口 ok → _record 一次（pool_summary 入 metadata）；
+  committed_error/终止类 → 错误信封（map_upstream_error 同形）+ _record。
+
+### 施工顺序（下段执行）
+
+1. `_passthrough_pump` + `_pool_forward_once`（池模式专用，直路由零触碰）；
+2. 池分支派发 + 错误语义 + 记账（RED：unknown_pool/disabled/no_ready/
+   fallback_disabled/实发命中 各一）；
+3. cloud 候选传输（云分支 base 判定序 + 桥复用）→ 双 stub 实发全链；
+4. local 候选传输（引擎分支复用）+ build_runtime_view 接 mgr 快照；
+5. _record 增 pool_summary kwarg（requestlog metadata JSON，A07 纪律）+
+   直路由回归钉（全量 + e2e 直路由步骤不动）。
+
+- [x] T5 数据面接入（R5，cloud+local 候选全链；步骤4 2026-12-09 收口）：`fabric-` 分支
+  先于 engine/upstream/cloud 三级（与 keys 同锁同代快照）；D5 unknown_pool 400；
+  select 错误 → 503 结构化码（pool_disabled/no_ready_target/fallback_disabled/
+  no_compatible_target 可区分）；`_pool_forward_once` 池模式传输（连接失败/
+  非 200 缓冲不落笔交动作表、200 落笔即 committed、Retry-After 头捕获）；
+  requestlog v5 迁移列 pool_summary（C1 固定码）+ /api/requests 透出；
+  7 用例 RED→GREEN → 全量 707+10 绿。
+
+**步骤 4（2026-12-09，1f16eff）**：local 候选实发（stub 引擎真实启动 → 200 命中 +
+pool:l1 记账）；`_engine_runtime_states` 快照接 build_runtime_view 三处（dry-run
+联动引擎启停实测：stopped→local_not_ready / started→ok）；导入 apply 守卫收口
+（B4-1）——ApplyGuardTest 3 例（跨 profile 同名 / fabric- 前缀 / overwrite 不旁路，
+均零写入断言）。全量 713+10 绿。
+
+### Rulings（T5 期）
+
+- Ruling B4-10（fallback_disabled 口径）: fallback_disabled 是**选择时**状态
+  （first_only 链首未就绪，IF WS2 同判）；转发期连接失败属动作表域 →
+  pool_unavailable。两类失败对客户端可区分（503 error 码）。
+- Ruling B4-11（腐坏防线）: 池传输落笔后异常一律以 committed 形态收场——
+  绝不在同一连接写第二响应（200 无 CL + 错误响应拼接 = 协议腐坏，施工中
+  实证）。I7 保守语义与防线合成：未落笔异常交动作表，落笔异常 committed。
+- Ruling B4-13（守卫归属地下沉）: `_cross_profile_model_conflicts`/`_fabric_namespace_conflicts`
+  从 server.py 下沉 config.py（D6/I3 守卫本属 config 写校验域；importer 不可反向依赖
+  server——server→importer 已有边，下沉后三写路径与导入 apply 四处共用单实现）。
+  代价：T1 既有测试导入路径不变（server re-import），无行为差异。
+- Ruling B4-15（/v1/models 口径）: ①引擎/档案/云按**声明**列出（发现面诚实于
+  各自契约；stopped 引擎推理仍 503，声明与运行态分离），池按**选择函数现判**列出
+  （disabled/无就绪候选不宣告——池的语义就是「现在可选」）；②发现面不入请求账
+  （可被客户端轮询，记账会淹没推理观测；401 走 anomalies 不走 _record）；
+  ③响应形 = {id, object:"model", protocols, sources}，不造 created/owned_by；
+  ④鉴权与数据面同契约（401 invalid_api_key，头优先级一致）。
+
+- Ruling B4-14（运行态快照语义）: `_engine_runtime_states` 每次 pool 请求/管理面决策
+  现场构建（classify 纯读探针 + switch_target/sleeping/packs removing 三旗标）；
+  classify 探针失败保守按 stopped（不可观测 ≠ 就绪）。与直路由引擎分支同一判定源，
+  不引入缓存——代价是每请求 N 引擎次探针，与直路由同级，不额外劣化。
+
+- Ruling B4-12（别名改写恒需）: 池候选转发恒重组 body（请求 model=池名 ≠
+  目标模型）——块3 直路由「客户端用全名则 verbatim」语义在池路径不适用，
+  直通仍不走转换桥（字节保真限于目标协议原语）。
+- 施工教训: 多方法插入脚本的锚点行被替换体吞没（status 端点响应写丢失 →
+  静默无响应断连）——大段插入必须 diff 自检「锚点行是否在替换体中重现」。

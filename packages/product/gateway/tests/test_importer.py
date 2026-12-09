@@ -245,6 +245,64 @@ class ApplyTest(unittest.TestCase):
         with self.assertRaises(importer.ImportSourceError):
             importer.apply(self.root, bad, confirmed=True)
 
+# ── 块4 T5 步骤4（B4-1）：导入器 apply 路径守卫收口 ──
+#   D6：跨 profile 同名模型 fail-closed（写时显式消解，与 profiles PUT 同语义）；
+#   I3：物理模型名占用 fabric- 池名空间 fail-closed（命名空间互斥由写校验保证）。
+
+FABRIC_YAML = """\
+# IF 导出快照（合成数据）：物理模型名占用保留前缀
+providers:
+  relay-f:
+    openai_base: https://relay-f.example/v1
+    api_key: sk-if-synthetic-0009
+    enabled_models:
+      - fabric-reserved
+"""
+
+
+class ApplyGuardTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "afroot"
+        config.load_root(self.root)
+        self.src = _make_if_root(self.base)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_apply_cross_profile_model_conflict_fail_closed(self):
+        """导入后 profiles 域将出现跨 profile 同名模型 → ImportConflict 零写入。"""
+        seed_upstreams(self.root, {
+            "local-p": {"base_url": "https://local.example/v1", "api_key": "x",
+                        "models": ["model-a"]}})
+        with self.assertRaises(importer.ImportConflict) as ctx:
+            importer.apply(self.root, self.src, confirmed=True)
+        self.assertTrue(any("model_conflict" in c["name"] or
+                            "model-a" in c["name"]
+                            for c in ctx.exception.conflicts))
+        view = _read_af(self.root)
+        self.assertEqual(sorted(view["upstreams"]), ["local-p"])  # 零写入
+
+    def test_apply_fabric_namespace_model_refused(self):
+        """源声明 fabric- 前缀物理模型 → ImportConflict（池名空间保留）。"""
+        src = _make_if_root(self.base / "fx", yaml_text=FABRIC_YAML)
+        with self.assertRaises(importer.ImportConflict) as ctx:
+            importer.apply(self.root, src, confirmed=True)
+        self.assertTrue(any("fabric-" in c["name"] for c in ctx.exception.conflicts))
+        view = _read_af(self.root)
+        self.assertEqual(view["upstreams"], {})  # 零写入
+
+    def test_apply_overwrite_cannot_bypass_guards(self):
+        """overwrite 只旁路同名 upstream 冲突，不旁路 D6/I3 守卫。"""
+        seed_upstreams(self.root, {
+            "local-p": {"base_url": "https://local.example/v1", "api_key": "x",
+                        "models": ["model-a"]}})
+        with self.assertRaises(importer.ImportConflict):
+            importer.apply(self.root, self.src, confirmed=True, overwrite=True)
+        view = _read_af(self.root)
+        self.assertEqual(sorted(view["upstreams"]), ["local-p"])
+
 
 if __name__ == "__main__":
     unittest.main()
