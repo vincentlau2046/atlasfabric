@@ -14,7 +14,7 @@
   回归）；「基线有而 AF 完全没有」的功能域一律外拆 0.1.18+ patch 队列——本条是
   T1 报告的验收判据，不是开工许可证。
   **基线读取约束（F-1）**：8c9f490/35aeb10 只存在于相邻 IF 仓（Mac
-  `/Users/Apple/Projects/InferFabric`、vince-pc `/home/vince/projects/InferFabric`），
+  `/Users/Apple/Projects/InferFabric`、vince-pc `/home/vince/inferfabric`），
   AF 仓不可达；读取方式限定**对象级只读**（`git -C <IF仓> cat-file` /
   `git -C <IF仓> show <sha>:<path>`）——**不 checkout、不建 worktree、不跑其测试、
   不进 :8999**（IF 生产树红线）。
@@ -33,10 +33,16 @@
   AF 仓 `api-spec/openapi.yaml`（当前无此目录；schema.ts 是已提交生成产物且 CI 不跑
   gen:api——静默漂移现已可行）② `gen:api` 改读仓内快照 ③ CI 漂移检测
   （再生后 `git diff --exit-code`）
-- [ ] T6 **A11 依赖审计**：dev-only 漏洞面处置（升级/豁免逐条记录；生产 0 漏洞维持）
+- [x] T6 **A11 依赖审计**（2026-12-09 vince-pc）：生产依赖 **0 漏洞**（console/
+  atlasfabric/gateway 三包 `--omit=dev` 全绿；本地镜像无 audit 端点，对官方
+  registry 只读复查）。dev 链 **3 条**（vitest ^3.0.0 依赖链：@vitest/mocker
+  moderate GHSA-82fw-gwwq-j7x9/GHSA-qxg6-89mg-rqv8 + tinypool critical×2
+  GHSA-5gmw-xhrv-c9v3/GHSA-85c8-ppgw-ccpr）：**豁免**——dev-only 不进生产制品，
+  RCE gadget 需本地恶意 worker options 注入面；唯一修复 = vitest@5.1.2（breaking），
+  0.1.17 不夹带升级——**挂 0.1.18+ 队列（vitest 5 升级专项，带三轮绿门）**
 - [ ] T7 **能力包+本地推理文档收口**：就绪三态/不重启/漂移/安装桥语义写入
   config-reference（用户可见面）；5a 边界用例补齐**拆出归 T3**（F-7：文档任务不混
-  测试任务，验收标准单一）
+  测试任务，验收标准单一）——核心节已落（@65ffee7）
 - [ ] T8 版本位 0.1.17 三镜像 + 双 CHANGELOG + e2e 回归
 
 ## Rulings（用户 12-09 追加裁决）

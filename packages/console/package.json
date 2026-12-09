@@ -15,7 +15,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "gen:api": "openapi-typescript ../../../InferFabric/api-spec/openapi.yaml -o src/api/schema.ts"
+    "gen:api": "openapi-typescript ../../api-spec/openapi.yaml -o src/api/schema.ts"
   },
   "dependencies": {
     "@atlaswork/ui-kit": "*",
