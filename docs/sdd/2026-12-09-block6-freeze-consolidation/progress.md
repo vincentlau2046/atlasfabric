@@ -100,11 +100,32 @@
      peak_memory_mb 必填 fail-closed、内存门 available=total−reserved、HTTP 级
      409 先于任何 state 写入）；全量 **837+10 绿** + e2e 实跑 PASS；
      邻接待办：console PacksPanel 客户端区间随 O5 对齐
-  5. **杂项组（实施中，agent @组5）**：A-B1（云 UA）/ A-B3（按 R-T9-1 直路云
-     重试）/ A-PS3（按 R-T9-2 model 列物理目标）/ A-PS5（MANAGED_STORES +
-     config/pools.json）+ **A-ENG5**（excluded A-2 掉队项收口：spec 可选
-     `health_url` + validate + probe_health 优先——Mac 复核升级为就绪门功能面
-     问题，T9 内闭合）。
+  5. **杂项组 ✅（@8cebcf2/d0e643d/4fb7493/1a3a421/7812664/446ed04/0129ebf，
+     vince-pc）**：A-PS5（MANAGED_STORES 补 config/pools.json——备份清单/
+     回退回填/混代防三面）/A-PS3（R-T9-2 请求账 model 列物理目标：云候选
+     provider/model_id、local=model_name、pool_unavailable 回落逻辑名（IF
+     _send_pool_error_* 同构）；e2e 30a 断言随行，物理落点可见语义保持）/
+     A-ENG5（excluded A-2：spec 可选 health_url 覆盖探活端点——IF 覆盖语义
+     （cfg.health_url or 默认集），有则只探它；**安全评审 2 MEDIUM 处置
+     @1a3a421**：request-target 合法性完整校验（空格/控制字符/未编码非
+     ASCII 写入前 400）+ 探测期残错映射非就绪不逃逸回滚、重定向拒随
+     （3xx=非就绪）、探测绝对截止=ready_timeout 剩余预算（探针不拖穿
+     启动预算））/A-B1（云出站显式 UA——直路云分支+池云候选，
+     CLOUD_USER_AGENT=atlasfabric-gateway/<ver> 不含主机信息；本地/引擎/
+     upstream 直路不带，IF local 分支无 UA 同构，回执在案）/A-B3（R-T9-1
+     直路云同目标重试：终集 429/502/503 + connect 失败 3 次 0.5/1/2s；
+     Retry-After 复用池侧钳制语义；**安全评审四轮 3+5+6+5 MEDIUM 一套语义
+     @0129ebf，面已冻结**：pre-response 截止窗+MAX_RETRY_WAIT_S 双线装不
+     下即透传、弃响应不读直接关并清引用、重试集=connect 零发送唯一、
+     deadline 逐阻塞操作 enforce+可取消 watchdog 贯穿 connect/send/headers
+     （渐进式头交付到点关连）+迟到处期响应头切 idle 前拒绝+退避前查线
+     +idle 仅 200 启用、无保留响应落 upstream_retry_exhausted 有界错误、
+     终态 429 双写路径保留规范形 Retry-After（单头/date 文法单独校验/拒
+     控制字符与折叠/整数解析无溢出/超上限有效值与畸形两态分立/date 不换
+     算秒数）、终态桥接错误体 64KB+5s 双限（prospective append+可取消
+     watchdog）有界信封、关前快照元数据+原地清 accumulator+跳过 usage
+     parse、逐尝试异常环记账、MSG_PEEK EOF 不作取消信号）；全量
+     **876+10 绿**；e2e 实跑 PASS
 - [ ] T8 版本位 0.1.17 三镜像 + 双 CHANGELOG + e2e 回归
 
 ## Rulings（用户 12-09 追加裁决）
@@ -131,6 +152,12 @@
 - R-T9-3（A-B11 闭合面扩展）: cloud.py:353 云探针与直路/池路径同病（裸 base
   无条件拼 /messages；组2 上报、audit 未列）——**并入 A-B11 闭合**（@本块 commit），
   两例 RED→GREEN（裸 base→/v1/messages、尾 /v1 防双前缀）。
+- R-T9-1 精化（六波裁决 + 七波保守收窄，随 A-B3 @0129ebf）：直路云重试
+  态终集 = **429/502/503 + connect 阶段失败**——429=准入拒绝（业务未启动）、
+  502/503=网关/基础设施连接级拒绝；500/504 及其他 5xx = 应用中途失败/
+  后端超时信号，不作为「未执行」证明，不重试（本面为计费型推理请求，
+  重试依据=状态语义构成「未执行」证据；0.1.17 无 provider 幂等键，引入
+  前不重开 504）。池路径动作表不变（其 suppress 契约本就不重放）。
 
 ## Rulings（草案期）
 
