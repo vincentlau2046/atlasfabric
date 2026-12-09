@@ -3243,6 +3243,22 @@ def _validate_bindings(bindings) -> list[str]:
 
 _VALID_GPU_ROLES = ("exclusive", "shared", "none")
 
+# A-ENG3（IF config.py@8c9f490:30 _PROTECTED_ENV_KEYS 基线 + 本块扩展）：launch.env
+# 禁止覆盖的子进程环境键。IF 基线：PATH/HOME/CONDA_DEFAULT_ENV/CUDA_VISIBLE_DEVICES/
+# PYTHONPATH/LD_LIBRARY_PATH；AF 扩展（块6 T9 任务口径）：LD_* 动态链接面（前缀规则）
+# 与 NPU 可见性类（ASCEND_RT_VISIBLE_DEVICES/ASCEND_VISIBLE_DEVICES）。fail-closed：
+# 引擎声明校验拒绝——启动器运行链路与加速设备可见性不开放声明覆盖。
+_PROTECTED_ENV_KEYS = frozenset({
+    "PATH", "HOME", "CONDA_DEFAULT_ENV", "PYTHONPATH",  # IF 基线
+    "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES",          # IF 基线
+    "ASCEND_RT_VISIBLE_DEVICES", "ASCEND_VISIBLE_DEVICES",  # NPU 可见性类（AF 扩展）
+})
+
+
+def _is_protected_env_key(key: str) -> bool:
+    """IF 基线集合 + LD_ 前缀（LD_* 动态链接面：LD_PRELOAD/LD_DEBUG 等同类）。"""
+    return key in _PROTECTED_ENV_KEYS or key.startswith("LD_")
+
 
 # ---------- P3 能力包模块级辅助（类作用域对方法不可见，故置于模块层） ----------
 
@@ -3418,6 +3434,13 @@ def _validate_engines(engines) -> list[str]:
             if not isinstance(env, dict) or not all(
                     isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
                 issues.append(f"{eid}: launch.env must be an object of string to string")
+            else:
+                hits = sorted(k for k in env if _is_protected_env_key(k))
+                if hits:  # A-ENG3：保护键覆盖 fail-closed（错误列出拒绝键）
+                    issues.append(
+                        f"{eid}: launch.env 保护键禁止覆盖: {', '.join(hits)}"
+                        "（IF config.py@8c9f490:776-782 同规；"
+                        "运行链路/设备可见性键不开放声明覆盖）")
         sleep = spec.get("sleep")
         if sleep is not None and \
                 (not isinstance(sleep, dict) or not isinstance(sleep.get("enabled"), bool)):
