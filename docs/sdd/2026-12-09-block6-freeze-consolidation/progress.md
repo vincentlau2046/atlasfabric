@@ -6,18 +6,35 @@
 
 ## 工作分解（TDD）
 
-- [ ] T1 **冻结基线对标审计（全量）**：逐域语义对照（配置分层/双协议桥/引擎生命周期/
-  能力包桥/pools/导入域 + **框架引擎适配器/vllm/sglang/comfyui 包化等原排除项** vs
-  冻结 IF 8c9f490+35aeb10），产出三态对标报告入 ledger（等价/有意差异/缺口→补）；
-  用户 12-09 裁决：0.2.x 不开 → 原排除项全部回到 0.1.x 对标与实施队列。
-  **闭合边界（F-3）**：0.1.17 只闭合「已实现但与冻结基线语义不一致」的缺口（等价性
-  回归）；「基线有而 AF 完全没有」的功能域一律外拆 0.1.18+ patch 队列——本条是
-  T1 报告的验收判据，不是开工许可证。
-  **基线读取约束（F-1）**：8c9f490/35aeb10 只存在于相邻 IF 仓（Mac
-  `/Users/Apple/Projects/InferFabric`、vince-pc `/home/vince/inferfabric`），
-  AF 仓不可达；读取方式限定**对象级只读**（`git -C <IF仓> cat-file` /
-  `git -C <IF仓> show <sha>:<path>`）——**不 checkout、不建 worktree、不跑其测试、
-  不进 :8999**（IF 生产树红线）。
+- [x] T1 **冻结基线对标审计（全量）**（2026-12-09，4 域并行审计入 `audit/`：config-lifecycle 126 行 / bridge-packs 94 行 / pools-storage 106 行 / excluded-domains 104 行；IF 侧全程对象级只读，脱敏过检）：
+  **三态合计**：等价 42 ｜ 有意差异 33（均有在案裁决出处）｜ 缺口 A 22（去重后）+ B 27。
+  **结构发现**：① 池族契约分支 `spec/model-pools-contract`（e3ef158→6e72775）**未并入 IF main**；
+  ② AF security 域契约精化只存在于 Mac IF 工作树未提交态——两者已随 T5 快照入仓挂账。
+  **A 类（0.1.17 闭合队列，T9）**：
+  - 生命周期域（audit/config-lifecycle）：A-ENG1 切换转移表（exclusive→shared 拒绝+先显式 idle）；
+    A-ENG2 就绪门判据（TCP 监听→HTTP healthy，ready_timeout 超时走回滚；与 excluded A1 同源合并）；
+    A-ENG3 引擎 env 保护键（PATH/HOME/CUDA_VISIBLE_DEVICES 等拒绝覆盖）；
+    A-ENG4 启动早期退出无检测+StartFailed 缺日志尾。
+  - 桥域（audit/bridge-packs A-1..A-11）：A-B1 云转发显式 UA（IF 实证 CDN 封禁缓解）；
+    A-B2 传输超时传导（remaining→socket 超时+post-commit idle 解耦，替换固定 610s）；
+    A-B3 直路云 429/5xx 重试+指数退避（**待小裁决**：收口或并入池语义转有意差异）；
+    A-B4 Retry-After HTTP-date 形+0..3600 钳制；A-B5 池 incompatible 信号接线
+    （400 体 error.code→切候选不冷却，R4 已设计未接线）；A-B6 计账 tokens 口径
+    （Anthropic tokens_in=含 cache_read+cache_creation 总量，跨协议统一）；
+    A-B7 SSE usage 按字段 max-not-sum/零值不覆盖；A-B8 TTFT=首个内容 delta（IF v6.1 同构）；
+    A-B9 admit 平台维落地（B5-14 平台分化收口）；A-B10 admit 参数门分能力型+默认/区间对齐；
+    A-B11 云 anthropic base 双约定（尾 /v1、裸 base）。
+  - 池/存储域（audit/pools-storage）：A-PS1 池 select/unknown_pool 双协议错误信封；
+    A-PS2 池 503 补 Retry-After:10（核对 no_compatible_target 400/503 归位）；
+    A-PS3 请求账 model 列（逻辑池名→物理目标+provider，**待小裁决**）；
+    A-PS4 池 openai 直通 SSE 注入 include_usage（usage 记 0 修复）；
+    A-PS5 upgrade.MANAGED_STORES 补 config/pools.json（回退混代修复）；
+    A-PS6 max_attempts<候选数 自动扩展+告警（fabric-max 事故同构）。
+  **B 类 0.1.18+ 队列**（按域拆分，excluded-domains §队列 + bridge-packs §B + 各域 B 行）：
+  Q1 生命周期等价收口残余 → Q2 Docker 残余（5b 挂起稿续做）→ Q3 vllm·sglang 包化（L1 依赖）→
+  Q4 ComfyUI（真机 I1）→ Q5 asr·tts → Q6 观测与 GPU 治理（纯软件先行）→ Q7 发现/长任务 →
+  Q8 调优/benchmarks（只留方法学）；桥 B 队列（限流/responses 桥/净化/缓存/CORS/自定义包/
+  包升级/隔离维）随域并入。
 - [ ] T2 **A10 测试隔离**（F-5 修正口径）：`src/test-setup.ts` 加全局 afterEach 复位
   （cleanup + restoreAllMocks + useRealTimers）——67 测试文件中 63 个已有自清理
   **不改它们**；3 个无清理纯函数测试（cssIntegrity/poolLogic/previewGate）作抽查；
@@ -45,9 +62,16 @@
   GHSA-5gmw-xhrv-c9v3/GHSA-85c8-ppgw-ccpr）：**豁免**——dev-only 不进生产制品，
   RCE gadget 需本地恶意 worker options 注入面；唯一修复 = vitest@5.1.2（breaking），
   0.1.17 不夹带升级——**挂 0.1.18+ 队列（vitest 5 升级专项，带三轮绿门）**
-- [ ] T7 **能力包+本地推理文档收口**：就绪三态/不重启/漂移/安装桥语义写入
-  config-reference（用户可见面）；5a 边界用例补齐**拆出归 T3**（F-7：文档任务不混
-  测试任务，验收标准单一）——核心节已落（@65ffee7）
+- [x] T7 **能力包+本地推理文档收口**（@65ffee7）：就绪三态/不重启/漂移/安装桥语义
+  写入 config-reference（用户可见面）；5a 边界用例补齐**拆出归 T3**（F-7）
+- [ ] T9 **A 类等价性回归收口（T1 产出→0.1.17 实施主体）**：22 项按模块分组
+  TDD RED→GREEN——
+  1. 观测计账组：A-B6/A-B7/A-B8 + A-PS4（observability.py + 池 SSE）；
+  2. 池转发语义组：A-B2/A-B4/A-B5/A-B11 + A-PS1/A-PS2/A-PS6（pools.py/server.py）；
+  3. 生命周期组：A-ENG1/A-ENG2/A-ENG3/A-ENG4（engines.py/server.py）；
+  4. 准入组：A-B9/A-B10（packs.py，B5-14 平台门禁 fail-visible）；
+  5. 杂项组：A-B1（云 UA）/ A-B3（**裁决**）/ A-PS3（**裁决**）/ A-PS5（MANAGED_STORES）。
+  每组独立 commit + gateway 全量 pytest 绿；裁决项先在 ledger 记 Ruling 再实施。
 - [ ] T8 版本位 0.1.17 三镜像 + 双 CHANGELOG + e2e 回归
 
 ## Rulings（用户 12-09 追加裁决）
