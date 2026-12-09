@@ -6,6 +6,8 @@
 #   stubborn — 监听并忽略 SIGTERM（须 SIGKILL 才退，验证 grace 兜底）
 #   sleepy   — healthy + POST /sleep?level=2 返回 200（睡眠 hook 场景）
 #   slowbind — 1.5s 后才 bind（start 就绪窗内并发读路径的竞态复现场景）
+#   unhealthy — 立即监听但 /health、/v1/models 恒 503（A-ENG2 就绪门：
+#               「端口已监听、HTTP 永不就绪」形态；既有 mode 语义不动）
 import http.server
 import json
 import signal
@@ -23,6 +25,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if mode == "unhealthy" and self.path in ("/health", "/v1/models"):
+            self.send_response(503)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path in ("/health", "/v1/models"):
             body = b'{"ok": true, "models": []}'
             self.send_response(200)

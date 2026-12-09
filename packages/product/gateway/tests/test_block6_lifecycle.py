@@ -3,7 +3,6 @@
 # 就绪口径（A-ENG2）；config.py:30,776-782 env 保护键（A-ENG3）；process_manager
 # 启动轮询 poll + 失败带日志尾（A-ENG4，excluded-domains A-3）。
 # TDD：先 RED 后 GREEN；stub 契约见 tests/_stub_engine.py（A-ENG2 增 unhealthy mode）。
-# 本文件按项分批落盘：A-ENG3（T9）先行；T6/T7/T8 随 engines.py 实施提交。
 import time
 import unittest
 
@@ -42,6 +41,118 @@ class Block6LifecycleBase(unittest.TestCase):
     def ownership(self, eid: str) -> str:
         _, view, _ = call(f"{self.gw.base_url}/api/engines")
         return view["engines"].get(eid, {}).get("ownership")
+
+
+class T6SwitchTransitionTableTest(Block6LifecycleBase):
+    """A-ENG1：转移表按 IF 基线——exclusive 在跑时 switch 到 shared/none 目标
+    409 拒绝并指引先显式 switch idle；shared 在跑时 switch 到 exclusive 目标同拒。
+    旧「先停全部自有 exclusive 再启动」路径删除；exclusive→exclusive 换血与
+    shared→shared 热插拔保留。"""
+
+    def test_exclusive_to_shared_rejected(self):
+        self.put_engines({
+            "e1": engine_spec(self.ports["e1"], "healthy", models=["m1"]),
+            "e2": engine_spec(self.ports["e2"], "healthy", gpu_role="shared",
+                              models=["m2"])})
+        code, out, _ = self.start("e1")
+        self.assertEqual(code, 200, out)
+        code, out, _ = call(f"{self.gw.base_url}{SWITCH}", "POST", {"target": "e2"})
+        self.assertEqual((code, out["error"]), (409, "invalid_gpu_transition"), out)
+        self.assertIn("idle", out.get("detail", ""))   # 指引先显式 idle/stop
+        self.assertEqual(self.ownership("e1"), "owned")  # 无副作用：旧引擎未被停
+
+    def test_exclusive_to_none_rejected(self):
+        self.put_engines({
+            "e1": engine_spec(self.ports["e1"], "healthy", models=["m1"]),
+            "e2": engine_spec(self.ports["e2"], "healthy", gpu_role="none",
+                              models=["m2"])})
+        code, out, _ = self.start("e1")
+        self.assertEqual(code, 200, out)
+        code, out, _ = call(f"{self.gw.base_url}{SWITCH}", "POST", {"target": "e2"})
+        self.assertEqual((code, out["error"]), (409, "invalid_gpu_transition"), out)
+        self.assertEqual(self.ownership("e1"), "owned")
+
+    def test_shared_to_exclusive_rejected(self):
+        self.put_engines({
+            "e1": engine_spec(self.ports["e1"], "healthy", gpu_role="shared",
+                              models=["m1"]),
+            "e2": engine_spec(self.ports["e2"], "healthy", models=["m2"])})
+        code, out, _ = self.start("e1")
+        self.assertEqual(code, 200, out)
+        code, out, _ = call(f"{self.gw.base_url}{SWITCH}", "POST", {"target": "e2"})
+        self.assertEqual((code, out["error"]), (409, "invalid_gpu_transition"), out)
+        self.assertEqual(self.ownership("e1"), "owned")
+
+    def test_shared_hotplug_allowed(self):
+        self.put_engines({
+            "e1": engine_spec(self.ports["e1"], "healthy", gpu_role="shared",
+                              models=["m1"]),
+            "e2": engine_spec(self.ports["e2"], "healthy", gpu_role="shared",
+                              models=["m2"])})
+        code, out, _ = self.start("e1")
+        self.assertEqual(code, 200, out)
+        code, out, _ = call(f"{self.gw.base_url}{SWITCH}", "POST", {"target": "e2"})
+        self.assertEqual(out.get("status"), "started", out)
+        self.assertEqual(self.ownership("e1"), "owned")   # 热插拔：互不停
+        self.assertEqual(self.ownership("e2"), "owned")
+
+    def test_already_active_shared_target_hands_off_exclusive(self):
+        # already_active（目标已 owned）不再触碰 GPU 态：shared 目标不停自有 exclusive
+        self.put_engines({
+            "e1": engine_spec(self.ports["e1"], "healthy", models=["m1"]),
+            "e2": engine_spec(self.ports["e2"], "healthy", gpu_role="shared",
+                              models=["m2"])})
+        self.assertEqual(self.start("e1")[0], 200)
+        self.assertEqual(self.start("e2")[0], 200)  # start 无排他闸，UI 可达状态
+        code, out, _ = call(f"{self.gw.base_url}{SWITCH}", "POST", {"target": "e2"})
+        self.assertEqual(out.get("status"), "already_active", out)
+        self.assertEqual(self.ownership("e1"), "owned")   # 未被顺手停掉
+        self.assertEqual(self.ownership("e2"), "owned")
+
+
+class T7ReadinessGateTest(Block6LifecycleBase):
+    """A-ENG2：start/switch 提交判据 = ready_timeout 内 probe_health==healthy
+    （HTTP 200），「TCP 端口监听即提交」删除；超时 → StartFailed 走既有回滚。
+    unhealthy stub（新 mode）= 端口已监听、HTTP 永不就绪。"""
+
+    def test_start_unhealthy_engine_fails_not_commits(self):
+        self.put_engines({"e1": engine_spec(self.ports["e1"], "unhealthy",
+                                            ready_timeout=3, models=["m1"])})
+        code, out, _ = self.start("e1")
+        self.assertEqual((code, out["error"]), (502, "engine_start_failed"), out)
+        self.assertIn("HTTP", out.get("detail", ""))   # 判据是健康，非端口监听
+        self.assertEqual(self.ownership("e1"), "stopped")
+
+    def test_switch_to_unhealthy_rolls_back(self):
+        self.put_engines({
+            "e1": engine_spec(self.ports["e1"], "healthy", models=["m1"]),
+            "e2": engine_spec(self.ports["e2"], "unhealthy", ready_timeout=3,
+                              models=["m2"])})
+        code, out, _ = self.start("e1")
+        self.assertEqual(code, 200, out)
+        code, out, _ = call(f"{self.gw.base_url}{SWITCH}", "POST", {"target": "e2"})
+        self.assertEqual((code, out["error"]), (502, "engine_start_failed"), out)
+        rolled = {r["engine"]: r["status"] for r in out.get("rollback", [])}
+        self.assertEqual(rolled.get("e1"), "succeeded")
+        self.assertEqual(self.ownership("e1"), "owned")   # 旧引擎已回拉
+        self.assertEqual(self.ownership("e2"), "stopped")
+
+
+class T8StartFailFastLogTailTest(Block6LifecycleBase):
+    """A-ENG4（excluded A-3）：等待窗内进程退出 → 立即 StartFailed（不等满
+    ready_timeout），detail 附 logs/engines/<id>.log 尾部（既有捕获面）。"""
+
+    def test_die_mode_fails_fast_with_log_tail(self):
+        self.put_engines({"e1": engine_spec(self.ports["e1"], "die",
+                                            ready_timeout=10, models=["m1"])})
+        t0 = time.monotonic()
+        code, out, _ = self.start("e1")
+        elapsed = time.monotonic() - t0
+        self.assertEqual((code, out["error"]), (502, "engine_start_failed"), out)
+        self.assertLess(elapsed, 5.0,
+                        f"秒退应快失败（实际 {elapsed:.1f}s = 等满 ready_timeout）")
+        self.assertIn("stub dying immediately", out.get("detail", ""))  # 日志尾在场
+        self.assertEqual(self.ownership("e1"), "stopped")
 
 
 class T9ProtectedEnvKeysTest(Block6LifecycleBase):

@@ -230,7 +230,7 @@ class EngineManager:
             entry = {"pid": proc.pid, "port": spec["port"], "started_at": _now()}
             self.store.set_engine(engine_id, entry)
             try:
-                self._wait_ready(spec)
+                self._wait_ready(engine_id, spec, proc)
                 # 评审 M2：就绪 ≠ 归属——classify 与 bind 之间外部进程可能抢注端口
                 winner = port_owner(spec["port"])
                 if winner != proc.pid:
@@ -244,14 +244,42 @@ class EngineManager:
             return {"status": "started", "pid": proc.pid, "port": spec["port"],
                     "health": self.probe_health(spec)}
 
-    def _wait_ready(self, spec: dict) -> None:
+    def _wait_ready(self, engine_id: str, spec: dict,
+                    proc: subprocess.Popen | None = None) -> None:
+        """就绪门（A-ENG2，IF health_checker.py@8c9f490:28-35 同构）：ready_timeout
+        内等「端口监听 ∧ probe_health==healthy」；超时 = 部署失败（StartFailed）。
+        旧判据「TCP 端口监听即提交」与 IF 健康口径不一致，删除（config-lifecycle A2；
+        excluded-domains A-1 同源）——health=starting 不再提交，走既有回滚。
+        A-ENG4（excluded A-3）：等待窗内进程退出立即失败（不等满 ready_timeout），
+        失败 detail 附引擎日志尾（IF 启动轮询 poll 立即退出 + 错误带日志尾同构）。"""
         timeout = int(spec.get("ready_timeout", 60))
         deadline = time.monotonic() + timeout
+        last = "unreachable"
         while time.monotonic() < deadline:
-            if _port_listening(spec["port"]):
+            if proc is not None and proc.poll() is not None:
+                raise StartFailed(f"引擎进程启动早期退出（exit={proc.returncode}）"
+                                  f"{self._log_tail_block(engine_id)}")
+            last = self.probe_health(spec)
+            if last == "healthy":
                 return
             time.sleep(0.2)
-        raise StartFailed(f"引擎 {timeout}s 内未就绪（端口 {spec['port']} 未监听）")
+        reason = (f"端口 {spec['port']} 未监听" if last == "unreachable"
+                  else f"端口 {spec['port']} 已监听但 HTTP 健康未就绪")
+        raise StartFailed(f"引擎 {timeout}s 内未就绪（{reason}）"
+                          f"{self._log_tail_block(engine_id)}")
+
+    def _log_tail_block(self, engine_id: str, lines: int = 20,
+                        max_chars: int = 2000) -> str:
+        """引擎日志尾（A-ENG4；IF 启动失败错误带日志尾 2000 字符同构）。
+        捕获面 = start 落盘的 logs/engines/<id>.log（stdout+stderr 合流）；缺失/空
+        返回空串（不伪造诊断内容）。"""
+        path = self.root / "logs" / "engines" / f"{engine_id}.log"
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+        tail = "\n".join(text.splitlines()[-lines:])[-max_chars:]
+        return f"\n日志尾：\n{tail}" if tail.strip() else ""
 
     # ---- 健康 ----
     def probe_health(self, spec: dict) -> str:
@@ -433,7 +461,7 @@ class EngineManager:
                 self.stop(engine_id, spec)
             return self.start(engine_id, spec)
 
-    # ---- switch（R4/R5：互斥 + idle 逃生 + exclusive 换血 + 失败回滚） ----
+    # ---- switch（R4/R5：互斥 + idle 逃生 + A-ENG1 转移表 + exclusive 换血 + 失败回滚） ----
     def switch(self, target: str, engines_cfg: dict) -> dict:
         # 互斥检查必须先于锁等待：首个 switch 全程持锁（含就绪等待），
         # 若先 with lock 再查 switch_target，并发请求只会排队后查到 None，409 永不可达。
@@ -458,13 +486,17 @@ class EngineManager:
                 raise EngineOpError(f"未知引擎 {target}", code="no_such_engine", http=404)
             self.switch_target = target
             try:
-                owned_exclusive = []
+                sleeping = self.store.get_sleeping()
+                owned_exclusive: list[str] = []
+                owned_shared: list[str] = []
                 for eid, s in engines_cfg.items():
-                    if eid == target or s["gpu_role"] != "exclusive":
+                    if eid == target or s["gpu_role"] not in ("exclusive", "shared"):
                         continue
                     kind, _ = self.classify(eid, s)
-                    if kind == "owned":
-                        owned_exclusive.append(eid)
+                    if kind != "owned" or eid == sleeping:
+                        continue  # 睡眠 exclusive 即释放（IF 语义，derive_gpu_mode 同规）
+                    (owned_exclusive if s["gpu_role"] == "exclusive"
+                     else owned_shared).append(eid)
                 # 评审 F2/F3：目标态先短路——不得先停自有引擎再回滚
                 kind, owner = self.classify(target, spec)
                 if kind == "foreign":
@@ -472,12 +504,32 @@ class EngineManager:
                         f"切换目标端口 {spec['port']} 被 PID {owner} 持有（非 AF 账本）",
                         owner_pid=owner)
                 if kind == "owned":
-                    # 已激活语义（IF 同款）：目标是自有在跑引擎 → 停其他自有 exclusive 后成功
-                    stopped = []
-                    for old in owned_exclusive:
-                        self.stop(old, engines_cfg[old])
-                        stopped.append(old)
+                    # 已激活语义（IF 同款）：目标是自有在跑引擎 → 换血收尾（exclusive
+                    # 目标停其他自有 exclusive）；shared/none 目标不触碰 GPU 态
+                    # （IF manager.py@8c9f490:478-480 none 走独立路径 / shared 热插拔）
+                    stopped: list[str] = []
+                    if spec["gpu_role"] == "exclusive":
+                        for old in owned_exclusive:
+                            self.stop(old, engines_cfg[old])
+                            stopped.append(old)
                     return {"status": "already_active", "engine": target, "stopped": stopped}
+                # A-ENG1 转移表（IF state.py@8c9f490:47-60 + manager.py@8c9f490:492-505）：
+                # exclusive→shared/none 与 shared→exclusive 拒绝（409），指引先显式
+                # idle/stop；旧「先停全部自有 exclusive 再启动」路径删除。
+                mode = ("exclusive" if owned_exclusive
+                        else ("shared" if owned_shared else "idle"))
+                if mode == "exclusive" and spec["gpu_role"] != "exclusive":
+                    raise EngineOpError(
+                        f"GPU 处于 exclusive 模式（{', '.join(owned_exclusive)} 运行中）："
+                        f"切换到 {spec['gpu_role']} 目标须先显式 switch idle"
+                        "（IF 转移表 exclusive→shared/none 拒绝）",
+                        code="invalid_gpu_transition", http=409)
+                if mode == "shared" and spec["gpu_role"] == "exclusive":
+                    raise EngineOpError(
+                        f"GPU 处于 shared 模式（{', '.join(owned_shared)} 运行中）："
+                        "部署 exclusive 目标须先显式 switch idle"
+                        "（IF 转移表 shared→exclusive 拒绝）",
+                        code="invalid_gpu_transition", http=409)
                 rolled: list[str] = []
                 for old in owned_exclusive:
                     self.stop(old, engines_cfg[old])
