@@ -137,7 +137,11 @@ def build_candidates_view(root, pools_map: dict, *, engines=None,
                                     "anthropic": anthropic_ok}}
             else:
                 rec = (providers or {}).get(cand.get("provider")) or {}
-                openai_ok = bool(rec.get("openai_base"))
+                # 本注释面（N4 简化）= 协议可服务性「含桥」派生：正向桥既有
+                # （anthropic 可经 openai 形端点服务）；0.1.19 S1 反向桥补齐
+                # 对称面——openai 入站可经 anthropic_base 服务（反桥转发）。
+                openai_ok = (bool(rec.get("openai_base"))
+                             or bool(rec.get("anthropic_base")))
                 anthropic_ok = bool(rec.get("anthropic_base")) or openai_ok
                 efp = f"cloud:{cand.get('provider')}"
                 entries[cid] = {
