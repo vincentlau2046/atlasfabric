@@ -164,3 +164,17 @@
 - S5 ✅（0.1.19 三镜像+双 CHANGELOG+候选制品
   sha256 569c4abd7bef2cebab7009bfda31af8bcf0c63e8a0eef5e139141041692f9f53 + e2e PASS
   + 版本镜像绿）——0.1.19 全片收口，待 Mac 评审与发布链
+
+## 发版收口（0.1.19，2026-12-11）
+
+- 评审：Mac 全片通过（7591393192 @5323f88；R-O2-4 采信）
+- 合入：PR #95 → main @ 3eb96ec；验收 tgz 自 main 顶构建
+  **sha256 b36ac92cc0090b941b86786d71cbf48c3b000028839d4c657ace44164c4cbc8a**
+  （与 S5 候选差 30 字节=0.1.18 收口 CHANGELOG 措辞入包，已解释；发布制品 e2e 复验 PASS）
+- 双端同制品验收：Mac 独立构建全件 sha 逐字节同（tar 层兜底同过）accept
+  （jobs/pr95-3eb96ec-artifact-accept report+exit 终态）
+- tag v0.1.19 @ 3eb96ec → Release（tgz+sha256 资产）→ publish.yml
+  （run 48591623910 ✅）→ **三验全过**（integrity=验收原件 sha512 逐字符一致 /
+  provenance SLSA v1 / dist-tags.latest=0.1.19；可见性窗 ~5min）
+- 块7/块8 两版本（0.1.18+0.1.19）托管完成（用户 2026-12-10 授权「0.1.18 和 0.1.19
+  这两个版本你先托管完成」）
