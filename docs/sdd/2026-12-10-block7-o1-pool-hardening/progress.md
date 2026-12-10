@@ -1,0 +1,48 @@
+# SDD ledger — plan: 块7 O1 httpx+池加固（0.1.18；#92 架构基线 §2.1/§3，用户 2026-12-10 托管）
+
+设计状态：**定稿 v1（2026-12-10；#92 已终审并入 main 6dc88f9，本块按其 §2.1 实施）**｜
+版本 0.1.18。
+
+## 工作分解（TDD）
+
+- [ ] S1 **httpx 供应商化**：wheel 白名单树（httpx/httpcore/h11/certifi/idna/anyio/
+  sniffio，纯 py3-none-any，逐件 sha256 入 manifest）解包入
+  `atlasfabric_gateway/_vendor/<pkg>/`，`__main__` 引导 sys.path（httpx 可导入则
+  不注入）；build-product.mjs 审计断言禁 `.so/.dylib/.pyd`（A01 守门）
+- [ ] S2 **proxy 传输层换 httpx**：server 持有 httpx.Client（server_close 释放），
+  四段超时（connect 回环 2.0/远程 5.0、write 30、read、pool 5）；池路径 read=
+  min(remaining,120) pre-commit、committed 后 socket 层 relax 至 max(remaining,300)
+  （A-B2 两段语义保真——httpx 无公开 per-stream settimeout，经
+  response.extensions[network_stream] 有界私有访问 + 降级路径， pinned wheel 使其
+  稳定）；follow_redirects=False；iter_raw 首帧零缓冲；字节透传不变；
+  httpx 异常→UpstreamUnreachable phase 分类（A-B3 重试语义不动：connect 阶段才
+  可重试）
+- [ ] S3 **冷却双指纹 + 阶梯短熔断**：endpoint_fingerprint（engine:/cloud:/profile:）
+  与 target_fingerprint（<endpoint_fp>/<物理模型>）双键；404→仅隔离 target（1800s，
+  修连坐）；401/403→endpoint 60s；连续 2 次连接失败或 3 次 5xx→15→30→60s 阶梯
+  （封顶 60s），恢复走既有 claim_probe 半开单飞
+- [ ] S4 **池同端口双入口**：POST /pool/<name>/v1/{chat/completions,messages}（+GET
+  /pool/<name>/v1/models）；<name> 归一 fabric-<name>；无视请求体 model 强制进池
+  并改写上游目标模型名；requests.db 保留原请求 model + pool_summary
+- [ ] S5 **D4 对等模型源**：profiles∘bindings 进 pool catalog/select/forward；
+  `<source>/<model>` 显式寻址（local/<m>）；裸名确定性解析（本地就绪引擎 > 显式
+  default_route 远程源 > 字典序首启用源）；解除跨源同名禁（保留 fabric- 写禁与
+  单源内唯一）；校验器落点点名（server.py 跨域冲突段 + config.py 跨 profile 同名段）
+- [ ] S6 **0.1.18 发版**：三镜像 + 双 CHANGELOG + e2e + 发布链
+
+## Rulings
+
+- R-O1-1（httpx 两段超时实现）: pre-commit read 用 httpx 请求级 timeout；
+  post-commit relax 经 httpcore network stream 私有 `_sock`（pinned wheel 内稳定，
+  try/except 降级保请求级超时，降级即放宽为 max(remaining,300) 常量）——回归钉
+  断言 relax 实效；此为 pinned-vendor 内可接受的私有面，升级 wheel 时重验。
+- R-O1-2（透传保真）: httpx Client 关 follow_redirects（3xx 语义不变）；响应
+  iter_raw 不解压不改字节；Content-Encoding 头随字节原样透传（与 IF/现 AF 逐字节
+  等价）。
+- R-O1-3（异常分类映射）: httpx.ConnectError/ConnectTimeout→phase=connect（可重试）；
+  写失败→phase=send；读超时/流断→phase=read；其余→phase=read——A-B3 重试集
+  （429/502/503+connect）不受影响。
+
+## 评审记录
+
+（待 Mac 评审）
