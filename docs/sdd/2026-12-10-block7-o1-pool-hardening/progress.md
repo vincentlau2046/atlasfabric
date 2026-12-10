@@ -62,3 +62,9 @@
   sha256 9cb59ac840b172cd05ca66fafcbdd8de8d91a4a0f9b0edba1cf562d094f027d8 + e2e PASS）
 - R-O1-4：importer 自有引擎×profile 冲突守卫保留（导入面保守于数据面新契约，
   D4 全面统一转后续块裁决）
+- S5b ✅ @f9df1b0（自动安全评审 7 项：3 HIGH + 4 MEDIUM——池候选 ingress 共享门/
+  快照同代事务/寻址碰撞消歧「先整串字面再寻址+碰撞字面只以限定形发布」/
+  default_route 重导入保留/unknown_pool 遥测占位+净化/readiness 单一截止 1.0s/
+  导入路由胜者 incumbent 保持+preview 点名；970+10；e2e PASS）
+- 候选制品更新：sha256 4f21811762a4c856401c3516cbafc4a29054daad660df717b174927ccba63307
+  （替代 9cb59ac8——S5b 后重建）
