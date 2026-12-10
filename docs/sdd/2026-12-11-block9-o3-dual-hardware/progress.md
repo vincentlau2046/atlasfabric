@@ -1,6 +1,6 @@
 # SDD ledger — plan: 块9 O3 双硬件工作台（0.1.20；接块8 O2 ledger R-O2-1..4）
 
-设计状态：**草案 v1（2026-12-11，vince-pc 执笔；待 Mac 方案评审定稿）**｜
+设计状态：**v2（2026-12-11；Mac 方案评审「有保留通过」@评论 7602244800——S3-S6 明示可先行、S9 采 F-B 后随行；S7 待 F-A 机制说明定稿 ack）**｜
 裁决依据：[gateway-pool-ux-optimization.md](../../architecture/gateway-pool-ux-optimization.md) **D7**（用户 2026-12-09 确认 D1–D7）+ 用户 2026-12-10「块5b Docker 发射可并入 O3」｜
 范围：D7① 双硬件画像 + Mac engine_domain + 池 healthy 联动 + switch OSError 补漏 + 双平台 catalog 过滤 + idle_timeout_s；**块5b 全量收编**（T1–T5、Rulings B5-14..17、评审收编 F-1..F-7）｜
 非目标：五区 UI 重塑与主题贯通（O5）、OAuth/配额三层（O4）、Mac 包实装与 Apple Silicon 真机（M1 窗口另约）、L1/L2 NVIDIA 真机签收（窗口另约，runbook 已备 docs/runbooks/l1-local-model-window.md，PR 在途）、自动重启已停引擎｜
@@ -89,17 +89,26 @@
 | F-6 wizard 无 docker | deploy_wizard.py:19 | S5 + R-O3-6 |
 | F-7 B5-16 措辞 | — | R-O3-5 |
 
+## 评审收编 v2（Mac fabric-reviewer @c39eef4，2026-12-11；PR#99 评论 7602244800）
+
+结论：**有保留通过**——实锚十处逐一开文件核验通过；S1/S2/S8 diff 级轻确认（RED 用例旧码必挂）；红线面全守住；R-O3-1..6 全部同意；单线门禁与认领块合规。S1/S2/S8 已落地（c39eef4/feda54d/6e68105）。
+
+- **F-A（定稿前置，仅 S7）——healthy 采集机制（采 Mac 建议三条入方案）**：① 健康采集走**独立节拍**——复用 health_mon 的 interval 模式或 mgr 内 TTL 缓存（probe 复用既有 budget 语义），**禁在 `build_runtime_view` 5 个调用点（2498/2572/2648/2661/数据面逐请求路由 server.py:3035）现做探活**（防复刻 I13 反模式，热路径不得逐请求同步支付）；② engine_states.health 为**快照读**；探活不可达/超时 → unhealthy → 不吸流落云；③ 时滞容忍口径：health 本质是另一时刻的观测，与 S5b #2 同代事务的候选/凭据不要求同时刻——路由决策容忍一个采集节拍的时滞（S7 用例注释写明）。**S7 待 Mac 对本节 ack 后开工。**
+- **F-B（建议，S9，采入）**：① reaper 在 stop 路径锁内**复查在途计数**，有增量即本轮放弃（best-effort；余量口径=与手动 stop 同族的竞态窗口）；② 零流量起点写死：**无 last_activity 时自 started_at 起算**（引擎启动后从未服务也会到期归还，与 idle_timeout 语义一致），进 RED。
+- **F-C（建议，S4，采入 RED）**：`docker run` 中途失败（镜像拉取失败/端口竞态/daemon 中途掉线）→ StartFailed 族收场 + docker stderr 摘要 + **账本不落 container_id**（不落半态）。
+- **F-D（记账）**：0.1.20 版本位三镜像 + 双 CHANGELOG 随 S10 落齐，合入前自查。
+
 ## 任务分解（TDD）
 
-- [ ] S1 device.py 双硬件画像（RED：nvidia-smi/vm_stat 解析 + 缺失降级 unknown）
-- [ ] S2 engine_domain 平台化（RED：darwin-arm64 零实例 true）
+- [x] S1 device.py 双硬件画像（RED：nvidia-smi/vm_stat 解析 + 缺失降级 unknown）——c39eef4
+- [x] S2 engine_domain 平台化（RED：darwin-arm64 零实例 true）——feda54d
 - [ ] S3 容器 spec 校验（RED：条件必填/互斥/volumes 约束四件）
-- [ ] S4 Docker 发射器（RED：--gpus 按角色/fail-visible/自有容器红线/classify 三态）
+- [ ] S4 Docker 发射器（RED：--gpus 按角色/fail-visible/自有容器红线/classify 三态/run 中途失败收场不落半态 F-C）
 - [ ] S5 catalog 平台门禁+override+wizard（RED：平台不符拒装/占位无 override 拒装/override 不落 catalog）
 - [ ] S6 原地模型引用（RED：路径缺失拒装/卸载不动模型）
-- [ ] S7 池 healthy 联动（RED：starting 不吸流/unhealthy 落云/health_url healthy 吸流）
-- [ ] S8 switch OSError 回滚（RED：OSError → rolled 重启+StartFailed）
-- [ ] S9 idle_timeout_s（RED：到期 stop 归还/在途不触发/失败幂等）
+- [ ] S7 池 healthy 联动（F-A 机制三条已入 ledger；待 Mac 定稿 ack 后开工）（RED：starting 不吸流/unhealthy 落云/health_url healthy 吸流）
+- [x] S8 switch OSError 回滚（RED：OSError → rolled 重启+StartFailed）——6e68105（含回滚重启同面放宽，评审轻确认）
+- [ ] S9 idle_timeout_s（F-B 采入：锁内复查在途计数 best-effort + 零流量自 started_at 起算）（RED：到期 stop 归还/在途不触发/失败幂等/零流量起点）
 - [ ] S10 验收+版本 0.1.20（隔离 docker e2e + 双端同 sha + 双 CHANGELOG）
 
 ## 进入实现的最小记录（migration-review.md §2）
