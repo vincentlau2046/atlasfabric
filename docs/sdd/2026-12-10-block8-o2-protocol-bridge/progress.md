@@ -12,12 +12,12 @@
   choices[0].message+chat.completion.chunk；usage 三桶恒等）；原生直通短路（入站
   协议=上游原生协议时字节直通，仅别名/池 model 改写最小替换——与既有直路重合，
   复用 bridge=False 既有分支）
-- [ ] S2 **无状态 POST /v1/responses**：instructions+input items（message/
+- [x] S2 **无状态 POST /v1/responses**：instructions+input items（message/
   function_call/function_call_output/input_image）与扁平 function tools 双向映射
   至内部调用；response.created→output_item.*→completed 标准 SSE；统一
   SseUsageScanner 记账；含非空 previous_response_id 且目标未声明
   responses_native:true → 400 unsupported_stateful_response（fail-closed，网关
-  绝不建会话状态库）
+  绝不建会话状态库）（见实施记录 @S2）
 - [ ] S3 **官方 SDK 契约门禁**（dev deps：openai+anthropic 官方 Python SDK，不进
   npm 产物）：tests/test_official_sdk_compat.py——官方客户端直打本地网关，跨协议
   流式/工具调用/Thinking 回归
@@ -92,3 +92,55 @@
     e2e 候选包（本分支构建，sha256
     23797837788ab93c442470eab5beadbe659b3faeab0466453c2405e5a9083bc5）
     product-e2e.sh **PASS**（48 PASS / 0 FAIL，含步 30/31/32 既有断言）。
+
+## 实施记录（S2，vince-pc 2026-12-10）
+
+- S2 ✅（commit 见 feat(gateway) 块8 O2 S2）：
+  - **映射面**（server.py 新增 S2 纯函数分区，translate.py/anthropic_reverse.py
+    字节零改动）：`responses_to_chat`（instructions→system 首条；input 字符串/
+    件列表——message（含 EasyInputMessage 无 type 件）、function_call（连续件
+    合并单条 assistant 并行调用正形）、function_call_output（结构化 output
+    canonical_json_string）、input_image（件内 part 与独立件双形）→ Chat
+    messages；扁平 function tools→嵌套（clean_schema 复用，非 function 工具
+    不转发，strict 透传）；tool_choice 三串形 + function 选择器映射；
+    reasoning.effort→reasoning_effort；max_output_tokens→max_tokens；
+    stream 注入 stream_options.include_usage（responses 面 usage 终态依赖）；
+    未知件型（reasoning/item_reference 等）跳过）。
+  - **出站非流式** `chat_to_responses`：choices[0].message→output（message
+    件 output_text / function_call 件 call_id+arguments 透传）；
+    finish_reason length|content_filter→status incomplete + incomplete_details；
+    usage→Responses 细分形（cached/reasoning details）。direction 扩展：
+    `responses`（openai 上游直转）| `responses_rev`（反向桥先
+    anthropic_to_chat 归一再转——与流式两级链同构）。
+  - **出站流式** `ChatSseToResponses` 机：response.created→response.
+    in_progress→（逐件）output_item.added→content_part.added→output_text.
+    delta*（或 function_call_arguments.delta*）→[DONE] 时 content_part.done/
+    output_item.done→response.completed；sequence_number 单调；无 [DONE]
+    哨兵（completed 即终态）；EOF 未终态/流内错误→event:error 帧不伪装成功
+    （S1 同则）。反向桥经 `ResponsesSseChain` 两级链（AnthropicSseToChat ×
+    ChatSseToResponses，[DONE]/error 载荷按外层语义续转）。
+  - **接线**（复用面回执）：状态门禁+映射在鉴权后、路由前一次完成；此后
+    path 协议面=chat——S5 寻址（<source>/<model>）、fabric- 池路由（同池
+    候选/同冷却/同动作表）、直路 engine/upstream/cloud 三分支、正向/反向桥
+    全部既有转发面零改动复用；记账 route 列恒 =/v1/responses（_record
+    path→req_route 直写，既有调用者 route=None 语义零变化）；记账/token
+    恒吃上游原始字节（SseUsageScanner/parse_usage 零改动）。
+  - **信封**：responses 面网关平面错误（no_route/engine_*/upstream_* 等）
+    经 `_err_json` 升格 OpenAI error 对象形（4xx invalid_request_error/
+    5xx api_error）；池错误 `_pool_error_json` 增 responses 分支；鉴权/key
+    门禁与 /v1/chat/completions 同语义同形（401 共用面）。
+  - **状态门禁**：非空（含空白串）previous_response_id → 400
+    unsupported_stateful_response，零上游触达；responses_native 声明字段
+    预留（引擎写校验不拒未知键，0.1.19 无原生目标=一律映射，直通路径
+    留待 O4 Codex OAuth）。
+  - **范围裁剪**：/pool/<name>/v1/responses 路径入口未开（S4 式双入口
+    留后续；fabric-* 池路由经模型名已通）。
+  - **测试**（TDD RED→GREEN）：tests/test_responses_adapter.py 29 单元
+    （门禁/映射/非流式/流式机/两级链）+ tests/test_responses_http.py 12
+    接线（openai 直通流式/非流式/工具调用、有状态 400、畸形 400、上游
+    错误信封、no_route 信封、401 同门、anthropic_native 引擎双向链、池
+    候选、unknown_pool 信封）。全量 pytest **1058 passed + 10 subtests**
+    （基线 1017+10 净增 41，既有测试零语义改动全绿）；e2e 候选包（本分支
+    构建，sha256 924cfac96f4bdebd5f5f774f50c2c15274cfdd7d728238699c83f7993bfcd779）
+    product-e2e.sh **PASS**（51 PASS / 0 FAIL，新增步 33 冒烟：非流式
+    response 对象+流式事件序+有状态 400；步 30/31/32 既有断言不动）。
