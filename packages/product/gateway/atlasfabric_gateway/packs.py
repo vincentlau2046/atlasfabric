@@ -52,7 +52,9 @@ _ALLOWED = {
     "model": dict, "runtime": dict, "resources": dict, "lifecycle": dict,
 }
 _MODEL_ALLOWED = {"id", "parameter_count_b"}
-_RUNTIME_ALLOWED = {"engine", "launch_argv"}
+# 块9 O3 S3（F-1 收编）：docker 形态放行所需字段（image/volumes/env）——
+# runtime.engine=="docker" 走容器字段校验，其余形态仍要求 launch_argv。
+_RUNTIME_ALLOWED = {"engine", "launch_argv", "image", "volumes", "env"}
 _RESOURCES_ALLOWED = {"gpu_role", "disk_mb", "peak_memory_mb"}
 _LIFECYCLE_ALLOWED = {"mode"}
 
@@ -106,10 +108,45 @@ def validate_manifest(m: dict[str, Any]) -> None:
     _reject_unknown(runtime, _RUNTIME_ALLOWED, "runtime")
     if not isinstance(runtime.get("engine"), str) or not runtime["engine"]:
         raise ManifestError("runtime.engine", "必须是非空字符串")
-    argv = runtime.get("launch_argv")
-    if (not isinstance(argv, list) or not argv
-            or not all(isinstance(a, str) and a for a in argv)):
-        raise ManifestError("runtime.launch_argv", "必须是非空字符串数组")
+    if runtime["engine"] == "docker":
+        # 块9 O3 S3（5b T1/F-1）：容器形态——launch_argv 互斥（同 spec 层），
+        # image 必填，volumes 条目 host/container 非空且 host 绝对路径
+        if "launch_argv" in runtime:
+            raise ManifestError("runtime.launch_argv",
+                                "docker 形态与 launch_argv 互斥")
+        image = runtime.get("image")
+        if not isinstance(image, str) or not image:
+            raise ManifestError("runtime.image", "docker 形态必须是非空字符串镜像")
+        volumes = runtime.get("volumes")
+        if volumes is not None:
+            if not isinstance(volumes, list):
+                raise ManifestError("runtime.volumes", "必须是数组")
+            for i, vol in enumerate(volumes):
+                if not isinstance(vol, dict):
+                    raise ManifestError(f"runtime.volumes[{i}]", "必须是对象")
+                host, container = vol.get("host"), vol.get("container")
+                if not isinstance(host, str) or not host:
+                    raise ManifestError(f"runtime.volumes[{i}].host",
+                                        "必须是非空字符串")
+                if not os.path.isabs(host):
+                    raise ManifestError(f"runtime.volumes[{i}].host",
+                                        "必须是绝对路径")
+                if not isinstance(container, str) or not container:
+                    raise ManifestError(f"runtime.volumes[{i}].container",
+                                        "必须是非空字符串")
+                if "ro" in vol and not isinstance(vol["ro"], bool):
+                    raise ManifestError(f"runtime.volumes[{i}].ro",
+                                        "必须是布尔值")
+        env = runtime.get("env")
+        if env is not None and (not isinstance(env, dict) or not all(
+                isinstance(k, str) and isinstance(v, str)
+                for k, v in env.items())):
+            raise ManifestError("runtime.env", "必须是字符串到字符串的对象")
+    else:
+        argv = runtime.get("launch_argv")
+        if (not isinstance(argv, list) or not argv
+                or not all(isinstance(a, str) and a for a in argv)):
+            raise ManifestError("runtime.launch_argv", "必须是非空字符串数组")
     resources = m.get("resources")
     if not isinstance(resources, dict):
         raise ManifestError("resources", "必须是对象")

@@ -5112,22 +5112,62 @@ def _validate_engines(engines) -> list[str]:
             ports[port] = eid
         if spec.get("gpu_role") not in _VALID_GPU_ROLES:
             issues.append(f"{eid}: gpu_role must be one of exclusive/shared/none")
-        launch = spec.get("launch")
-        if not isinstance(launch, dict) or not isinstance(launch.get("argv"), list) or \
-                not launch["argv"] or not all(isinstance(a, str) and a for a in launch["argv"]):
-            issues.append(f"{eid}: launch.argv must be a non-empty list of strings")
+        # 块9 O3 S3（5b T1 + F-1/F-2 收编）：按类型条件必填——type:"docker" 走
+        # 容器字段校验（image 必填、launch 互斥、volumes host 绝对路径）；进程
+        # 形态校验行为零改动（R-O3-5：解析面按类型分派）。port/models 校验在
+        # 上方对所有形态无条件生效（docker 必填 port/models 由同一门承担）。
+        if spec.get("type") == "docker":
+            image = spec.get("image")
+            if not isinstance(image, str) or not image:
+                issues.append(f"{eid}: docker 形态 image 必须是非空字符串")
+            if "launch" in spec:  # 与 docker 互斥（同现 400）
+                issues.append(
+                    f"{eid}: docker 形态与 launch 互斥（容器发射参数由 "
+                    "image/volumes/env 表达）")
+            volumes = spec.get("volumes")
+            if volumes is not None:
+                if not isinstance(volumes, list):
+                    issues.append(f"{eid}: volumes must be a list")
+                else:
+                    for i, vol in enumerate(volumes):
+                        if not isinstance(vol, dict):
+                            issues.append(f"{eid}: volumes[{i}] must be an object")
+                            continue
+                        host, container = vol.get("host"), vol.get("container")
+                        if not isinstance(host, str) or not host:
+                            issues.append(
+                                f"{eid}: volumes[{i}].host must be a non-empty string")
+                        elif not os.path.isabs(host):
+                            issues.append(
+                                f"{eid}: volumes[{i}].host must be an absolute path")
+                        if not isinstance(container, str) or not container:
+                            issues.append(
+                                f"{eid}: volumes[{i}].container must be "
+                                "a non-empty string")
+                        if "ro" in vol and not isinstance(vol["ro"], bool):
+                            issues.append(f"{eid}: volumes[{i}].ro must be a boolean")
+            env = spec.get("env")
+            if env is not None and (not isinstance(env, dict) or not all(
+                    isinstance(k, str) and isinstance(v, str)
+                    for k, v in env.items())):
+                issues.append(f"{eid}: env must be an object of string to string")
         else:
-            env = launch.get("env", {})
-            if not isinstance(env, dict) or not all(
-                    isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
-                issues.append(f"{eid}: launch.env must be an object of string to string")
+            launch = spec.get("launch")
+            if not isinstance(launch, dict) or not isinstance(launch.get("argv"), list) or \
+                    not launch["argv"] or not all(isinstance(a, str) and a for a in launch["argv"]):
+                issues.append(f"{eid}: launch.argv must be a non-empty list of strings")
             else:
-                hits = sorted(k for k in env if _is_protected_env_key(k))
-                if hits:  # A-ENG3：保护键覆盖 fail-closed（错误列出拒绝键）
-                    issues.append(
-                        f"{eid}: launch.env 保护键禁止覆盖: {', '.join(hits)}"
-                        "（IF config.py@8c9f490:776-782 同规；"
-                        "运行链路/设备可见性键不开放声明覆盖）")
+                env = launch.get("env", {})
+                if not isinstance(env, dict) or not all(
+                        isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+                    issues.append(f"{eid}: launch.env must be an object of string to string")
+                else:
+                    hits = sorted(k for k in env if _is_protected_env_key(k))
+                    if hits:  # A-ENG3：保护键覆盖 fail-closed（错误列出拒绝键）
+                        issues.append(
+                            f"{eid}: launch.env 保护键禁止覆盖: {', '.join(hits)}"
+                            "（IF config.py@8c9f490:776-782 同规；"
+                            "运行链路/设备可见性键不开放声明覆盖）")
         sleep = spec.get("sleep")
         if sleep is not None and \
                 (not isinstance(sleep, dict) or not isinstance(sleep.get("enabled"), bool)):
