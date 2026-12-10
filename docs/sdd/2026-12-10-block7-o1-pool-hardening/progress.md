@@ -68,3 +68,18 @@
   导入路由胜者 incumbent 保持+preview 点名；970+10；e2e PASS）
 - 候选制品更新：sha256 4f21811762a4c856401c3516cbafc4a29054daad660df717b174927ccba63307
   （替代 9cb59ac8——S5b 后重建）
+
+## 发版收口（0.1.18，2026-12-10）
+
+- 评审：Mac 全片通过（7579296272 @785c249；F-1 台账修订 f930803）+ S5b 增量轻确认
+  通过（7585449756 @f9df1b0；自动安全评审 7 项=3 HIGH+4 MEDIUM 全处置）
+- 合入：PR #94 → main @ 7fd42bd；验收 tgz 自 main 顶构建
+  **sha256 4f21811762a4c856401c3516cbafc4a29054daad660df717b174927ccba63307**
+  （与 S5b 候选逐字节同——确定性构建）
+- 双端同制品验收：Mac 独立构建全件 sha 逐字节同（tar 层兜底同过）accept
+  （jobs/pr94-7fd42bd-artifact-accept + inbox artifact-received 12:37Z）
+- tag v0.1.18 @ 7fd42bd → Release（tgz+sha256 资产）→ publish.yml
+  （run 48547875067 ✅）→ **三验全过**（integrity=验收原件 sha512 逐字符一致 /
+  provenance SLSA v1 / dist-tags.latest=0.1.18；可见性窗短）
+- 实测裁决记录：conn-per-request 恢复（keepalive 被 e2e 30d 证伪——上游未读
+  请求体即回 429 致服务端脱帧）；Limits 留作并发上限面
