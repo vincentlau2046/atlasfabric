@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import __version__, config, proxy
 from .config import _fabric_namespace_conflicts
 from . import cloud as cloud_mod
+from . import device as device_mod
 from . import pools as pools_mod
 from . import engines as engine_mod
 from . import observability as obs
@@ -1275,7 +1276,14 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path == "/api/engines":
                 self._json(200, mgr.view(config.read_engines(root)["engines"]))
             elif path == "/api/gpu":
-                self._json(200, mgr.gpu_view(config.read_engines(root)["engines"]))
+                view = mgr.gpu_view(config.read_engines(root)["engines"])
+                # S1（D7①）双硬件画像并入：host_profile 平台分派
+                # （Linux→Nvidia / darwin-arm64→Apple / 其余 unknown），只读
+                # 采集零写状态，失败降级 unknown 不抛；/api/gpu 面板沿既有
+                # 全预算实时读（观测热路径 TTL 约束见 _gpu_capability 注释，
+                # 语义不变）。
+                view["host"] = device_mod.host_profile()
+                self._json(200, view)
             elif path == "/api/requests":
                 self._handle_requests_list()
             elif path == "/api/anomalies":
