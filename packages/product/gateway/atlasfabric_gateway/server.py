@@ -7,6 +7,7 @@ import email.utils
 import fnmatch
 import json
 import os
+import platform
 import re
 import secrets
 import shutil
@@ -814,6 +815,15 @@ class _CloudHttpError(Exception):
         super().__init__(payload.get("error", ""))
 
 
+def _engine_host_capable() -> bool:
+    """引擎域可能宿主判定（块9 O3 S2，D7② 双平台化）：Linux 系全量，或
+    darwin-arm64（Apple Silicon——宿主画像见 device.py S1；Mac 包实装归 M1
+    窗口，判定与实装解耦）。其余平台非宿主。"""
+    if sys.platform.startswith("linux"):
+        return True
+    return sys.platform == "darwin" and platform.machine() == "arm64"
+
+
 def _default_console_path() -> Path:
     # 单文件控制台位于包根 console/index.html（gateway/ 的兄弟目录）。
     return Path(__file__).resolve().parent.parent.parent / "console" / "index.html"
@@ -1119,14 +1129,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     "upstreams": len(view["upstreams"]),
                     "requests_total": log.total(),
                     # C 能力门控：UI 按声明渲染，不做平台硬编码判断。
-                    # engine_domain = 引擎域可用性（终审 I12 语义修正）：
-                    # 有实例在册，或本机是引擎域可能宿主（Linux 类——引擎
-                    # 运行时仅支持 Linux）。全新 GPU 机零实例即见装机向导，
-                    # 不再「无实例→无面板→无法经 UI 注册首实例」；darwin 等
-                    # 非宿主且零实例才折叠。gpu = /api/gpu source 唯一事实源。
+                    # engine_domain = 引擎域可用性（终审 I12 语义修正；块9 O3
+                    # S2 按 D7② 双平台化——见 _engine_host_capable）：有实例
+                    # 在册，或本机是引擎域可能宿主（Linux 类，或 darwin-arm64
+                    # Apple Silicon）。全新 GPU 机零实例即见装机向导，不再
+                    # 「无实例→无面板→无法经 UI 注册首实例」；其余非宿主且
+                    # 零实例才折叠。gpu = /api/gpu source 唯一事实源。
                     "capabilities": {
                         "engine_domain": bool(engines)
-                                         or sys.platform.startswith("linux"),
+                                         or _engine_host_capable(),
                         "gpu": _gpu_capability(),
                     },
                     # 逐上游健康：ok=已验证 / down=已探测失败 / pending=待探测
