@@ -161,3 +161,6 @@
 - CI 供应链处置（自动安全评审）：test-build/product-e2e 增 `permissions: contents:
   read`；hash-pinned lock（--require-hashes 全闭包）转 0.1.20+ 依赖 hardening 专项
   （与 vitest5 同队列）——CI 测试 job 无密钥面、token 已收窄，风险有界
+- S5 ✅（0.1.19 三镜像+双 CHANGELOG+候选制品
+  sha256 569c4abd7bef2cebab7009bfda31af8bcf0c63e8a0eef5e139141041692f9f53 + e2e PASS
+  + 版本镜像绿）——0.1.19 全片收口，待 Mac 评审与发布链
