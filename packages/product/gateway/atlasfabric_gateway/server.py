@@ -2108,6 +2108,28 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "message": "engines.json 已有同名引擎声明，"
                                             "包不得占用（请改名或先移除该声明）"})
                 return
+            # 块9 O3 S5（F-4 条目层 + R-O3-2）：override 形态校验 → 条目层平台
+            # 门禁 → 占位条目 override 通道——先于资源 admit（条目资格优先）
+            override = payload.get("image_override")
+            if override is not None and \
+                    (not isinstance(override, str) or not override):
+                self._json(400, {"error": "invalid_request", "pack_id": pid,
+                                 "message": "image_override 必须是非空字符串"})
+                return
+            host_key = _host_platform_key()
+            entry_platforms = entry.get("platforms")
+            if entry_platforms and host_key not in entry_platforms:
+                self._json(409, {"error": "platform_unsupported", "pack_id": pid,
+                                 "message": f"本机平台 {host_key} 不在条目声明平台 "
+                                            f"{sorted(entry_platforms)} 内，拒绝安装"})
+                return
+            if entry.get("synthetic_placeholder") and not override:
+                self._json(400, {"error": "catalog_placeholder_requires_override",
+                                 "pack_id": pid,
+                                 "message": "占位条目（synthetic_placeholder）须在安装"
+                                            "请求提供 image_override（真镜像不落公开"
+                                            " catalog，R-O3-2）"})
+                return
             manifest = entry["manifest"]
             # A-B9/A-B10 准入：拒绝与降级均发诊断事件（fail-visible）；
             # platform/total_memory 传真实本机探测事实（D4-4：形参收下不用 →
@@ -2142,7 +2164,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             state[pid] = {"pack_version": manifest["pack_version"], "status": "installing",
                           "stage": "preflight", "installed_at": None}
             packs_mod.write_state(root, state)
-            threading.Thread(target=_packs_install_worker, args=(root, pid, manifest),
+            threading.Thread(target=_packs_install_worker,
+                             args=(root, pid, manifest, override),
                              daemon=True).start()
             self._json(202, {"pack_id": pid, "status": "preflight"})
 
@@ -5006,7 +5029,19 @@ def _packs_fail(root, pid: str, rec: dict, *, reason: str, kind: str,
     packs_mod.write_state(root, state)
 
 
-def _packs_install_worker(root, pid: str, manifest: dict) -> None:
+def _host_platform_key() -> str:
+    """条目层平台键（块9 O3 S5）：粗粒度 OS 族 linux/darwin；词汇外 OS 一律
+    unknown——不在任何声明内 → 有声明条目拒装（事实不足不猜，与 manifest 层
+    detect_platform 的 unknown 处置同纪律）。"""
+    if sys.platform.startswith("linux"):
+        return "linux"
+    if sys.platform == "darwin":
+        return "darwin"
+    return "unknown"
+
+
+def _packs_install_worker(root, pid: str, manifest: dict,
+                          image_override: str | None = None) -> None:
     # 后台线程推进 preflight → preparing_runtime → writing_config → installed
     # （记账先于响应：所有权已在受理时落 state；engines.json 写失败 → failed 自解释行）
     def set_stage(stage: str) -> None:
@@ -5017,9 +5052,14 @@ def _packs_install_worker(root, pid: str, manifest: dict) -> None:
     try:
         set_stage("preparing_runtime")
         port = _free_tcp_port()
-        argv = [a.replace("{python}", sys.executable).replace("{port}", str(port))
-                for a in manifest["runtime"]["launch_argv"]]
-        spec = packs_mod.build_engine_spec(manifest, engine_id=pid, port=port, argv=argv)
+        if (manifest.get("runtime") or {}).get("engine") == "docker":
+            # 块9 O3 S5：容器形态——镜像 override 优先（R-O3-2），catalog 永不回写
+            spec = packs_mod.build_engine_spec(manifest, engine_id=pid, port=port,
+                                               image_override=image_override)
+        else:
+            argv = [a.replace("{python}", sys.executable).replace("{port}", str(port))
+                    for a in manifest["runtime"]["launch_argv"]]
+            spec = packs_mod.build_engine_spec(manifest, engine_id=pid, port=port, argv=argv)
         set_stage("writing_config")
         for _ in range(3):
             view = config.read_engines(root)

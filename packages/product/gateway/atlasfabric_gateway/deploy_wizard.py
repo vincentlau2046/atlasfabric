@@ -15,8 +15,11 @@ import re
 import subprocess
 import urllib.request
 
-ENGINE_LABELS = {"llama_cpp": "llama.cpp", "vllm": "vLLM", "sglang": "SGLang"}
-ENGINE_IDS = ("llama_cpp", "vllm", "sglang")
+# 块9 O3 S5（R-O3-6）：容器形态引擎 id 入列——available 按 engines.json 声明的
+# type 派生（type:"docker" 在场即 available），与进程三框架同一判定面。
+ENGINE_LABELS = {"llama_cpp": "llama.cpp", "vllm": "vLLM", "sglang": "SGLang",
+                 "docker": "Docker（容器）"}
+ENGINE_IDS = ("llama_cpp", "vllm", "sglang", "docker")
 CAPABILITIES = ["llm", "embedding", "tts", "asr", "ocr"]
 DEPLOYMENT_MODES = {eid: ["packs-catalog"] for eid in ENGINE_IDS}
 

@@ -20,6 +20,74 @@
         "resources": {"gpu_role": "none", "disk_mb": 10, "peak_memory_mb": 256},
         "lifecycle": {"mode": "on_demand"}
       }
+    },
+    {
+      "pack_id": "llm.stub-docker",
+      "display_name": "Stub Docker（容器演示）",
+      "summary": "合成容器引擎：隔离 e2e 用（镜像由测试环境本地构建打标）",
+      "tags": ["demo", "docker"],
+      "capability": "llm",
+      "builtin": true,
+      "risk_level": "low",
+      "platforms": ["linux"],
+      "manifest": {
+        "pack_id": "llm.stub-docker",
+        "pack_version": "1.0.0",
+        "capability": "llm",
+        "model": {"id": "stub-docker-model", "parameter_count_b": 1},
+        "runtime": {
+          "engine": "docker",
+          "image": "af-synthetic/stub-engine:0.1.20"
+        },
+        "resources": {"gpu_role": "none", "disk_mb": 10, "peak_memory_mb": 256},
+        "lifecycle": {"mode": "on_demand"}
+      }
+    },
+    {
+      "pack_id": "llm.ninfer",
+      "display_name": "NInfer（容器占位）",
+      "summary": "容器形态引擎条目：真镜像经安装请求 image_override 提供，公开目录不落真名",
+      "tags": ["docker"],
+      "capability": "llm",
+      "builtin": true,
+      "risk_level": "low",
+      "platforms": ["linux"],
+      "synthetic_placeholder": true,
+      "manifest": {
+        "pack_id": "llm.ninfer",
+        "pack_version": "1.0.0",
+        "capability": "llm",
+        "model": {"id": "stub-placeholder-model", "parameter_count_b": 1},
+        "runtime": {
+          "engine": "docker",
+          "image": "af-synthetic/placeholder:0.0.0"
+        },
+        "resources": {"gpu_role": "exclusive", "disk_mb": 10, "peak_memory_mb": 256},
+        "lifecycle": {"mode": "on_demand"}
+      }
+    },
+    {
+      "pack_id": "llm.darwin-stub",
+      "display_name": "Darwin Stub（结构表达）",
+      "summary": "Mac 结构表达条目：占位镜像须 override，发射实装归 M1 窗口",
+      "tags": ["docker"],
+      "capability": "llm",
+      "builtin": true,
+      "risk_level": "low",
+      "platforms": ["darwin"],
+      "synthetic_placeholder": true,
+      "manifest": {
+        "pack_id": "llm.darwin-stub",
+        "pack_version": "1.0.0",
+        "capability": "llm",
+        "model": {"id": "stub-darwin-model", "parameter_count_b": 1},
+        "runtime": {
+          "engine": "docker",
+          "image": "af-synthetic/darwin-placeholder:0.0.0"
+        },
+        "resources": {"gpu_role": "none", "disk_mb": 10, "peak_memory_mb": 256},
+        "lifecycle": {"mode": "on_demand"}
+      }
     }
   ]
 }

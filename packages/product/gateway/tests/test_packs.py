@@ -22,9 +22,9 @@ VALID_MANIFEST = {
 class CatalogTest(unittest.TestCase):
     def test_bundled_catalog_loads_and_validates(self):
         packs_list = packs.load_catalog()
-        self.assertEqual(len(packs_list), 1)
-        entry = packs_list[0]
-        self.assertEqual(entry["pack_id"], "llm.stub-echo")
+        # 块9 O3 S5：容器形态条目入列（stub-docker/ninfer/darwin-stub）——
+        # 按 pack_id 查断言（条目数随块演进而增）
+        entry = next(e for e in packs_list if e["pack_id"] == "llm.stub-echo")
         self.assertIs(entry["builtin"], True)
         self.assertEqual(entry["manifest"]["model"]["id"], "stub-pack-model")
 

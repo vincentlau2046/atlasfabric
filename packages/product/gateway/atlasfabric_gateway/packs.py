@@ -41,8 +41,49 @@ def load_catalog() -> list[dict[str, Any]]:
     if not isinstance(packs, list):
         raise ValueError("packs_catalog.json 形态非法（缺 packs 数组）")
     for p in packs:
+        _validate_entry(p)  # S5：条目层白名单/平台键/占位旗标
         validate_manifest(p.get("manifest") or {})
     return packs
+
+
+# ---------- 目录条目层校验（块9 O3 S5；F-4 条目层补强） ----------
+
+# 条目层平台键（粗粒度 OS 族——容器镜像按 OS 表达）；manifest 层 PLATFORM_KEYS
+# 仍为硬件细分词汇，两层各管各的门（条目层拒装在 install handler）。
+_ENTRY_ALLOWED = {"pack_id", "display_name", "summary", "tags", "capability",
+                  "builtin", "risk_level", "platforms", "synthetic_placeholder",
+                  "manifest"}
+_ENTRY_PLATFORM_KEYS = frozenset({"linux", "darwin"})
+
+
+def _validate_entry(entry: dict[str, Any]) -> None:
+    if not isinstance(entry, dict):
+        raise ManifestError("pack entry", "必须是对象")
+    _reject_unknown(entry, _ENTRY_ALLOWED, "pack entry")
+    pid = entry.get("pack_id")
+    if not isinstance(pid, str) or not pid:
+        raise ManifestError("pack entry.pack_id", "必须是非空字符串")
+    manifest = entry.get("manifest")
+    if not isinstance(manifest, dict):
+        raise ManifestError("pack entry.manifest", "必须是对象")
+    if manifest.get("pack_id") != pid:
+        raise ManifestError("pack entry.pack_id", "与 manifest.pack_id 不一致")
+    platforms = entry.get("platforms")
+    if platforms is not None:
+        # platforms（可选）：缺省 = 条目层不做 OS 族门禁（manifest 层仍在）
+        if (not isinstance(platforms, list) or not platforms
+                or not all(isinstance(p, str) and p for p in platforms)):
+            raise ManifestError("pack entry.platforms", "必须是非空字符串数组")
+        if len(set(platforms)) != len(platforms):
+            raise ManifestError("pack entry.platforms", "平台键重复")
+        unknown = set(platforms) - _ENTRY_PLATFORM_KEYS
+        if unknown:
+            raise ManifestError("pack entry.platforms",
+                                f"{sorted(unknown)} 不在条目平台键白名单 "
+                                f"{sorted(_ENTRY_PLATFORM_KEYS)} 内")
+    flag = entry.get("synthetic_placeholder")
+    if flag is not None and not isinstance(flag, bool):
+        raise ManifestError("pack entry.synthetic_placeholder", "必须是布尔值")
 
 
 # ---------- manifest 严格解析（AF 子集，E2；未知键任何层级拒绝） ----------
@@ -430,7 +471,20 @@ def admit(manifest: dict[str, Any], policy: dict[str, int],
 # ---------- 引擎 spec 生成（E6 桥；端口/argv 由调用方解析注入） ----------
 
 def build_engine_spec(manifest: dict[str, Any], *, engine_id: str, port: int,
-                      argv: list[str], ready_timeout: int = 10) -> dict[str, Any]:
+                      argv: list[str] | None = None, ready_timeout: int = 10,
+                      image_override: str | None = None) -> dict[str, Any]:
+    runtime = manifest.get("runtime") or {}
+    if runtime.get("engine") == "docker":
+        # 块9 O3 S5：容器形态 spec——image 取 override 优先（R-O3-2：真镜像
+        # 走安装请求，catalog 公开文件永不写真名/永不回写）
+        return {
+            "type": "docker",
+            "image": image_override or runtime.get("image"),
+            "models": [(manifest.get("model") or {}).get("id")],
+            "port": port,
+            "gpu_role": (manifest.get("resources") or {}).get("gpu_role", "none"),
+            "ready_timeout": ready_timeout,
+        }
     return {
         "type": "generic",
         "models": [(manifest.get("model") or {}).get("id")],
