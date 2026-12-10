@@ -63,8 +63,9 @@ CLOUD_USER_AGENT = f"atlasfabric-gateway/{__version__}"
 CLOUD_DIRECT_RETRIES = 3
 CLOUD_BACKOFF_BASE_S = 0.5
 CLOUD_BACKOFF_MAX_S = 2.0
-# 直路传输预算（proxy.forward 既有缺省 610s 显式化）：pre-commit socket
-# 超时按重试剩余窗钳制，committed 后 post-commit idle 取 max(610, 300)=610
+# 直路传输预算（proxy.forward 既有缺省 610s 显式化）：块7 O1 S2 后为
+# per-op 钳制预算（connect 5/回环 2、write 30、read 120 逐段 min 预算），
+# committed 后 post-commit idle 取 max(610, 300)=610
 # ——直路流式语义与单次尝试时代逐字节一致（A-B3 安全评审 M1 同词汇传导）。
 _DIRECT_PRE_COMMIT_TIMEOUT_S = 610.0
 # A-B3 安全评审 M1：直路云重试单集 pre-response 截止窗（=直路传输预算）——
@@ -187,10 +188,16 @@ class GatewayServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
     health = None  # UpstreamHealthMonitor（make_server 注入并启动）
+    http_client = None  # 进程级上游 httpx.Client（make_server 注入，块7 O1 S2）
 
     def server_close(self):
         if self.health is not None:
             self.health.stop()  # 探测线程随监听关闭（测试/进程退出不留悬线程）
+        if self.http_client is not None:
+            # 块7 O1 S2（#92 §2.1.1）：上游连接池随监听释放（空闲连接关闭、
+            # 归还面收口——进程退出/测试停启不留悬 socket）
+            self.http_client.close()
+            self.http_client = None
         super().server_close()
 
 
@@ -1904,14 +1911,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 headers["User-Agent"] = CLOUD_USER_AGENT
             try:
                 # A-B2（块6 T9）：池路径剩余预算传导——pre-commit（connect/
-                # headers）socket 超时 = 剩余预算（IF 终审 #7 同构，排队堆积
-                # 防线，替换固定 610s）；committed 后独立 idle =
+                # headers）超时 = 剩余预算（IF 终审 #7 同构，排队堆积防线；
+                # 块7 O1 S2：请求级 read 取 min(remaining,120)，connect/write
+                # 四段钳制见 proxy.forward）；committed 后独立 idle =
                 # max(remaining, LOCAL_STREAM_IDLE_TIMEOUT=300)（IF
                 # forwarder.py:184-239 #41/#42 同构），长推理静默不截断已提交流
                 resp = proxy.forward(
                     base_url, upstream_path, upstream_body, headers,
                     timeout=remaining,
-                    post_commit_idle=proxy.effective_post_commit_idle(remaining))
+                    post_commit_idle=proxy.effective_post_commit_idle(remaining),
+                    client=self.server.http_client)
             except proxy.UpstreamUnreachable:
                 return pools_mod.AttemptResult(status=None, error="unreachable")
             if resp.status != 200:
@@ -3109,16 +3118,19 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 try:
                     if cloud_route:
                         # 二轮 M3：pre-response I/O 全程 enforce 同一绝对截止线
-                        #（forward 内逐阻塞操作重算 remaining，迟到处期响应头
+                        #（forward 内 per-op 钳制 + 看门狗关连，迟到处期响应头
                         # 在切 idle 前拒绝）；流式独立 idle 仅在最终响应接受后
-                        # 启用（循环不传 post_commit_idle）
+                        # 启用（循环不传 post_commit_idle）。块7 O1 S2：请求级
+                        # read=120（直路常量），四段超时钳制见 proxy.forward
                         resp = proxy.forward(
                             base_url, upstream_path, upstream_body, headers,
                             timeout=_DIRECT_PRE_COMMIT_TIMEOUT_S,
-                            deadline=deadline)
+                            deadline=deadline,
+                            client=self.server.http_client)
                     else:
                         resp = proxy.forward(base_url, upstream_path,
-                                             upstream_body, headers)
+                                             upstream_body, headers,
+                                             client=self.server.http_client)
                     unreachable = None
                     resp_discarded = False
                 except proxy.UpstreamUnreachable as exc:
@@ -3469,6 +3481,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     health_mon.start()
     srv.mgr = mgr  # 测试/视图经 server.mgr 访问互斥态（switch_target 等）
     srv.anomalies = anomalies  # ③-3：异常缓冲（测试与诊断入口）
+    # 块7 O1 S2（#92 §2.1.1）：进程级上游 httpx.Client——连接池
+    # Limits(100/20/30s expiry)、follow_redirects=False、trust_env=False；
+    # 直路与池路径全部 proxy.forward 调用点共用同一传输，server_close 释放。
+    srv.http_client = proxy.build_upstream_client()
     return srv
 
 
