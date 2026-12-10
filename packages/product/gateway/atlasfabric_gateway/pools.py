@@ -18,7 +18,7 @@ dry-run / status 与真实选择共用同一函数（零副差别名，R2）。
 
 排除原因（CandidateDecision.reason，与 IF 同名同义）：
   location_not_allowed / no_evidence / local_not_ready / cloud_model_missing /
-  cooldown / cross_location_disabled
+  profile_model_missing（S5 D4 对等源）/ cooldown / cross_location_disabled
 错误（Selection.error）：pool_disabled / no_ready_target / fallback_disabled /
   no_compatible_target（unknown_pool 在 dispatch/端点层产生）。
 """
@@ -37,6 +37,7 @@ class RequestRequirements:
 class RuntimeView:
     active_services: frozenset = frozenset()   # 就绪本地模型名（server 由 mgr 构建）
     cloud_models: frozenset = frozenset()      # "provider/model_id" 在场集
+    profile_models: frozenset = frozenset()    # S5 D4："profile/model" 在场集
     cooling_fingerprints: frozenset = frozenset()  # T4 CooldownStore 注入
 
 
@@ -73,7 +74,7 @@ def _candidate_location(cand: dict) -> str:
 
 
 def build_candidates_view(root, pools_map: dict, *, engines=None,
-                          providers=None) -> dict:
+                          providers=None, upstreams=None) -> dict:
     """候选拍卖视图：per-pool {candidate_id: {fingerprint,
     target_fingerprint, serviceable}}。
 
@@ -82,16 +83,25 @@ def build_candidates_view(root, pools_map: dict, *, engines=None,
              anthropic = anthropic_base 或 openai_base 在场（经转换桥——
              不做 IF 曾犯的「声明=原生端点」限定，生产缺陷不复刻）
       local  双协议恒 True（anthropic 经块3 转换桥；anthropic_native 引擎直通）
+      profile（S5 D4 对等源）= profiles∘bindings 有效上游在场（enabled ∧
+             openai 端点绑定）；anthropic = anthropic_base_url 在场或经桥
+             （openai 形端点在场即双协议可服务，与直路由 A1b 同判）
     双指纹（S3，#92 §2.1.2）：fingerprint = 端点键（local = engine:<id|
-    missing>；cloud = cloud:<provider>；S5 增 profile 类）；
+    missing>；cloud = cloud:<provider>；profile = profile:<id>——S5 增设）；
     target_fingerprint = 目标键「<endpoint_fp>/<物理模型>」（404 隔离粒度）。
-    engines/providers 缺省时从 root 读取（server 路径）。
+    engines/providers/upstreams 缺省时从 root 读取（server 路径）。
     """
     if engines is None:
         engines = _read_engines(root)
     if providers is None:
         from . import cloud as cloud_mod
         providers = cloud_mod.read_cloud(root)["providers"]
+    if upstreams is None:
+        from . import config as _config
+        try:
+            upstreams = _config.read_effective_upstreams(root)["upstreams"]
+        except Exception:  # noqa: BLE001 — 视图构建失败不炸选择器（就绪层报因）
+            upstreams = {}
     model_owner: dict[str, str] = {}
     for eid, spec in (engines or {}).items():
         if not isinstance(spec, dict):
@@ -113,6 +123,18 @@ def build_candidates_view(root, pools_map: dict, *, engines=None,
                     "target_fingerprint":
                         f"{efp}/{cand.get('model_name')}",
                     "serviceable": {"openai": True, "anthropic": True}}
+            elif cand.get("kind") == "profile":
+                # S5 D4：profiles∘bindings 远程源候选（端点键 profile:<id>）
+                up = (upstreams or {}).get(cand.get("profile")) or {}
+                openai_ok = bool(up)
+                anthropic_ok = openai_ok   # openai 形绑定在场即经桥可服务
+                efp = f"profile:{cand.get('profile')}"
+                entries[cid] = {
+                    "fingerprint": efp,
+                    "target_fingerprint":
+                        f"{efp}/{cand.get('model')}",
+                    "serviceable": {"openai": openai_ok,
+                                    "anthropic": anthropic_ok}}
             else:
                 rec = (providers or {}).get(cand.get("provider")) or {}
                 openai_ok = bool(rec.get("openai_base"))
@@ -204,12 +226,19 @@ def select_pool(pool_body: dict, cand_view: dict, req: RequestRequirements,
                   and f"{cand.get('provider')}/{cand.get('model_id')}"
                   not in runtime.cloud_models):
                 reason = "cloud_model_missing"
+            elif (cand.get("kind") == "profile"
+                  and f"{cand.get('profile')}/{cand.get('model')}"
+                  not in runtime.profile_models):
+                # S5 D4：profile 未启用/未绑定或候选模型不在其声明内 → 不可就绪
+                #（与 cloud_model_missing 同族：配置面在场性判定）
+                reason = "profile_model_missing"
             else:
                 reason = "ok"
 
         # 「协议兼容但未就绪」才计入 no_ready_target 面；cross_location_disabled
         # 的候选协议兼容，只是位置被策略关掉——计入未就绪类（IF 同判）
-        if reason in ("local_not_ready", "cloud_model_missing", "cooldown",
+        if reason in ("local_not_ready", "cloud_model_missing",
+                      "profile_model_missing", "cooldown",
                       "cross_location_disabled"):
             had_protocol_compatible = True
 
@@ -270,8 +299,20 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
                 cloud_models.add(f"{pname}/{m}")
     except Exception:  # noqa: BLE001 — 云域损坏 = 全部云候选 cloud_model_missing
         cloud_models = set()
+    # S5 D4：profiles∘bindings 有效上游在场集（enabled ∧ openai 端点绑定）；
+    # 域损坏 = 全部 profile 候选 profile_model_missing（云域同判）
+    profile_models: set[str] = set()
+    try:
+        from . import config as _config
+        for pid, spec in _config.read_effective_upstreams(root)["upstreams"].items():
+            for m in spec.get("models") or []:
+                if isinstance(m, str):
+                    profile_models.add(f"{pid}/{m}")
+    except Exception:  # noqa: BLE001 — profiles 域损坏 = 全部 profile 候选不可就绪
+        profile_models = set()
     return RuntimeView(active_services=frozenset(active),
                        cloud_models=frozenset(cloud_models),
+                       profile_models=frozenset(profile_models),
                        cooling_fingerprints=cooling_fingerprints)
 
 
@@ -384,7 +425,8 @@ class AttemptCandidate:
     @property
     def physical_model(self) -> str | None:
         return (self.candidate.get("model_name")
-                or self.candidate.get("model_id"))
+                or self.candidate.get("model_id")
+                or self.candidate.get("model"))
 
     @property
     def cloud_provider(self) -> str | None:

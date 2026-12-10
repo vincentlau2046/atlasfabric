@@ -21,8 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, config, proxy
-from .config import _cross_profile_model_conflicts, \
-    _fabric_namespace_conflicts
+from .config import _fabric_namespace_conflicts
 from . import cloud as cloud_mod
 from . import pools as pools_mod
 from . import engines as engine_mod
@@ -149,6 +148,40 @@ def _anthropic_messages_path(base_url: str) -> str:
     base 拼出错误 URL（直路与池路径同病）。"""
     stripped = (base_url or "").rstrip("/")
     return "/messages" if stripped.endswith("/v1") else "/v1/messages"
+
+
+# ---------- 块7 O1 S5（D4 对等模型源，#92 §2.2.2）：<source>/<model> 显式寻址 ----------
+
+_ROUTE_HEALTH_BUDGET_S = 1.0   # 裸名解析 tier1 健康探测预算（拖死引擎不拖请求）
+
+
+def _split_source_address(model):
+    """`<source>/<model>` 显式寻址解析（D4 S5）：单段 '/' 形态返回
+    (source, name)；裸名 / 多段（云全名等）/ 空段 → None（交裸名解析）。
+    寻址只影响转发目标选择，不写任何配置域。"""
+    if not isinstance(model, str) or "/" not in model:
+        return None
+    src, _, name = model.partition("/")
+    if not src or not name or "/" in name:
+        return None
+    return src, name
+
+
+def _cloud_provider_model(crec, name):
+    """<provider>/<model> 显式寻址的 provider 内解析（resolve_cloud_model 的
+    单 provider 投影）：别名→规范形同则、spec 短名归一 model_id、可达地板
+    （floor_models）命中；未命中 → None。"""
+    floor = cloud_mod.floor_models(crec)
+    target = (crec.get("aliases") or {}).get(name)
+    if target:
+        spec = (crec.get("model_specs") or {}).get(target)
+        if spec and spec.get("model_id"):
+            target = spec["model_id"]
+        return target if target in floor else None
+    spec = (crec.get("model_specs") or {}).get(name)
+    if spec and spec.get("model_id"):
+        return spec["model_id"]
+    return name if name in floor else None
 
 
 # ---------- A-PS1/A-PS2（块6 T9）：池错误契约（IF dispatch.py@35aeb10:47-58,
@@ -361,6 +394,32 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             return "[redacted]"
         return model
 
+    # S4 自动安全评审（块7 O1，随 S5 同 commit 处置）：客户端可控 model/名字
+    # 串进 telemetry（requests.db 行、异常账、pool_summary 展示字段）前的有界
+    # 净化——凭证形态值（sk- 形）/异常长值/畸形 Unicode（孤代理等 UTF-8 不可
+    # 编码值）一律不落账；无效值替换占位，不阻断可信目标记账（可信维 =
+    # 解析后物理目标，见 _handle_pool_inference 记账段）。
+    _ACCT_TEXT_MAX_CHARS = 512
+
+    def _sanitize_acct_text(value):
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            return "[invalid_model]"
+        try:
+            value.encode("utf-8", errors="strict")   # 孤代理/不可编码 → 占位
+        except UnicodeEncodeError:
+            return "[invalid_model]"
+        if value.startswith(("sk-", "Bearer ", "ghp_", "github_pat_")):
+            return "[redacted]"
+        if len(value) > _ACCT_TEXT_MAX_CHARS:
+            return "[oversize_model]"
+        return value
+
+    def _acct_safe_model(model):
+        """telemetry 入账统一口：先既有已知凭据精确脱敏，再有界净化。"""
+        return _sanitize_acct_text(_scrub_model(model))
+
     # 观测面 GPU 能力缓存（终审 I13）：/api/status 是 launcher 启动探测与 UI
     # 5s 轮询的热路径，nvidia-smi 子进程（正常数十 ms，驱动挂死可拖满超时）
     # 不得逐请求同步支付——TTL 5s；能力探测用短预算（launcher fetchOk 1s 窗口
@@ -451,7 +510,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     tokens_in: int = 0, tokens_in_cached: int = 0,
                     tokens_out: int = 0,
                     pool_summary: dict | None = None) -> None:
-            log.record(route=route, model=_scrub_model(model), upstream=upstream, status=status,
+            log.record(route=route, model=_acct_safe_model(model),
+                       upstream=_sanitize_acct_text(upstream), status=status,
                        duration_ms=duration_ms, request_bytes=request_bytes,
                        response_bytes=response_bytes, error=error, ttft_ms=ttft_ms,
                        tokens_in=tokens_in, tokens_in_cached=tokens_in_cached,
@@ -462,8 +522,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
         def _emit(self, category: str, severity: str, model, status_code,
                   message: str, possible_cause: str, detail: str | None = None) -> None:
             # ③-3 异常发射点：只带元数据（model/status/code），不带请求体与密钥；
-            # model 值若与任何已知凭据相同（误配置）一并遮蔽（终审 Important）
-            anomalies.record(category=category, severity=severity, model=_scrub_model(model),
+            # model 值若与任何已知凭据相同（误配置）一并遮蔽（终审 Important）；
+            # S4 安全评审：再有界净化（sk- 形/超长/畸形 Unicode 不进异常账）
+            anomalies.record(category=category, severity=severity,
+                             model=_acct_safe_model(model),
                              message=message, status_code=status_code,
                              possible_cause=possible_cause, detail=detail)
 
@@ -594,7 +656,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "pools": view["pools"]},
                            headers={"Cache-Control": "no-store"})
             elif path == "/admin/pools/catalog":                # 块4 R8 候选选择源：engines 声明 + cloud 启用模型（结构面，
-                # 无 base/凭据字段；就绪标注随 T3 runtime_view 收口）
+                # 无 base/凭据字段；就绪标注随 T3 runtime_view 收口）；
+                # S5 D4（#92 §2.2.2）：profiles 声明进候选源（结构面同则）
                 engines = config.read_engines(root)["engines"]
                 eng = sorted(
                     ({"id": eid,
@@ -613,7 +676,14 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                           if isinstance(spec, dict))}
                      for name, rec in providers.items() if isinstance(rec, dict)),
                     key=lambda c: c["name"])
-                self._json(200, {"engines": eng, "cloud": cld})
+                profiles = config.read_profiles(root)["profiles"]
+                prf = sorted(
+                    ({"id": pid, "enabled": bool(spec.get("enabled") is True),
+                      "models": sorted(m for m in (spec.get("models") or [])
+                                       if isinstance(m, str) and m)}
+                     for pid, spec in profiles.items() if isinstance(spec, dict)),
+                    key=lambda p: p["id"])
+                self._json(200, {"engines": eng, "cloud": cld, "profiles": prf})
             elif path == "/admin/deploy/options":
                 # P4 向导（W2）：available 由 engines.json 声明派生；探测有界
                 self._json(200, deploy_wizard_mod.deploy_options(
@@ -699,12 +769,14 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # completions,messages}——池由路径锁定（字面归一 fabric-<name>），
                 # 请求体写死 model 名不参与路由；Origin/Host 守卫同面（上方
                 # _guard_local 已过），key 门禁在 _handle_inference 内与 /v1
-                # 面同锁同代。
+                # 面同锁同代。S4 安全评审：记账 route 列 = 固定路由模板（不带
+                # 实际池名——未鉴权/畸形请求不落客户端可控路径）；已验证池标识
+                # 仅在池查找成功后随 pool_summary.pool 附账。
                 self._handle_inference(
                     CHAT_COMPLETIONS
                     if m_pool_entry.group(2) == "chat/completions"
                     else ANTHROPIC_MESSAGES,
-                    route=path,
+                    route=f"/pool/{{name}}/v1/{m_pool_entry.group(2)}",
                     forced_pool=f"fabric-{m_pool_entry.group(1)}")
             elif path == "/admin/engines/switch":
                 self._handle_engines_switch(self._read_body())
@@ -820,13 +892,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 amb = config.case_collisions(payload.get("profiles") or {})
                 if amb:
                     issues = [f"id 大小写歧义（secrets 槽位互撞风险）：{amb}"]
-            if not issues:
-                # 模型冲突双向 fail-closed（计划 R1）：profile 不得与自有引擎声明同一模型。
-                issues = _engine_upstream_model_conflicts(
-                    config.read_engines(root)["engines"], payload.get("profiles"))
-            if not issues:
-                # 块4 D6：跨 profile 同名 fail-closed（写入时显式消解）。
-                issues = _cross_profile_model_conflicts(payload.get("profiles"))
+            # D4 裁决（#92；ledger S5）：跨域（engine×profile）与跨 profile 同名
+            # 物理模型硬写禁已删除——同名消解走 <source>/<model> 寻址与裸名确定性
+            # 解析；fabric- 前缀写禁与单源内唯一保留。
             if not issues:
                 # 块4 评审 I3：fabric- 池名空间写禁。
                 issues = _fabric_namespace_conflicts(payload.get("profiles"), "profile")
@@ -1027,12 +1095,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 if amb:
                     issues.append(f"id 重复或大小写歧义（secrets 槽位互撞风险）：{amb}")
             if not issues and stripped_profiles is not None:
-                # 模型冲突双向 fail-closed（计划 R1，与单域 PUT 同则）
-                issues += _engine_upstream_model_conflicts(
-                    config.read_engines(root)["engines"], stripped_profiles)
-            if not issues and stripped_profiles is not None:
-                # 块4 D6 + 评审 I3（与单域 PUT 同则）
-                issues += _cross_profile_model_conflicts(stripped_profiles)
+                # D4 裁决（#92；ledger S5，与单域 PUT 同则）：跨域（engine×profile）
+                # 与跨 profile 同名硬写禁已删除——寻址与裸名确定性解析消解；
+                # 评审 I3 fabric- 池名空间写禁保留。
                 issues += _fabric_namespace_conflicts(stripped_profiles, "profile")
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
@@ -1655,6 +1720,94 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 }
             return states
 
+        def _engine_ready(self, eid: str, es: dict) -> bool:
+            """D4 裸名解析 tier1 门（owned ∧ healthy，A-ENG2 口径）：classify
+            owned + 非睡眠/切换/卸载（池 R3 状态门同族）+ HTTP 健康探测
+            healthy（有界预算——拖死引擎不拖请求）；探针异常保守按未就绪。
+            纯读无副作用。"""
+            try:
+                kind, _ = mgr.classify(eid, es)
+            except Exception:  # noqa: BLE001 — 探针失败保守按 stopped（同运行态快照）
+                return False
+            if kind != "owned":
+                return False
+            if mgr.store.get_sleeping() == eid or mgr.switch_target == eid:
+                return False
+            prec = packs_mod.read_state(root)["packs"].get(eid)
+            if isinstance(prec, dict) and prec.get("stage") == "removing":
+                return False
+            try:
+                return mgr.probe_health(
+                    es, budget=_ROUTE_HEALTH_BUDGET_S) == "healthy"
+            except Exception:  # noqa: BLE001 — 健康不可观测 ≠ 就绪
+                return False
+
+        def _resolve_direct_target(self, model, engines_cfg, upstreams,
+                                   cproviders):
+            """D4 对等模型源直路由解析（块7 O1 S5，#92 §2.2.2 + D4 裁决行）。
+
+            返回 ("engine", eid, spec, target_model) |
+            ("upstream", uid, spec, target_model) |
+            ("cloud", provider, target_model, crec) | None（无命中 → 既有
+            404 no_route）。寻址解析只影响转发目标选择，不写任何配置域；
+            target_model = 上游声明形（寻址形态由调用方改写转发模型名）。
+
+            <source>/<model> 显式寻址（仅单段 '/' 形态；多段交裸名解析以兼容
+            云全名）：local/<m> 精确本地引擎；<profile>/<m> 精确有效上游；
+            <provider>/<m> 精确云端源——寻址未命中已知源时回落整串裸名解析
+            （显式寻址不是截断语义）。"local" 为本地源保留名。
+            裸名确定性解析：本地就绪引擎（tier1）> 显式 default_route 启用
+            远程源（tier2）> 字典序首启用 profile 源（tier3；profile 域先于
+            cloud 域为既有契约，cloud 裸名沿用 resolve_cloud_model 别名→
+            规范形→可达地板解析）。仅停机/未就绪引擎声明且无远程命中 → 回落
+            该引擎（既有引擎态错误语义如实呈现）。"""
+            if not isinstance(model, str) or not model:
+                return None
+            addr = _split_source_address(model)
+            if addr is not None:
+                src, name = addr
+                if src == "local":
+                    hit = next(((eid, es) for eid, es in engines_cfg.items()
+                                if isinstance(es, dict)
+                                and name in (es.get("models") or [])), None)
+                    return ("engine", hit[0], hit[1], name) if hit else None
+                up = (upstreams or {}).get(src)
+                if isinstance(up, dict) and name in (up.get("models") or []):
+                    return ("upstream", src, up, name)
+                crec = (cproviders or {}).get(src)
+                if isinstance(crec, dict) and crec.get("enabled", True):
+                    t = _cloud_provider_model(crec, name)
+                    if t is not None:
+                        return ("cloud", src, t, crec)
+                # 显式寻址未命中已知源 → 回落整串裸名解析（不截断语义）
+            # ---- 裸名确定性解析 ----
+            stalled = None
+            for eid, es in engines_cfg.items():
+                if isinstance(es, dict) and model in (es.get("models") or []):
+                    if stalled is None:
+                        stalled = (eid, es)
+                    if self._engine_ready(eid, es):
+                        return ("engine", eid, es, model)  # tier1：本地就绪引擎
+            # tier2+tier3：启用远程源——default_route 优先，其后字典序
+            route_pids = sorted(
+                (uid for uid, spec in (upstreams or {}).items()
+                 if isinstance(spec, dict)
+                 and model in (spec.get("models") or [])),
+                key=lambda uid: (not upstreams[uid].get("default_route", False),
+                                 uid))
+            if route_pids:
+                uid = route_pids[0]
+                return ("upstream", uid, upstreams[uid], model)
+            hit = cloud_mod.resolve_cloud_model(cproviders, model)
+            if hit is not None:
+                provider_name, target_model = hit
+                return ("cloud", provider_name, target_model,
+                        cproviders[provider_name])
+            if stalled is not None:
+                # 无远程源命中：回落声明引擎（既有引擎态 503 语义保留）
+                return ("engine", stalled[0], stalled[1], model)
+            return None
+
         def _guard_api_key(self, anomaly_model: str) -> bool:
             """数据面发现面 key 门禁（/v1/models 契约抽离，S4 池模型视图
             复用同一门禁）：Authorization Bearer 优先、缺席回落首个 x-api-key；
@@ -1700,32 +1853,41 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             sources: set}；每项暴露可服务协议（桥语义计入：openai 形端点
             在场即双协议可服务，与直路由 A1b/池 N1 同判）。无凭据/内部端点
             字段（观测脱敏同级）。include_pools=False 供池过滤投影复用
-            （池名项与物理模型投影无关，免逐池选择开销）。"""
+            （池名项与物理模型投影无关，免逐池选择开销）。
+            S5 D4（#92 §2.2.2）：跨源同名物理模型解禁后，裸名被多个源声明时
+            追加 `<source>/<model>` 前缀消歧条目（与直路由寻址解析同源；裸名
+            与带前缀并存，裸名唯一时省略前缀——既有消费方视图不膨胀）。"""
             merged: dict[str, dict] = {}
+            # 逐源声明面（D4 前缀消歧）：mid → {src_id: (source_class, protocols)}
+            by_source: dict[str, dict] = {}
 
-            def add(mid: str, source: str, protocols) -> None:
+            def add(mid: str, source: str, protocols,
+                    src_id: str | None = None) -> None:
                 e = merged.setdefault(mid, {"protocols": set(), "sources": set()})
                 e["protocols"] |= set(protocols)
                 e["sources"].add(source)
+                if src_id is not None:
+                    by_source.setdefault(mid, {})[src_id] = (source, set(protocols))
 
             # 源 1：engines 声明（运行态不入 models 列表——声明面与池的
-            # 选择面各自诚实；stopped 引擎推理仍 503，发现面列声明模型）
+            # 选择面各自诚实；stopped 引擎推理仍 503，发现面列声明模型）；
+            # 引擎域统一记源 id "local"（local/<m> 寻址保留名）
             engines_cfg = config.read_engines(root)["engines"]
             for es in engines_cfg.values():
                 if not isinstance(es, dict):
                     continue
                 for m in es.get("models") or []:
                     if isinstance(m, str) and m:
-                        add(m, "engine", ("openai", "anthropic"))
+                        add(m, "engine", ("openai", "anthropic"), src_id="local")
             # 源 2：profiles 有效视图（路由同源——disabled/unbound 不列）
             view = config.read_effective_upstreams(root)
-            for us in view["upstreams"].values():
+            for uid, us in view["upstreams"].items():
                 for m in us.get("models") or []:
                     if isinstance(m, str) and m:
-                        add(m, "profile", ("openai", "anthropic"))
+                        add(m, "profile", ("openai", "anthropic"), src_id=uid)
             # 源 3：cloud 启用模型（anthropic = 双 base 原生或经桥，N1）
             cproviders = cloud_mod.read_cloud(root)["providers"]
-            for rec in cproviders.values():
+            for pname, rec in cproviders.items():
                 if not isinstance(rec, dict) or not rec.get("enabled"):
                     continue
                 protos = []
@@ -1735,7 +1897,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     protos.append("anthropic")
                 for m in rec.get("enabled_models") or []:
                     if isinstance(m, str) and m:
-                        add(m, "cloud", protos)
+                        add(m, "cloud", protos, src_id=pname)
             # 源 4：池名（选择函数逐协议判定——pool_disabled/无就绪候选不列）
             if include_pools:
                 pools_map = config.read_pools(root)["pools"]
@@ -1756,6 +1918,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                 protos.append(proto)
                         if protos:
                             add(pname, "pool", protos)
+            # D4 前缀消歧条目：仅跨源同名（声明源 > 1）追加；与既有模型 id
+            # 同形时裸名优先不覆写。
+            for mid, srcs in by_source.items():
+                if len(srcs) <= 1:
+                    continue
+                for src_id, (src_class, protos) in srcs.items():
+                    pid_key = f"{src_id}/{mid}"
+                    if pid_key in merged:
+                        continue
+                    merged[pid_key] = {"protocols": set(protos),
+                                       "sources": {src_class}}
             return merged
 
         def _handle_pool_models(self, pool_name_raw: str) -> None:
@@ -1769,7 +1942,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             协议上下文 → openai 形信封）。鉴权与 /v1 面同 key 门禁；发现面
             不入请求账（与 /v1/models 同判）。"""
             pool_name = f"fabric-{pool_name_raw}"
-            if not self._guard_api_key(f"/pool/{pool_name_raw}/v1/models"):
+            # S4 安全评审：401 异常账 model = 固定路由模板（不落原始池名）
+            if not self._guard_api_key("/pool/{name}/v1/models"):
                 return
             pools_map = config.read_pools(root)["pools"]
             pool_body = pools_map.get(pool_name)
@@ -1912,14 +2086,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
         def _pool_forward_once(self, cand, path: str, model: str, payload,
                                body: bytes, t0: float, cproviders: dict,
-                               engines_cfg: dict,
+                               engines_cfg: dict, upstreams_cfg: dict,
                                remaining: float) -> "pools_mod.AttemptResult":
             """块4 T5（修订 A）：池候选单次传输——非 200 缓冲不落笔（交动作表）、
             200 落笔即 committed、连接失败不写客户端；直路由转发段零改动。
-            本段实现 cloud 与 local 候选：base/协议判定序与直路由同源
-            （云：anthropic 双 base 原生直通 / 仅 openai 经桥；引擎：
-            anthropic_native verbatim 直通 / 否则经桥）。池候选恒需模型
-            改写——请求 model=池名 ≠ 目标模型，重组 body。"""
+            本段实现 cloud、profile 与 local 候选：base/协议判定序与直路由同源
+            （云：anthropic 双 base 原生直通 / 仅 openai 经桥；profile：
+            anthropic_base_url 原生直通 / 仅 openai 经桥——直路由 upstream
+            分支同源（D4 S5 对等源）；引擎：anthropic_native verbatim 直通 /
+            否则经桥）。池候选恒需模型改写——请求 model=池名 ≠ 目标模型，
+            重组 body。"""
             c = cand.candidate
             if c.get("kind") == "cloud":
                 crec = cproviders.get(c.get("provider")) or {}
@@ -1943,6 +2119,37 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     bridge, upstream_path = False, CHAT_COMPLETIONS
                 pl = dict(payload) if isinstance(payload, dict) else {}
                 pl["model"] = target_model
+            elif c.get("kind") == "profile":
+                # S5 D4（#92 §2.2.2）：profile 候选（profiles∘bindings 远程源）
+                # ——base/key/路径约定与直路由 upstream 分支同源（binding 端点
+                # = host 根，整路径原样拼接）；anthropic 入站 anthropic_base_url
+                # 原生直通 / 仅 openai 形端点经桥（A1b 判定序 2/3）。目标模型 =
+                # 候选声明名原样转发（无别名改写）；配置在途变更（候选 profile
+                # 失效/解绑）→ unreachable 交动作表。
+                up = (upstreams_cfg or {}).get(c.get("profile")) or {}
+                target_model = c.get("model")
+                if not up or not isinstance(up, dict):
+                    return pools_mod.AttemptResult(status=None,
+                                                   error="unreachable")
+                eng_key = up.get("api_key") or ""
+                pl = dict(payload) if isinstance(payload, dict) else {}
+                pl["model"] = target_model
+                if path == ANTHROPIC_MESSAGES:
+                    anth_base = up.get("anthropic_base_url")
+                    if anth_base:
+                        base_url, bridge, upstream_path = anth_base, False, path
+                    else:
+                        base_url = up.get("openai_base_url")
+                        if not base_url:
+                            return pools_mod.AttemptResult(status=None,
+                                                           error="unreachable")
+                        bridge, upstream_path = True, CHAT_COMPLETIONS
+                else:
+                    base_url = up.get("openai_base_url")
+                    if not base_url:
+                        return pools_mod.AttemptResult(status=None,
+                                                       error="unreachable")
+                    bridge, upstream_path = False, path
             elif c.get("kind") == "local":
                 # 引擎候选（T5 步骤4）：base/key 与直路由引擎分支同源；
                 # anthropic_native → verbatim 直通（判定序 2），否则桥接转
@@ -2099,18 +2306,24 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             快照与 keys 同锁同代（在途不换目标）；出口 _record 一次 +
             pool_summary v1（N7）。
             S4 入口 2（#92 §2.1.3）路径前缀形态可选参：route = 记账 route 列
-            （/pool 原始入站路径）；acct_original_model=True 时账目 model 列
-            恒记 original_model（客户端原请求 model 名——请求体 model 不参与
-            路由，原样保留记账；物理落点仍由 pool_summary.final_target /
-            upstream=pool:<候选> 承载，S3 形态不变）。缺省（入口 1）维持
-            A-PS3 物理落点形态。"""
+            （固定模板 /pool/{name}/v1/...——S4 安全评审，不带实际池名）；
+            acct_original_model=True（入口 2）时客户端原请求 model 名只作净化
+            展示字段进 pool_summary.requested_model——账目 model 列恒记可信
+            维（解析后物理目标 / 服务端派生池名），物理落点仍由
+            pool_summary.final_target / upstream=pool:<候选> 承载。缺省
+            （入口 1）维持 A-PS3 物理落点形态。"""
             acct_route = route or path
 
+            # S4 自动安全评审（块7 O1）：可信记账维 = 解析后物理目标
+            #（pool_summary.final_target 同维，云候选含 provider 身份）——
+            # 客户端原 model 串不入账 model 列（归因仿冒面收口），两条记账
+            # 路径（成功/committed 与未提交失败）同取本维。
             def _acct_model(physical):
-                """记账 model 列（A-PS3 / S4 入口 2）：入口 1 = 物理落点
-                （云=provider/model_id，by_model 聚合与冷却归因口径）；入口 2 =
-                客户端原请求 model 名（None=请求体未携带，原样入账）。"""
-                return original_model if acct_original_model else physical
+                """记账 model 列（A-PS3 / S4 入口 2 统一）：可信物理目标。"""
+                return physical
+            # 客户端原请求 model 名（净化展示字段；仅入口 2 携带）
+            acct_requested_display = (_sanitize_acct_text(original_model)
+                                      if acct_original_model else None)
 
             protocol = "anthropic" if path == ANTHROPIC_MESSAGES else "openai"
             pool_body = pools_snap.get(model)
@@ -2170,6 +2383,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     f"pool={model}")
             cproviders = cloud_mod.read_cloud(root)["providers"]
             engines_cfg = config.read_engines(root)["engines"]
+            # S5 D4：profile 候选转发源（profiles∘bindings 有效上游快照）
+            upstreams_cfg = config.read_effective_upstreams(root)["upstreams"]
 
             self._pool_client_write = False
 
@@ -2177,7 +2392,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 try:
                     return self._pool_forward_once(
                         cand, path, model, payload, body, t0, cproviders,
-                        engines_cfg, remaining)
+                        engines_cfg, upstreams_cfg, remaining)
                 except Exception:
                     # 终审 I7 保守语义的腐坏防线：落笔后异常 → committed 形态
                     # 收场（绝不写第二响应）；未落笔异常照常交动作表
@@ -2208,7 +2423,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             summary = pools_mod.build_pool_summary(
                 out, pool_name=model, protocol=protocol,
                 config_revision=config.read_pools(root)["revision"],
-                requested_model=_acct_model(model), candidates=candidates)
+                requested_model=(acct_requested_display
+                                 if acct_original_model
+                                 else _sanitize_acct_text(model)),
+                candidates=candidates)
             usage = out.usage or {}
             upstream = f"pool:{out.candidate_id}" if out.candidate_id else f"pool:{model}"
             # A-PS3（R-T9-2，IF 终审 #15 同构）：请求账 model 列记物理目标——
@@ -2218,9 +2436,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             #（与选择器 cloud_models 同形），local 候选记引擎 model_name；
             # 无 admitted 候选（pool_unavailable）回落逻辑池名（IF
             # _send_pool_error_* 同构，物理身份无从谈起）。
-            # S4 入口 2（_acct_model）：路径前缀入口账目 model 列恒记客户端
-            # 原请求 model 名——请求体 model 不参与路由，物理落点仍由
-            # pool_summary.final_target / upstream=pool:<候选> 承载。
+            # S4 入口 2（S4 安全评审收口）：路径前缀入口账目 model 列同取可信
+            # 物理目标（final_target 同维）——客户端原请求 model 名只作净化
+            # 展示字段进 pool_summary.requested_model，不再入账 model 列。
             phys = out.physical_model or model
             if out.cloud_provider and out.physical_model:
                 phys = f"{out.cloud_provider}/{out.physical_model}"
@@ -2278,9 +2496,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "issues": ["expected_revision must be an integer"]})
                 return
             issues = _validate_engines(payload.get("engines"))
-            if not issues:
-                issues = _engine_upstream_model_conflicts(
-                    payload.get("engines"), config.read_profiles(root)["profiles"])
+            # D4 裁决（#92；ledger S5）：engine×profile 跨源同名硬写禁已删除
+            # ——local/<m> 寻址消解；引擎域内唯一（M1）与 fabric- 写禁保留。
             if not issues:
                 # 块4 评审 I3：fabric- 池名空间写禁。
                 issues = _fabric_namespace_conflicts(payload.get("engines"), "engine")
@@ -3020,14 +3237,31 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return self._handle_pool_inference(
                     path, model, payload, body, t0, pools_snap)
 
-            # 引擎路由优先（③-2）：模型被自有引擎声明时按引擎态处置，不落 upstream
+            # D4 对等模型源解析（块7 O1 S5，#92 §2.2.2）：<source>/<model> 显式
+            # 寻址 + 裸名确定性解析（本地就绪引擎 > default_route 远程源 > 字典
+            # 序首启用源 > cloud 既有解析）；跨源同名不再互斥（D4 裁决行）。
+            # 解析只定转发目标，不写任何配置域；无命中 → 既有 404 no_route。
             bridge = False  # 云路由分支不转换（per-protocol base 即协议声明）
             cloud_route = False  # A-B1/A-B3：云分支旗标（显式 UA / 同目标重试）
             engines_cfg = config.read_engines(root)["engines"]
-            eng_id = next((eid for eid, s in engines_cfg.items()
-                           if model in s.get("models", [])), None)
+            cproviders = cloud_mod.read_cloud(root)["providers"]
+            resolved = self._resolve_direct_target(
+                model if isinstance(model, str) else None,
+                engines_cfg, view["upstreams"], cproviders)
+            if resolved is None:
+                self._record(path, model, None, 404, _ms(t0), len(body), 0, "no_route")
+                self._emit("routing", "warning", model, 404, "no_route",
+                           "模型未声明于任何引擎、上游或云端（检查路由配置）")
+                self._json(404, {"error": "no_route", "model": model})
+                return
+            eng_id = resolved[1] if resolved[0] == "engine" else None
             if eng_id is not None:
-                es = engines_cfg[eng_id]
+                es = resolved[2]
+                # D4 寻址改写：转发模型名 = 引擎声明形（local/<m> → <m>；
+                # 记账 model 列保留客户端请求名——与云别名「记账用原名」同则）
+                addr_aliased = resolved[3] != model
+                if addr_aliased:
+                    payload["model"] = resolved[3]
                 # E7：能力包卸载在途 → 数据面 503（窗口可见；卸载完成自然 404 化）
                 prec = packs_mod.read_state(root)["packs"].get(eng_id)
                 if prec and prec.get("stage") == "removing":
@@ -3095,27 +3329,27 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     upstream_path = CHAT_COMPLETIONS
                     bridge = True
                 else:
-                    upstream_body = body
+                    # D4 寻址改写：寻址形态转发需重组 body（verbatim 仅限未
+                    # 改名——终审 I5 同则）；桥路径已在上方随 payload 改写
+                    upstream_body = (json.dumps(payload).encode()
+                                     if addr_aliased else body)
                     upstream_path = path
                     bridge = False
             else:
                 # view 已在鉴权时与 keys 同锁同代捕获（块1 评审收紧）——
                 # profiles/bindings/凭据一次读全，管理读与新请求同一有效代；
                 # 在途请求保持捕获时的目标与凭据（旧在途不换 stub 不换凭据）。
-                found = next(((uid, spec) for uid, spec in view["upstreams"].items()
-                              if model in spec.get("models", [])), None)
+                # D4 S5：upstream 分支目标由 _resolve_direct_target 定出
+                #（<profile>/<model> 显式寻址或裸名确定性解析 tier2/tier3）
+                found = ((resolved[1], resolved[2])
+                         if resolved[0] == "upstream" else None)
                 if found is None:
-                    # 第三路由类（0.1.5 P1）：engine → upstream → cloud
-                    cproviders = cloud_mod.read_cloud(root)["providers"]
-                    hit = cloud_mod.resolve_cloud_model(cproviders, model) if model else None
-                    if hit is None:
-                        self._record(path, model, None, 404, _ms(t0), len(body), 0, "no_route")
-                        self._emit("routing", "warning", model, 404, "no_route",
-                                   "模型未声明于任何引擎、上游或云端（检查路由配置）")
-                        self._json(404, {"error": "no_route", "model": model})
-                        return
-                    provider_name, target_model = hit
-                    crec = cproviders[provider_name]
+                    # 第三路由类（0.1.5 P1 → D4 S5）：cloud 分支目标已由上方
+                    # _resolve_direct_target 定出（<provider>/<model> 显式寻址
+                    # 或裸名解析既有 cloud 契约——别名→规范形→可达地板同序）；
+                    # 无命中已在解析返回 None 处 404 no_route。
+                    provider_name, target_model = resolved[1], resolved[2]
+                    crec = resolved[3]
                     target_id = f"cloud:{provider_name}"
                     cloud_route = True
                     eng_key = self._cloud_key(crec)
@@ -3177,6 +3411,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 else:
                     target_id, upstream = found
                     eng_key = upstream["api_key"]
+                    # D4 寻址改写：转发模型名 = profile 声明形（<profile>/<m> →
+                    # <m>；记账 model 列保留客户端请求名——云别名同则）
+                    addr_aliased = resolved[3] != model
+                    if addr_aliased:
+                        payload["model"] = resolved[3]
                     if path == ANTHROPIC_MESSAGES:
                         # A1b 统一判定序（upstream 分支）：
                         # 1) ingress.anthropic == false → 显式 404 带原因，不静默回退
@@ -3197,7 +3436,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         base_url = (upstream.get("anthropic_base_url")
                                     or upstream["openai_base_url"])
                         if upstream.get("anthropic_base_url"):
-                            upstream_body = body
+                            # D4 寻址改写：改名需重组（verbatim 仅限未改名）
+                            upstream_body = (json.dumps(payload).encode()
+                                             if addr_aliased else body)
                             upstream_path = path
                             bridge = False
                         else:
@@ -3216,7 +3457,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             bridge = True
                     else:
                         base_url = upstream["openai_base_url"]
-                        upstream_body = body
+                        # D4 寻址改写：改名需重组（verbatim 仅限未改名）
+                        upstream_body = (json.dumps(payload).encode()
+                                         if addr_aliased else body)
                         upstream_path = path
                         bridge = False
 
@@ -3659,7 +3902,8 @@ def _ms(t0: float) -> int:
 # id 与 secrets 段同规（^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$）——credential_ref 可含 id。
 _PROFILE_KINDS = ("engine", "cloud")
 _PROFILE_SOURCES = ("builtin", "if-import", "user")
-_PROFILE_KEYS = {"kind", "models", "credential_ref", "ingress", "enabled", "source", "note"}
+_PROFILE_KEYS = {"kind", "models", "credential_ref", "ingress", "enabled", "source", "note",
+                 "default_route"}   # 块7 O1 S5（D4）：裸名解析 tier2 显式默认路由旗标
 _BINDING_KEYS = {"openai_base_url", "anthropic_base_url", "host_scope"}
 
 
@@ -3700,6 +3944,9 @@ def _validate_profiles(profiles) -> list[str]:
             issues.append(f"{pid}: enabled must be a boolean")
         if spec.get("source") not in _PROFILE_SOURCES:
             issues.append(f"{pid}: source must be one of {list(_PROFILE_SOURCES)}")
+        if not isinstance(spec.get("default_route", False), bool):
+            # 块7 O1 S5（D4）：可选 bool——缺省 false；非 bool fail-closed 拒收
+            issues.append(f"{pid}: default_route must be a boolean")
         note = spec.get("note", "")
         if not isinstance(note, str):
             issues.append(f"{pid}: note must be a string")
@@ -3851,15 +4098,15 @@ def _packs_install_worker(root, pid: str, manifest: dict) -> None:
                 return
             engines[pid] = spec
             issues = _validate_engines(engines)
-            if not issues:
-                issues = _engine_upstream_model_conflicts(
-                    engines, config.read_profiles(root)["profiles"])
+            # D4 裁决（#92；ledger S5）：包引擎×profile 跨源同名硬写禁已删除
+            # ——local/<m> 寻址消解；引擎域内唯一（M1）仍由 _validate_engines 守
+            #（残余失败面 = 装配 spec 域内校验，reason 随之改名）。
             if issues:
                 _packs_fail(root, pid, {"pack_version": manifest["pack_version"],
                                         "installed_at": None},
-                            reason="model_conflict", kind="conflict",
+                            reason="engine_spec_invalid", kind="conflict",
                             message="；".join(issues),
-                            action="改用其他模型名或移除既有声明后重试")
+                            action="修正装配 spec 后重试")
                 return
             try:
                 config.write_engines(root, engines, view["revision"])
@@ -3967,19 +4214,6 @@ def _validate_engines(engines) -> list[str]:
                 f"{eid}: health_url must be a relative request-target starting"
                 " with '/'（探活端点覆盖；绝对/协议相对 URL、原始空格/控制"
                 "字符、未编码非 ASCII 拒绝——探针只打引擎本机端口）")
-    return issues
-
-
-def _engine_upstream_model_conflicts(engines, upstreams) -> list[str]:
-    declared: dict[str, str] = {}
-    for uid, spec in (upstreams or {}).items():
-        for m in spec.get("models", []):
-            declared.setdefault(m, f"upstream {uid}")
-    issues: list[str] = []
-    for eid, spec in (engines or {}).items():
-        for m in spec.get("models", []):
-            if m in declared:
-                issues.append(f"model_conflict: {m} declared in engine {eid} and {declared[m]}")
     return issues
 
 

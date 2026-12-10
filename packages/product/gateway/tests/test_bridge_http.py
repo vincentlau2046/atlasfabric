@@ -331,16 +331,19 @@ class BridgeHttpTest(unittest.TestCase):
     def test_anthropic_ingress_disabled_explicit_404_no_fallback(self):
         # 判定序 1：ingress.anthropic == false → 显式 404 带原因，
         # 不静默回退到同模型的其他上游；openai 入口不受影响。
+        # 块7 O1 S5（D4）：裸名解析为字典序——被解析源拒绝 ingress 时边界
+        # 照发（u-off 字典序先于 z-alt，命名保证解析落点 = 拒绝源）；
+        # 接纳源仍可经 <profile>/<model> 显式寻址到达。
         self.stub.behavior = {CHAT: ("json", (200, _OPENAI_OK))}
         self._put_upstream("u-off", "shared-model",
                            ingress={"openai": True, "anthropic": False})
-        self._put_upstream("u-alt", "shared-model")
+        self._put_upstream("z-alt", "shared-model")
         body = {"model": "shared-model", "max_tokens": 5,
                 "messages": [{"role": "user", "content": "x"}]}
         status, out = call(f"{self.gw.base_url}{MSG}", "POST", body)
         self.assertEqual(status, 404)
         self.assertEqual(out["error"], "anthropic_ingress_disabled")
-        self.assertEqual(self.stub.received, [])  # 未回退到 u-alt，也未外打 u-off
+        self.assertEqual(self.stub.received, [])  # 未回退到 z-alt，也未外打 u-off
         row = self._latest_row()
         self.assertEqual(row["route"], MSG)
         self.assertEqual(row["model"], "shared-model")
@@ -351,6 +354,12 @@ class BridgeHttpTest(unittest.TestCase):
         status, out = call(f"{self.gw.base_url}{CHAT}", "POST", body)
         self.assertEqual(status, 200)
         self.assertEqual(len(self.stub.received), 1)
+        # D4 显式寻址：接纳 ingress 的 z-alt 经 <profile>/<model> 可达
+        body2 = {"model": "z-alt/shared-model", "max_tokens": 5,
+                 "messages": [{"role": "user", "content": "x"}]}
+        status, out = call(f"{self.gw.base_url}{MSG}", "POST", body2)
+        self.assertEqual(status, 200, out)
+        self.assertEqual(len(self.stub.received), 2)
 
     def test_dual_endpoint_native_passthrough_hits_anthropic_base(self):
         # 判定序 2：双端点 binding → 原生直通必须打 anthropic_base_url

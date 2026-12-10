@@ -137,17 +137,17 @@ class PacksHttpTest(unittest.TestCase):
                           {"pack_id": "llm.stub-echo", "gpu_devices": "0,1"})
         self.assertEqual(code, 400)
 
-    def test_install_model_conflict_fail_closed(self):
-        # 模型已被 upstream 声明 → 桥的复用校验拒绝 → failed 行（自解释）
+    def test_install_model_name_shared_with_upstream_now_allowed(self):
+        # D4（#92 裁决 + ledger S5，替代原 model_conflict fail-closed 契约）：
+        # 包引擎模型与 upstream 声明同名 → 正常装配（local/<m> 寻址消解）
         put_upstreams_http(self.base, {"u1": {"base_url": "http://127.0.0.1:9",
                                               "api_key": "k",
                                               "models": ["stub-pack-model"]}})
         call(f"{self.base}/admin/packs/install", "POST", {"pack_id": "llm.stub-echo"})
         rec = wait_installed(self.base, "llm.stub-echo")
-        self.assertEqual(rec["stage"], "failed")
-        self.assertTrue(rec.get("message"))
+        self.assertEqual(rec["stage"], "installed")
         _, engines = call(f"{self.base}/admin/engines")
-        self.assertNotIn("llm.stub-echo", engines["engines"])
+        self.assertIn("llm.stub-echo", engines["engines"])
 
     # ---------- install 平台维（A-B9 / D4-4） ----------
 
@@ -336,20 +336,20 @@ class PacksHttpTest(unittest.TestCase):
         self.assertEqual(eng2["engines"]["llm.stub-echo"], user_spec)
 
     def test_failed_row_allows_reinstall(self):
-        # failed 终态不占用：恢复冲突源后可重装（I-A：failed 行不得永久 409）
-        put_upstreams_http(self.base, {"u1": {"base_url": "http://127.0.0.1:9",
-                                              "api_key": "k",
-                                              "models": ["stub-pack-model"]}})
-        call(f"{self.base}/admin/packs/install", "POST", {"pack_id": "llm.stub-echo"})
-        rec = wait_installed(self.base, "llm.stub-echo")
+        # failed 终态不占用：恢复冲突源后可重装（I-A：failed 行不得永久 409）。
+        # 块7 O1 S5（D4）：原外部触发源（包模型与 upstream 同名 → model_conflict
+        # fail-closed）已随跨源同名硬写禁解除退役——改以无效引擎 spec（装配
+        # 校验失败）触发 failed 行，重装恢复语义不变。
+        with mock.patch.object(packs_mod, "build_engine_spec",
+                               lambda manifest, **kw: {"type": "vllm"}):
+            call(f"{self.base}/admin/packs/install", "POST",
+                 {"pack_id": "llm.stub-echo"})
+            rec = wait_installed(self.base, "llm.stub-echo")
         self.assertEqual(rec["stage"], "failed")
         # failed 未写入引擎域 → 无可卸载（404），重装是恢复路径
         code, body = call(f"{self.base}/admin/packs/uninstall", "POST",
                           {"pack_id": "llm.stub-echo", "confirmed": True})
         self.assertEqual(code, 404)
-        put_upstreams_http(self.base, {"u1": {"base_url": "http://127.0.0.1:9",
-                                              "api_key": "k",
-                                              "models": ["demo-model"]}})
         code, _ = call(f"{self.base}/admin/packs/install", "POST",
                        {"pack_id": "llm.stub-echo"})
         self.assertEqual(code, 202)

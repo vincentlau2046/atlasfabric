@@ -127,9 +127,10 @@ class PoolPathEntryTest(unittest.TestCase):
     def test_path_entry_forces_pool_and_rewrites_model(self):
         """S4 主钉：/pool/web 路径锁定池——请求体写死 model 名（未声明于
         任何路由）不改道、强制进池；上游收到候选目标模型名（写死名不出网）；
-        记账 model 列保留原请求 model 名、route 列 = /pool 原始入站路径；
-        pool_summary = S3 形态（pool=归一池名 / requested_model=原请求名 /
-        final_target=物理落点）。"""
+        记账 model 列 = 可信物理目标（S4 安全评审收口：final_target 同维，
+        客户端原请求名只作净化展示字段进 pool_summary.requested_model）、
+        route 列 = 固定路由模板（不带实际池名）；pool_summary = S3 形态
+        （pool=归一池名 / requested_model=原请求名 / final_target=物理落点）。"""
         self._put({"fabric-web": _pool(candidates=[
             _cloud("c1", 1, "ppath-ok", "cloud-model")])})
         code, out = call(f"{self.gw.base_url}/pool/web/v1/chat/completions",
@@ -144,10 +145,10 @@ class PoolPathEntryTest(unittest.TestCase):
         self.assertEqual(
             json.loads(self.stub.received[0]["body"]).get("model"),
             "cloud-model")
-        # 记账：原请求 model 名 + /pool 原始入站路径 + 物理落点在池列
+        # 记账：可信物理目标 + 固定路由模板 + 原请求名在池列
         row = _latest_row(self, self.gw)
-        self.assertEqual(row["model"], "hardcoded-client-model")
-        self.assertEqual(row["route"], "/pool/web/v1/chat/completions")
+        self.assertEqual(row["model"], "ppath-ok/cloud-model")
+        self.assertEqual(row["route"], "/pool/{name}/v1/chat/completions")
         self.assertEqual(row["upstream"], "pool:c1")
         self.assertEqual(row["status"], 200)
         s = row.get("pool_summary") or {}
@@ -162,8 +163,8 @@ class PoolPathEntryTest(unittest.TestCase):
 
     def test_path_entry_messages_anthropic_protocol(self):
         """anthropic 入站（/pool/web/v1/messages）：经既有桥语义转 OpenAI 形
-        上游，目标模型名同样改写；记账 protocol=anthropic、model 列保留原
-        请求名。"""
+        上游，目标模型名同样改写；记账 protocol=anthropic、model 列 = 可信
+        物理目标、route 列 = 固定模板。"""
         self._put({"fabric-web": _pool(candidates=[
             _cloud("c1", 1, "ppath-ok", "cloud-model")])})
         code, out = call(f"{self.gw.base_url}/pool/web{MSG}", "POST",
@@ -176,15 +177,15 @@ class PoolPathEntryTest(unittest.TestCase):
             json.loads(self.stub.received[0]["body"]).get("model"),
             "cloud-model")
         row = _latest_row(self, self.gw)
-        self.assertEqual(row["model"], "hardcoded-client-model")
-        self.assertEqual(row["route"], f"/pool/web{MSG}")
+        self.assertEqual(row["model"], "ppath-ok/cloud-model")
+        self.assertEqual(row["route"], "/pool/{name}/v1/messages")
         s = row.get("pool_summary") or {}
         self.assertEqual(s.get("protocol"), "anthropic")
 
     def test_path_entry_body_fabric_model_ignored(self):
         """请求体写死 fabric-decoy（另一池，指向死端点）——路径入口下绝不
-        改道：仍命中 /pool/web 的候选（路径是路由唯一事实源），原请求名
-        原样入账。"""
+        改道：仍命中 /pool/web 的候选（路径是路由唯一事实源）；记账 model 列
+        = 可信物理目标（写死名只作展示字段）。"""
         self._put({
             "fabric-web": _pool(candidates=[_cloud("c1", 1, "ppath-ok")]),
             "fabric-decoy": _pool(candidates=[
@@ -194,19 +195,20 @@ class PoolPathEntryTest(unittest.TestCase):
         self.assertEqual(code, 200, out)
         row = _latest_row(self, self.gw)
         self.assertEqual(row["upstream"], "pool:c1")      # web 的候选（非 z9）
-        self.assertEqual(row["model"], "fabric-decoy")    # 原样保留记账
+        self.assertEqual(row["model"], "ppath-ok/cloud-model")
 
     def test_path_entry_unknown_pool_openai_form(self):
         """未知池 → 与 fabric-<未知> 同形：400 unknown_pool（openai 形信封）；
-        记账 model 列保留原请求名、upstream=pool:归一池名。"""
+        记账 model 列 = 服务端派生池名（无已解析目标，不记客户端原串）、
+        route 列 = 固定模板、upstream=pool:归一池名。"""
         code, out = call(f"{self.gw.base_url}/pool/nope/v1/chat/completions",
                          "POST", {"model": "m", "messages": []})
         self.assertEqual(code, 400)
         self.assertEqual(out["status"], "unknown_pool")
         row = _latest_row(self, self.gw)
         self.assertEqual(row["error"], "unknown_pool")
-        self.assertEqual(row["model"], "m")
-        self.assertEqual(row["route"], "/pool/nope/v1/chat/completions")
+        self.assertEqual(row["model"], "fabric-nope")
+        self.assertEqual(row["route"], "/pool/{name}/v1/chat/completions")
         self.assertEqual(row["upstream"], "pool:fabric-nope")
 
     def test_path_entry_unknown_pool_anthropic_envelope(self):
@@ -229,8 +231,8 @@ class PoolPathEntryTest(unittest.TestCase):
         self.assertEqual(out["status"], "pool_disabled")
         self.assertEqual(headers.get("Retry-After"), "10")
         row = _latest_row(self, self.gw)
-        self.assertEqual(row["model"], "hardcoded")
-        self.assertEqual(row["route"], "/pool/off/v1/chat/completions")
+        self.assertEqual(row["model"], "fabric-off")
+        self.assertEqual(row["route"], "/pool/{name}/v1/chat/completions")
 
     def test_path_entry_no_ready_target_503(self):
         """候选模型不在 provider 启用清单 → no_ready_target 503（与 /v1 面

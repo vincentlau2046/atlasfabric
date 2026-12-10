@@ -82,12 +82,21 @@ class ModelsEndpointTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(out["object"], "list")
         by_id = {e["id"]: e for e in out["data"]}
-        # 四源合并 + 去重 + disabled 排除
+        # 四源合并 + 去重 + disabled 排除；跨源同名（m-shared ∈ profile+cloud）
+        # 追加 <source>/ 前缀消歧条目（块7 O1 S5，D4 #92 §2.2.2）
         self.assertEqual(sorted(by_id),
-                         ["fabric-agg", "m-cloud", "m-eng", "m-prof", "m-shared"])
+                         ["fabric-agg", "m-cloud", "m-eng", "m-prof", "m-shared",
+                          "prov/m-shared", "up1/m-shared"])
         # 去重项来源并集
         self.assertEqual(by_id["m-shared"]["sources"], ["cloud", "profile"])
         self.assertEqual(by_id["m-shared"]["protocols"], ["anthropic", "openai"])
+        # 前缀消歧条目：各源自体协议与来源类
+        self.assertEqual(by_id["up1/m-shared"]["sources"], ["profile"])
+        self.assertEqual(by_id["up1/m-shared"]["protocols"],
+                         ["anthropic", "openai"])
+        self.assertEqual(by_id["prov/m-shared"]["sources"], ["cloud"])
+        self.assertEqual(by_id["prov/m-shared"]["protocols"],
+                         ["anthropic", "openai"])
         # 单源项
         self.assertEqual(by_id["m-eng"]["sources"], ["engine"])
         self.assertEqual(by_id["m-prof"]["sources"], ["profile"])

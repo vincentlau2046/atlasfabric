@@ -119,17 +119,21 @@ class AnomalyHttpTest(unittest.TestCase):
         self.assertIn("upstream_unreachable", ev["message"])
 
     def test_switching_503_emits_with_requested_model(self):
+        # 块7 O1 S5（D4）：裸名解析 tier1 要求本地就绪——停机引擎遇同名远程源
+        # 落远程（对等化）；本例用引擎独占模型名钉「引擎为解析目标」的
+        # switching 异常账。
         config.write_engines(self.gw.root,
-                             {"e1": engine_spec(fresh_port(), models=["demo-model"])}, 0)
+                             {"e1": engine_spec(fresh_port(),
+                                                models=["engine-only-model"])}, 0)
         self.gw.server.mgr.switch_target = "eX"  # 直接置切换态
         try:
-            self._post()
+            self._post(model="engine-only-model")
         finally:
             self.gw.server.mgr.switch_target = None
         out = self._events()
         ev = next(e for e in out["events"] if e["message"].find("switching") >= 0)
         self.assertEqual(ev["category"], "routing")
-        self.assertEqual(ev["model"], "demo-model")
+        self.assertEqual(ev["model"], "engine-only-model")
 
     def test_limit_capped_at_500(self):
         out = self._events("?limit=9999")
