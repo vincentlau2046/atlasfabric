@@ -2,6 +2,29 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.18] — 2026-12-10（块7 O1 httpx+池加固）
+
+### 传输层（D1：纯 Python httpx 供应商化）
+- httpx/httpcore/h11/certifi/idna/anyio/sniffio 白名单树随包（逐件 sha256 manifest），构建审计禁 .so/.dylib/.pyd（单 tarball 双平台确定性守门）。
+- 四段超时：connect 回环 2.0s/远程 5.0s、write 30s、read 池路径 min(remaining,120)、pool 5s；committed 后帧间 relax max(remaining,300)（A-B2 两段语义保真，pinned httpcore 通道+降级路径）。
+- A-B3 安全语义全保真：phase 分类（仅 connect 可重试）、重试集 429/502/503+connect 阶段、截止线逐阻塞点 enforce、弃响应双关、iter_raw 首帧零缓冲逐字节透传。
+- 实测裁决：conn-per-request 恢复（keepalive 复用被 e2e 30d 证伪——上游未读请求体即回 429 致脱帧）；Limits 留作并发上限面。
+
+### 池加固（#92 §2.1.2）
+- 冷却双指纹：endpoint_fingerprint（engine:/cloud:/profile:）+ target_fingerprint（<endpoint>/<模型>）；404 仅隔离目标 1800s（修复单模型失效连坐封全 provider）；401/403 端点级 60s。
+- 阶梯短熔断：连续 2 次连接失败或 3 次 5xx → 15→30→60s（封顶），claim_probe 半开单飞恢复，成功清零；routing/pool_breaker_open 诊断事件。
+
+### 池同端口双入口（#92 §2.1.3）
+- POST /pool/<name>/v1/{chat/completions,messages} + GET /pool/<name>/v1/models：<name> 归一 fabric-<name>、无视请求体 model 强制进池、转发改写目标名、记账保留原请求 model。
+
+### D4 对等模型源（#92 §2.2.2）
+- profiles∘bindings 进池候选（kind:"profile"，fingerprint=profile:<id> 双指纹衔接）。
+- <source>/<model> 显式寻址（local//profile//provider/）；裸名确定性解析：本地就绪引擎 > default_route 远程源 > 字典序首启用源。
+- 跨源同名物理模型硬写禁解除（评审 F-3 两处校验器落点点名修改；fabric- 写禁与引擎域唯一保留）。导入路径守卫保守保留（R-O1-4，转后续裁决）。
+
+### 记账安全收口（自动安全评审）
+- 可信记账维=解析后物理目标（pool_summary.final_target）；客户端 model 只作净化展示字段（[redacted]/[oversize_model]/[invalid_model]）；/pool 入口 route 列固定模板；畸形 Unicode 有界化。
+
 ## [0.1.17] — 2026-12-10（正式发布）
 
 ### 冻结基线全量对标（T1：4 域审计，A 类 22 项全闭合；B 类 27 项挂 0.1.18+ 队列）

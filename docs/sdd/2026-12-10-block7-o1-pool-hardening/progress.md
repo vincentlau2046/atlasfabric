@@ -46,3 +46,16 @@
 ## 评审记录
 
 （待 Mac 评审）
+
+## 收口（2026-12-10）
+
+- S1 ✅ @2f2ace2（vendor 树+manifest+引导+构建审计；隔离态导入验证）
+- S2 ✅ @5c63c3e（httpx 传输层；conn-per-request 恢复——keepalive 被 e2e 30d 证伪；
+  两段 read relax 经 pinned httpcore 通道；893+10）
+- S3 ✅ @70f757f（双指纹+阶梯熔断；908+10）
+- S4 ✅ @2db8e25（池双入口；922+10；e2e 步 32）
+- S5 ✅ @a345864（D4 对等源+寻址+F-3 两处+记账安全四项；949+10；e2e 步 32a）
+- S6 ✅（0.1.18 三镜像+双 CHANGELOG+候选制品
+  sha256 9cb59ac840b172cd05ca66fafcbdd8de8d91a4a0f9b0edba1cf562d094f027d8 + e2e PASS）
+- R-O1-4：importer 自有引擎×profile 冲突守卫保留（导入面保守于数据面新契约，
+  D4 全面统一转后续块裁决）
