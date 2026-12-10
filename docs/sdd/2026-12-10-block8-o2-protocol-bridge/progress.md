@@ -144,3 +144,10 @@
     构建，sha256 924cfac96f4bdebd5f5f774f50c2c15274cfdd7d728238699c83f7993bfcd779）
     product-e2e.sh **PASS**（51 PASS / 0 FAIL，新增步 33 冒烟：非流式
     response 对象+流式事件序+有状态 400；步 30/31/32 既有断言不动）。
+- S3 ✅ @4aef7b2（官方 SDK 契约门禁：anthropic/openai 官方客户端 × 三端点 12 用例；
+  dev 依赖 pin openai==3.66.0/anthropic==2.19.0 不进产物；CI test-build 增装 pin；
+  无 SDK 环境 skip 实测；1070+10）
+- CI 供应链处置（自动安全评审）：test-build/product-e2e 增 `permissions: contents:
+  read`（即时修）；**hash-pinned lock（--require-hashes 全闭包）转 0.1.20+ 依赖
+  hardening 专项**（与 vitest5 升级同队列）——CI 测试 job 无密钥面、token 已收窄，
+  风险有界

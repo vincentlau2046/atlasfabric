@@ -35,6 +35,8 @@ jobs:
 
   test-build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       # actions/checkout@v5
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -76,6 +78,8 @@ jobs:
   product-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       # actions/checkout@v5, same pinned revision as test-build.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
