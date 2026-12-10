@@ -32,10 +32,13 @@
 
 ## Rulings
 
-- R-O1-1（httpx 两段超时实现）: pre-commit read 用 httpx 请求级 timeout；
-  post-commit relax 经 httpcore network stream 私有 `_sock`（pinned wheel 内稳定，
-  try/except 降级保请求级超时，降级即放宽为 max(remaining,300) 常量）——回归钉
-  断言 relax 实效；此为 pinned-vendor 内可接受的私有面，升级 wheel 时重验。
+- R-O1-1（httpx 两段超时实现；**F-1 修订 2026-12-10，与实现对齐**）: pre-commit
+  read 用 httpx 请求级 timeout（池 min(remaining,120)/直路 120）；post-commit relax
+  经 pinned httpcore 1.0.9 通道（request.extensions["timeout"]["read"] 突变 +
+  network_stream sock 同步 settimeout）。**降级语义=收紧而非放宽**：任一面拿不到
+  → 保请求级超时，committed 后读取受 min(remaining,120) 钳制——即 #42 型截断面
+  缺口（实现注释诚实自认，pinned wheel 下不触发）。**wheel 升级门禁 = relax 实效
+  回归钉必过**（introspection 断言 0.5→5.0+sock.gettimeout）。
 - R-O1-2（透传保真）: httpx Client 关 follow_redirects（3xx 语义不变）；响应
   iter_raw 不解压不改字节；Content-Encoding 头随字节原样透传（与 IF/现 AF 逐字节
   等价）。
