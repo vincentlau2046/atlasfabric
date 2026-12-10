@@ -200,7 +200,8 @@ class PoolPathEntryTest(unittest.TestCase):
     def test_path_entry_unknown_pool_openai_form(self):
         """未知池 → 与 fabric-<未知> 同形：400 unknown_pool（openai 形信封）；
         记账 model 列 = 服务端派生池名（无已解析目标，不记客户端原串）、
-        route 列 = 固定模板、upstream=pool:归一池名。"""
+        route 列 = 固定模板、upstream = 固定占位 pool:unknown（S5b 安全评审
+        #5：未验证路径段不当已验证标识序列化，不回显原始池名）。"""
         code, out = call(f"{self.gw.base_url}/pool/nope/v1/chat/completions",
                          "POST", {"model": "m", "messages": []})
         self.assertEqual(code, 400)
@@ -209,7 +210,7 @@ class PoolPathEntryTest(unittest.TestCase):
         self.assertEqual(row["error"], "unknown_pool")
         self.assertEqual(row["model"], "fabric-nope")
         self.assertEqual(row["route"], "/pool/{name}/v1/chat/completions")
-        self.assertEqual(row["upstream"], "pool:fabric-nope")
+        self.assertEqual(row["upstream"], "pool:unknown")
 
     def test_path_entry_unknown_pool_anthropic_envelope(self):
         """未知池 anthropic 入站 → A-PS1 双协议信封（not_found_error）。"""

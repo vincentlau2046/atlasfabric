@@ -266,7 +266,8 @@ def select_pool(pool_body: dict, cand_view: dict, req: RequestRequirements,
 
 
 def build_runtime_view(root, *, engine_states: dict | None = None,
-                       cooling_fingerprints: frozenset = frozenset()) -> RuntimeView:
+                       cooling_fingerprints: frozenset = frozenset(),
+                       engines=None, providers=None, upstreams=None) -> RuntimeView:
     """server 侧 RuntimeView 构建（T5 数据面接线复用）。
 
     engine_states: {engine_id: {"ownership": owned|foreign|stopped,
@@ -274,9 +275,11 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
                                 "removing": bool}}（mgr 快照）；缺省读 engines
     配置并以全停机处理（dry-run 于未启动引擎 → local_not_ready）。
     local 就绪 = classify owned 且非 switching/sleeping/removing（方案 R3）。
+    S5b #2：engines/providers/upstreams 显式传入时用调用方同事务快照
+    （数据面单一事务代——就绪集与候选/凭据同记录），缺省自读（既有调用方）。
     """
     from . import config
-    engines = config.read_engines(root)["engines"]
+    engines = config.read_engines(root)["engines"] if engines is None else engines
     active: set[str] = set()
     for eid, spec in engines.items():
         if not isinstance(spec, dict):
@@ -292,7 +295,9 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
     cloud_models: set[str] = set()
     try:
         from . import cloud as cloud_mod
-        for pname, rec in cloud_mod.read_cloud(root)["providers"].items():
+        provs = (cloud_mod.read_cloud(root)["providers"]
+                 if providers is None else providers)
+        for pname, rec in provs.items():
             if not isinstance(rec, dict) or not rec.get("enabled"):
                 continue
             for m in rec.get("enabled_models") or []:
@@ -304,7 +309,9 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
     profile_models: set[str] = set()
     try:
         from . import config as _config
-        for pid, spec in _config.read_effective_upstreams(root)["upstreams"].items():
+        eff = (_config.read_effective_upstreams(root)["upstreams"]
+               if upstreams is None else upstreams)
+        for pid, spec in eff.items():
             for m in spec.get("models") or []:
                 if isinstance(m, str):
                     profile_models.add(f"{pid}/{m}")

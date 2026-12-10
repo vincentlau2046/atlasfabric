@@ -152,19 +152,34 @@ def _anthropic_messages_path(base_url: str) -> str:
 
 # ---------- 块7 O1 S5（D4 对等模型源，#92 §2.2.2）：<source>/<model> 显式寻址 ----------
 
-_ROUTE_HEALTH_BUDGET_S = 1.0   # 裸名解析 tier1 健康探测预算（拖死引擎不拖请求）
+# S5b #6：请求时 readiness 总预算（classify+状态检查+TCP+HTTP 探测合计的
+# 单一 monotonic 截止窗——拖死引擎不拖请求，超时=未就绪）。
+_ROUTE_READY_BUDGET_S = 1.0
 
 
 def _split_source_address(model):
-    """`<source>/<model>` 显式寻址解析（D4 S5）：单段 '/' 形态返回
-    (source, name)；裸名 / 多段（云全名等）/ 空段 → None（交裸名解析）。
-    寻址只影响转发目标选择，不写任何配置域。"""
+    """`<source>/<model>` 显式寻址解析（D4 S5；S5b #3 扩展）：按首段 '/'
+    分割返回 (source, name)——name 段可含 '/'（碰撞字面 ID 的 source 限定形
+    如 local/<lit>、声明名含 '/' 的远程模型限定寻址因此可路由）；空段 →
+    None。寻址只影响转发目标选择，不写任何配置域。解析序（S5b #3 共享
+    契约）：调用方先整串精确字面，未命中才走本寻址。"""
     if not isinstance(model, str) or "/" not in model:
         return None
     src, _, name = model.partition("/")
-    if not src or not name or "/" in name:
+    if not src or not name:
         return None
     return src, name
+
+
+def _profile_ingress_allows(upstream, protocol: str) -> bool:
+    """S5b #1 共享 profile ingress 门（直路由 upstream 分支与池 profile 候选
+    转发同用同判，池面不再绕过直路拒绝）：ingress.<protocol> 显式 false →
+    拒绝（anthropic/openai 两开关对称）；声明缺失/畸形按放行（写侧
+    _validate_profiles 已强制两布尔，磁盘存量宽容）。"""
+    ingress = (upstream or {}).get("ingress")
+    if not isinstance(ingress, dict):
+        return True
+    return ingress.get(protocol) is not False
 
 
 def _cloud_provider_model(crec, name):
@@ -1696,11 +1711,14 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             self._json(200, {"valid": True, "pools": normalized})
 
-        def _engine_runtime_states(self) -> dict:
+        def _engine_runtime_states(self, engines_cfg: dict | None = None) -> dict:
             """块4 T5 步骤4：mgr 运行态快照 → pools.build_runtime_view 输入
             （R3：local 就绪 = classify owned 且非 switching/sleeping/removing）。
-            classify 探针失败保守按 stopped（不可观测 ≠ 就绪）；纯读无副作用。"""
-            engines_cfg = config.read_engines(root)["engines"]
+            classify 探针失败保守按 stopped（不可观测 ≠ 就绪）；纯读无副作用。
+            S5b #2：engines_cfg 显式传入时用调用方快照（同一事务代——模型归属
+            核验与就绪门同记录），缺省自读（既有调用方）。"""
+            if engines_cfg is None:
+                engines_cfg = config.read_engines(root)["engines"]
             removing = {eid for eid, prec
                         in packs_mod.read_state(root)["packs"].items()
                         if isinstance(prec, dict) and prec.get("stage") == "removing"}
@@ -1723,8 +1741,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
         def _engine_ready(self, eid: str, es: dict) -> bool:
             """D4 裸名解析 tier1 门（owned ∧ healthy，A-ENG2 口径）：classify
             owned + 非睡眠/切换/卸载（池 R3 状态门同族）+ HTTP 健康探测
-            healthy（有界预算——拖死引擎不拖请求）；探针异常保守按未就绪。
-            纯读无副作用。"""
+            healthy；探针异常保守按未就绪。S5b #6：整个 readiness 包裹单一
+            monotonic 截止（_ROUTE_READY_BUDGET_S）——classify/状态检查/健康
+            探测合计受同一总预算约束，探测预算 = 剩余窗；截止耗尽（含探针
+            超线返回）一律未就绪，不采信迟到的 healthy。纯读无副作用。"""
+            started = time.monotonic()
             try:
                 kind, _ = mgr.classify(eid, es)
             except Exception:  # noqa: BLE001 — 探针失败保守按 stopped（同运行态快照）
@@ -1736,15 +1757,21 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             prec = packs_mod.read_state(root)["packs"].get(eid)
             if isinstance(prec, dict) and prec.get("stage") == "removing":
                 return False
+            remaining = _ROUTE_READY_BUDGET_S - (time.monotonic() - started)
+            if remaining <= 0:
+                return False   # 单一截止：分类/状态检查已耗尽总预算
             try:
-                return mgr.probe_health(
-                    es, budget=_ROUTE_HEALTH_BUDGET_S) == "healthy"
+                healthy = mgr.probe_health(es, budget=remaining) == "healthy"
             except Exception:  # noqa: BLE001 — 健康不可观测 ≠ 就绪
                 return False
+            if time.monotonic() - started > _ROUTE_READY_BUDGET_S:
+                return False   # 单一截止：探针超线（TCP+HTTP 合计越窗）不采信
+            return healthy
 
         def _resolve_direct_target(self, model, engines_cfg, upstreams,
                                    cproviders):
-            """D4 对等模型源直路由解析（块7 O1 S5，#92 §2.2.2 + D4 裁决行）。
+            """D4 对等模型源直路由解析（块7 O1 S5，#92 §2.2.2 + D4 裁决行；
+            S5b #3 共享解析器——与 /v1/models 发布面同一内外 ID 契约）。
 
             返回 ("engine", eid, spec, target_model) |
             ("upstream", uid, spec, target_model) |
@@ -1752,35 +1779,25 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             404 no_route）。寻址解析只影响转发目标选择，不写任何配置域；
             target_model = 上游声明形（寻址形态由调用方改写转发模型名）。
 
-            <source>/<model> 显式寻址（仅单段 '/' 形态；多段交裸名解析以兼容
-            云全名）：local/<m> 精确本地引擎；<profile>/<m> 精确有效上游；
-            <provider>/<m> 精确云端源——寻址未命中已知源时回落整串裸名解析
-            （显式寻址不是截断语义）。"local" 为本地源保留名。
-            裸名确定性解析：本地就绪引擎（tier1）> 显式 default_route 启用
-            远程源（tier2）> 字典序首启用 profile 源（tier3；profile 域先于
-            cloud 域为既有契约，cloud 裸名沿用 resolve_cloud_model 别名→
-            规范形→可达地板解析）。仅停机/未就绪引擎声明且无远程命中 → 回落
-            该引擎（既有引擎态错误语义如实呈现）。"""
+            解析序（S5b #3：发现/路由同一序，字面 ID 与 <source>/<model>
+            寻址串碰撞时不再各说各话）：
+            1) 整串精确字面（既有裸名确定性解析）：本地就绪引擎（tier1）>
+               显式 default_route 启用远程源（tier2）> 字典序首启用 profile
+               源（tier3；profile 域先于 cloud 域为既有契约，cloud 裸名沿用
+               resolve_cloud_model 别名→规范形→可达地板解析）。仅停机/未就绪
+               引擎声明且无远程命中 → 回落该引擎（既有引擎态错误语义如实
+               呈现）。
+            2) 字面未命中 → <source>/<name> 显式寻址（首段 '/' 分割，name 段
+               可含 '/'——碰撞字面的 source 限定形因此可路由）：local/<m>
+               精确本地引擎；<profile>/<m> 精确有效上游；<provider>/<m> 精确
+               云端源。"local" 为本地源保留名。
+            碰撞语义（S5b #3 裁决行）：字面 ID 与寻址串同形时字面胜出（存量
+            无碰撞含斜杠 ID 行为不变——字面未命中才寻址，既有 D4 寻址回归钉
+            不动）；发现面把碰撞字面只以 source 限定形发布（_merged_model_view
+            同一序）。"""
             if not isinstance(model, str) or not model:
                 return None
-            addr = _split_source_address(model)
-            if addr is not None:
-                src, name = addr
-                if src == "local":
-                    hit = next(((eid, es) for eid, es in engines_cfg.items()
-                                if isinstance(es, dict)
-                                and name in (es.get("models") or [])), None)
-                    return ("engine", hit[0], hit[1], name) if hit else None
-                up = (upstreams or {}).get(src)
-                if isinstance(up, dict) and name in (up.get("models") or []):
-                    return ("upstream", src, up, name)
-                crec = (cproviders or {}).get(src)
-                if isinstance(crec, dict) and crec.get("enabled", True):
-                    t = _cloud_provider_model(crec, name)
-                    if t is not None:
-                        return ("cloud", src, t, crec)
-                # 显式寻址未命中已知源 → 回落整串裸名解析（不截断语义）
-            # ---- 裸名确定性解析 ----
+            # ---- 1) 整串精确字面（裸名确定性解析） ----
             stalled = None
             for eid, es in engines_cfg.items():
                 if isinstance(es, dict) and model in (es.get("models") or []):
@@ -1806,6 +1823,23 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if stalled is not None:
                 # 无远程源命中：回落声明引擎（既有引擎态 503 语义保留）
                 return ("engine", stalled[0], stalled[1], model)
+            # ---- 2) 字面未命中 → <source>/<name> 显式寻址 ----
+            addr = _split_source_address(model)
+            if addr is not None:
+                src, name = addr
+                if src == "local":
+                    hit = next(((eid, es) for eid, es in engines_cfg.items()
+                                if isinstance(es, dict)
+                                and name in (es.get("models") or [])), None)
+                    return ("engine", hit[0], hit[1], name) if hit else None
+                up = (upstreams or {}).get(src)
+                if isinstance(up, dict) and name in (up.get("models") or []):
+                    return ("upstream", src, up, name)
+                crec = (cproviders or {}).get(src)
+                if isinstance(crec, dict) and crec.get("enabled", True):
+                    t = _cloud_provider_model(crec, name)
+                    if t is not None:
+                        return ("cloud", src, t, crec)
             return None
 
         def _guard_api_key(self, anomaly_model: str) -> bool:
@@ -1856,7 +1890,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             （池名项与物理模型投影无关，免逐池选择开销）。
             S5 D4（#92 §2.2.2）：跨源同名物理模型解禁后，裸名被多个源声明时
             追加 `<source>/<model>` 前缀消歧条目（与直路由寻址解析同源；裸名
-            与带前缀并存，裸名唯一时省略前缀——既有消费方视图不膨胀）。"""
+            与带前缀并存，裸名唯一时省略前缀——既有消费方视图不膨胀）。
+            S5b #3：字面 ID 与 <source>/<model> 寻址串碰撞时，碰撞字面只以
+            source 限定形发布、寻址形不占碰撞裸键（与路由字面优先解析同一
+            序——发现与路由不再各说各话）。"""
             merged: dict[str, dict] = {}
             # 逐源声明面（D4 前缀消歧）：mid → {src_id: (source_class, protocols)}
             by_source: dict[str, dict] = {}
@@ -1918,14 +1955,37 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                 protos.append(proto)
                         if protos:
                             add(pname, "pool", protos)
+            # S5b #3（寻址碰撞消歧，与 _resolve_direct_target 字面优先同序）：
+            # 字面 ID 含 '/' 且与 <source>/<model> 寻址串碰撞（首段恰为声明
+            # 该剩余名的源 id）→ 该字面不再裸发布（裸键让位，避免「视图说 A
+            # 路由说 B」），只以 source 限定形发布（路由字面优先同序可路由；
+            # 无碰撞含斜杠字面照旧裸发布——存量不改道）。
+            addr_colliding: set[str] = set()
+            for mid, srcs in by_source.items():
+                if "/" not in mid:
+                    continue
+                addr = _split_source_address(mid)
+                if addr is not None and addr[0] in by_source.get(addr[1], {}):
+                    addr_colliding.add(mid)
+            for mid in addr_colliding:
+                entry = merged.pop(mid, None)
+                if entry is None:
+                    continue
+                for src_id, (src_class, protos) in by_source[mid].items():
+                    qual = merged.setdefault(f"{src_id}/{mid}",
+                                             {"protocols": set(),
+                                              "sources": set()})
+                    qual["protocols"] |= set(protos)
+                    qual["sources"].add(src_class)
             # D4 前缀消歧条目：仅跨源同名（声明源 > 1）追加；与既有模型 id
-            # 同形时裸名优先不覆写。
+            # 同形时裸名优先不覆写；S5b #3——寻址形前缀条目不占用碰撞字面
+            # 裸键（路由解析字面优先，视图同序不误标）。
             for mid, srcs in by_source.items():
                 if len(srcs) <= 1:
                     continue
                 for src_id, (src_class, protos) in srcs.items():
                     pid_key = f"{src_id}/{mid}"
-                    if pid_key in merged:
+                    if pid_key in merged or pid_key in addr_colliding:
                         continue
                     merged[pid_key] = {"protocols": set(protos),
                                        "sources": {src_class}}
@@ -2126,11 +2186,20 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 原生直通 / 仅 openai 形端点经桥（A1b 判定序 2/3）。目标模型 =
                 # 候选声明名原样转发（无别名改写）；配置在途变更（候选 profile
                 # 失效/解绑）→ unreachable 交动作表。
+                # S5b #1：读 base_url 前先复查共享 ingress 门（直路由 upstream
+                # 分支同源同判，池面不再绕过直路拒绝）——同一快照记录上
+                # enforce；未准入不计预算/不冷却，交动作表切下一候选。
                 up = (upstreams_cfg or {}).get(c.get("profile")) or {}
                 target_model = c.get("model")
                 if not up or not isinstance(up, dict):
                     return pools_mod.AttemptResult(status=None,
                                                    error="unreachable")
+                if not _profile_ingress_allows(
+                        up, "anthropic" if path == ANTHROPIC_MESSAGES
+                        else "openai"):
+                    return pools_mod.AttemptResult(
+                        status=None, error="profile_ingress_disabled",
+                        admitted=False)
                 eng_key = up.get("api_key") or ""
                 pl = dict(payload) if isinstance(payload, dict) else {}
                 pl["model"] = target_model
@@ -2298,13 +2367,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                        "tokens_out": tokens_out, "sent": sent})
 
         def _handle_pool_inference(self, path: str, model: str, payload,
-                                   body: bytes, t0: float, pools_snap: dict, *,
+                                   body: bytes, t0: float, *,
                                    route: str | None = None,
                                    original_model: str | None = None,
                                    acct_original_model: bool = False) -> None:
             """块4 T5（R5）：数据面池分支——fabric-* 已由派发最前分流至此。
-            快照与 keys 同锁同代（在途不换目标）；出口 _record 一次 +
-            pool_summary v1（N7）。
+            出口 _record 一次 + pool_summary v1（N7）。
+            S5b #2：池数据面单一事务快照——pools 域 + profiles/bindings/凭据
+            （有效上游）+ engines + cloud 在同一 _ADMIN_WRITE_LOCK 段内一次
+            读全，贯通 readiness→候选构造→传输（模型归属核验用同一记录）；
+            在途请求保持捕获代的目标与凭据，管理写在途提交不再产出「gen1 候选
+            × gen2 凭据/端点」混合代出站（TOCTOU 收口）。
             S4 入口 2（#92 §2.1.3）路径前缀形态可选参：route = 记账 route 列
             （固定模板 /pool/{name}/v1/...——S4 安全评审，不带实际池名）；
             acct_original_model=True（入口 2）时客户端原请求 model 名只作净化
@@ -2326,21 +2399,48 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                       if acct_original_model else None)
 
             protocol = "anthropic" if path == ANTHROPIC_MESSAGES else "openai"
-            pool_body = pools_snap.get(model)
-            if not isinstance(pool_body, dict):
-                self._record(acct_route, _acct_model(model), f"pool:{model}",
+            # S5b #2：单一事务锁快照（pools + 有效上游 + engines + cloud 同代）
+            pool_body = None
+            pools_revision = 0
+            cproviders: dict = {}
+            engines_cfg: dict = {}
+            upstreams_cfg: dict = {}
+            runtime = None
+            cand_view: dict = {}
+            with _ADMIN_WRITE_LOCK:
+                pools_now = config.read_pools(root)
+                pools_revision = pools_now["revision"]
+                body_ = pools_now["pools"].get(model)
+                if isinstance(body_, dict):
+                    pool_body = body_
+                    engines_cfg = config.read_engines(root)["engines"]
+                    cproviders = cloud_mod.read_cloud(root)["providers"]
+                    # S5 D4：profile 候选转发源（profiles∘bindings 有效上游快照）
+                    upstreams_cfg = \
+                        config.read_effective_upstreams(root)["upstreams"]
+                    runtime = pools_mod.build_runtime_view(
+                        root,
+                        engine_states=self._engine_runtime_states(
+                            engines_cfg=engines_cfg),
+                        cooling_fingerprints=_POOL_COOLDOWNS.cooling_fingerprints(),
+                        engines=engines_cfg, providers=cproviders,
+                        upstreams=upstreams_cfg)
+                    cand_view = pools_mod.build_candidates_view(
+                        root, {model: pool_body}, engines=engines_cfg,
+                        providers=cproviders,
+                        upstreams=upstreams_cfg).get(model, {})
+            if pool_body is None:
+                # S5b #5：未命中池 = 未验证路径段——upstream 列固定占位（不当
+                # 已验证标识序列化）、回显净化后才落遥测/响应体
+                self._record(acct_route, _acct_model(model), "pool:unknown",
                              400, _ms(t0), len(body), 0, "unknown_pool")
                 self._emit("routing", "warning", model, 400, "unknown_pool",
                            "fabric-* 请求未命中任何池（D5 唯一数据面行为变化）")
-                self._pool_error_json(path, 400, "unknown_pool", model,
-                                      message=f"Unknown logical model: {model}")
+                self._pool_error_json(
+                    path, 400, "unknown_pool", model,
+                    message=("Unknown logical model: "
+                             f"{_sanitize_acct_text(model)}"))
                 return
-            with _ADMIN_WRITE_LOCK:
-                runtime = pools_mod.build_runtime_view(
-                    root, engine_states=self._engine_runtime_states(),
-                    cooling_fingerprints=_POOL_COOLDOWNS.cooling_fingerprints())
-            cand_view = pools_mod.build_candidates_view(
-                root, {model: pool_body}).get(model, {})
             sel = pools_mod.select_pool(
                 {**pool_body, "name": model}, cand_view,
                 pools_mod.RequestRequirements(protocol), runtime)
@@ -2381,10 +2481,6 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     "配置 max_attempts 低于候选数（fabric-max 事故同构，"
                     "A-PS6 自动扩展生效；请择机对齐 max_attempts）",
                     f"pool={model}")
-            cproviders = cloud_mod.read_cloud(root)["providers"]
-            engines_cfg = config.read_engines(root)["engines"]
-            # S5 D4：profile 候选转发源（profiles∘bindings 有效上游快照）
-            upstreams_cfg = config.read_effective_upstreams(root)["upstreams"]
 
             self._pool_client_write = False
 
@@ -2422,7 +2518,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                            f"pool={model}")
             summary = pools_mod.build_pool_summary(
                 out, pool_name=model, protocol=protocol,
-                config_revision=config.read_pools(root)["revision"],
+                config_revision=pools_revision,   # S5b #2：快照代 revision
                 requested_model=(acct_requested_display
                                  if acct_original_model
                                  else _sanitize_acct_text(model)),
@@ -3198,7 +3294,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 kmatch = next((e for e in kentries
                                if key and config.key_value(root, e) == key), None)
                 view = config.read_effective_upstreams(root)
-                pools_snap = config.read_pools(root)["pools"]  # 块4 T5：与 keys 同代
+                # S5b #2：池域快照移入 _handle_pool_inference 单一事务锁
+                #（pools+有效上游+engines+cloud 同代读全；派发处不再预读）
             # D5：本请求命中的 key 标识（审计列；name 优先、缺省回落 id——旧条目无 name；
             # 401 无身份行为 NULL，路由后续行沿用）
             self._req_key_name = (kmatch.get("name") or kmatch.get("id")) if kmatch else None
@@ -3226,16 +3323,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # 事实源是路径；请求体 model 名原样保留记账）。
             if forced_pool is not None:
                 return self._handle_pool_inference(
-                    path, forced_pool, payload, body, t0, pools_snap,
+                    path, forced_pool, payload, body, t0,
                     route=req_route,
                     original_model=model if isinstance(model, str) else None,
                     acct_original_model=True)
 
             # 块4 T5（R5）：池名分支先于 engine/upstream/cloud 三级——fabric- 前缀
-            # 判定最前（命名空间互斥由写校验保证，评审 I3）；快照与 keys 同锁同代。
+            # 判定最前（命名空间互斥由写校验保证，评审 I3）；S5b #2 池域单一
+            # 事务快照在处理器内一次读全。
             if isinstance(model, str) and model.startswith("fabric-"):
                 return self._handle_pool_inference(
-                    path, model, payload, body, t0, pools_snap)
+                    path, model, payload, body, t0)
 
             # D4 对等模型源解析（块7 O1 S5，#92 §2.2.2）：<source>/<model> 显式
             # 寻址 + 裸名确定性解析（本地就绪引擎 > default_route 远程源 > 字典
@@ -3419,10 +3517,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     if path == ANTHROPIC_MESSAGES:
                         # A1b 统一判定序（upstream 分支）：
                         # 1) ingress.anthropic == false → 显式 404 带原因，不静默回退
-                        #    到同模型其他上游/云端（声明即边界）；
+                        #    到同模型其他上游/云端（声明即边界；S5b #1 共享
+                        #    ingress 判定函数——池候选转发同门同判）；
                         # 2) 双端点 binding（anthropic_base_url）→ 原生直通（0.1.7 契约）；
                         # 3) 仅 openai_base_url → 网关桥接（anthropic→openai）。
-                        if (upstream.get("ingress") or {}).get("anthropic") is False:
+                        if not _profile_ingress_allows(upstream, "anthropic"):
                             self._record(path, model, target_id, 404, _ms(t0),
                                          len(body), 0, "anthropic_ingress_disabled")
                             self._emit("routing", "warning", model, 404,
@@ -3456,6 +3555,19 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             upstream_path = CHAT_COMPLETIONS
                             bridge = True
                     else:
+                        # S5b #1：ingress.openai == false → 显式 404（与
+                        # anthropic 门同族对称；池候选转发同门同判）
+                        if not _profile_ingress_allows(upstream, "openai"):
+                            self._record(path, model, target_id, 404, _ms(t0),
+                                         len(body), 0, "openai_ingress_disabled")
+                            self._emit("routing", "warning", model, 404,
+                                       "openai_ingress_disabled",
+                                       "上游声明不接纳 openai 入口"
+                                       "（检查 profile ingress.openai）",
+                                       f"upstream={target_id}")
+                            self._json(404, {"error": "openai_ingress_disabled",
+                                             "model": model})
+                            return
                         base_url = upstream["openai_base_url"]
                         # D4 寻址改写：改名需重组（verbatim 仅限未改名）
                         upstream_body = (json.dumps(payload).encode()

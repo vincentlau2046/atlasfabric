@@ -567,6 +567,46 @@ def _af_merged_view(root):
     return out
 
 
+def _profile_route_winners(entries) -> dict:
+    """S5b #7：profile 域裸名路由胜者预演（server._resolve_direct_target
+    tier2/tier3 同序——default_route 启用源 > 字典序首启用源；仅统计
+    enabled ∧ openai 端点绑定）。entries = _af_merged_view 形（含 _prof/_bnd
+    既有条目）混 _candidate_for 形（overwrite 候选，管理员态在 _keep）；
+    返回 {model: pid}（仅仍有启用 profile 源命中的模型）。导入前后各算一次，
+    胜者变化 = 导入将静默改派既有裸名路由。"""
+    eff: dict[str, dict] = {}
+    for pid, e in (entries or {}).items():
+        if not isinstance(e, dict):
+            continue
+        prof = e.get("_prof")
+        keep = e.get("_keep") if isinstance(e.get("_keep"), dict) else {}
+        if isinstance(prof, dict):
+            enabled = prof.get("enabled") is True
+            default_route = prof.get("default_route", False) is True
+            bnd = e.get("_bnd")
+            bound = (isinstance(bnd, dict)
+                     and bool(bnd.get("openai_base_url")))
+        else:
+            enabled = (keep.get("enabled") if isinstance(keep.get("enabled"),
+                                                         bool)
+                       else e.get("category", "cloud") != "engine")
+            default_route = keep.get("default_route") is True
+            bound = bool(e.get("base_url"))
+        if not (enabled and bound):
+            continue
+        eff[pid] = {"models": [m for m in (e.get("models") or [])
+                               if isinstance(m, str)],
+                    "default_route": default_route}
+    winners: dict[str, str] = {}
+    for pid, rec in eff.items():
+        for m in rec["models"]:
+            cur = winners.get(m)
+            if cur is None or (not eff[pid]["default_route"],
+                               pid) < (not eff[cur]["default_route"], cur):
+                winners[m] = pid
+    return winners
+
+
 def _analyze_views(af, engines, records):
     """候选 × 指定视图 → (预览行（无密钥值）, conflicts)。
 
@@ -610,6 +650,31 @@ def _analyze_views(af, engines, records):
                                             "（路由 fail-closed，overwrite 不可旁路）"
                                             % (m, owner)})
                 break
+    # S5b #7：裸名路由胜者守卫——导入前后有效目的地对比（profile 域 tier2/
+    # tier3 同序），胜者被静默改派 → preview 点名 + apply fail-closed。
+    # 只点名「profile → 另一 profile」的胜者翻转（D4 跨源同名合法化后的静默
+    # 接管形态）；胜者消失（模型被 overwrite 撤下）属内容变化，预览行已列。
+    before_winners = _profile_route_winners(af)
+    after = dict(af)
+    for rec in records:
+        pid = config.derive_profile_id(rec["name"])
+        existing = af.get(pid)
+        base = _af_base_url(rec["openai_base"])
+        if _record_equal(existing, base, rec["api_key"], rec["models"],
+                         _af_base_url(rec.get("anthropic_base") or "")):
+            continue   # 同内容幂等（apply skipped 同判）：不改写不参差
+        after[pid] = _candidate_for(rec, existing)
+    after_winners = _profile_route_winners(after)
+    for model in sorted(set(before_winners) & set(after_winners)):
+        incumbent = before_winners[model]
+        challenger = after_winners[model]
+        if incumbent != challenger:
+            conflicts.append({
+                "name": model, "kind": "route",
+                "reason": "裸名路由胜者将改变：模型 %s 有效目的地 %s → %s"
+                          "（导入不得静默改派既有裸名路由；显式改派走 profiles"
+                          " default_route，或 overwrite=true 显式接受本次变化）"
+                          % (model, incumbent, challenger)})
     return rows, conflicts
 
 
@@ -629,11 +694,14 @@ def _candidate_for(rec, existing):
         cand["anthropic_native"] = True
     if isinstance(existing, dict) and isinstance(existing.get("_prof"), dict):
         # 终审 I8：内容变化的 overwrite 不得改管理员态——enabled/ingress/source/
-        # note 从既有档案随身携带（_keep），落盘时原样回填（源只定 source 三字段）
+        # note/default_route 从既有档案随身携带（_keep），落盘时原样回填（源只定
+        # source 三字段）。S5b #4：default_route 同属管理员态——凭据重导入不得
+        # 丢（否则两 profile 同模型时裸名路由胜者被导入静默翻转）。
         ep = existing["_prof"]
         cand["_keep"] = {"enabled": ep.get("enabled"), "source": ep.get("source"),
                          "note": ep.get("note", ""),
-                         "ingress": dict(ep.get("ingress") or {})}
+                         "ingress": dict(ep.get("ingress") or {}),
+                         "default_route": ep.get("default_route")}
     return cand
 
 
@@ -641,8 +709,9 @@ def _write_af_upstreams(root, cur, profs_expected, bnds_expected, source_host=No
     """旧形候选 map → profiles+bindings+secrets 双 CAS 写（先 profiles 后 bindings）。
 
     既有条目（带 _prof/_bnd）原样回写（不改 source/ingress/kind，双端点 URL 保真）；
-    内容变化的 overwrite 候选经 _keep 回填管理员态（enabled/ingress/source/note，
-    终审 I8——源内容只定 base_url/models/密钥/anthropic 端点）；
+    内容变化的 overwrite 候选经 _keep 回填管理员态（enabled/ingress/source/note/
+    default_route，终审 I8 + S5b #4——源内容只定 base_url/models/密钥/anthropic
+    端点）；
     新条目按导入默认 + B 导入分类：kind=cloud / source=if-import /
     ingress={openai:true, anthropic:true}（声明恒 true）；云条目 enabled=true，
     引擎条目（回环端点）enabled=false + note 标注来源机器（source_host 由 apply
@@ -688,6 +757,10 @@ def _write_af_upstreams(root, cur, profs_expected, bnds_expected, source_host=No
                 if isinstance(ing, dict) and isinstance(ing.get("openai"), bool) \
                         and isinstance(ing.get("anthropic"), bool):
                     prof["ingress"] = ing
+                # S5b #4：default_route 是 gateway 自有管理员态（D4 裸名解析
+                # tier2）——重导入原样保留，与 enabled/ingress 同判
+                if isinstance(keep.get("default_route"), bool):
+                    prof["default_route"] = keep["default_route"]
             bnd = {"host_scope": "this-host"}
         prof["models"] = list(e.get("models") or [])
         bnd["openai_base_url"] = e.get("base_url") or ""
@@ -790,6 +863,8 @@ def apply(root, source, confirmed=False, overwrite=False, expected_fingerprint=N
     - source_host 操作者声明来源机器（快照无主机名）→ 引擎条目 note 标注。
     - 引擎冲突 → ImportConflict（端点 409，overwrite 不可旁路）。
     - upstream 冲突未 overwrite → ImportConflict（端点 409）。
+    - S5b #7：裸名路由胜者将被静默改派 → ImportConflict（端点 409）；
+      overwrite=true = 操作者显式接受本次目的地变化。
     - 同指纹且目标内容复核一致 → noop（skipped=全部记录名：内容均已在位）；
       目标缺项 → 真导入。
     """
@@ -836,6 +911,14 @@ def apply(root, source, confirmed=False, overwrite=False, expected_fingerprint=N
         upstream_conflicts = [c for c in conflicts if c["kind"] == "upstream"]
         if upstream_conflicts and not overwrite:
             raise ImportConflict("存在同名冲突且未指定 overwrite", upstream_conflicts)
+        # S5b #7：裸名路由胜者守卫——胜者被改派 → fail-closed（incumbent 保持
+        # 到显式改派）；overwrite=true = 操作者对本次目的地变化的显式接受
+        #（显式改派的正规路径是 profiles default_route）。
+        route_conflicts = [c for c in conflicts if c["kind"] == "route"]
+        if route_conflicts and not overwrite:
+            raise ImportConflict("导入将改变裸名路由胜者（fail-closed；"
+                                 "overwrite=显式接受，或先显式 default_route 改派）",
+                                 route_conflicts)
         cur = dict(cur_view)
         for rec in records:
             name = rec["name"]
