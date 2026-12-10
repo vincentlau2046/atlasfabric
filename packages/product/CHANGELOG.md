@@ -2,7 +2,7 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## [0.1.18] — 2026-12-10（块7 O1 httpx+池加固）
+## [0.1.18] — 2026-12-10（正式发布）
 
 ### 传输层（D1：纯 Python httpx 供应商化）
 - httpx/httpcore/h11/certifi/idna/anyio/sniffio 白名单树随包（逐件 sha256 manifest），构建审计禁 .so/.dylib/.pyd（单 tarball 双平台确定性守门）。
