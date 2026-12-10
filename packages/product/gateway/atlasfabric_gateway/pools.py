@@ -74,15 +74,18 @@ def _candidate_location(cand: dict) -> str:
 
 def build_candidates_view(root, pools_map: dict, *, engines=None,
                           providers=None) -> dict:
-    """候选拍卖视图：per-pool {candidate_id: {fingerprint, serviceable}}。
+    """候选拍卖视图：per-pool {candidate_id: {fingerprint,
+    target_fingerprint, serviceable}}。
 
     协议可服务性（N1，配置面派生）：
       cloud  openai    = openai_base 在场
              anthropic = anthropic_base 或 openai_base 在场（经转换桥——
              不做 IF 曾犯的「声明=原生端点」限定，生产缺陷不复刻）
       local  双协议恒 True（anthropic 经块3 转换桥；anthropic_native 引擎直通）
-    指纹：local = engine:<engine_id|missing>；cloud = cloud:<provider>（T4
-    冷却按端点聚合）。engines/providers 缺省时从 root 读取（server 路径）。
+    双指纹（S3，#92 §2.1.2）：fingerprint = 端点键（local = engine:<id|
+    missing>；cloud = cloud:<provider>；S5 增 profile 类）；
+    target_fingerprint = 目标键「<endpoint_fp>/<物理模型>」（404 隔离粒度）。
+    engines/providers 缺省时从 root 读取（server 路径）。
     """
     if engines is None:
         engines = _read_engines(root)
@@ -104,15 +107,21 @@ def build_candidates_view(root, pools_map: dict, *, engines=None,
             cid = cand.get("id")
             if cand.get("kind") == "local":
                 eid = model_owner.get(cand.get("model_name") or "", "missing")
+                efp = f"engine:{eid}"
                 entries[cid] = {
-                    "fingerprint": f"engine:{eid}",
+                    "fingerprint": efp,
+                    "target_fingerprint":
+                        f"{efp}/{cand.get('model_name')}",
                     "serviceable": {"openai": True, "anthropic": True}}
             else:
                 rec = (providers or {}).get(cand.get("provider")) or {}
                 openai_ok = bool(rec.get("openai_base"))
                 anthropic_ok = bool(rec.get("anthropic_base")) or openai_ok
+                efp = f"cloud:{cand.get('provider')}"
                 entries[cid] = {
-                    "fingerprint": f"cloud:{cand.get('provider')}",
+                    "fingerprint": efp,
+                    "target_fingerprint":
+                        f"{efp}/{cand.get('model_id')}",
                     "serviceable": {"openai": openai_ok,
                                     "anthropic": anthropic_ok}}
         out[pname] = entries
@@ -179,8 +188,14 @@ def select_pool(pool_body: dict, cand_view: dict, req: RequestRequirements,
             reason = "cross_location_disabled"
         else:
             compatible_count += 1
-            fingerprint = (cand_view.get(cid) or {}).get("fingerprint")
-            if fingerprint is not None and fingerprint in runtime.cooling_fingerprints:
+            view = cand_view.get(cid) or {}
+            cooling = runtime.cooling_fingerprints
+            # S3 双键判定：端点键（401/403/熔断）或目标键（404 隔离）任一
+            # 在冷却 → cooldown
+            ep_fp = view.get("fingerprint")
+            tg_fp = view.get("target_fingerprint")
+            if ((ep_fp is not None and ep_fp in cooling)
+                    or (tg_fp is not None and tg_fp in cooling)):
                 reason = "cooldown"
             elif (cand.get("kind") == "local"
                   and cand.get("model_name") not in runtime.active_services):
@@ -273,6 +288,14 @@ QUARANTINE_TTL_S = 1800.0           # 404 隔离（模型/路由不存在，长�
 DEFAULT_RETRY_WAIT_S = 10.0         # 429 无 Retry-After 头默认等待
 MAX_RETRY_WAIT_S = 30.0             # Retry-After 上限：超过 → 直接切下候选（不缩短）
 
+# S3 阶梯短熔断（#92 §2.1.2）：同一 endpoint_fingerprint 连续 2 次连接失败
+#（phase=connect 类）或连续 3 次 502/503/504 → 短冷却 15→30→60s（封顶 60s，
+# 窗口内递进）；到期走既有 claim_probe 半开单飞验证恢复，成功请求清零计数。
+BREAKER_CONNECT_THRESHOLD = 2
+BREAKER_HTTP5_THRESHOLD = 3
+BREAKER_HTTP5_CODES = frozenset({502, 503, 504})
+BREAKER_LADDER_S = (15.0, 30.0, 60.0)
+
 
 def parse_retry_after(raw, *, now=None):
     """A-B4（块6 T9，IF forwarder.py:82-105 终审 #12 同构）：解析 Retry-After
@@ -338,9 +361,21 @@ def upstream_error_code(raw: bytes):
 
 @dataclass(frozen=True)
 class AttemptCandidate:
-    """run_attempts 的候选单元：候选体 + 端点指纹（冷却键，T3 视图派生）。"""
+    """run_attempts 的候选单元：候选体 + 双指纹（冷却键，T3 视图派生）。
+
+    块7 O1 S3（#92 §2.1.2）：endpoint_fingerprint = 端点级冷却/熔断键
+    （engine:<id> / cloud:<provider> / profile:<id>——S5 增 profile 类）；
+    target_fingerprint = 目标级隔离键「<endpoint_fp>/<物理模型>」——404 隔离
+    粒度，单失效模型不再连坐封全 provider。
+    """
     candidate: dict
-    fingerprint: str
+    endpoint_fingerprint: str
+    target_fingerprint: str
+
+    @property
+    def fingerprint(self) -> str:
+        """兼容别名 = endpoint_fingerprint（既有断言/调用面按端点键读取）。"""
+        return self.endpoint_fingerprint
 
     @property
     def id(self) -> str:
@@ -359,7 +394,9 @@ class AttemptCandidate:
 
 @dataclass(frozen=True)
 class AttemptResult:
-    """传输回调结果（server/T5 注入；客户端写只发生在传输回调内部）。"""
+    """传输回调结果（server/T5 注入；客户端写只发生在传输回调内部）。
+    phase：传输失败分类（S2 R-O1-3，connect/send/read）——status=None 且
+    phase="connect" 计入熔断连接失败 streak（S3）。"""
     ok: bool = False
     committed: bool = False
     status: int | None = None
@@ -370,6 +407,7 @@ class AttemptResult:
     usage: dict | None = None
     ttft_ms: int | None = None
     route: str | None = None
+    phase: str | None = None
 
 
 @dataclass(frozen=True)
@@ -406,15 +444,21 @@ class AttemptOutcome:
     usage: dict | None = None
     ttft_ms: int | None = None
     attempts: tuple = ()
+    cooldown_events: tuple = ()   # S3 熔断诊断事件（server 数据面发射）
 
 
 class CooldownStore:
-    """端点冷却（内存，进程内）：键 = endpoint_fingerprint，带过期 + 半开单飞。
+    """端点/目标冷却（内存，进程内）：键 = 指纹串，带过期 + 半开单飞。
 
-    N8 最小版：401/403 冷却 60s、404 隔离 1800s、半开单飞探测（到期条目
-    不被扫描清除，claim_probe 单飞验证，失败重新冷却、成功完全恢复；到期
-    不上报 cooling_fingerprints——selector 被动恢复语义不变）。事件环/
-    最近失败展示等观测增强延期（方案 D7）。
+    键位（S3 双指纹）：endpoint_fingerprint（401/403 冷却 60s + 熔断短冷却）
+    与 target_fingerprint（404 隔离 1800s）共一张 _until 表——键串自区分，
+    上报 cooling_fingerprints 由 selector 按候选双键匹配。
+    半开单飞：到期条目不被扫描清除，claim_probe 单飞验证，失败重新冷却、
+    成功完全恢复；到期不上报 cooling_fingerprints——被动恢复语义不变。
+    熔断 streak（S3）：note_failure 按类（connect / http5xx）独立计数，达
+    阈值触发阶梯短冷却并清零 streak、递进 level；note_success 清零 streak
+    与 level。诊断事件以返回值交 run_attempts 汇入 AttemptOutcome（本层
+    无事件面，A-PS6 同判）。
     """
 
     def __init__(self, ttl_s: float = DEFAULT_COOLDOWN_TTL_S,
@@ -423,6 +467,9 @@ class CooldownStore:
         self._quarantine_ttl = float(quarantine_ttl_s)
         self._until: dict[str, float] = {}
         self._probing: set[str] = set()
+        self._conn_streak: dict[str, int] = {}
+        self._h5_streak: dict[str, int] = {}
+        self._breaker_level: dict[str, int] = {}
         self._lock = threading.Lock()
 
     @staticmethod
@@ -437,7 +484,8 @@ class CooldownStore:
             self._probing.discard(fingerprint)
 
     def quarantine(self, fingerprint: str, now: float | None = None) -> None:
-        """404 隔离：长 TTL 冷却（模型/路由已不存在，换请求也无解）。"""
+        """404 隔离：长 TTL 冷却（模型/路由已不存在，换请求也无解）。
+        S3：键 = target_fingerprint（仅该物理模型，不连坐端点）。"""
         self.add(fingerprint, now=now, ttl=self._quarantine_ttl)
 
     def is_cooling(self, fingerprint: str, now: float | None = None) -> bool:
@@ -470,14 +518,53 @@ class CooldownStore:
 
     def finish_probe(self, fingerprint: str, ok: bool,
                      now: float | None = None) -> None:
-        """探测回写：失败重新冷却（全 TTL），成功完全恢复。健康端点未注册
-        探测 → no-op（其成败不影响他方写入的冷却状态）。"""
+        """探测回写：失败重新冷却，成功完全恢复。健康端点未注册探测 →
+        no-op（其成败不影响他方写入的冷却状态）。熔断条目按当前阶梯级
+        TTL 重冷（窗口内递进保持），其余按默认全 TTL。"""
         with self._lock:
             if fingerprint not in self._probing:
                 return
             self._probing.discard(fingerprint)
             if not ok:
-                self._until[fingerprint] = self._now(now) + self._ttl
+                level = self._breaker_level.get(fingerprint, 0)
+                ttl = (BREAKER_LADDER_S[level - 1] if level else self._ttl)
+                self._until[fingerprint] = self._now(now) + ttl
+
+    def note_failure(self, fingerprint: str, kind: str,
+                     now: float | None = None) -> dict | None:
+        """瞬态失败记账（S3 熔断 streak，kind="connect"|"http5xx"）：达阈值
+        → 阶梯短冷却（15→30→60s 封顶，窗口内递进）并清零双 streak，返回
+        pool_breaker_open 事件；未触发返回 None。"""
+        with self._lock:
+            streaks = self._conn_streak if kind == "connect" else self._h5_streak
+            threshold = (BREAKER_CONNECT_THRESHOLD if kind == "connect"
+                         else BREAKER_HTTP5_THRESHOLD)
+            streaks[fingerprint] = streaks.get(fingerprint, 0) + 1
+            if streaks[fingerprint] < threshold:
+                return None
+            level = min(self._breaker_level.get(fingerprint, 0) + 1,
+                        len(BREAKER_LADDER_S))
+            self._breaker_level[fingerprint] = level
+            self._conn_streak.pop(fingerprint, None)
+            self._h5_streak.pop(fingerprint, None)
+            ttl = BREAKER_LADDER_S[level - 1]
+            self._until[fingerprint] = self._now(now) + ttl
+            self._probing.discard(fingerprint)
+            return {"code": "pool_breaker_open", "fingerprint": fingerprint,
+                    "kind": kind, "level": level, "ttl_s": ttl}
+
+    def note_success(self, fingerprint: str,
+                     now: float | None = None) -> dict | None:
+        """成功请求清零 streak 与熔断阶梯（S3「成功即清零计数」）；该端点
+        曾处熔断状态 → 返回 pool_breaker_recovered 事件。"""
+        with self._lock:
+            self._conn_streak.pop(fingerprint, None)
+            self._h5_streak.pop(fingerprint, None)
+            level = self._breaker_level.pop(fingerprint, 0)
+            if level:
+                return {"code": "pool_breaker_recovered",
+                        "fingerprint": fingerprint, "level": level}
+            return None
 
 
 def _is_non_fallback(status: int | None) -> bool:
@@ -493,6 +580,16 @@ def _is_non_fallback(status: int | None) -> bool:
     return False
 
 
+def _cooldown_keys(cand: "AttemptCandidate") -> tuple:
+    """候选的冷却键序（S3 双指纹）：端点键恒在；目标键异于端点键时附加。
+    准入（claim/release/finish）双键同治，404 隔离只落目标键。"""
+    keys = [cand.endpoint_fingerprint]
+    tfp = cand.target_fingerprint
+    if tfp and tfp != cand.endpoint_fingerprint:
+        keys.append(tfp)
+    return tuple(keys)
+
+
 def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
                  monotonic=None, sleep=None, deadline_start=None) -> AttemptOutcome:
     """按候选序（调用方经 select_pool 排序/过滤）在预算内执行传输并按动作表回退。
@@ -505,8 +602,11 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
 
     动作表（§6.2 固定，不可配置放开）：连接失败→切；429→Retry-After 等待
     同目标重试（>30s 或超剩余预算或已重试过→切）；5xx 未提交→同目标重试
-    1 次后切；401/403→冷却+切；400/404/422/501→终止不回退（404 另加隔离）；
-    已提交任何字节→永不重试/切换（§6.4）。
+    1 次后切；401/403→冷却端点键+切；400/404/422/501→终止不回退（404 另加
+    目标键隔离——S3 只封 <endpoint_fp>/<模型> 不连坐端点）；已提交任何字节→
+    永不重试/切换（§6.4）。S3 熔断：连接失败（phase=connect）与 502/503/504
+    按 endpoint_fingerprint 计 streak，达阈值短冷却并只影响新尝试准入
+    （A-B5 incompatible 不冷却不动、post-commit 语义不动）。
     """
     mono = monotonic or _time.monotonic
     do_sleep = sleep or _time.sleep
@@ -525,6 +625,7 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
     retried: set[str] = set()
     tried: set[str] = set()
     records: list[AttemptRecord] = []
+    cd_events: list[dict] = []
     last = AttemptResult()
     last_cand = None
 
@@ -540,27 +641,39 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
         if cand.id not in tried and len(tried) >= max_attempts:
             break
 
-        # 准入 1/2 — 冷却/半开单飞：仍在冷却或已有并发探测在途 → 跳过
-        #（准入失败不是真实上游调用，不消耗预算）
-        if cooldowns is not None and not cooldowns.claim_probe(
-                cand.fingerprint, now=mono()):
-            records.append(AttemptRecord(
-                ordinal=len(records) + 1, candidate_id=cand.id,
-                error="cooldown_admission", admitted=False))
-            queue.pop(0)
-            continue
+        # 准入 1/2 — 冷却/半开单飞（S3 双键：端点键 + 目标键任一在冷却或
+        # 已有并发探测在途 → 跳过；准入失败不是真实上游调用，不消耗预算）
+        if cooldowns is not None:
+            claimed: list[str] = []
+            blocked = False
+            for key in _cooldown_keys(cand):
+                if cooldowns.claim_probe(key, now=mono()):
+                    claimed.append(key)
+                else:
+                    blocked = True
+                    break
+            if blocked:
+                for key in claimed:
+                    cooldowns.release_probe(key, now=mono())
+                records.append(AttemptRecord(
+                    ordinal=len(records) + 1, candidate_id=cand.id,
+                    error="cooldown_admission", admitted=False))
+                queue.pop(0)
+                continue
 
         t0 = mono()
         try:
             res = transport(cand, remaining)
         except Exception as e:  # noqa: BLE001 — 终审 I7：异常=可能已发出的真实尝试
             if cooldowns is not None:
-                cooldowns.release_probe(cand.fingerprint, now=mono())
+                for key in _cooldown_keys(cand):
+                    cooldowns.release_probe(key, now=mono())
             tried.add(cand.id)   # 保守计入首试（连接失败与发送后超时不可区分）
             records.append(AttemptRecord(
                 ordinal=len(records) + 1, candidate_id=cand.id,
                 error=f"transport error: {e}", admitted=True,
                 duration_ms=(mono() - t0) * 1000.0))
+            # S3：异常 phase 不可辨 → 不计熔断 streak（保守不误触发）
             queue.pop(0)
             continue
 
@@ -570,7 +683,8 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
         # 准入 2/2 — 传输回调判定准入失败：不消耗预算，切下一候选
         if not res.admitted:
             if cooldowns is not None:
-                cooldowns.release_probe(cand.fingerprint, now=mono())
+                for key in _cooldown_keys(cand):
+                    cooldowns.release_probe(key, now=mono())
             records.append(AttemptRecord(
                 ordinal=len(records) + 1, candidate_id=cand.id,
                 route=res.route, error=res.error or "not_admitted",
@@ -592,17 +706,25 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
         # 半开探测回写（健康端点未注册 → no-op）；incompatible 视作探测通过
         #（端点有应答、只是拒绝该请求形状——不得把健康端点续冷一整个 TTL）
         if cooldowns is not None:
-            cooldowns.finish_probe(cand.fingerprint,
-                                   bool(res.ok or res.incompatible), now=mono())
+            probe_ok = bool(res.ok or res.incompatible)
+            for key in _cooldown_keys(cand):
+                cooldowns.finish_probe(key, probe_ok, now=mono())
 
         if res.ok:
+            # S3：成功请求清零 streak 与阶梯（曾有熔断状态 → 恢复事件）
+            if cooldowns is not None:
+                ev = cooldowns.note_success(cand.endpoint_fingerprint,
+                                            now=mono())
+                if ev:
+                    cd_events.append(ev)
             return AttemptOutcome(ok=True, committed=True,
                                   status=res.status or 200,
                                   candidate_id=cand.id, route=res.route,
                                   physical_model=cand.physical_model,
                                   cloud_provider=cand.cloud_provider,
                                   usage=res.usage, ttft_ms=res.ttft_ms,
-                                  attempts=tuple(records))
+                                  attempts=tuple(records),
+                                  cooldown_events=tuple(cd_events))
         if res.committed:
             # 响应已提交（含流中断）→ 终止，不重试不切换（§6.4）
             return AttemptOutcome(ok=False, committed=True, status=res.status,
@@ -611,15 +733,18 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
                                   physical_model=cand.physical_model,
                                   cloud_provider=cand.cloud_provider,
                                   usage=res.usage, ttft_ms=res.ttft_ms,
-                                  attempts=tuple(records))
+                                  attempts=tuple(records),
+                                  cooldown_events=tuple(cd_events))
         if res.incompatible and res.status == 400:
             # 能力不匹配本请求（引擎 400 parallel_tool_use 类）→ 切下一候选，
             # 不冷却端点。状态守卫：incompatible 只对 400 生效——带它的
             # 429/5xx/401 继续走下方动作表，绝不允许绕过 Retry-After/重试。
+            # S3：不计熔断 streak 亦不清零（A-B5 语义「不动」）。
             queue.pop(0)
         elif res.status in (401, 403):
             if cooldowns is not None:
-                cooldowns.add(cand.fingerprint, now=mono())
+                # S3：冷却键 = endpoint_fingerprint（端点级，语义保持）
+                cooldowns.add(cand.endpoint_fingerprint, now=mono())
             queue.pop(0)
         elif res.status == 429:
             want = (res.retry_after if res.retry_after is not None
@@ -632,18 +757,35 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
                 retried.add(cand.id)
                 do_sleep(want)   # 同目标重试（不计槽位）
         elif _is_non_fallback(res.status):
-            # 确定性错误（4xx/501）→ 终止不回退（先于 5xx 分支；404 另加隔离）
+            # 确定性错误（4xx/501）→ 终止不回退（先于 5xx 分支；404 另加
+            # 目标键隔离——S3 仅封 <endpoint_fp>/<模型>，不连坐端点）
             if res.status == 404 and cooldowns is not None:
-                cooldowns.quarantine(cand.fingerprint, now=mono())
+                cooldowns.quarantine(
+                    cand.target_fingerprint or cand.endpoint_fingerprint,
+                    now=mono())
             return AttemptOutcome(ok=False, committed=False, status=res.status,
                                   error=res.error, candidate_id=cand.id,
                                   route=res.route,
                                   physical_model=cand.physical_model,
                                   cloud_provider=cand.cloud_provider,
-                                  attempts=tuple(records))
+                                  attempts=tuple(records),
+                                  cooldown_events=tuple(cd_events))
         elif res.status is None:
-            queue.pop(0)         # 连接失败/不可达 → 立即切下一候选
+            # 连接失败/不可达 → 立即切下一候选；phase=connect 类计入熔断
+            # streak（S3——读/写阶段失败不计，异常路径 phase 不可辨亦不计）
+            if cooldowns is not None and res.phase == "connect":
+                ev = cooldowns.note_failure(cand.endpoint_fingerprint,
+                                            "connect", now=mono())
+                if ev:
+                    cd_events.append(ev)
+            queue.pop(0)
         elif 500 <= res.status < 600:
+            # S3：502/503/504 计入熔断 streak（含同目标重试的每一次）
+            if cooldowns is not None and res.status in BREAKER_HTTP5_CODES:
+                ev = cooldowns.note_failure(cand.endpoint_fingerprint,
+                                            "http5xx", now=mono())
+                if ev:
+                    cd_events.append(ev)
             if cand.id in retried:
                 queue.pop(0)     # 5xx 已重试原目标 1 次 → 切换
             else:
@@ -658,7 +800,8 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
                           route=last.route,
                           physical_model=last_cand.physical_model if last_cand else None,
                           cloud_provider=last_cand.cloud_provider if last_cand else None,
-                          attempts=tuple(records))
+                          attempts=tuple(records),
+                          cooldown_events=tuple(cd_events))
 
 
 def _safe_attempt_error(r: AttemptRecord) -> str | None:

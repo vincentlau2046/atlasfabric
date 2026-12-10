@@ -2,6 +2,10 @@
 #   spec §6.2 固定动作表 + §6.3 预算（首试占槽、同目标重试不占、≤2×max_attempts、
 #   deadline 全局硬上限）+ CooldownStore（401/403 冷却 60s、404 隔离 1800s、
 #   半开单飞）+ pool_summary v1（N7：固定码、无上游原文）。
+#   块7 O1 S3（#92 §2.1.2）：双指纹（endpoint_fingerprint 端点级冷却键 +
+#   target_fingerprint 目标级隔离键）——404 仅隔离目标不连坐 provider；
+#   401/403 冷却端点键；连续瞬态失败阶梯短熔断 15→30→60s（半开单飞恢复、
+#   成功清零）。
 import email.utils
 import time
 import unittest
@@ -25,8 +29,12 @@ def _cand(cid, priority=1, provider="prov", model_id="m"):
             "provider": provider, "model_id": model_id}
 
 
-def _ac(cid, fingerprint=None):
-    return pools.AttemptCandidate(_cand(cid), fingerprint or f"cloud:{cid}")
+def _ac(cid, fingerprint=None, target=None):
+    """双指纹候选（S3）：endpoint_fingerprint 端点键 + target_fingerprint
+    「<endpoint_fp>/<物理模型>」目标键。"""
+    efp = fingerprint or f"cloud:{cid}"
+    tfp = target or f"{efp}/{_cand(cid)['model_id']}"
+    return pools.AttemptCandidate(_cand(cid), efp, tfp)
 
 
 def _res(**over):
@@ -42,6 +50,11 @@ def _pool_body(max_attempts=5, deadline_ms=300000, candidates=None):
             "allowed_locations": ["cloud"], "allow_cross_location": False,
             "max_attempts": max_attempts, "deadline_ms": deadline_ms,
             "candidates": candidates or []}
+
+
+def _conn_fail():
+    """连接失败形态（phase=connect 类——S3 熔断 streak 计数输入）。"""
+    return _res(status=None, error="conn", phase="connect")
 
 
 class ForwardBase(unittest.TestCase):
@@ -145,10 +158,14 @@ class ActionTableTest(ForwardBase):
         out = pools.run_attempts(_pool_body(), acs, tr, cooldowns=cd,
                                  monotonic=self.clock.mono, sleep=self.clock.sleep)
         self.assertTrue(out.ok)
+        # S3：401/403 冷却键 = endpoint_fingerprint（端点级，60s 语义保持）
         self.assertTrue(cd.is_cooling("cloud:c1", now=self.clock.mono()))
+        self.assertFalse(cd.is_cooling("cloud:c1/m", now=self.clock.mono()))
         self.assertFalse(cd.is_cooling("cloud:c2", now=self.clock.mono()))
 
-    def test_404_quarantines_and_terminates(self):
+    def test_404_quarantines_target_not_endpoint(self):
+        """S3 RED（#92 §2.1.2）：404 仅隔离 target_fingerprint
+        （<endpoint_fp>/<物理模型>，1800s）——单失效模型不再连坐封全端点。"""
         acs = [_ac("c1"), _ac("c2")]
         cd = pools.CooldownStore()
         tr = self.make_transport([_res(status=404)])
@@ -158,8 +175,10 @@ class ActionTableTest(ForwardBase):
         self.assertFalse(out.committed)
         self.assertEqual(out.status, 404)
         self.assertEqual(len(out.attempts), 1)  # 终止，不回退
-        self.assertTrue(cd.is_cooling("cloud:c1", now=self.clock.t + 1700))
-        self.assertFalse(cd.is_cooling("cloud:c1", now=self.clock.t + 1900))
+        # 目标键隔离 1800s；端点键不冷却（同端点其余模型可达）
+        self.assertTrue(cd.is_cooling("cloud:c1/m", now=self.clock.t + 1700))
+        self.assertFalse(cd.is_cooling("cloud:c1/m", now=self.clock.t + 1900))
+        self.assertFalse(cd.is_cooling("cloud:c1", now=self.clock.t + 1700))
 
     def test_400_terminates_no_fallback(self):
         acs = [_ac("c1"), _ac("c2")]
@@ -222,7 +241,8 @@ class ActionTableTest(ForwardBase):
         （fabric-max 事故语义；IF config.py@35aeb10:298-309 同构）。"""
         cands = [_cand("c1"), _cand("c2"), _cand("c3")]
         pool = _pool_body(max_attempts=2, candidates=cands)
-        acs = [pools.AttemptCandidate(c, f"cloud:{c['id']}") for c in cands]
+        acs = [pools.AttemptCandidate(c, f"cloud:{c['id']}",
+                                      f"cloud:{c['id']}/m") for c in cands]
         tr = self.make_transport([_res(status=None), _res(status=None),
                                   _res(ok=True, status=200)])
         out = pools.run_attempts(pool, acs, tr, monotonic=self.clock.mono,
@@ -264,6 +284,144 @@ class ActionTableTest(ForwardBase):
         self.assertEqual([e[0] for e in self.events], ["c2"])  # c1 准入跳过
         rec = next(r for r in out.attempts if r.admitted)
         self.assertEqual(rec.candidate_id, "c2")
+
+
+class BreakerLadderTest(ForwardBase):
+    """S3 阶梯短熔断（#92 §2.1.2）：同一 endpoint_fingerprint 连续 2 次连接
+    失败（phase=connect 类）或连续 3 次 502/503/504 → 短冷却 15→30→60s
+    （封顶 60s，窗口内递进）；到期走既有 claim_probe 半开单飞验证恢复，
+    成功请求清零计数。只影响新尝试准入，不影响已提交流。"""
+
+    def _req_ok_via_c2(self, script):
+        """一次请求：c1 按 script 失败、c2 成功（异端点指纹）。
+        末次 outcome 的 cooldown_events 存 self._last_events 供断言。"""
+        acs = [_ac("c1"), _ac("c2")]
+        tr = self.make_transport([*script, _res(ok=True, status=200)])
+        out = pools.run_attempts(_pool_body(), acs, tr, cooldowns=self.cd,
+                                 monotonic=self.clock.mono,
+                                 sleep=self.clock.sleep)
+        self._last_events = out.cooldown_events
+        return out, tr
+
+    def setUp(self):
+        super().setUp()
+        self.cd = pools.CooldownStore()
+
+    def test_two_connect_failures_trip_15s_breaker(self):
+        self._req_ok_via_c2([_conn_fail()])
+        self.assertFalse(self.cd.is_cooling("cloud:c1", now=self.clock.t))
+        self._req_ok_via_c2([_conn_fail()])
+        # 连续 2 次 → 触发 15s 短冷却（端点键）
+        self.assertTrue(self.cd.is_cooling("cloud:c1", now=self.clock.t + 14))
+        self.assertFalse(self.cd.is_cooling("cloud:c1", now=self.clock.t + 16))
+
+    def test_non_connect_failure_does_not_count(self):
+        # phase 非 connect 的 status=None（如读超时 phase=read）不计熔断 streak
+        for _ in range(3):
+            self._req_ok_via_c2([_res(status=None, error="read timeout",
+                                      phase="read")])
+        self.assertFalse(self.cd.is_cooling("cloud:c1", now=self.clock.t))
+
+    def test_three_5xx_trip_breaker(self):
+        # 请求 1：502 同目标重试一次再 502（streak=2）→ 切 c2
+        self._req_ok_via_c2([_res(status=502), _res(status=502)])
+        self.assertFalse(self.cd.is_cooling("cloud:c1", now=self.clock.t))
+        # 请求 2：第 3 次 502 → 触发 15s
+        self._req_ok_via_c2([_res(status=503)])
+        self.assertTrue(self.cd.is_cooling("cloud:c1", now=self.clock.t + 14))
+        self.assertFalse(self.cd.is_cooling("cloud:c1", now=self.clock.t + 16))
+
+    def test_5xx_streak_counts_only_502_503_504(self):
+        # 500 不计入（设计钉 502/503/504）；连接失败与 5xx 各自独立计
+        self._req_ok_via_c2([_conn_fail()])
+        self._req_ok_via_c2([_res(status=500)])
+        self.assertFalse(self.cd.is_cooling("cloud:c1", now=self.clock.t))
+
+    def test_success_resets_streaks(self):
+        self._req_ok_via_c2([_conn_fail()])
+        acs = [_ac("c1"), _ac("c2")]
+        tr = self.make_transport([_res(ok=True, status=200)])
+        pools.run_attempts(_pool_body(), acs, tr, cooldowns=self.cd,
+                           monotonic=self.clock.mono, sleep=self.clock.sleep)
+        # 成功清零：下一次单独失败不触发
+        self._req_ok_via_c2([_conn_fail()])
+        self.assertFalse(self.cd.is_cooling("cloud:c1", now=self.clock.t))
+
+    def test_ladder_escalates_15_30_60_and_caps(self):
+        ttls = []
+        for _ in range(4):
+            self._req_ok_via_c2([_conn_fail()])
+            self.clock.t += 61  # 越过探测失败重冷窗（≤60s），streak 保留 1
+            self._req_ok_via_c2([_conn_fail()])   # 第 2 次 → 触发本级
+            evs = [e for e in self._last_events
+                   if e["code"] == "pool_breaker_open"]
+            ttls.append(evs[-1]["ttl_s"] if evs else None)
+            self.clock.t += 61  # 越过本级冷却
+        self.assertEqual(ttls, [15.0, 30.0, 60.0, 60.0])  # 封顶 60s
+
+    def test_breaker_open_event_shape(self):
+        out, _ = self._req_ok_via_c2([_conn_fail()])
+        self.assertEqual(out.cooldown_events, ())
+        out, _ = self._req_ok_via_c2([_conn_fail()])
+        self.assertEqual(len(out.cooldown_events), 1)
+        ev = out.cooldown_events[0]
+        self.assertEqual(ev["code"], "pool_breaker_open")
+        self.assertEqual(ev["fingerprint"], "cloud:c1")
+        self.assertEqual(ev["kind"], "connect")
+        self.assertEqual(ev["level"], 1)
+        self.assertEqual(ev["ttl_s"], 15.0)
+
+    def test_breaker_admission_blocks_same_endpoint_new_attempts(self):
+        self._req_ok_via_c2([_res(status=None, error="conn", phase="connect")])
+        self._req_ok_via_c2([_res(status=None, error="conn", phase="connect")])
+        # 触发后：同端点键的新尝试准入被拒（cooldown_admission 不占槽位），
+        # 异端点候选照常服务
+        c1a = _ac("c1a", fingerprint="cloud:c1", target="cloud:c1/ma")
+        c1b = _ac("c1b", fingerprint="cloud:c1", target="cloud:c1/mb")
+        acs = [c1a, c1b, _ac("c2")]
+        tr = self.make_transport([_res(ok=True, status=200)])
+        n_before = len(self.events)
+        out = pools.run_attempts(_pool_body(max_attempts=3), acs, tr,
+                                 cooldowns=self.cd, monotonic=self.clock.mono,
+                                 sleep=self.clock.sleep)
+        self.assertTrue(out.ok)
+        self.assertEqual([e[0] for e in self.events[n_before:]], ["c2"])
+        skipped = [r for r in out.attempts if r.error == "cooldown_admission"]
+        self.assertEqual([r.candidate_id for r in skipped], ["c1a", "c1b"])
+
+    def test_half_open_probe_failure_recools_at_ladder_level(self):
+        self._req_ok_via_c2([_conn_fail()])
+        self._req_ok_via_c2([_conn_fail()])
+        t_trip = self.clock.t
+        self.assertTrue(self.cd.is_cooling("cloud:c1", now=t_trip + 14))
+        # 过期 → 半开单飞探测 → 探测失败按当前阶梯级（15s）重冷，非全量 60s
+        self.assertTrue(self.cd.claim_probe("cloud:c1", now=t_trip + 16))
+        self.cd.finish_probe("cloud:c1", ok=False, now=t_trip + 16)
+        self.assertTrue(self.cd.is_cooling("cloud:c1", now=t_trip + 29))
+        self.assertFalse(self.cd.is_cooling("cloud:c1", now=t_trip + 32))
+
+    def test_probe_success_recovers_and_resets_ladder(self):
+        self._req_ok_via_c2([_conn_fail()])
+        out, _ = self._req_ok_via_c2([_conn_fail()])
+        t_trip = self.clock.t
+        self.clock.t = t_trip + 16  # 过期
+        acs = [_ac("c1"), _ac("c2")]
+        tr = self.make_transport([_res(ok=True, status=200)])
+        out = pools.run_attempts(_pool_body(), acs, tr, cooldowns=self.cd,
+                                 monotonic=self.clock.mono,
+                                 sleep=self.clock.sleep)
+        recovered = [e for e in out.cooldown_events
+                     if e["code"] == "pool_breaker_recovered"]
+        self.assertEqual(len(recovered), 1)
+        self.assertEqual(recovered[0]["fingerprint"], "cloud:c1")
+        # 阶梯清零：再次触发从 15s 起步（中间快进越过探测失败重冷窗）
+        self._req_ok_via_c2([_conn_fail()])
+        self.clock.t += 61
+        self._req_ok_via_c2([_conn_fail()])
+        evs = [e for e in self._last_events
+               if e["code"] == "pool_breaker_open"]
+        self.assertEqual(evs[-1]["ttl_s"], 15.0)
+        self.assertEqual(evs[-1]["level"], 1)
 
 
 class ParseRetryAfterTest(ForwardBase):

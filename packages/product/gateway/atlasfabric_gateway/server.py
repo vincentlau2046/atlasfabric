@@ -1921,8 +1921,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     timeout=remaining,
                     post_commit_idle=proxy.effective_post_commit_idle(remaining),
                     client=self.server.http_client)
-            except proxy.UpstreamUnreachable:
-                return pools_mod.AttemptResult(status=None, error="unreachable")
+            except proxy.UpstreamUnreachable as up:
+                # S3：phase 透传（R-O1-3）——connect 类供熔断 streak 计数
+                return pools_mod.AttemptResult(status=None, error="unreachable",
+                                               phase=up.phase)
             if resp.status != 200:
                 # 动作表候选失败：捕获 Retry-After 后不落笔（iter_chunks finally 收口）
                 # A-B4（块6 T9）：双形解析（延迟秒数 + HTTP-date）+ 0..3600 钳制
@@ -2022,11 +2024,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                       message=_pool_no_eligible_message(model,
                                                                         sel))
                 return
-            candidates = [
-                pools_mod.AttemptCandidate(
-                    c, (cand_view.get(c.get("id")) or {}).get("fingerprint")
-                    or f"pool-cand:{c.get('id')}")
-                for c in sel.ordered]
+            # S3 双指纹（#92 §2.1.2）：候选枚举处随候选生成两键——
+            # endpoint_fingerprint（端点级冷却/熔断键）+ target_fingerprint
+            # （<endpoint_fp>/<物理模型> 目标级 404 隔离键）
+            candidates = []
+            for c in sel.ordered:
+                entry = cand_view.get(c.get("id")) or {}
+                efp = entry.get("fingerprint") or f"pool-cand:{c.get('id')}"
+                tfp = entry.get("target_fingerprint") or (
+                    f"{efp}/{c.get('model_name') or c.get('model_id')}")
+                candidates.append(pools_mod.AttemptCandidate(c, efp, tfp))
             # A-PS6：磁盘存量（未经写侧归一）max_attempts < 候选数 → 运行时
             # 扩展生效并告警（IF config.py@35aeb10:298-309 告警同构，提示择机
             # 对齐）；写侧归一后的配置不再触发（扩展值已入盘）
@@ -2065,6 +2072,20 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 {**pool_body, "name": model}, candidates, transport,
                 cooldowns=_POOL_COOLDOWNS, monotonic=time.monotonic,
                 deadline_start=t0)
+            # S3 熔断诊断事件（pools 域 routing 既有风格；固定码入 message，
+            # 人话归因入 possible_cause，池名入 detail——C1 元数据纪律）
+            for ev in out.cooldown_events:
+                fp = ev.get("fingerprint") or ""
+                if ev.get("code") == "pool_breaker_open":
+                    cause = (f"端点 {fp} 连续"
+                             f"{'连接失败' if ev.get('kind') == 'connect' else '5xx'}"
+                             f"达阈值——阶梯短熔断 {ev.get('ttl_s')}s"
+                             f"（第 {ev.get('level')}/3 级，恢复走半开单飞）")
+                else:
+                    cause = f"端点 {fp} 半开探测成功，熔断恢复（阶梯已清零）"
+                self._emit("routing", "warning", model, None,
+                           ev.get("code") or "pool_breaker_event", cause,
+                           f"pool={model}")
             summary = pools_mod.build_pool_summary(
                 out, pool_name=model, protocol=protocol,
                 config_revision=config.read_pools(root)["revision"],
