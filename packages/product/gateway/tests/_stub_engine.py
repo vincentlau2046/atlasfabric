@@ -18,7 +18,10 @@
 #               arg 为延迟秒数，缺省 3）
 #   anthropic — /v1/messages 按请求 stream 旗标返回 Anthropic 信封
 #               （非流式 JSON / SSE 事件流），供反向桥（0.1.19 S1）接线
-#               测试；GET 面与 healthy 同形。fixture 全脱敏（桩名/桩数）。
+#               测试；GET 面与 healthy 同形。请求带非空 tools 时返回 tool_use
+#               形（非流式 tool_use 块 / SSE tool_use 块事件序，0.1.19 S3
+#               官方 SDK 门禁用），工具名取请求 tools[0].name。fixture 全
+#               脱敏（桩名/桩数）。
 import http.server
 import json
 import signal
@@ -37,6 +40,56 @@ _ANTHROPIC_MSG = {
     "usage": {"input_tokens": 4, "cache_read_input_tokens": 3,
               "cache_creation_input_tokens": 1, "output_tokens": 2},
 }
+
+
+def _first_tool_name(req) -> str | None:
+    """请求首工具名（无 tools / 形态不合法 → None，回落文本信封）。"""
+    tools = req.get("tools") if isinstance(req, dict) else None
+    if isinstance(tools, list) and tools and isinstance(tools[0], dict) \
+            and isinstance(tools[0].get("name"), str) and tools[0]["name"]:
+        return tools[0]["name"]
+    return None
+
+
+def _anth_tool_msg(tool_name: str) -> dict:
+    """tools 在场 → 单 tool_use 块信封（名字取请求首工具，桩参数固定）。"""
+    return {
+        "id": "msg_revtool", "type": "message", "role": "assistant",
+        "model": "stub-anth-model",
+        "content": [{"type": "tool_use", "id": "toolu_stub1",
+                     "name": tool_name, "input": {"city": "x"}}],
+        "stop_reason": "tool_use", "stop_sequence": None,
+        "usage": {"input_tokens": 4, "cache_read_input_tokens": 3,
+                  "cache_creation_input_tokens": 1, "output_tokens": 2},
+    }
+
+
+def _anth_tool_sse_frames(tool_name: str) -> bytes:
+    """tool_use 块 SSE 事件序（S3 SDK 门禁：流式 tool_calls 转换面）。"""
+    def frame(obj):
+        return ("event: %s\ndata: %s\n\n"
+                % (obj.get("type", "message"),
+                   json.dumps(obj, ensure_ascii=False))).encode()
+    return b"".join([
+        frame({"type": "message_start",
+               "message": {"id": "msg_revssetool", "type": "message",
+                           "role": "assistant", "model": "stub-anth-model",
+                           "content": [],
+                           "usage": {"input_tokens": 4,
+                                     "cache_read_input_tokens": 3,
+                                     "output_tokens": 0}}}),
+        frame({"type": "content_block_start", "index": 0,
+               "content_block": {"type": "tool_use", "id": "toolu_stub1",
+                                 "name": tool_name, "input": {}}}),
+        frame({"type": "content_block_delta", "index": 0,
+               "delta": {"type": "input_json_delta",
+                         "partial_json": '{"city": "x"}'}}),
+        frame({"type": "content_block_stop", "index": 0}),
+        frame({"type": "message_delta",
+               "delta": {"stop_reason": "tool_use", "stop_sequence": None},
+               "usage": {"output_tokens": 5}}),
+        frame({"type": "message_stop"}),
+    ])
 
 
 def _anth_sse_frames() -> bytes:
@@ -131,12 +184,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except ValueError:
                 req = {}
             if isinstance(req, dict) and req.get("stream"):
-                payload = _anth_sse_frames()
+                payload = (_anth_tool_sse_frames(_first_tool_name(req))
+                           if _first_tool_name(req) else _anth_sse_frames())
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
+                return
+            if _first_tool_name(req):
+                body = json.dumps(_anth_tool_msg(_first_tool_name(req))).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
                 return
             body = json.dumps(_ANTHROPIC_MSG).encode()
             self.send_response(200)
