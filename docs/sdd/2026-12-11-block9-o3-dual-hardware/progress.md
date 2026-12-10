@@ -1,0 +1,107 @@
+# SDD ledger — plan: 块9 O3 双硬件工作台（0.1.20；接块8 O2 ledger R-O2-1..4）
+
+设计状态：**草案 v1（2026-12-11，vince-pc 执笔；待 Mac 方案评审定稿）**｜
+裁决依据：[gateway-pool-ux-optimization.md](../../architecture/gateway-pool-ux-optimization.md) **D7**（用户 2026-12-09 确认 D1–D7）+ 用户 2026-12-10「块5b Docker 发射可并入 O3」｜
+范围：D7① 双硬件画像 + Mac engine_domain + 池 healthy 联动 + switch OSError 补漏 + 双平台 catalog 过滤 + idle_timeout_s；**块5b 全量收编**（T1–T5、Rulings B5-14..17、评审收编 F-1..F-7）｜
+非目标：五区 UI 重塑与主题贯通（O5）、OAuth/配额三层（O4）、Mac 包实装与 Apple Silicon 真机（M1 窗口另约）、L1/L2 NVIDIA 真机签收（窗口另约，runbook 已备 docs/runbooks/l1-local-model-window.md，PR 在途）、自动重启已停引擎｜
+回退动作：patch 位回退（docker 形态为引擎域增量校验与平行发射路径，进程发射路径行为零改动——B5-16 措辞按 R-O3-5 修正）；upgrade.py 整代回滚链不变。
+
+## 一、迁前审视（[migration-review.md](../../architecture/migration-review.md) §1）
+
+### 基线与范围
+
+- **源/目标仓 SHA**：AF `origin/main` `af6a495`（0.1.19 已发布；O1 httpx+池加固、O2 协议全桥已合）；IF 冻结基线 `8c9f490`——本轮**零触达**（无 cat-file 需求，5b 评审已提供全部 IF 侧事实）。
+- **生产/已合/分支/提案**：生产 = vince-pc 现网 NInfer Docker :8007 走 IF 框架路径（**本轮不触碰**；O3 完成后该能力在 AF 有等价交付路径，切换归生产切换裁决）；已合 = O1/O2；本 ledger = 提案（草案 v1）。
+- **边界一句话**：用户在 AF 网关上以进程或 Docker 容器形态声明本地引擎，网关按宿主硬件画像呈现引擎域与部署目录、按健康状态把本地就绪引擎吸入模型池（未就绪自动走云备用）、空闲到期自动归还资源。
+- **输入**：engines.json spec（进程形态 `launch.argv` / 新容器形态 `type:"docker"`）、packs_catalog.json、宿主采集面（`nvidia-smi` / `sysctl`+`vm_stat` / `docker` CLI）、`spec.health_url` 探活端点。
+- **输出**：`/api/gpu` 双硬件画像、`capabilities.engine_domain` 平台化、容器生命周期（run/classify/stop/rm）、`/admin/packs/catalog` 平台过滤视图、池 `build_runtime_view` healthy 联动。
+- **状态写入者**：engines.py（生命周期与账本唯一写者，含 container_id）、server.py 安装域（catalog→spec 桥）、device.py **只读采集零写状态**。
+- **外部依赖**：docker CLI（Linux，可缺 → fail-visible B5-15）、nvidia-smi（可缺 → 画像降级 unknown 不抛）、sysctl/vm_stat（darwin，同降级）。
+- **必须保留的失败行为**：5a classify 三态/秒退快失败/并发单启动/switch 转移表/A-ENG5 health_url 覆盖探活（engines.py:304-322 已在案）；B5-16 进程发射路径行为零改动；B5-15 docker 不可用 fail-visible（不重试不拖垮网关）；O1 池冷却双指纹/阶梯熔断/两段 read 语义不变。
+
+### 逐项过清单（[migration-baseline.md](../../architecture/migration-baseline.md) @af6a495）
+
+| 清单 ID | af6a495 现状证据 | 本次处置 | 影响与验收口径 |
+|---|---|---|---|
+| A01 产品发布（baseline:21） | 构建审计含 gateway 树原生扩展禁令（0.1.18 落） | **保留守住** | docker 形态纯 Python 校验 + CLI 子进程调用，零新增 wheel/原生扩展；新增 catalog 条目一律合成占位（真名走 R-O3-2 override，不触公开仓脱敏红线）。验收：双端构建全件同 sha + 占位条目无私名 |
+| A06 运行时分发（baseline:26） | `engines.py` 仅 `subprocess.Popen(argv)`（engines.py:238-245），无 Docker 发射；`_RUNTIME_ALLOWED` 无 docker 字段（packs.py:55） | **纳入**（5b T1/T2 收编） | Docker 发射/归属/停止/清理 + 平台依赖分层（catalog platforms 门禁）。验收：mock docker 单测全链 + 隔离 docker e2e + docker 缺失 SKIP 如实标注 |
+| A07 存量数据（baseline:27） | engines.json CAS+完整性侧车+upgrade.py 整代回滚（0.1.8–0.1.12 链） | **纳入（增量）** | 新增 `type:"docker"` spec 形态、账本 `container_id`（engines.py store 唯一写者）、`idle_timeout_s` 可选字段；旧进程 spec 校验与发射零改动；无 schema version bump（向后兼容增量）。验收：旧 spec 全量回归 + 新字段 CAS 冲突用例 + upgrade.py 回滚链不改动 |
+| A08 网关接管（baseline:28） | `switch()` 回滚仅捕 `EngineOpError`（engines.py:588）——裸 `OSError`（可执行文件缺失等）逃逸：已停自有引擎不回滚；`build_runtime_view` 就绪=owned∧非过渡态（pools.py:272-296），无健康条件 | **纳入（补漏+联动）** | switch OSError 回滚（S8）；healthy 联动仅池域（S7，R-O3-3）。互斥/转移表/设备锁语义原样。验收：RED 三件（OSError 回滚重启旧引擎 / starting 不吸池流量 / idle 到期归还） |
+| A09 各槽验收（baseline:29） | e2e 有 docker 缺失 SKIP 先例（#65 配方） | **纳入** | 无 GPU/docker 冒烟（stub-docker/SKIP）与真机签收（L1 NInfer、M1 Mac 实装）分开记录；真机按 runbook 预约当次授权，本块不含 |
+| A12 能力包断层（baseline:32） | 关闭条件=两端现网能力在 AF 等价交付且证据齐备；Mac 现网包形态未表达、vince-pc NInfer 走 IF | **纳入**（关闭条件 Linux 半边） | NInfer Docker 交付路径（5b 收编 S4/S6）+ Mac 包形态结构表达（S5 平台条目，实装归 M1）。重审窗口=O3 验收+0.1.23 收官审计 |
+| A02/A03/A05/A04/A10/A11 | O1 已收池契约与双入口；UI 重塑归 O5；A04/A10/A11 宿主订阅与测试基建域 | **不适用** | 与本块无交集；A10/A11 既有专项挂账不变 |
+
+### A07 持久配置 PR 检查（slot-12 契约）
+
+- 唯一读写者：engines.json spec = 用户经 `PUT /admin/engines` 写、server 校验、engines.py 读执行；`container_id` = engines.py store 运行时账本唯一写者（不入用户 spec）；`idle_timeout_s` = 用户 spec 字段、reaper 读。
+- 版本与旧格式：无 schema version bump；旧进程 spec 逐字节兼容（校验分派按类型，进程分支行为不变——R-O3-5 口径）。
+- 预设与覆盖：无新预设面；override（R-O3-2）仅安装请求参数，不落 catalog。
+- 失败/回滚用例：docker spec 校验失败不落半态（CAS 既有）；S3 RED 含「docker spec 无 launch 可写入、进程 spec 无 launch 仍 400」；upgrade.py 整代回滚链不改动。
+
+### 新发现问题（评审收编入设计，实锚状态注明）
+
+- **N-O3-1（F-3 裁决输入）**：`--gpus` 映射缺裁决 → R-O3-1。
+- **N-O3-2（F-4 实锚更新）**：manifest 层 `platforms` 校验**已在**（packs.py:51,80-87，#65 时代落地）；F-4 指认的缺口（admit 未传宿主平台 + 条目层过滤）在 af6a495 的等价点**待 S5 首步重锚**后再写 RED。
+- **N-O3-3（A-2 前置已满足）**：`probe_health` 支持 `spec.health_url` 覆盖探活（engines.py:304-322，0.1.17 A-ENG5）——S7 联动前置「非默认健康端点可达 healthy」只需补用例钉死，无机制缺口。
+- **N-O3-4（F-2 重锚）**：5b 评审锚 server.py:3303@5b133ae 已漂移；af6a495 实锚 = **server.py:5096-5098**（`launch.argv` 无条件必填）+ engines.py:238-245（Popen 消费）。
+
+### 停止条件核查
+
+不触冻结 IF 仓（零 cat-file 需求）；不越权处置非 AF 自有进程/容器（classify foreign 红线 + docker 仅处置 `af-<engine_id>` 名容器）；不修改 `~/.atlasfabric` 之外宿主文件；不破坏 0.1.19 配置域与 upgrade.py 回滚链；真机 L1/M1 另约当次授权。**无阻塞。**
+
+## 二、方案（migration-review.md §2）
+
+**推荐做法（S1–S10）**——单轨桥统一入口不变；**备选** = 独立 container-runtime 适配包，**拒**：拆分即第二个安装物，违背单 tarball 交付边界，且块5 已裁 manifest→engines.json 单轨桥为唯一入口。
+
+- **S1 device.py 双硬件画像**：`NvidiaCudaAdapter`（linux-x64，`nvidia-smi --query-gpu=...` 解析型号/VRAM 已用总量/利用率/external_hint）+ `AppleSiliconAdapter`（darwin-arm64，sysctl 芯片型号 + vm_stat 统一内存压力，扣除预留后推理可用预算）；工具缺失/解析失败降级 `unknown` 不抛；接入 `/api/gpu`（既有 `_gpu_capability` TTL 缓存面复用，server.py:970-973 观测面「不得逐请求同步支付」约束沿用）。RED：解析 fixture + 缺失降级。
+- **S2 engine_domain 平台化**：server.py:1131 `bool(engines) or sys.platform.startswith("linux")` → `bool(engines) or _engine_host_capable()`（linux 或 darwin-arm64）。RED：darwin-arm64 零实例 → true（修复 D7 指认的全新 Mac 误折叠）。
+- **S3 容器 spec 校验（5b T1 + F-1/F-2）**：`_RUNTIME_ALLOWED`（packs.py:55）放行 docker 字段；spec 校验（server.py:5096 处）**按类型条件必填**：`type:"docker"` 必填 image/port/models、volumes 条目 host 绝对路径、`launch` 与 docker 互斥（同现 400）；进程形态校验行为零改动。RED：docker spec 无 launch 可写入 / 进程 spec 无 launch 仍 400 / 互斥 400 / volumes host 相对路径 400。
+- **S4 Docker 发射器（5b T2 + F-3 + B5-15/16）**：发射 `docker run -d --name af-<engine_id> -p <port>:<port> [-v host:container[:ro]] [-e K=V] [--gpus all]`（--gpus 按 R-O3-1）；classify 扩展：docker 形态走 `docker inspect` 按容器名三态（running→owned / 名存非 running→stopped / 端口被非 AF 持→foreign）；stop=`docker stop`→`docker rm`；docker CLI 不可用 fail-visible `docker_unavailable`（不重试、管理面 502 同族）；reconcile 识别孤儿容器收敛；账本记 container_id；**只处置 AF 自有容器**。
+- **S5 catalog 平台门禁 + override（5b T3 + F-4/F-5/F-6）**：catalog 条目层 `platforms` 字段 + install 门禁传宿主平台（不符拒装 fail-visible）；新条目 `llm.ninfer`（platforms:["linux"]，docker 形态占位镜像）+ `llm.stub-docker`（合成镜像，隔离 e2e 用）+ Mac 结构表达条目（platforms:["darwin"]，不实施发射）；override 通道与 `synthetic_placeholder` 按 R-O3-2；deploy_wizard ENGINE_IDS（deploy_wizard.py:19）增容器形态条目（R-O3-6）。
+- **S6 原地模型引用（5b T4 + B5-17）**：manifest models → volumes host 只读挂载，不复制权重；安装校验路径在场（缺失 fail-closed 带 cause）；卸载不动模型引用。
+- **S7 池 healthy 联动（D7① + N-O3-3）**：`build_runtime_view`（pools.py:272）engine_states 增 `health` 字段（mgr 快照同代事务带出，S5b #2 语义保持）；local 就绪 = owned ∧ 非过渡态 ∧ `health=="healthy"`——starting/unhealthy 不吸池流量，池自动落云备用；前置用例：非默认 health_url 引擎探活 healthy → 吸流（A-ENG5 机制已在案）。直连路径语义不变（R-O3-3）。
+- **S8 switch OSError 回滚（D7②）**：engines.py:588 `except EngineOpError` → `except (EngineOpError, OSError)`，回滚已停引擎（rolled 重启语义与既有回滚同路径）。RED：start 抛 OSError → rolled 引擎重启 + StartFailed。
+- **S9 idle_timeout_s（D7②）**：spec 可选字段（int 秒，缺省无）；到期条件 = owned ∧ 无在途请求 ∧ 距上次请求超时 → 走既有 stop 全归还（R-O3-4）；reaper 为轻量定时线程（随 GatewayServer 生命周期启停，间隔常量；不假设既有周期循环）；在途判定与 last_activity 由数据面记账钩子喂给 mgr（内存计数，重启归零=重新计时）；到期 stop 与手动 stop 同锁同路径，失败记账下轮重试幂等。
+- **S10 验收+版本**：隔离 docker e2e 步（docker 缺失 SKIP）；双端构建同 sha（审计零新增原生扩展）；0.1.20 三镜像 + 双 CHANGELOG。
+
+**失败语义**：docker 不可用 fail-visible（B5-15）；占位镜像无 override 拒装（R-O3-2）；volumes host 缺失 fail-closed；idle 到期 stop 失败记账重试；OSError 回滚后 StartFailed 带回滚明细（既有形态）。
+
+**复用面**：5a classify/probe_health/stop/reconcile/账本、#65 installer+manifest 校验（platforms 已在）、O1 冷却/熔断语义（S7 只改吸入条件）、A-ENG5 health_url、`_gpu_capability` TTL 面。
+
+## 三、Rulings（草案期）
+
+- **R-O3-1（F-3 裁决）**：`gpu_role ∈ {exclusive, shared}` → 发射带 `--gpus all`；`none` → 不带。理由：单 GPU 宿主（vince-pc 与 L1 现场）下 all 与 device=N 等价，spec 无 device 索引字段，多卡 pinning 无当期需求（防 Speculative Generality）。代价：多卡宿主容器可见全部卡——当期 e2e/真机均单卡受控，不构成风险；重审窗口 = L2 多卡真机需求落地时。
+- **R-O3-2（F-5 通道）**：安装请求体增可选 `image_override`（非空字符串）；install worker build_engine_spec 时优先取用；catalog 条目可标 `synthetic_placeholder: true`——有标记且无 override → 拒装 fail-visible（`catalog_placeholder_requires_override`）。catalog 公开文件永不写真名（脱敏红线）。
+- **R-O3-3（联动范围）**：healthy 联动仅池域 `build_runtime_view`；直连路径既有 local_not_ready 语义不变；联动开启前置 = 非默认 health_url→healthy 用例落绿（N-O3-3）。
+- **R-O3-4（idle 语义）**：到期走既有 stop（显存/内存全归还）；不做 sleep 半占位、不做自动重启（已停引擎由用户手动或池路由恢复——池域走云备用、直连 503 既有语义）；sleeping 单槽位手动语义不变。
+- **R-O3-5（F-7 措辞）**：B5-16 修正为「**进程发射路径行为零改动**」——S3 校验层按类型分派属解析面改动，不属发射行为。
+- **R-O3-6（F-6）**：deploy_wizard ENGINE_IDS 增容器形态（随 S5 落）。
+
+## 评审收编（块5b F-1..F-7 @PR#90 评审帖 → 本次落点）
+
+| 5b 评审项 | af6a495 实锚 | 落点 |
+|---|---|---|
+| F-1 桥写死进程形态 | packs.py:55 `_RUNTIME_ALLOWED={"engine","launch_argv"}` | S3（白名单放行+按类型分派） |
+| F-2 launch 无条件必填 | server.py:5096-5098（5b133ae:3303 已漂移） | S3（条件必填+双 RED） |
+| F-3 --gpus 缺映射 | 无（新增发射面） | S4 + R-O3-1 |
+| F-4 平台门禁落点 | manifest platforms 已在 packs.py:51,80-87；admit 缺口待 S5 重锚 | S5（条目层+门禁传参） |
+| F-5 真名注入无通道 | 无 | S5 + R-O3-2 |
+| F-6 wizard 无 docker | deploy_wizard.py:19 | S5 + R-O3-6 |
+| F-7 B5-16 措辞 | — | R-O3-5 |
+
+## 任务分解（TDD）
+
+- [ ] S1 device.py 双硬件画像（RED：nvidia-smi/vm_stat 解析 + 缺失降级 unknown）
+- [ ] S2 engine_domain 平台化（RED：darwin-arm64 零实例 true）
+- [ ] S3 容器 spec 校验（RED：条件必填/互斥/volumes 约束四件）
+- [ ] S4 Docker 发射器（RED：--gpus 按角色/fail-visible/自有容器红线/classify 三态）
+- [ ] S5 catalog 平台门禁+override+wizard（RED：平台不符拒装/占位无 override 拒装/override 不落 catalog）
+- [ ] S6 原地模型引用（RED：路径缺失拒装/卸载不动模型）
+- [ ] S7 池 healthy 联动（RED：starting 不吸流/unhealthy 落云/health_url healthy 吸流）
+- [ ] S8 switch OSError 回滚（RED：OSError → rolled 重启+StartFailed）
+- [ ] S9 idle_timeout_s（RED：到期 stop 归还/在途不触发/失败幂等）
+- [ ] S10 验收+版本 0.1.20（隔离 docker e2e + 双端同 sha + 双 CHANGELOG）
+
+## 进入实现的最小记录（migration-review.md §2）
+
+`设计状态：草案 v1（待 Mac 评审定稿）｜裁决日期与范围：D7@2026-12-09 + 5b 并入@2026-12-10；本块=O3 全量+5b 收编｜保留项：进程发射行为零改动、池冷却语义、classify 红线、upgrade.py 链、单 tarball 禁原生扩展｜必验平台与隔离方式：双端单测（darwin 画像降级 mock）+ Linux 隔离 docker e2e + 真机 L1/M1 另约 runbook 授权｜回退动作：patch 位回退 + upgrade.py 整代｜负责端：vince-pc 实施；Mac fabric-reviewer 评审 + darwin 侧验收`
