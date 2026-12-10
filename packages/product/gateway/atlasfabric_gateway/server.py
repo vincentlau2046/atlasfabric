@@ -31,6 +31,7 @@ from . import deploy_wizard as deploy_wizard_mod
 from . import health as health_mod
 from . import importer as importer_mod
 from . import translate as translate_mod
+from . import anthropic_reverse
 
 # 终审 C2：CAS 只序列化 JSON revision，secrets 槽位写/孤儿清理在其后——并发
 # 管理写可交错出「两请求均 200、槽位值与已提交 digest 不一致」。admin 写全部
@@ -43,7 +44,8 @@ from . import upgrade
 
 CHAT_COMPLETIONS = "/v1/chat/completions"
 ANTHROPIC_MESSAGES = "/v1/messages"
-INFERENCE_PATHS = (CHAT_COMPLETIONS, ANTHROPIC_MESSAGES)
+RESPONSES = "/v1/responses"
+INFERENCE_PATHS = (CHAT_COMPLETIONS, ANTHROPIC_MESSAGES, RESPONSES)
 # S4 入口 2（#92 §2.1.3）：模型池同端口路径前缀入口——/pool/<pool_name>/v1/
 # {chat/completions,messages,models}。<pool_name> 段非空且不含 '/'，派发处
 # 字面归一 fabric-<pool_name>（路由归一不是写——fabric- 前缀写禁仍指 admin
@@ -79,6 +81,536 @@ CLOUD_RETRY_WINDOW_S = 610.0
 # 六波 5/七波 4：终态桥接错误体墙钟上限（字节限 64KB 见 _bridge_json_response）；
 # 可取消 watchdog 到点关连，读取阻塞中亦收口。
 _ERR_BODY_WALL_CLOCK_S = 5.0
+
+
+# ── 0.1.19 S2 无状态 /v1/responses 入站适配（#92 §2.2.1）──────────────────
+# R-O2-2：0.1.19 无原生 responses 目标（responses_native 声明字段预留）——
+# 一律映射至内部 Chat Completions 调用，复用既有转发/池选/桥路面；出站按
+# Responses 形还原（非流式 response 对象 / 流式 response.* 标准 SSE 事件流）。
+# 状态门禁 fail-closed：网关绝不建会话状态库，非空 previous_response_id →
+# 400 unsupported_stateful_response。以下为纯映射函数/转换机，接线见
+# _handle_inference（路径入口）与 _bridge_json_response/_bridge_sse_pump
+# （出站两形态）。
+
+
+def responses_state_reject(body):
+    """状态门禁：非空 previous_response_id → 拒绝消息（fail-closed）；
+    缺省/None/空串 → None 放行。空白串视同非空（网关无会话状态库）。"""
+    if not isinstance(body, dict):
+        return None
+    prev = body.get("previous_response_id")
+    if prev is None or prev == "":
+        return None
+    return ("网关为无状态代理，不支持 previous_response_id 会话延续"
+            "（unsupported_stateful_response）——请随请求携带完整 input 重放"
+            "或改用 /v1/chat/completions 自管上下文")
+
+
+def _responses_error_envelope(message, *, etype="invalid_request_error",
+                              code=None, param=None):
+    """Responses 面错误信封（OpenAI error 对象形）。"""
+    return {"error": {"message": message, "type": etype, "code": code,
+                      "param": param}}
+
+
+def _responses_count(value):
+    """usage 计数规整：非负数（非 bool）→ int，否则 0。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    return int(value) if value > 0 else 0
+
+
+def _responses_positive_int(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value) if value > 0 else None
+
+
+def _responses_image_part(part):
+    """input_image 件 → chat image_url 件；无法解析 → None（跳过）。"""
+    url = part.get("image_url") if isinstance(part, dict) else None
+    if not isinstance(url, str) or not url:
+        return None
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
+def _responses_message_to_chat(item):
+    """message 件 → chat 消息；无可用内容/角色非法 → None（跳过）。"""
+    role = item.get("role")
+    if role not in ("user", "assistant", "system", "developer"):
+        return None
+    content = item.get("content")
+    if isinstance(content, str):
+        return {"role": role, "content": content} if content else None
+    parts = []
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, str):
+                if part:
+                    parts.append({"type": "text", "text": part})
+                continue
+            if not isinstance(part, dict):
+                continue
+            pt = part.get("type")
+            if pt in ("input_text", "output_text", "text"):
+                if isinstance(part.get("text"), str) and part["text"]:
+                    parts.append({"type": "text", "text": part["text"]})
+            elif pt == "refusal":
+                if isinstance(part.get("refusal"), str) and part["refusal"]:
+                    parts.append({"type": "text", "text": part["refusal"]})
+            elif pt == "input_image":
+                img = _responses_image_part(part)
+                if img is not None:
+                    parts.append(img)
+            # input_file 等其余件型不映射（0.1.19 面外）
+    if not parts:
+        return None
+    return {"role": role, "content": parts}
+
+
+def responses_to_chat(body):
+    """Responses 请求体 → Chat Completions 请求体（0.1.19 S2 入站映射）。
+
+    instructions + input（字符串 / message·function_call·function_call_output·
+    input_image 件）+ 扁平 function tools；reasoning.effort→reasoning_effort、
+    max_output_tokens→max_tokens；stream 注入 stream_options.include_usage
+    （responses 面 usage 记账与 response.completed 终态依赖）。不改动入参；
+    形状非法（非 dict / 无可用 input）→ TypeError/ValueError（服务层转 400）。
+    未知件型（reasoning/item_reference 等）跳过。
+    """
+    if not isinstance(body, dict):
+        raise TypeError("body must be a dict")
+    out = {"model": body.get("model")
+           if isinstance(body.get("model"), str) else ""}
+    messages = []
+    instructions = body.get("instructions")
+    if isinstance(instructions, str) and instructions:
+        messages.append({"role": "system", "content": instructions})
+    inp = body.get("input")
+    if isinstance(inp, str):
+        if inp:
+            messages.append({"role": "user", "content": inp})
+    elif isinstance(inp, list):
+        pending_calls = []   # 连续 function_call 件合并为单条 assistant（并行调用正形）
+
+        def _flush_calls():
+            if pending_calls:
+                messages.append({"role": "assistant", "content": None,
+                                 "tool_calls": list(pending_calls)})
+                pending_calls.clear()
+
+        for item in inp:
+            if not isinstance(item, dict):
+                continue
+            itype = item.get("type")
+            if itype is None and item.get("role") is not None:
+                itype = "message"   # EasyInputMessage（无 type 件）
+            if itype == "message":
+                _flush_calls()
+                m = _responses_message_to_chat(item)
+                if m is not None:
+                    messages.append(m)
+            elif itype == "function_call":
+                name = item.get("name")
+                if isinstance(name, str) and name:
+                    pending_calls.append(
+                        {"id": item.get("call_id") or "", "type": "function",
+                         "function": {
+                             "name": name,
+                             "arguments": item.get("arguments")
+                             if isinstance(item.get("arguments"), str)
+                             else "{}"}})
+            elif itype == "function_call_output":
+                _flush_calls()
+                call_id = item.get("call_id")
+                out_val = item.get("output")
+                if isinstance(out_val, str):
+                    content = out_val
+                elif out_val is None:
+                    content = ""
+                else:
+                    content = translate_mod.canonical_json_string(out_val)
+                messages.append({"role": "tool",
+                                 "tool_call_id": call_id or "",
+                                 "content": content})
+            elif itype == "input_image":
+                _flush_calls()
+                img = _responses_image_part(item)
+                if img is not None:
+                    messages.append({"role": "user", "content": [img]})
+            # reasoning / item_reference / 未知件型跳过
+        _flush_calls()
+    elif inp is not None:
+        raise ValueError("input must be a string or an array of items")
+    if not messages:
+        raise ValueError("responses request carries no usable input")
+    out["messages"] = messages
+
+    tools = body.get("tools")
+    if isinstance(tools, list) and tools:
+        chat_tools = []
+        for t in tools:
+            if not isinstance(t, dict) or t.get("type") != "function":
+                continue   # 非 function 工具不转发（S1 同则）
+            fn = {"name": t.get("name") or ""}
+            if isinstance(t.get("description"), str):
+                fn["description"] = t["description"]
+            fn["parameters"] = translate_mod.clean_schema(t.get("parameters"))
+            if isinstance(t.get("strict"), bool):
+                fn["strict"] = t["strict"]
+            chat_tools.append({"type": "function", "function": fn})
+        if chat_tools:
+            out["tools"] = chat_tools
+            tc = body.get("tool_choice")
+            if tc in ("auto", "none", "required"):
+                out["tool_choice"] = tc
+            elif isinstance(tc, dict) and tc.get("type") == "function" \
+                    and isinstance(tc.get("name"), str) and tc["name"]:
+                out["tool_choice"] = {"type": "function",
+                                      "function": {"name": tc["name"]}}
+            pc = body.get("parallel_tool_calls")
+            if isinstance(pc, bool):
+                out["parallel_tool_calls"] = pc
+
+    for key in ("temperature", "top_p"):
+        if body.get(key) is not None:
+            out[key] = body[key]
+    max_out = _responses_positive_int(body.get("max_output_tokens"))
+    if max_out is not None:
+        out["max_tokens"] = max_out
+    reasoning = body.get("reasoning")
+    if isinstance(reasoning, dict) \
+            and isinstance(reasoning.get("effort"), str) \
+            and reasoning["effort"]:
+        out["reasoning_effort"] = reasoning["effort"]
+    if body.get("stream"):
+        out["stream"] = True
+        out["stream_options"] = {"include_usage": True}
+    return out
+
+
+def chat_usage_to_responses(usage):
+    """Chat usage → Responses usage（input/cached/output/total 细分形）。"""
+    if not isinstance(usage, dict):
+        usage = {}
+    prompt = _responses_count(usage.get("prompt_tokens"))
+    out = _responses_count(usage.get("completion_tokens"))
+    details = usage.get("prompt_tokens_details")
+    cached = (_responses_count(details.get("cached_tokens"))
+              if isinstance(details, dict) else 0)
+    cdetails = usage.get("completion_tokens_details")
+    reasoning = (_responses_count(cdetails.get("reasoning_tokens"))
+                 if isinstance(cdetails, dict) else 0)
+    return {"input_tokens": prompt,
+            "input_tokens_details": {"cached_tokens": cached},
+            "output_tokens": out,
+            "output_tokens_details": {"reasoning_tokens": reasoning},
+            "total_tokens": (_responses_count(usage.get("total_tokens"))
+                             or prompt + out)}
+
+
+def _responses_status_of(finish_reason):
+    """finish_reason → (response status, incomplete_details)。"""
+    if finish_reason == "length":
+        return "incomplete", {"reason": "max_output_tokens"}
+    if finish_reason == "content_filter":
+        return "incomplete", {"reason": "content_filter"}
+    return "completed", None
+
+
+def _new_responses_id(prefix):
+    return f"{prefix}_{secrets.token_hex(12)}"
+
+
+def chat_to_responses(obj, *, model=""):
+    """Chat Completions 非流式响应 → Responses response 对象（0.1.19 S2）。
+
+    choices[0].message（content / tool_calls）→ output（message /
+    function_call 件）；finish_reason=length|content_filter → status
+    incomplete + incomplete_details；usage → Responses usage 细分形。
+    """
+    if not isinstance(obj, dict):
+        obj = {}
+    choices = obj.get("choices")
+    choices = choices if isinstance(choices, list) else []
+    ch0 = choices[0] if choices and isinstance(choices[0], dict) else {}
+    msg = ch0.get("message")
+    msg = msg if isinstance(msg, dict) else {}
+    output = []
+    content = msg.get("content")
+    text = ""
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        text = "\n".join(p.get("text") for p in content
+                         if isinstance(p, dict)
+                         and isinstance(p.get("text"), str) and p["text"])
+    if text:
+        output.append({"type": "message", "id": _new_responses_id("msg"),
+                       "status": "completed", "role": "assistant",
+                       "content": [{"type": "output_text", "text": text,
+                                    "annotations": []}]})
+    tcs = msg.get("tool_calls")
+    if isinstance(tcs, list):
+        for tc in tcs:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function")
+            fn = fn if isinstance(fn, dict) else {}
+            name = fn.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            args = fn.get("arguments")
+            output.append({"type": "function_call",
+                           "id": _new_responses_id("fc"),
+                           "status": "completed",
+                           "call_id": tc.get("id") or "",
+                           "name": name,
+                           "arguments": args
+                           if isinstance(args, str) else "{}"})
+    status, incomplete = _responses_status_of(ch0.get("finish_reason"))
+    return {"id": _new_responses_id("resp"), "object": "response",
+            "created_at": int(time.time()), "status": status,
+            "error": None, "incomplete_details": incomplete,
+            "instructions": None, "model": model or obj.get("model") or "",
+            "output": output, "parallel_tool_calls": True,
+            "temperature": None, "top_p": None, "tool_choice": "auto",
+            "tools": [], "metadata": {}, "previous_response_id": None,
+            "reasoning": None, "store": False,
+            "usage": chat_usage_to_responses(obj.get("usage"))}
+
+
+class ChatSseToResponses:
+    """chat.completion.chunk 流 → Responses 标准 SSE 事件流（0.1.19 S2）。
+
+    事件序：response.created → response.in_progress →（逐件）
+    response.output_item.added → response.content_part.added →
+    response.output_text.delta*（或 response.function_call_arguments.delta*）
+    → [DONE] 时 content_part.done / output_item.done → response.completed。
+    无 [DONE] 哨兵（Responses 面以 completed 终态收尾）；EOF 未终态 →
+    event:error 帧（不伪装成功，对齐 S1 同则）。choices 恒取 [0]
+    （网关面 n=1）；delta.reasoning_content 不映射（0.1.19 面外）。
+    """
+
+    def __init__(self, model=""):
+        self._model = model or ""
+        self._terminal = False
+        self._started = False
+        self._seq = 0
+        self._finish = None          # 末者胜（正向桥 I14 同则）
+        self._usage = None           # usage 终块（choices=[] + usage）
+        self._resp_id = _new_responses_id("resp")
+        self._created = int(time.time())
+        self._output = []            # 已收口件（done 形）
+        self._open = None            # 在途件状态（message | tool 二选一）
+        self._output_index = -1
+
+    # ── 事件构造 ──
+
+    def _event(self, etype, **fields):
+        self._seq += 1
+        return (etype, {"type": etype, "sequence_number": self._seq,
+                        **fields})
+
+    def _response_obj(self, status, incomplete, items, usage):
+        return {"id": self._resp_id, "object": "response",
+                "created_at": self._created, "status": status,
+                "error": None, "incomplete_details": incomplete,
+                "instructions": None, "model": self._model, "output": items,
+                "parallel_tool_calls": True, "temperature": None,
+                "top_p": None, "tool_choice": "auto", "tools": [],
+                "metadata": {}, "previous_response_id": None,
+                "reasoning": None, "store": False, "usage": usage}
+
+    def _start(self):
+        if self._started:
+            return []
+        self._started = True
+        obj = self._response_obj("in_progress", None, [], None)
+        return [self._event("response.created", response=obj),
+                self._event("response.in_progress", response=obj)]
+
+    def _abort_events(self, message):
+        self._terminal = True
+        return [self._event("error", code="stream_error", param=None,
+                            message=str(message))]
+
+    def feed(self, event):
+        if self._terminal:
+            return []
+        if event == "[DONE]":
+            return self._complete()
+        if not isinstance(event, dict):
+            return []
+        if isinstance(event.get("error"), (dict, str)) \
+                and event.get("error") is not None:
+            # 内层链错误（反向桥 {"error": …} 载荷）→ error 帧，不伪装成功
+            err = event["error"]
+            msg = (err.get("message") if isinstance(err, dict)
+                   and isinstance(err.get("message"), str) else None)
+            return self._abort_events(msg or "upstream inband error")
+        choices = event.get("choices")
+        choices = choices if isinstance(choices, list) else []
+        if not choices:
+            usage = event.get("usage")
+            if isinstance(usage, dict) and usage:
+                self._usage = usage   # usage 终块（include_usage）
+            return []
+        ch0 = choices[0] if isinstance(choices[0], dict) else {}
+        fr = ch0.get("finish_reason")
+        if isinstance(fr, str) and fr:
+            self._finish = fr
+        delta = ch0.get("delta")
+        delta = delta if isinstance(delta, dict) else {}
+        events = []
+        if isinstance(delta.get("role"), str) and delta["role"]:
+            events += self._start()
+        content = delta.get("content")
+        if isinstance(content, str) and content:
+            events += self._ensure_message_item()
+            item = self._open
+            item["text"] += content
+            events.append(self._event("response.output_text.delta",
+                                      item_id=item["id"],
+                                      output_index=item["output_index"],
+                                      content_index=0, delta=content,
+                                      logprobs=[]))
+        tcs = delta.get("tool_calls")
+        if isinstance(tcs, list):
+            for tc in tcs:
+                if not isinstance(tc, dict):
+                    continue
+                events += self._feed_tool_call(tc)
+        return events
+
+    def finish(self):
+        """上游 EOF：未见 [DONE] → error 帧（截断，不伪装成功）。"""
+        if self._terminal:
+            return []
+        return self._abort_events("upstream stream ended without completion")
+
+    def abort(self, message):
+        if self._terminal:
+            return []
+        return self._abort_events(str(message))
+
+    # ── 内部 ──
+
+    def _ensure_message_item(self):
+        events = self._start()
+        if self._open is not None and self._open["kind"] == "message":
+            return events
+        self._close_open(events)
+        self._output_index += 1
+        self._open = {"kind": "message", "id": _new_responses_id("msg"),
+                      "output_index": self._output_index, "text": ""}
+        item = {"type": "message", "id": self._open["id"],
+                "status": "in_progress", "role": "assistant", "content": []}
+        events.append(self._event("response.output_item.added",
+                                  output_index=self._output_index,
+                                  item=item))
+        events.append(self._event("response.content_part.added",
+                                  item_id=self._open["id"],
+                                  output_index=self._output_index,
+                                  content_index=0,
+                                  part={"type": "output_text", "text": "",
+                                        "annotations": []}))
+        return events
+
+    def _feed_tool_call(self, tc):
+        events = []
+        fn = tc.get("function")
+        fn = fn if isinstance(fn, dict) else {}
+        idx = tc.get("index")
+        idx = 0 if not isinstance(idx, int) or isinstance(idx, bool) else idx
+        if self._open is None or self._open["kind"] != "tool" \
+                or self._open["index"] != idx:
+            events += self._start()
+            self._close_open(events)
+            self._output_index += 1
+            self._open = {"kind": "tool", "index": idx,
+                          "id": _new_responses_id("fc"),
+                          "output_index": self._output_index,
+                          "call_id": tc.get("id") or "",
+                          "name": fn.get("name") or "", "arguments": ""}
+            item = {"type": "function_call", "id": self._open["id"],
+                    "status": "in_progress",
+                    "call_id": self._open["call_id"],
+                    "name": self._open["name"], "arguments": ""}
+            events.append(self._event("response.output_item.added",
+                                      output_index=self._output_index,
+                                      item=item))
+        chunk = fn.get("arguments")
+        if isinstance(chunk, str) and chunk:
+            self._open["arguments"] += chunk
+            events.append(self._event(
+                "response.function_call_arguments.delta",
+                item_id=self._open["id"],
+                output_index=self._open["output_index"],
+                delta=chunk))
+        return events
+
+    def _close_open(self, events):
+        """收口在途件：content_part.done/output_item.done 落 events。"""
+        item = self._open
+        if item is None:
+            return
+        self._open = None
+        if item["kind"] == "message":
+            part = {"type": "output_text", "text": item["text"],
+                    "annotations": []}
+            events.append(self._event("response.content_part.done",
+                                      item_id=item["id"],
+                                      output_index=item["output_index"],
+                                      content_index=0, part=part))
+            done = {"type": "message", "id": item["id"],
+                    "status": "completed", "role": "assistant",
+                    "content": [part]}
+        else:
+            done = {"type": "function_call", "id": item["id"],
+                    "status": "completed", "call_id": item["call_id"],
+                    "name": item["name"], "arguments": item["arguments"]}
+        events.append(self._event("response.output_item.done",
+                                  output_index=item["output_index"],
+                                  item=done))
+        self._output.append(done)
+
+    def _complete(self):
+        events = self._start()
+        self._close_open(events)
+        status, incomplete = _responses_status_of(self._finish)
+        usage = chat_usage_to_responses(self._usage)
+        obj = self._response_obj(status, incomplete, list(self._output),
+                                 usage)
+        events.append(self._event("response.completed", response=obj))
+        self._terminal = True
+        return events
+
+
+class ResponsesSseChain:
+    """反向桥两级链（0.1.19 S2）：内层 AnthropicSseToChat（Anthropic SSE →
+    chat.completion.chunk）× 外层 ChatSseToResponses（chat chunk → Responses
+    事件流）。内层 [DONE]/error 载荷按外层语义续转，出站恒 Responses 形。"""
+
+    def __init__(self, inner, model=""):
+        self._inner = inner
+        self._outer = ChatSseToResponses(model=model)
+
+    def _relay(self, inner_events):
+        events = []
+        for _, payload in inner_events:
+            events += self._outer.feed("[DONE]" if payload == "[DONE]"
+                                       else payload)
+        return events
+
+    def feed(self, event):
+        return self._relay(self._inner.feed(event))
+
+    def finish(self):
+        return self._relay(self._inner.finish())
+
+    def abort(self, message):
+        return self._relay(self._inner.abort(message))
 
 
 def _cloud_backoff(attempt: int) -> float:
@@ -477,11 +1009,29 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             self.end_headers()
             self.wfile.write(body)
 
+        def _err_json(self, code: int, payload: dict,
+                      headers: dict | None = None) -> None:
+            """推理分派错误出站（S2）：responses 入站时把网关平面错误信封
+            {"error": <str>, …} 升格为 OpenAI error 对象形（responses 形
+            信封——同错误信封面语义）；其余协议/形态原样透出。"""
+            if getattr(self, "_resp_mode", False) \
+                    and isinstance(payload, dict) \
+                    and isinstance(payload.get("error"), str):
+                err = payload["error"]
+                status_code = payload.get("status")
+                payload = _responses_error_envelope(
+                    err,
+                    etype="invalid_request_error" if 400 <= code < 500
+                    else "api_error",
+                    code=status_code if isinstance(status_code, str) else err)
+            self._json(code, payload, headers=headers)
+
         def _pool_error_json(self, path: str, status: int, code: str,
                              model: str, message: str | None = None) -> None:
             """A-PS1/A-PS2：池错误信封按入站协议成形 + 503 类附 Retry-After
             （IF _send_pool_error_openai/_anthropic 同构）——/v1/messages 回
-            Anthropic error 信封，openai 入口回 {"error","status"} 形。"""
+            Anthropic error 信封，responses 入口回 OpenAI error 对象形
+            （S2 responses 形信封），其余 openai 入口回 {"error","status"} 形。"""
             headers = ({"Retry-After": str(_POOL_RETRY_AFTER_S)}
                        if status == 503 else None)
             if message is None:
@@ -492,6 +1042,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                     "error": {"type": etype,
                                               "message": message}},
                            headers=headers)
+            elif getattr(self, "_resp_mode", False):
+                self._json(status, _responses_error_envelope(
+                    message,
+                    etype="invalid_request_error" if status < 500
+                    else "api_error", code=code),
+                    headers=headers)
             else:
                 self._json(status, {"error": message, "status": code},
                            headers=headers)
@@ -2147,7 +2703,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
         def _pool_forward_once(self, cand, path: str, model: str, payload,
                                body: bytes, t0: float, cproviders: dict,
                                engines_cfg: dict, upstreams_cfg: dict,
-                               remaining: float) -> "pools_mod.AttemptResult":
+                               remaining: float,
+                               resp_mode: bool = False
+                               ) -> "pools_mod.AttemptResult":
             """块4 T5（修订 A）：池候选单次传输——非 200 缓冲不落笔（交动作表）、
             200 落笔即 committed、连接失败不写客户端；直路由转发段零改动。
             本段实现 cloud、profile 与 local 候选：base/协议判定序与直路由同源
@@ -2175,8 +2733,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 else:
                     base_url = crec.get("openai_base")
                     if not base_url:
-                        return pools_mod.AttemptResult(status=None, error="unreachable")
-                    bridge, upstream_path = False, CHAT_COMPLETIONS
+                        # 反向桥（0.1.19 S1）：仅声明 anthropic_base 的
+                        # provider 候选——OpenAI Chat 入站映射为 /v1/messages
+                        anth_base = crec.get("anthropic_base")
+                        if not anth_base:
+                            return pools_mod.AttemptResult(status=None,
+                                                           error="unreachable")
+                        base_url = anth_base
+                        bridge = "reverse"
+                        upstream_path = _anthropic_messages_path(anth_base)
+                    else:
+                        bridge, upstream_path = False, CHAT_COMPLETIONS
                 pl = dict(payload) if isinstance(payload, dict) else {}
                 pl["model"] = target_model
             elif c.get("kind") == "profile":
@@ -2243,12 +2810,25 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         return pools_mod.AttemptResult(status=400,
                                                        error="invalid_request")
                     bridge, upstream_path = True, CHAT_COMPLETIONS
+                elif path == CHAT_COMPLETIONS and es.get("anthropic_native"):
+                    # 反向桥（0.1.19 S1）：OpenAI Chat 入站 × anthropic_native
+                    # 引擎候选（与直路由引擎分支同判定）
+                    bridge, upstream_path = "reverse", ANTHROPIC_MESSAGES
                 else:
                     bridge, upstream_path = False, path
                     upstream_body = json.dumps(pl).encode()
             else:
                 return pools_mod.AttemptResult(status=None, error="local_not_ready")
-            if bridge:
+            if bridge == "reverse":
+                # 反向桥（0.1.19 S1）：OpenAI Chat 候选请求 → Anthropic
+                # messages JSON 字节（模型名改写已随 pl 完成）
+                upstream_body = self._translate_chat_or_none(pl)
+                if upstream_body is None:
+                    # 畸形 /v1/chat/completions：请求形状问题对所有同形候选
+                    # 同样成立 → 400 交动作表（正向桥 I18 同语义）
+                    return pools_mod.AttemptResult(status=400,
+                                                   error="invalid_request")
+            elif bridge:
                 upstream_body = self._translate_messages_or_none(pl)
                 if upstream_body is None:
                     # 畸形 /v1/messages：请求形状问题对所有同形候选同样成立
@@ -2270,7 +2850,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     opts.setdefault("include_usage", True)
                     pl["stream_options"] = opts
                 upstream_body = json.dumps(pl).encode()
-            if bridge:
+            if bridge == "reverse":
+                # 反向桥：候选上游原生 Anthropic → anthropic 头形（直通同形）
+                headers = {"Content-Type": "application/json",
+                           "anthropic-version": "2023-06-01"}
+                if eng_key:
+                    headers["x-api-key"] = eng_key
+            elif bridge:
                 headers = {"Content-Type": "application/json"}
                 if eng_key:
                     headers["Authorization"] = f"Bearer {eng_key}"
@@ -2331,7 +2917,34 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # 落笔旗标：泵阶段一旦开始写客户端，后续异常一律按 committed 收场
             #（防线：传输异常后绝不在同一连接写第二响应——协议腐坏防线）
             self._pool_client_write = True
-            if bridge and is_sse:
+            if bridge == "reverse" and is_sse:
+                # 反向桥：Anthropic SSE → chat.completion.chunk（0.1.19 S1）；
+                # responses 入站（S2）再链 ChatSseToResponses 出站两级链
+                machine = anthropic_reverse.AnthropicSseToChat(
+                    model=target_model)
+                if resp_mode:
+                    machine = ResponsesSseChain(machine, model=target_model)
+                sent, client_broken, upstream_broken, bridge_err = \
+                    self._bridge_sse_pump(resp, scanner, machine)
+                rec_status = 200
+            elif bridge == "reverse":
+                sent, client_broken, upstream_broken, rec_status = \
+                    self._bridge_json_response(
+                        resp, scanner, target_model, acc,
+                        direction=("responses_rev" if resp_mode else "chat"))
+            elif resp_mode and is_sse:
+                # S2 responses 入站 × openai 上游候选：chunk 流 → Responses
+                # 事件流（记账仍吃上游原始行）
+                sent, client_broken, upstream_broken, bridge_err = \
+                    self._bridge_sse_pump(
+                        resp, scanner, ChatSseToResponses(model=target_model))
+                rec_status = 200
+            elif resp_mode:
+                # S2 responses 入站 × openai 上游候选非流式（含非 200 终态）
+                sent, client_broken, upstream_broken, rec_status = \
+                    self._bridge_json_response(resp, scanner, target_model,
+                                               acc, direction="responses")
+            elif bridge and is_sse:
                 sent, client_broken, upstream_broken, bridge_err = \
                     self._bridge_sse_pump(
                         resp, scanner, translate_mod.SseToAnthropic(model=target_model))
@@ -2370,7 +2983,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                    body: bytes, t0: float, *,
                                    route: str | None = None,
                                    original_model: str | None = None,
-                                   acct_original_model: bool = False) -> None:
+                                   acct_original_model: bool = False,
+                                   resp_mode: bool = False) -> None:
             """块4 T5（R5）：数据面池分支——fabric-* 已由派发最前分流至此。
             出口 _record 一次 + pool_summary v1（N7）。
             S5b #2：池数据面单一事务快照——pools 域 + profiles/bindings/凭据
@@ -2488,7 +3102,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 try:
                     return self._pool_forward_once(
                         cand, path, model, payload, body, t0, cproviders,
-                        engines_cfg, upstreams_cfg, remaining)
+                        engines_cfg, upstreams_cfg, remaining,
+                        resp_mode=resp_mode)
                 except Exception:
                     # 终审 I7 保守语义的腐坏防线：落笔后异常 → committed 形态
                     # 收场（绝不写第二响应）；未落笔异常照常交动作表
@@ -2576,8 +3191,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     "type": _POOL_UPSTREAM_STATUS_TYPES.get(status, "api_error"),
                     "message": detail_msg}})
             else:
-                self._json(status, {"error": detail_msg,
-                                    "status": out.error_code or "upstream_error"})
+                self._err_json(status, {"error": detail_msg,
+                                        "status": out.error_code
+                                        or "upstream_error"})
 
 
         def _handle_put_engines(self, body: bytes) -> None:
@@ -3243,6 +3859,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # 终审 I-C：审计名逐请求重置——keep-alive 连接上前一请求的 key_name
             # 不得残留到无凭据的后继请求
             self._req_key_name = None
+            # S2：responses 出站适配旗标（逐请求重置——keep-alive 同 I-C 则）
+            self._resp_mode = False
             req_route = route or path
             body = self._read_body()
             try:
@@ -3318,6 +3936,40 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     self._json(401, {"error": "invalid_api_key"})
                     return
 
+            # S2（0.1.19，#92 §2.2.1）：无状态 /v1/responses 入站适配——
+            # 状态门禁 fail-closed（网关绝不建会话状态库）+ 请求体映射至
+            # Chat Completions（R-O2-2：0.1.19 无原生 responses 目标，
+            # responses_native 声明字段预留未用——一律映射）。此后 path
+            # 协议面 = chat，复用既有寻址/池选/桥转发与记账；req_route
+            # 保持 /v1/responses（记账 route 列 = 真实入站路由）。
+            if path == RESPONSES:
+                self._resp_mode = True
+                reject_state = responses_state_reject(payload)
+                if reject_state is not None:
+                    self._record(req_route, model, None, 400, _ms(t0),
+                                 len(body), 0, "unsupported_stateful_response")
+                    self._emit("routing", "warning", model, 400,
+                               "unsupported_stateful_response",
+                               "responses 状态门禁拒绝（网关无会话状态库，fail-closed）",
+                               "去掉 previous_response_id，随请求携带完整 input 重放")
+                    self._json(400, _responses_error_envelope(
+                        reject_state, code="unsupported_stateful_response"))
+                    return
+                try:
+                    payload = responses_to_chat(payload)
+                except (TypeError, ValueError, AttributeError, KeyError):
+                    self._record(req_route, model, None, 400, _ms(t0),
+                                 len(body), 0, "invalid_request")
+                    self._emit("routing", "warning", model, 400,
+                               "invalid_request",
+                               "/v1/responses 请求体形状非法（入站适配拒收）")
+                    self._json(400, _responses_error_envelope(
+                        "/v1/responses 请求体形状非法"
+                        "（instructions/input/tools 映射拒收）"))
+                    return
+                body = json.dumps(payload).encode()
+                path = CHAT_COMPLETIONS   # 协议分派 = chat（记账 req_route 不变）
+
             # S4 入口 2（#92 §2.1.3）：路径前缀入口——池由 URL 锁定，先于
             # fabric- 前缀判定（请求体即便写 fabric-* 也不改道：路由唯一
             # 事实源是路径；请求体 model 名原样保留记账）。
@@ -3333,13 +3985,18 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # 事务快照在处理器内一次读全。
             if isinstance(model, str) and model.startswith("fabric-"):
                 return self._handle_pool_inference(
-                    path, model, payload, body, t0)
+                    path, model, payload, body, t0, route=req_route,
+                    resp_mode=self._resp_mode)
 
             # D4 对等模型源解析（块7 O1 S5，#92 §2.2.2）：<source>/<model> 显式
             # 寻址 + 裸名确定性解析（本地就绪引擎 > default_route 远程源 > 字典
             # 序首启用源 > cloud 既有解析）；跨源同名不再互斥（D4 裁决行）。
             # 解析只定转发目标，不写任何配置域；无命中 → 既有 404 no_route。
-            bridge = False  # 云路由分支不转换（per-protocol base 即协议声明）
+            # bridge 三态（0.1.19 S1 反向桥起）：False=协议匹配直通（原生
+            # 短路，仅别名/池改写最小替换）| True=正向桥（Anthropic 入站 ×
+            # OpenAI 上游，响应转回 Anthropic 形）| "reverse"=反向桥
+            # （OpenAI Chat 入站 × Anthropic 原生上游，响应转回 OpenAI 形）
+            bridge = False
             cloud_route = False  # A-B1/A-B3：云分支旗标（显式 UA / 同目标重试）
             engines_cfg = config.read_engines(root)["engines"]
             cproviders = cloud_mod.read_cloud(root)["providers"]
@@ -3347,10 +4004,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 model if isinstance(model, str) else None,
                 engines_cfg, view["upstreams"], cproviders)
             if resolved is None:
-                self._record(path, model, None, 404, _ms(t0), len(body), 0, "no_route")
+                self._record(req_route, model, None, 404, _ms(t0), len(body), 0, "no_route")
                 self._emit("routing", "warning", model, 404, "no_route",
                            "模型未声明于任何引擎、上游或云端（检查路由配置）")
-                self._json(404, {"error": "no_route", "model": model})
+                self._err_json(404, {"error": "no_route", "model": model})
                 return
             eng_id = resolved[1] if resolved[0] == "engine" else None
             if eng_id is not None:
@@ -3363,17 +4020,18 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # E7：能力包卸载在途 → 数据面 503（窗口可见；卸载完成自然 404 化）
                 prec = packs_mod.read_state(root)["packs"].get(eng_id)
                 if prec and prec.get("stage") == "removing":
-                    self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
+                    self._record(req_route, model, eng_id, 503, _ms(t0), len(body), 0,
                                  "pack_uninstalling")
-                    self._json(503, {"error": "pack_uninstalling", "engine": eng_id})
+                    self._err_json(503, {"error": "pack_uninstalling",
+                                         "engine": eng_id})
                     return
                 if mgr.switch_target is not None and mgr.switch_target != eng_id:
-                    self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
+                    self._record(req_route, model, eng_id, 503, _ms(t0), len(body), 0,
                                  "engine_switching")
                     self._emit("routing", "warning", model, 503, "switching（引擎切换进行中）",
                                "模型切换未完成（Retry-After 后重试）", f"engine={eng_id}")
-                    self._json(503, {"error": "switching", "model": model},
-                               headers={"Retry-After": "30"})
+                    self._err_json(503, {"error": "switching", "model": model},
+                                   headers={"Retry-After": "30"})
                     return
                 try:
                     kind, _ = mgr.classify(eng_id, es)
@@ -3381,30 +4039,34 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     if exc.http == 409:
                         self._emit("config", "info", model, 409, exc.code,
                                    "生命周期操作并发冲突（操作方为管理面）", f"engine={eng_id}")
-                    self._json(exc.http, {"error": exc.code, "detail": exc.detail})
+                    self._err_json(exc.http, {"error": exc.code,
+                                              "detail": exc.detail})
                     return
                 if mgr.store.get_sleeping() == eng_id:
-                    self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
+                    self._record(req_route, model, eng_id, 503, _ms(t0), len(body), 0,
                                  "engine_sleeping")
                     self._emit("routing", "info", model, 503, "engine_sleeping",
                                "引擎处于睡眠态（经控制台 wake 或直接请求唤醒）", f"engine={eng_id}")
-                    self._json(503, {"error": "engine_sleeping", "engine": eng_id})
+                    self._err_json(503, {"error": "engine_sleeping",
+                                         "engine": eng_id})
                     return
                 if kind == "foreign":
-                    self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
+                    self._record(req_route, model, eng_id, 503, _ms(t0), len(body), 0,
                                  "engine_foreign")
                     self._emit("routing", "info", model, 503, "engine_foreign",
                                "引擎端口被外部进程持有（AF 不越权处置）", f"engine={eng_id}")
-                    self._json(503, {"error": "engine_foreign", "engine": eng_id,
-                                     "detail": "端口由非 AF 账本进程持有（只读观测）"})
+                    self._err_json(503, {"error": "engine_foreign",
+                                         "engine": eng_id,
+                                         "detail": "端口由非 AF 账本进程持有（只读观测）"})
                     return
                 if kind != "owned":
-                    self._record(path, model, eng_id, 503, _ms(t0), len(body), 0,
+                    self._record(req_route, model, eng_id, 503, _ms(t0), len(body), 0,
                                  "engine_unavailable")
                     self._emit("routing", "warning", model, 503, "engine_unavailable",
                                "引擎未启动（控制台启动或检查引擎配置）", f"engine={eng_id}")
-                    self._json(503, {"error": "engine_unavailable", "engine": eng_id,
-                                     "detail": "引擎未运行（控制台可启动）"})
+                    self._err_json(503, {"error": "engine_unavailable",
+                                         "engine": eng_id,
+                                         "detail": "引擎未运行（控制台可启动）"})
                     return
                 target_id = eng_id
                 base_url = f"http://127.0.0.1:{es['port']}"
@@ -3416,7 +4078,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     upstream_body = self._translate_messages_or_none(payload)
                     if upstream_body is None:
                         # 畸形 /v1/messages → 400 Anthropic 信封，不 500（I18）
-                        self._record(path, model, eng_id, 400, _ms(t0),
+                        self._record(req_route, model, eng_id, 400, _ms(t0),
                                      len(body), 0, "invalid_request")
                         self._emit("routing", "warning", model, 400,
                                    "invalid_request",
@@ -3426,6 +4088,24 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         return
                     upstream_path = CHAT_COMPLETIONS
                     bridge = True
+                elif path == CHAT_COMPLETIONS and es.get("anthropic_native"):
+                    # 反向桥（0.1.19 S1，#92 §2.2.1）：OpenAI Chat 入站 ×
+                    # anthropic_native 引擎 → /v1/messages 转发，响应转回
+                    # OpenAI 形。寻址改写已写入 payload（转换自然携带）。
+                    upstream_body = self._translate_chat_or_none(payload)
+                    if upstream_body is None:
+                        # 畸形 /v1/chat/completions → 400 OpenAI 信封，不 500
+                        self._record(req_route, model, eng_id, 400, _ms(t0),
+                                     len(body), 0, "invalid_request")
+                        self._emit("routing", "warning", model, 400,
+                                   "invalid_request",
+                                   "/v1/chat/completions 请求体形状非法（反向桥拒收）")
+                        self._json(400, anthropic_reverse.
+                                   map_upstream_error_to_chat(
+                                       400, b"invalid request body")[1])
+                        return
+                    upstream_path = ANTHROPIC_MESSAGES
+                    bridge = "reverse"
                 else:
                     # D4 寻址改写：寻址形态转发需重组 body（verbatim 仅限未
                     # 改名——终审 I5 同则）；桥路径已在上方随 payload 改写
@@ -3473,7 +4153,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         else:
                             base_url = crec.get("openai_base")
                             if not base_url:
-                                self._record(path, model, provider_name, 404, _ms(t0),
+                                self._record(req_route, model, provider_name, 404, _ms(t0),
                                              len(body), 0, "no_route")
                                 self._emit("routing", "warning", model, 404, "no_route",
                                            "云端 provider 未配置可服务 anthropic 的 base"
@@ -3484,7 +4164,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             upstream_body = self._translate_messages_or_none(payload)
                             if upstream_body is None:
                                 # 畸形 /v1/messages → 400 Anthropic 信封，不 500（I18）
-                                self._record(path, model, target_id, 400, _ms(t0),
+                                self._record(req_route, model, target_id, 400, _ms(t0),
                                              len(body), 0, "invalid_request")
                                 self._emit("routing", "warning", model, 400,
                                            "invalid_request",
@@ -3497,15 +4177,42 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     else:
                         base_url = crec.get("openai_base")
                         if not base_url:
-                            self._record(path, model, provider_name, 404, _ms(t0), len(body), 0,
-                                         "no_route")
-                            self._emit("routing", "warning", model, 404, "no_route",
-                                       "云端 provider 未配置该协议的 base（检查 provider 编辑）",
-                                       f"cloud={provider_name}")
-                            self._json(404, {"error": "no_route", "model": model})
-                            return
-                        upstream_body = json.dumps(payload).encode() if aliased else body
-                        upstream_path = "/chat/completions"
+                            # 反向桥（0.1.19 S1）：仅声明 anthropic_base 的
+                            # provider——OpenAI Chat 入站映射为 /v1/messages
+                            anth_base = crec.get("anthropic_base")
+                            if not anth_base:
+                                self._record(req_route, model, provider_name, 404,
+                                             _ms(t0), len(body), 0,
+                                             "no_route")
+                                self._emit("routing", "warning", model, 404,
+                                           "no_route",
+                                           "云端 provider 未配置该协议的 base（检查 provider 编辑）",
+                                           f"cloud={provider_name}")
+                                self._err_json(404, {"error": "no_route",
+                                                     "model": model})
+                                return
+                            base_url = anth_base
+                            upstream_body = self._translate_chat_or_none(payload)
+                            if upstream_body is None:
+                                # 畸形 /v1/chat/completions → 400 OpenAI 信封
+                                self._record(req_route, model, target_id, 400,
+                                             _ms(t0), len(body), 0,
+                                             "invalid_request")
+                                self._emit("routing", "warning", model, 400,
+                                           "invalid_request",
+                                           "/v1/chat/completions 请求体形状非法（反向桥拒收）")
+                                self._json(400, anthropic_reverse.
+                                           map_upstream_error_to_chat(
+                                               400, b"invalid request body")[1])
+                                return
+                            # A-B11 双约定（尾 /v1 → +/messages；裸 base →
+                            # +/v1/messages，IF forwarder.py:375-379 同构）
+                            upstream_path = _anthropic_messages_path(anth_base)
+                            bridge = "reverse"
+                        else:
+                            upstream_body = (json.dumps(payload).encode()
+                                             if aliased else body)
+                            upstream_path = "/chat/completions"
                 else:
                     target_id, upstream = found
                     eng_key = upstream["api_key"]
@@ -3522,7 +4229,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         # 2) 双端点 binding（anthropic_base_url）→ 原生直通（0.1.7 契约）；
                         # 3) 仅 openai_base_url → 网关桥接（anthropic→openai）。
                         if not _profile_ingress_allows(upstream, "anthropic"):
-                            self._record(path, model, target_id, 404, _ms(t0),
+                            self._record(req_route, model, target_id, 404, _ms(t0),
                                          len(body), 0, "anthropic_ingress_disabled")
                             self._emit("routing", "warning", model, 404,
                                        "anthropic_ingress_disabled",
@@ -3544,7 +4251,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             upstream_body = self._translate_messages_or_none(payload)
                             if upstream_body is None:
                                 # 畸形 /v1/messages → 400 Anthropic 信封，不 500（I18）
-                                self._record(path, model, target_id, 400, _ms(t0),
+                                self._record(req_route, model, target_id, 400, _ms(t0),
                                              len(body), 0, "invalid_request")
                                 self._emit("routing", "warning", model, 400,
                                            "invalid_request",
@@ -3558,15 +4265,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         # S5b #1：ingress.openai == false → 显式 404（与
                         # anthropic 门同族对称；池候选转发同门同判）
                         if not _profile_ingress_allows(upstream, "openai"):
-                            self._record(path, model, target_id, 404, _ms(t0),
+                            self._record(req_route, model, target_id, 404, _ms(t0),
                                          len(body), 0, "openai_ingress_disabled")
                             self._emit("routing", "warning", model, 404,
                                        "openai_ingress_disabled",
                                        "上游声明不接纳 openai 入口"
                                        "（检查 profile ingress.openai）",
                                        f"upstream={target_id}")
-                            self._json(404, {"error": "openai_ingress_disabled",
-                                             "model": model})
+                            self._err_json(404, {"error": "openai_ingress_disabled",
+                                                 "model": model})
                             return
                         base_url = upstream["openai_base_url"]
                         # D4 寻址改写：改名需重组（verbatim 仅限未改名）
@@ -3575,7 +4282,14 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         upstream_path = path
                         bridge = False
 
-            if bridge:
+            if bridge == "reverse":
+                # 反向桥：上游原生 Anthropic → anthropic-version + x-api-key
+                #（原生直通同形；bridge 取值 False|True|"reverse"，True=正向桥）
+                headers = {"Content-Type": "application/json",
+                           "anthropic-version": "2023-06-01"}
+                if eng_key:
+                    headers["x-api-key"] = eng_key
+            elif bridge:
                 # 上游实际说 OpenAI → Bearer（不发 anthropic-version/x-api-key）
                 headers = {"Content-Type": "application/json"}
                 if eng_key:
@@ -3699,34 +4413,43 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 break
 
             if unreachable is not None:
-                self._record(path, model, target_id, 502, _ms(t0), len(upstream_body), 0,
+                self._record(req_route, model, target_id, 502, _ms(t0), len(upstream_body), 0,
                              "upstream_unreachable")
                 self._emit("model", "error", model, 502, "upstream_unreachable",
                            "上游引擎/服务不可达（检查进程与端口）", f"target={target_id}")
+                if bridge == "reverse":
+                    # OpenAI 客户端 → OpenAI error 信封
+                    self._json(502, anthropic_reverse.map_upstream_error_to_chat(
+                        502, f"upstream unreachable: {unreachable}".encode())[1])
+                    return
                 if bridge:
                     # Anthropic 客户端 → error 信封（不裸 {"error": …}）
                     self._json(502, translate_mod.map_upstream_error(
                         502, f"upstream unreachable: {unreachable}".encode())[1])
                     return
-                self._json(502, {"error": "upstream_unreachable",
-                                 "detail": str(unreachable)})
+                self._err_json(502, {"error": "upstream_unreachable",
+                                     "detail": str(unreachable)})
                 return
             if resp is None or resp_discarded:
                 # 二轮 M4：客户端断连/截止线到期且无保留响应——记账 + 有界
                 # 网关错误（固定文案，不含上游内容），绝不泵已丢弃流
-                self._record(path, model, target_id, 502, _ms(t0),
+                self._record(req_route, model, target_id, 502, _ms(t0),
                              len(upstream_body), 0, "upstream_retry_exhausted")
                 self._emit("model", "error", model, 502,
                            "upstream_retry_exhausted",
                            "直路云重试预算耗尽或客户端断连（无完整上游响应可交付）",
                            f"target={target_id}")
+                if bridge == "reverse":
+                    self._json(502, anthropic_reverse.map_upstream_error_to_chat(
+                        502, b"upstream retry budget exhausted")[1])
+                    return
                 if bridge:
                     self._json(502, translate_mod.map_upstream_error(
                         502, b"upstream retry budget exhausted")[1])
                     return
-                self._json(502, {"error": "upstream_retry_exhausted",
-                                 "detail": "cloud retry budget exhausted"
-                                           "（无完整上游响应可交付）"})
+                self._err_json(502, {"error": "upstream_retry_exhausted",
+                                     "detail": "cloud retry budget exhausted"
+                                               "（无完整上游响应可交付）"})
                 return
 
             # 二轮 M3 + 六波 5：流式独立 idle 超时仅在最终「成功」响应接受后
@@ -3760,9 +4483,41 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             upstream_broken = False
             rec_status = resp_status
             bridge_err = None  # 块3 T2：桥接路径错误分类（inband_error/stream_truncated）
-            if bridge and is_sse and resp_status == 200:
+            if bridge == "reverse" and is_sse and resp_status == 200:
                 # 状态先行（I13）：非 200 的 SSE 体走错误映射，不按 200 泵给客户端
                 # 原始 chunk 喂 scanner（记账不丢），转换事件写客户端
+                # 反向桥：Anthropic SSE → chat.completion.chunk（0.1.19 S1）；
+                # responses 入站（S2）再链 ChatSseToResponses 出站两级链
+                machine = anthropic_reverse.AnthropicSseToChat(model=model)
+                if self._resp_mode:
+                    machine = ResponsesSseChain(machine, model=model)
+                sent, client_broken, upstream_broken, bridge_err = \
+                    self._bridge_sse_pump(resp, scanner, machine)
+            elif bridge == "reverse":
+                sent, client_broken, upstream_broken, rec_status = \
+                    self._bridge_json_response(resp, scanner, model, acc,
+                                               extra_headers=(
+                                                   {"Retry-After": retry_after_out}
+                                                   if retry_after_out else None),
+                                               direction=("responses_rev"
+                                                          if self._resp_mode
+                                                          else "chat"))
+            elif self._resp_mode and is_sse and resp_status == 200:
+                # S2 responses 入站 × openai 上游：chat.completion.chunk 流
+                # → Responses 标准 SSE 事件流（记账仍吃上游原始行）
+                sent, client_broken, upstream_broken, bridge_err = \
+                    self._bridge_sse_pump(resp, scanner,
+                                          ChatSseToResponses(model=model))
+            elif self._resp_mode:
+                # S2 responses 入站 × openai 上游非流式（含非 200 终态错误
+                # 体）——有界读全 → response 对象 / responses 错误信封
+                sent, client_broken, upstream_broken, rec_status = \
+                    self._bridge_json_response(resp, scanner, model, acc,
+                                               extra_headers=(
+                                                   {"Retry-After": retry_after_out}
+                                                   if retry_after_out else None),
+                                               direction="responses")
+            elif bridge and is_sse and resp_status == 200:
                 sent, client_broken, upstream_broken, bridge_err = self._bridge_sse_pump(
                     resp, scanner, translate_mod.SseToAnthropic(model=model))
             elif bridge:
@@ -3817,7 +4572,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             error = ("client_write_failed" if client_broken
                      else ("upstream_disconnected" if upstream_broken
                            else (bridge_err or scan_err or premature)))
-            self._record(path, model, target_id, rec_status, _ms(t0), len(upstream_body), sent,
+            self._record(req_route, model, target_id, rec_status, _ms(t0), len(upstream_body), sent,
                          error, ttft_ms=ttft, tokens_in=tokens_in,
                          tokens_in_cached=tokens_cached, tokens_out=tokens_out)
 
@@ -3830,10 +4585,23 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             except (TypeError, ValueError, AttributeError, KeyError):
                 return None
 
+        @staticmethod
+        def _translate_chat_or_none(payload):
+            """OpenAI Chat 请求体 → Anthropic messages JSON 字节（0.1.19 S1
+            反向桥）；形状非法 → None（400 OpenAI 信封，正向桥 I18 同则）。"""
+            try:
+                return json.dumps(
+                    anthropic_reverse.chat_to_anthropic(payload)).encode()
+            except (TypeError, ValueError, AttributeError, KeyError):
+                return None
+
         def _bridge_sse_pump(self, resp, scanner, machine):
             """桥接 SSE 泵：上游 data 行喂转换机，事件字节写客户端。
             [DONE] 终态后停读停计账（I15）；超长 data 行封顶（I17）；
-            流内错误帧/截断由转换机产出 event:error（I12），不伪装成功。"""
+            流内错误帧/截断由转换机产出 event:error（I12），不伪装成功。
+            0.1.19 S1 反向桥：name=None 的帧 = 纯 data 行（OpenAI chunk
+            无事件名，anthropic_reverse.chat_sse_bytes 序列化）；其
+            {"error": …} 载荷与 event:error 帧同入错误分类与脱敏。"""
             _SSE_LINE_CAP = 1 << 20  # 单条 data 行缓冲上限（I17）
             sent = 0
             client_broken = False
@@ -3842,15 +4610,23 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             done = False
             err_kind = None  # 块3 T2：feed 来源=带内错误；finish 截断=流截断
 
+            def _is_error_frame(event):
+                name, payload = event
+                return name == "error" or (
+                    name is None and isinstance(payload, dict)
+                    and payload.get("error") is not None)
+
             def emit(events, source="feed"):
                 nonlocal sent, client_broken, err_kind
                 if client_broken or not events:
                     return
-                if err_kind is None and any(e[0] == "error" for e in events):
+                if err_kind is None and any(_is_error_frame(e)
+                                            for e in events):
                     err_kind = "inband_error" if source == "feed" else "stream_truncated"
                 out_events = []
                 for name, payload in events:
-                    if name == "error" and isinstance(payload, dict):
+                    if _is_error_frame((name, payload)) \
+                            and isinstance(payload, dict):
                         # 终审 I11：错误 message 可能平铺或嵌套在 error 对象里
                         if isinstance(payload.get("message"), str):
                             payload = {**payload, "message":
@@ -3862,7 +4638,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                        {**err, "message":
                                         _scrub_secret_text(err["message"])}}
                     out_events.append((name, payload))
-                blob = b"".join(translate_mod.sse_event_bytes(e) for e in out_events)
+                parts = []
+                for name, payload in out_events:
+                    parts.append(translate_mod.sse_event_bytes((name, payload))
+                                 if name is not None else
+                                 anthropic_reverse.chat_sse_bytes(payload))
+                blob = b"".join(parts)
                 try:
                     self.wfile.write(blob)
                     self.wfile.flush()
@@ -3915,9 +4696,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             return sent, client_broken, upstream_broken, err_kind
 
         def _bridge_json_response(self, resp, scanner, model, acc,
-                                  extra_headers: dict | None = None):
+                                  extra_headers: dict | None = None,
+                                  direction: str = "anthropic"):
             """桥接非流式：读全（≤1MB 采账，原始体进 acc 供 usage 解析）
             → 转换 → Anthropic 信封。200 内嵌错误体同样映射（I13）。
+            direction（0.1.19 S1 反向桥）："anthropic"（缺省，正向桥——
+            OpenAI 响应 → Anthropic 信封）| "chat"（反向桥——Anthropic
+            message → OpenAI chat.completion 信封，错误换 OpenAI 外壳）|
+            "responses"（S2——chat.completion → response 对象）|
+            "responses_rev"（S2 反向桥链——Anthropic message → chat 形 →
+            response 对象）；错误外壳 chat/responses 三向共用 OpenAI 形。
             extra_headers：随终态透传的响应头（二轮 M5 终态 429 的
             Retry-After 规范形保留——直路云专用，池路径不传）。
             六波 5 + 七波 4/5：终态错误体（status != 200，pre-delivery）封
@@ -3972,11 +4760,28 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 obj = None
             inband_err = isinstance(obj, dict) and obj.get("error") is not None
             if code == 200 and obj is not None and not inband_err:
-                env = translate_mod.openai_to_anthropic(obj, model=model)
+                if direction in ("responses", "responses_rev"):
+                    # S2 responses 出站：非流式 response 对象。
+                    # responses_rev 先经反向桥 anthropic_to_chat 归一为
+                    # chat 形再映射（与 SSE 两级链同构）。
+                    chat_obj = (anthropic_reverse.anthropic_to_chat(
+                        obj, model=model)
+                        if direction == "responses_rev" else obj)
+                    env = chat_to_responses(chat_obj, model=model)
+                elif direction == "chat":
+                    env = anthropic_reverse.anthropic_to_chat(obj, model=model)
+                else:
+                    env = translate_mod.openai_to_anthropic(obj, model=model)
             else:
                 if code == 200:
                     code = 502  # 200 但体不可解析 / 内嵌错误对象 → 502 api_error
-                _, env = translate_mod.map_upstream_error(code, raw)
+                if direction != "anthropic":
+                    # chat / responses 面共用 OpenAI error 对象外壳
+                    #（responses 形信封——同错误信封形态，S2）
+                    _, env = anthropic_reverse.map_upstream_error_to_chat(
+                        code, raw)
+                else:
+                    _, env = translate_mod.map_upstream_error(code, raw)
                 if isinstance(env.get("error"), dict):
                     # 终审 I11：错误 message 出站前对已知凭据值脱敏
                     env["error"]["message"] = _scrub_secret_text(

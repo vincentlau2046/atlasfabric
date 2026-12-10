@@ -35,6 +35,8 @@ jobs:
 
   test-build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       # actions/checkout@v5
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -60,9 +62,12 @@ jobs:
       - name: gateway pytest (no-GPU core)
         # 工作目录 = gateway 包目录：脚手架/桩引擎子进程按 cwd 解析
         # atlasfabric_gateway（与双机本地 runner 形态一致）。
+        # S3 官方 SDK 门禁（0.1.19 R-O2-3）：openai/anthropic 为 dev-only
+        # 依赖（pyproject [dependency-groups] dev），SDK 缺装时对应测试文件
+        # 整文件 skip——此安装行与其 pin 同步维护，装了即跑。
         working-directory: packages/product/gateway
         run: |
-          python3 -m pip install --user "pytest>=9,<10"
+          python3 -m pip install --user "pytest>=9,<10" "openai==3.66.0" "anthropic==2.19.0"
           python3 -m pytest tests -q
       # 构建产物不在此上传/发布——dist 进 InferFabric 走 scripts/dist-sync.sh
       # （P0–P2 本地凭证；P3+ 演进 InferFabric 侧 repository_dispatch，§5.2）。
@@ -73,6 +78,8 @@ jobs:
   product-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       # actions/checkout@v5, same pinned revision as test-build.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09

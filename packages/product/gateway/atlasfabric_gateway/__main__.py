@@ -23,7 +23,7 @@ def _bootstrap_vendor() -> None:
 
 _bootstrap_vendor()
 
-from . import __version__, config, locking, server  # noqa: E402
+from . import __version__, config, connect, locking, server  # noqa: E402
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -220,12 +220,17 @@ def main(argv=None) -> int:
         # 终审 I16：config 子命令组在通用解析前分派（自带子解析器与 --root）
         root_arg, rest = _extract_root(argv[1:])
         return _cmd_config(rest, config.resolve_root(root_arg, os.environ))
+    if argv and argv[0] == "connect":
+        # 块8 O2 S4：只读 connect 接入片段（自带子解析器与 --root）——
+        # 零写盘纯 stdout（D3④：绝不越界写 ~/.atlasfabric 之外的宿主文件）。
+        root_arg, rest = _extract_root(argv[1:])
+        return connect.cmd_connect(rest, config.resolve_root(root_arg, os.environ))
     parser = argparse.ArgumentParser(prog="atlasfabric-gateway")
     parser.add_argument("command", nargs="?", choices=("init",), default=None,
                         help="init：生成零起点配置脚手架后退出（缺省启动网关）")
     parser.add_argument("--root", default=None, help="数据根目录（默认 ~/.atlasfabric）")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=9200)
+    parser.add_argument("--port", type=int, default=connect.DEFAULT_PORT)
     parser.add_argument("--console", default=None,
                         help="控制台 index.html 路径（launcher 按包根显式传入；缺省从网关包位置派生）")
     args = parser.parse_args(argv)

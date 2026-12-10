@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.27] - 2026-12-10
+
+- 产品包 0.1.19（块8 O2 协议全桥）：OpenAI Chat→Anthropic /v1/messages 反向桥（原生直通短路+相邻同角色合并+thinking 映射+usage 三桶恒等）+ 无状态 POST /v1/responses（input items/扁平 tools 双向映射+标准 SSE 事件流；previous_response_id 400 fail-closed）+ 官方 openai/anthropic SDK 契约门禁（dev 依赖不进产物）+ 只读 atlasfabric connect 三目标接入片段；CI 测试 job 权限收敛 contents: read。
+
 ## [0.1.26] - 2026-12-10
 
 - 产品包 0.1.18（块7 O1 httpx+池加固）：传输层换纯 Python httpx（供应商化白名单树+构建审计禁原生扩展；四段超时+A-B2 两段 read+A-B3 安全语义保真）+ 冷却双指纹（404 目标级隔离不连坐+401/403 端点级）+ 连续瞬态失败阶梯短熔断（15/30/60s+claim_probe 半开恢复）+ 池同端口双入口 /pool/<name>/v1/...（强制进池+记账原 model 名）+ D4 对等模型源（profiles 进池候选/<source>/<model> 寻址/裸名确定性解析/跨源同名禁解除）+ 记账安全收口（可信维=物理目标/展示面净化/路由模板化）。

@@ -4,13 +4,18 @@
 # Mac 侧 runner 不再借 InferFabric/.venv。version 镜像 atlasfabric_gateway/__init__.py，随版本位同 bump。
 [project]
 name = "atlasfabric-gateway"
-version = "0.1.18"
+version = "0.1.19"
 description = "AtlasFabric stateful gateway (vendored runtime; stdlib-only)"
 requires-python = ">=3.11"
 dependencies = []
 
 [dependency-groups]
-dev = ["pytest>=9,<10"]
+dev = ["pytest>=9,<10",
+       # S3 官方 SDK 契约门禁（0.1.19，R-O2-3）：dev/CI 面专用，不进
+       # build-product 产物（生产 [project] dependencies 恒空）；版本 pin
+       # 与 .github/workflows/ci.yml gateway pytest 安装行同步维护。
+       "openai==3.66.0",
+       "anthropic==2.19.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
