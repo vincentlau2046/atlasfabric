@@ -47,6 +47,12 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run typecheck
+      # 块6 T5：API 契约漂移检测——schema.ts 必须等于仓内快照（api-spec/openapi.yaml）
+      # 再生结果；有 diff 即契约漂移（手改生成物或快照与类型脱节）→ fail。
+      - name: api-contract drift check
+        run: |
+          npm run gen:api -w @atlaswork/atlasfabric-console
+          git diff --exit-code -- packages/console/src/api/schema.ts
       - run: npm run build
       # 块3 T7：无 GPU 网关/启动器核心用例纳入必过门禁（路线图 §1.2 块3）——
       # pyproject.toml 为 runner 声明点（requires-python >=3.11、pytest<10）；
@@ -60,3 +66,23 @@ jobs:
           python3 -m pytest tests -q
       # 构建产物不在此上传/发布——dist 进 InferFabric 走 scripts/dist-sync.sh
       # （P0–P2 本地凭证；P3+ 演进 InferFabric 侧 repository_dispatch，§5.2）。
+
+  # 块6 T3（F-4 前置已闭合）：块1–5a 回归矩阵常驻 CI——build-product 出 tgz
+  # （F-4①）→ product-e2e 全量（实测单次 ~31s / 47 步，F-4② 预算可行）。
+  # 隔离形态与双机本地 runner 一致：mktemp HOME/prefix/root + 9185-9191 端口族。
+  product-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # actions/checkout@v5, same pinned revision as test-build.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      # actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: build product tarball
+        run: node scripts/build-product.mjs
+      - name: product e2e (block 1-5a regression matrix)
+        run: bash scripts/acceptance/product-e2e.sh

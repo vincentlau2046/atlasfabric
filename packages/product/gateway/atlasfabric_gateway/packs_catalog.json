@@ -17,7 +17,7 @@
           "engine": "generic",
           "launch_argv": ["{python}", "-m", "atlasfabric_gateway._stub_engine", "--port", "{port}"]
         },
-        "resources": {"gpu_role": "none", "disk_mb": 10},
+        "resources": {"gpu_role": "none", "disk_mb": 10, "peak_memory_mb": 256},
         "lifecycle": {"mode": "on_demand"}
       }
     }

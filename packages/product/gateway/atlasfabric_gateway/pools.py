@@ -23,6 +23,7 @@ dry-run / status 与真实选择共用同一函数（零副差别名，R2）。
   no_compatible_target（unknown_pool 在 dispatch/端点层产生）。
 """
 
+import json
 from dataclasses import dataclass
 
 
@@ -261,13 +262,78 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
 
 # ---------- 转发与回退（T4：IF pool_forward.py @35aeb10 移植，方案 R4） ----------
 
+import math
 import threading
 import time as _time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 DEFAULT_COOLDOWN_TTL_S = 60.0       # 401/403 端点冷却
 QUARANTINE_TTL_S = 1800.0           # 404 隔离（模型/路由不存在，长冷却）
 DEFAULT_RETRY_WAIT_S = 10.0         # 429 无 Retry-After 头默认等待
 MAX_RETRY_WAIT_S = 30.0             # Retry-After 上限：超过 → 直接切下候选（不缩短）
+
+
+def parse_retry_after(raw, *, now=None):
+    """A-B4（块6 T9，IF forwarder.py:82-105 终审 #12 同构）：解析 Retry-After
+    秒数；缺失/畸形 → None（调用方用默认值）。
+
+    支持 RFC 7231 两种格式：延迟秒数（"120"，含小数）与 HTTP-date（部分
+    provider 返回日期形式，float(int(...)) 解析会静默丢弃 → 池层拿不到等待
+    时长，长等待窗内过早打同一候选）。HTTP-date 取 (date - now) 秒数。
+
+    钳制语义（评审 2026-12-09 fail-open 处置，较 IF 字面收紧）：缺失/畸形/
+    非有限值（inf/nan）/负值（过去时刻）→ None 回默认等待；0..3600 原值
+    保留；超 3600 **钳到 3600 不折 None**——超长 Retry-After（含恶意上游）
+    必须经 run_attempts 的 MAX_RETRY_WAIT_S 阈值切候选，不得折成默认 10s
+    同目标重试打回限流上游。
+    """
+    if not raw:
+        return None
+    text = str(raw).strip()
+    # delay-seconds 文法 = 1*DIGIT：任意精度 int 解析（不经过 float——天文数字
+    # 串 float 溢出 inf 曾折 None 回默认 10s 同目标重试，fail-open；T9 收口：
+    # 有效但超上限 → 钳 3600 恒触发 run_attempts 的 MAX_RETRY_WAIT_S 切候选）。
+    if text.isascii() and text.isdigit():
+        return float(min(int(text), 3600))
+    try:
+        val = float(text)
+    except (TypeError, ValueError):
+        # HTTP-date 形式（now 为 wall epoch 秒，测试可注入）
+        try:
+            dt = parsedate_to_datetime(text)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        now_dt = (datetime.now(timezone.utc) if now is None
+                  else datetime.fromtimestamp(now, tz=timezone.utc))
+        val = (dt - now_dt).total_seconds()
+    # 非文法 float 字面量（inf/nan）与负值（过去时刻）= 畸形 → None 回默认
+    if not math.isfinite(val) or val < 0:
+        return None
+    return val if val <= 3600 else 3600.0
+
+
+# A-B5（块6 T9，IF dispatch.py@35aeb10:60 同名同集）：上游错误码 → 「候选能力
+# 不匹配本请求」——本地引擎不支持请求中的某个 API 选项，换候选（云）可解。
+# 真实畸形请求（其他 code / 无 code）不在此列——维持「终止不回退」既有语义
+#（spec §6.2 不回退类不动）。
+INCOMPATIBLE_UPSTREAM_CODES = frozenset({"parallel_tool_use_not_supported"})
+
+
+def upstream_error_code(raw: bytes):
+    """上游错误体 → error.code（IF forwarder._upstream_error_code 同构）。"""
+    try:
+        parsed = json.loads(raw.decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 — 非 JSON 体无码
+        return None
+    err = parsed.get("error") if isinstance(parsed, dict) else None
+    if isinstance(err, dict):
+        code = err.get("code")
+        if isinstance(code, str) and code:
+            return code
+    return None
 
 
 @dataclass(frozen=True)
@@ -445,6 +511,13 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
     mono = monotonic or _time.monotonic
     do_sleep = sleep or _time.sleep
     max_attempts = max(1, int(pool.get("max_attempts") or 1))
+    # A-PS6 生效路径（磁盘存量容忍）：池体全量候选数 > max_attempts → 有效
+    # 槽位扩展到全覆盖（写侧归一后的运行时兜底防线；fabric-max 事故语义，
+    # IF config.py@35aeb10:298-309 同构）。告警由数据面发射（本层无事件面）。
+    n_all = len([c for c in (pool.get("candidates") or [])
+                 if isinstance(c, dict)])
+    if n_all > max_attempts:
+        max_attempts = n_all
     deadline = ((deadline_start if deadline_start is not None else mono())
                 + (pool.get("deadline_ms") or 60000) / 1000.0)
 

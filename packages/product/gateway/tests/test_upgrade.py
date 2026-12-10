@@ -114,6 +114,41 @@ class UpgradeUnitTest(unittest.TestCase):
         finally:
             con.close()
 
+    def test_backup_includes_pools_json(self):
+        # A-PS5（块6 T9，pools-storage audit #5）：池域入整代备份——pools.json
+        # 已是第一类配置域（版本令牌分量/integrity/CAS 均含池），备份漏池域 =
+        # 升级/回退演练对池域不成立「整代可恢复」（回退后 pools.json 停留
+        # 新版形态 = 混代）。
+        _old_schema_db(self.root)
+        (self.root / "config" / "pools.json").write_text(
+            json.dumps({"revision": 3, "pools": {}}), encoding="utf-8")
+        out = upgrade.backup_data_root(self.root)
+        self.assertTrue((out / "config" / "pools.json").is_file())
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertTrue(manifest["members"]["config/pools.json"])
+
+    def test_restore_roundtrip_pools_json(self):
+        # A-PS5：回退恢复路径覆盖——现场损坏后按备份代回填
+        _old_schema_db(self.root)
+        (self.root / "config" / "pools.json").write_text(
+            '{"revision": 3, "pools": {"fabric-a": {}}}', encoding="utf-8")
+        backup = upgrade.backup_data_root(self.root)
+        (self.root / "config" / "pools.json").write_text("damaged", encoding="utf-8")
+        upgrade.restore_data_root(self.root, backup)
+        self.assertEqual((self.root / "config" / "pools.json").read_text(),
+                         '{"revision": 3, "pools": {"fabric-a": {}}}')
+
+    def test_restore_reconciles_pools_generation(self):
+        # A-PS5：混代防——备份代无 pools.json（旧代）而现场后写 → 回退时移除
+        #（保留即混代；整代对账语义与台账域同则）
+        _old_schema_db(self.root)
+        backup = upgrade.backup_data_root(self.root)  # 该代无 pools.json
+        (self.root / "config" / "pools.json").write_text(
+            json.dumps({"revision": 9, "pools": {"fabric-x": {}}}),
+            encoding="utf-8")
+        upgrade.restore_data_root(self.root, backup)
+        self.assertFalse((self.root / "config" / "pools.json").exists())
+
     def test_backup_writes_manifest_with_absentees(self):
         # 终审 C1：备份代须显式记录在册/缺席成员（含台账域），restore 据此对账
         _old_schema_db(self.root)

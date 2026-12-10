@@ -8,7 +8,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-TGZ="${1:-$ROOT_DIR/.product-cache/atlaswork-atlasfabric-0.1.6.tgz}"
+# 块6 T3（F-4①）：缺省 TGZ 版本随 packages/product/package.json 动态取——不再钉死旧版本。
+TGZ="${1:-$ROOT_DIR/.product-cache/atlaswork-atlasfabric-$(node -p "require('$ROOT_DIR/packages/product/package.json').version").tgz}"
 GW_PORT=9185
 STUB_PORT=9186
 PF_PORT=9190   # 块4 步 30：池首选桩（模式可注入）
@@ -450,7 +451,7 @@ PACKS_JQ() { node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{co
 CAT_N="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/catalog" | PACKS_JQ "j=>{const p=j.packs;return [p.length,p[0].pack_id,p[0].manifest.model.id].join(' ')}")"
 expect_eq "$CAT_N" "1 llm.stub-echo stub-pack-model" "目录缺项"
 POL0="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/policy" | PACKS_JQ "j=>[j.max_model_parameters_b,j.system_reserved_memory_mb].join(' ')")"
-expect_eq "$POL0" "65536 8192" "策略默认缺项"
+expect_eq "$POL0" "4 8192" "策略默认缺项"
 INST="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/packs/install" -H 'Content-Type: application/json' \
   -d '{"pack_id":"llm.stub-echo"}' | PACKS_JQ "j=>[j.pack_id,j.status].join(' ')")"
 expect_eq "$INST" "llm.stub-echo preflight" "安装受理缺项"
@@ -904,7 +905,9 @@ curl -sf -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
 ROW30_CODE="$(curl -sS -o "$T/row30.json" -w '%{http_code}' "http://127.0.0.1:$GW_PORT/api/requests?limit=3")" || true
 [ "$ROW30_CODE" = "200" ] || fail_exit "30a GET /api/requests 状态 $ROW30_CODE（体：$(head -c 400 "$T/row30.json" 2>/dev/null)）"
 ROW30="$(node -e "const j=JSON.parse(require('fs').readFileSync('$T/row30.json','utf8'));const r=j.requests[0];console.log([r.model,r.upstream,r.status].join(' '))")"
-expect_eq "$ROW30" "fabric-pf pool:c1 200" "30a 实发记账缺项"
+# A-PS3（0.1.17）：请求账 model 列记物理目标（cloud=provider/model_id），
+# 池逻辑名在 upstream=pool:<候选> 与 pool_summary——物理落点可见语义保持
+expect_eq "$ROW30" "pool-relay-a/pool-model-a pool:c1 200" "30a 实发记账缺项"
 # 相等断言：dry-run chosen（c1）== 实发落点（pool:c1）
 [ "$(echo "$DRY30" | cut -d' ' -f1)" = "$(echo "$ROW30" | cut -d' ' -f2 | sed 's/^pool://')" ] \
   || fail_exit "30a dry-run 落点与实发不相等（评审增补断言）"

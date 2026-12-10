@@ -65,6 +65,13 @@ class EnginesConfigTest(unittest.TestCase):
             ("type 空", eng(type="")),
             ("sleep 非布尔", eng(sleep={"enabled": "yes"})),
             ("ready_timeout 非数字", eng(ready_timeout="soon")),  # M3：类型化，防账本写入后 ValueError
+            ("health_url 非字符串", eng(health_url=5)),  # A-ENG5：类型化
+            ("health_url 非相对路径", eng(health_url="http://127.0.0.1:9/health")),
+            ("health_url 协议相对", eng(health_url="//host/path")),
+            ("health_url 空串", eng(health_url="")),
+            ("health_url 原始空格", eng(health_url="/he alth")),  # 安全评审 M1
+            ("health_url 控制字符", eng(health_url="/he\talth")),  # 安全评审 M1
+            ("health_url 非 ASCII 未编码", eng(health_url="/héalth")),  # 安全评审 M1
             ("引擎 id 保留字 idle", None),  # 单独断言（id 层校验，见下）
         ]
         for name, spec in cases[:-1]:
@@ -77,6 +84,16 @@ class EnginesConfigTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",
                          {"expected_revision": 0, "engines": {"idle": eng()}})
         self.assertEqual((code, out["error"]), (400, "invalid_config"))
+
+    def test_health_url_valid_accepted(self):
+        # A-ENG5（excluded A-2）：可选 health_url（相对路径）入 spec——
+        # 健康端点非 /health、/v1/models 的引擎（IF 每引擎端点不同）
+        code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",
+                         {"expected_revision": 0,
+                          "engines": {"e1": eng(health_url="/custom/health")}})
+        self.assertEqual(code, 200, out)
+        _, view = call(f"{self.gw.base_url}/admin/engines")
+        self.assertEqual(view["engines"]["e1"]["health_url"], "/custom/health")
 
     def test_engine_engine_model_conflict_400(self):
         # M1：引擎间模型重复 fail-closed（不得静默先到者优先）

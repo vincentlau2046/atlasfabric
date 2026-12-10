@@ -350,8 +350,11 @@ def probe(url: str, api_key: str, protocol: str, probe_model: str | None = "gpt-
         return {"status": "error", "pass": False, "message": "列模型不可用（未指定 probe_model）"}
     # 1-token 补全
     if protocol == "anthropic":
-        probe_url, body = base + "/messages", {"model": probe_model, "max_tokens": 1,
-                                               "messages": [{"role": "user", "content": "ping"}]}
+        # A-B11（R-T9-3）：anthropic base 双约定，与直路/池路径同构（IF
+        # forwarder.py:375-379）——尾 /v1 → 拼 /messages；裸 base → 拼 /v1/messages。
+        tail = "/messages" if base.rstrip("/").endswith("/v1") else "/v1/messages"
+        probe_url, body = base + tail, {"model": probe_model, "max_tokens": 1,
+                                        "messages": [{"role": "user", "content": "ping"}]}
     else:
         probe_url, body = base + "/chat/completions", {"model": probe_model, "max_tokens": 1,
                                                        "messages": [{"role": "user", "content": "ping"}]}

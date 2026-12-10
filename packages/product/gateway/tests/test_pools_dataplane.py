@@ -2,14 +2,19 @@
 #   D5：unknown_pool 400（唯一数据面可观测变化）；select 错误 → 503 结构化码；
 #   实发经 run_attempts 动作表（连接失败切换 / first_only 不切换）；
 #   pool_summary v1 入请求账（recent() 透出）。
+import email.utils
 import json
 import time
 import unittest
+import urllib.error
+import urllib.request
 
 from atlasfabric_gateway import cloud as cloud_mod
 from atlasfabric_gateway import config
+from atlasfabric_gateway import proxy as proxy_mod
+from atlasfabric_gateway import server as server_mod
 from tests._harness import GatewayFixture, engine_spec, fresh_port
-from tests.test_bridge_http import CHAT, KEY, BodyStub, call
+from tests.test_bridge_http import CHAT, KEY, MSG, BodyStub, call
 from tests.test_pools_config import _pool
 
 
@@ -29,6 +34,20 @@ def _latest_row(tc, gw):
         if time.time() >= deadline:
             tc.fail("记账行 2s 内未出现")
         time.sleep(0.05)
+
+
+def _call_hdrs(url, body=None):
+    """带响应头的推理调用（Retry-After 断言用）：返回 (status, obj, headers)。"""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method="POST")
+    if data:
+        req.add_header("Content-Type", "application/json")
+    req.add_header("Authorization", f"Bearer {KEY}")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, json.loads(r.read()), dict(r.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read()), dict(e.headers)
 
 
 _UPSTREAM_OK = {"id": "chatcmpl-p1", "model": "cloud-model",
@@ -110,13 +129,13 @@ class PoolDataPlaneTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-fo", "messages": []})
         self.assertEqual(code, 503)
-        self.assertEqual(out["error"], "pool_unavailable")  # 首请求：无冷却，尝试后失败
+        self.assertEqual(out["status"], "pool_unavailable")  # 首请求：无冷却，尝试后失败
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-fo", "messages": []})
         self.assertEqual(code, 503)
         # 次请求：首请求 401 已给 cloud:prov-401b 上冷却 → 选择层排除链首
         #（独立指纹：CooldownStore 进程级共享，不与他用例串扰）
-        self.assertEqual(out["error"], "fallback_disabled")
+        self.assertEqual(out["status"], "fallback_disabled")
 
     def test_unknown_pool_400(self):
         """D5 RED：fabric-* 无池命中 → 400 unknown_pool（唯一数据面行为变化）。"""
@@ -124,7 +143,7 @@ class PoolDataPlaneTest(unittest.TestCase):
                          {"model": "fabric-nope", "messages": [{"role": "user",
                                                                 "content": "hi"}]})
         self.assertEqual(code, 400)
-        self.assertEqual(out["error"], "unknown_pool")
+        self.assertEqual(out["status"], "unknown_pool")
         row = self._latest()
         self.assertEqual(row["error"], "unknown_pool")
 
@@ -141,7 +160,7 @@ class PoolDataPlaneTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-web", "messages": []})
         self.assertEqual(code, 503)
-        self.assertEqual(out["error"], "pool_disabled")
+        self.assertEqual(out["status"], "pool_disabled")
 
     def test_no_ready_target_503(self):
         """候选模型不在 provider 启用清单 → cloud_model_missing → no_ready_target。"""
@@ -150,7 +169,7 @@ class PoolDataPlaneTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-web", "messages": []})
         self.assertEqual(code, 503)
-        self.assertEqual(out["error"], "no_ready_target")
+        self.assertEqual(out["status"], "no_ready_target")
 
     def test_first_only_fallback_disabled_distinct(self):
         """WS2（选择时）：first_only 链首候选未就绪（cloud_model_missing）→
@@ -161,7 +180,7 @@ class PoolDataPlaneTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-web", "messages": []})
         self.assertEqual(code, 503)
-        self.assertEqual(out["error"], "fallback_disabled")
+        self.assertEqual(out["status"], "fallback_disabled")
 
     def test_failover_hits_healthy_candidate(self):
         """实发：c1 连接失败 → 动作表切换 → c2 命中 stub；账本 upstream=池:候选，
@@ -185,6 +204,51 @@ class PoolDataPlaneTest(unittest.TestCase):
         # 上游错误体原文不入摘要（C1）
         self.assertNotIn("refused", str(s))
 
+    def test_request_log_model_column_records_physical_target(self):
+        """A-PS3（R-T9-2，IF 终审 #15 同构）：池请求账 model 列记物理目标——
+        云候选按 provider/model_id provider 形态（AF 无独立 cloud_provider 列，
+        与选择器 cloud_models 同形）、by_model 聚合与费用归属按物理模型计价；
+        逻辑池名保留在 pool_summary.requested_model 与 upstream=pool:<candidate_id>
+        （既有承载不动）。"""
+        self._put({"fabric-web": _pool(candidates=[
+            _cloud("c1", 1, "prov-dead", "cloud-model"),
+            _cloud("c2", 2, "prov-ok", "cloud-model")])})
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-web", "messages": [{"role": "user",
+                                                               "content": "hi"}]})
+        self.assertEqual(code, 200, out)
+        row = self._latest()
+        self.assertEqual(row["model"], "prov-ok/cloud-model")
+        self.assertEqual(row["upstream"], "pool:c2")
+        s = row.get("pool_summary") or {}
+        self.assertEqual(s.get("requested_model"), "fabric-web")
+        self.assertEqual((s.get("final_target") or {}).get("provider"), "prov-ok")
+
+    def test_pool_unavailable_model_column_stays_logical(self):
+        """A-PS3：无 admitted 候选（pool_unavailable）回落逻辑池名（IF
+        _send_pool_error_* 同构——物理身份无从谈起，逻辑名即诊断主体）。"""
+        self._put({"fabric-web": _pool(candidates=[
+            _cloud("c1", 1, "prov-dead", "cloud-model")])})
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-web", "messages": []})
+        self.assertEqual(code, 503)
+        row = self._latest()
+        self.assertEqual(row["model"], "fabric-web")
+        self.assertEqual(row["upstream"], "pool:c1")
+
+    def test_pool_cloud_candidate_sends_user_agent(self):
+        """A-B1（块6 T9，D3-6）：池云候选同属云出口——IF forward_to_cloud
+        恒带显式 UA（suppress 池模式同一组装），缺 UA 同样暴露于云入口
+        边缘 CDN 客户端签名封禁。"""
+        self._put({"fabric-web": _pool(candidates=[
+            _cloud("c1", 1, "prov-ok", "cloud-model")])})
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-web", "messages": []})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(len(self.stub.received), 1)
+        self.assertEqual(self.stub.received[0]["headers"].get("user-agent"),
+                         server_mod.CLOUD_USER_AGENT)
+
     def test_first_only_does_not_switch(self):
         self._put({"fabric-web": _pool(strategy="first_only", candidates=[
             _cloud("c1", 1, "prov-dead"),
@@ -192,12 +256,644 @@ class PoolDataPlaneTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-web", "messages": []})
         self.assertEqual(code, 503)
-        self.assertEqual(out["error"], "pool_unavailable")
+        self.assertEqual(out["status"], "pool_unavailable")
         self.assertEqual(self.stub.received, [])  # c2 未被尝试（不切换）
+
+
+class PoolAnthropicBaseConventionTest(unittest.TestCase):
+    """A-B11（块6 T9，IF forwarder.py:375-379 同构）：池云候选 anthropic base
+    双约定——尾带 /v1（预设惯例）→ 拼 /messages；裸 base（用户照抄厂商文档）
+    → 拼 /v1/messages（Anthropic SDK 惯例）。无条件拼 /messages 对裸 base
+    拼出错误 URL（与直路同病）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub = BodyStub({"/messages": ("json", (200, _POOL_ANTH_MSG)),
+                              "/v1/messages": ("json", (200, _POOL_ANTH_MSG))})
+        self.stub.start()
+
+    def tearDown(self):
+        self.stub.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _seed_and_post(self, anthropic_base):
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-ab": {"enabled": True,
+                            "openai_base": None,
+                            "anthropic_base": anthropic_base,
+                            "enabled_models": ["cloud-model"],
+                            "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 0,
+                          "pools": {"fabric-ab": _pool(candidates=[
+                              _cloud("c1", 1, "prov-ab", "cloud-model")])}})
+        self.assertEqual(code, 200, out)
+        return call(f"{self.gw.base_url}{MSG}", "POST",
+                    {"model": "fabric-ab", "max_tokens": 16,
+                     "messages": [{"role": "user", "content": "hi"}]})
+
+    def test_bare_base_appends_v1_messages(self):
+        code, out = self._seed_and_post(self.stub.base_url)  # 裸 base
+        self.assertEqual(code, 200, out)
+        # RED：现状无条件拼 /messages——裸 base 应拼 /v1/messages
+        self.assertEqual(self.stub.received[0]["path"], "/v1/messages")
+
+    def test_v1_suffixed_base_appends_messages(self):
+        code, out = self._seed_and_post(self.stub.base_url + "/v1")
+        self.assertEqual(code, 200, out)
+        # 线缆路径恒 /v1/messages（prefix 携带 /v1 + 拼 /messages）——钉不出现
+        # /v1/v1 双前缀（test_cloud_http 同款契约）
+        self.assertEqual(self.stub.received[0]["path"], "/v1/messages")
+
+
+class PoolTimeoutPropagationTest(unittest.TestCase):
+    """A-B2（块6 T9；IF proxy/chat_handlers.py:472-490 终审 #7 同构）：池路径
+    把剩余预算传导为传输 socket 超时（pre-commit 界面），committed 后
+    post-commit idle 独立（max(remaining, LOCAL_STREAM_IDLE_TIMEOUT=300)）。
+    固定 610s 下池 deadline 可被单次传输超限且无解耦（D3-7 缺口本体）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub = BodyStub({CHAT: ("json", (200, _UPSTREAM_OK))})
+        self.stub.start()
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-ok": {"enabled": True,
+                            "openai_base": self.stub.base_url,
+                            "anthropic_base": None,
+                            "enabled_models": ["cloud-model"],
+                            "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 0,
+                          "pools": {"fabric-pf": _pool(candidates=[
+                              _cloud("c1", 1, "prov-ok", "cloud-model")])}})
+        self.assertEqual(code, 200, out)
+
+    def tearDown(self):
+        self.stub.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_remaining_propagates_as_socket_timeout_and_idle_relaxed(self):
+        captured = {}
+        orig = proxy_mod.forward
+
+        def spy(base_url, path, body, headers, **kw):
+            captured.update(kw)
+            captured["path"] = path
+            return orig(base_url, path, body, headers, **kw)
+
+        proxy_mod.forward = spy
+        try:
+            code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                             {"model": "fabric-pf", "messages": []})
+        finally:
+            proxy_mod.forward = orig
+        self.assertEqual(code, 200, out)
+        # pre-commit：剩余预算（deadline 60s，扣除受理毫秒）作为 socket 超时下发
+        self.assertIn("timeout", captured)  # RED：池转发从不传 timeout（固定 610s）
+        self.assertGreater(captured["timeout"], 50.0)
+        self.assertLessEqual(captured["timeout"], 60.0)
+        # committed 后：post-commit idle 独立 = max(remaining, 300)
+        self.assertEqual(captured.get("post_commit_idle"), 300.0)  # RED：缺参
+        self.assertEqual(captured["path"], CHAT)
+
+
+class PoolRetryAfterDateTest(unittest.TestCase):
+    """A-B4（块6 T9，IF forwarder.py:82-105 终审 #12 同构）：HTTP-date 形
+    Retry-After 正确解析——date=+120s 解析为 120s > 30s 上限 → 不等待直接切
+    下一候选。date 形若被当缺失（float(int(...)) 静默丢弃）→ 默认 10s 等待后
+    同目标重试：A 桩计数为 2 且耗时 ≈10s，两种劣化路径均被本断言排除。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub429 = BodyStub({CHAT: ("jsonh", (429, {"error": {"message": "quota"}},
+                                                 {"Retry-After": email.utils.formatdate(
+                                                     time.time() + 120, usegmt=True)}))})
+        self.stub429.start()
+        self.stub_ok = BodyStub({CHAT: ("json", (200, _UPSTREAM_OK))})
+        self.stub_ok.start()
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-429date": {"enabled": True,
+                                 "openai_base": self.stub429.base_url,
+                                 "anthropic_base": None,
+                                 "enabled_models": ["cloud-model"],
+                                 "model_specs": {}, "aliases": {}},
+                "prov-ok": {"enabled": True,
+                            "openai_base": self.stub_ok.base_url,
+                            "anthropic_base": None,
+                            "enabled_models": ["cloud-model"],
+                            "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 0,
+                          "pools": {"fabric-ra": _pool(candidates=[
+                              _cloud("c1", 1, "prov-429date", "cloud-model"),
+                              _cloud("c2", 2, "prov-ok", "cloud-model")])}})
+        self.assertEqual(code, 200, out)
+
+    def tearDown(self):
+        self.stub429.stop()
+        self.stub_ok.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_http_date_over_cap_switches_immediately(self):
+        t0 = time.monotonic()
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-ra", "messages": []})
+        elapsed = time.monotonic() - t0
+        self.assertEqual(code, 200, out)
+        self.assertEqual(len(self.stub429.received), 1)  # 不等待、不同目标重试
+        self.assertLess(elapsed, 5.0,
+                        f"耗时 {elapsed:.1f}s——date 形被当缺失走了默认 10s 等待")
+        self.assertEqual(len(self.stub_ok.received), 1)  # 切至 c2 成功
+
+    def test_http_date_beyond_clamp_still_switches(self):
+        """评审 fail-open 处置：date=+2h（>3600 钳界）钳到 3600 → 仍立即切
+        候选；不得折成 None 走默认 10s 同目标重试（A 桩计数 2 / 耗时 ≈10s）。"""
+        self.stub429.behavior = {CHAT: ("jsonh", (429, {"error": {"message": "quota"}},
+                                                {"Retry-After": email.utils.formatdate(
+                                                    time.time() + 7200, usegmt=True)}))}
+        t0 = time.monotonic()
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-ra", "messages": []})
+        elapsed = time.monotonic() - t0
+        self.assertEqual(code, 200, out)
+        self.assertEqual(len(self.stub429.received), 1)  # 不打回限流上游
+        self.assertLess(elapsed, 5.0, f"耗时 {elapsed:.1f}s——超长 date 折成了默认等待")
+
+
+class PoolIncompatibleSignalTest(unittest.TestCase):
+    """A-B5（块6 T9；IF dispatch.py@35aeb10:60,627-634 同构；池 SDD R4）：
+    池转发收 400 且 body error.code ∈ 能力不匹配集（parallel_tool_use 类）→
+    incompatible 信号 → 切下一候选、不冷却端点。其他 400（无 code / 不在集内）
+    维持「终止不回退」既有语义（spec §6.2 不回退类不动）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub_ptu = BodyStub({CHAT: ("json", (400, {
+            "error": {"code": "parallel_tool_use_not_supported",
+                      "message": "ptu unsupported"}}))})
+        self.stub_other = BodyStub({CHAT: ("json", (400, {
+            "error": {"code": "context_length_exceeded",
+                      "message": "ctx too long"}}))})
+        self.stub_plain = BodyStub({CHAT: ("json", (400, {
+            "error": {"message": "bad request without code"}}))})
+        self.stub_ok = BodyStub({CHAT: ("json", (200, _UPSTREAM_OK))})
+        for s in (self.stub_ptu, self.stub_other, self.stub_plain, self.stub_ok):
+            s.start()
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-ptu": {"enabled": True,
+                             "openai_base": self.stub_ptu.base_url,
+                             "anthropic_base": None,
+                             "enabled_models": ["cloud-model"],
+                             "model_specs": {}, "aliases": {}},
+                "prov-other": {"enabled": True,
+                               "openai_base": self.stub_other.base_url,
+                               "anthropic_base": None,
+                               "enabled_models": ["cloud-model"],
+                               "model_specs": {}, "aliases": {}},
+                "prov-plain": {"enabled": True,
+                               "openai_base": self.stub_plain.base_url,
+                               "anthropic_base": None,
+                               "enabled_models": ["cloud-model"],
+                               "model_specs": {}, "aliases": {}},
+                "prov-ok": {"enabled": True,
+                            "openai_base": self.stub_ok.base_url,
+                            "anthropic_base": None,
+                            "enabled_models": ["cloud-model"],
+                            "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+
+    def tearDown(self):
+        for s in (self.stub_ptu, self.stub_other, self.stub_plain, self.stub_ok):
+            s.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _put(self, first_provider):
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 0,
+                          "pools": {"fabric-inc": _pool(candidates=[
+                              _cloud("c1", 1, first_provider, "cloud-model"),
+                              _cloud("c2", 2, "prov-ok", "cloud-model")])}})
+        self.assertEqual(code, 200, out)
+
+    def test_incompatible_400_switches_without_cooldown(self):
+        self._put("prov-ptu")
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-inc", "messages": []})
+        self.assertEqual(code, 200, out)  # RED：无信号 → 400 终止整池
+        row = _latest_row(self, self.gw)
+        self.assertEqual(row["upstream"], "pool:c2")
+        s = row.get("pool_summary") or {}
+        self.assertEqual(s.get("fallback_count"), 1)
+        self.assertEqual(s["attempts"][0]["error"], "upstream_400")
+        # 不冷却端点：dry-run 决策表 c1 仍 ok（401/403 类才会 cooldown）
+        _, dry = call(f"{self.gw.base_url}/admin/pools/dry-run", "POST",
+                      {"pool": "fabric-inc", "protocol": "openai"})
+        reasons = {d["candidate_id"]: d["reason"] for d in dry["decisions"]}
+        self.assertEqual(reasons["c1"], "ok")
+        # 不冷却实证：第二请求仍先打 c1（再失败再切）
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-inc", "messages": []})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(len(self.stub_ptu.received), 2)
+
+    def test_other_400_code_terminates_no_fallback(self):
+        """不在判定集的 error.code（context_length 类）= 真实畸形请求 → 终止。"""
+        self._put("prov-other")
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-inc", "messages": []})
+        self.assertEqual(code, 400)
+        self.assertEqual(len(self.stub_ok.received), 0)  # 未触达 c2
+
+    def test_400_without_error_code_terminates(self):
+        self._put("prov-plain")
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-inc", "messages": []})
+        self.assertEqual(code, 400)
+        self.assertEqual(len(self.stub_ok.received), 0)
+
+
+class PoolErrorContractTest(unittest.TestCase):
+    """A-PS1/A-PS2（块6 T9；IF dispatch.py@35aeb10:47-58,249-256,373-392 同构）：
+    池错误信封按入站协议成形——/v1/messages 回 Anthropic error 信封
+    （{"type","error":{type,message}}）、openai 入口回 {"error","status"} 形；
+    503 类（pool_disabled/no_ready_target/fallback_disabled/pool_unavailable）
+    附 Retry-After: 10；no_compatible_target 归位 400（IF _ERROR_CONTRACT 同值，
+    非 503——请求形状/协议对该池结构性无解）；unknown_pool AF=400 为 D5 在案
+    有意差异（IF=404），信封仍按协议成形。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub_ok = BodyStub({CHAT: ("json", (200, _UPSTREAM_OK))})
+        self.stub_ok.start()
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-ok": {"enabled": True,
+                            "openai_base": self.stub_ok.base_url,
+                            "anthropic_base": None,
+                            "enabled_models": ["cloud-model"],
+                            "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+
+    def tearDown(self):
+        self.stub_ok.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _put(self, pools):
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 0, "pools": pools})
+        self.assertEqual(code, 200, out)
+
+    def test_anthropic_unknown_pool_envelope(self):
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{MSG}",
+            {"model": "fabric-nope", "max_tokens": 8,
+             "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 400)  # D5 在案有意差异（IF=404）
+        self.assertEqual(out, {"type": "error",
+                               "error": {"type": "not_found_error",
+                                         "message": "Unknown logical model: "
+                                                    "fabric-nope"}})
+        self.assertNotIn("Retry-After", hdrs)
+
+    def test_openai_unknown_pool_shape(self):
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{CHAT}", {"model": "fabric-nope", "messages": []})
+        self.assertEqual(status, 400)
+        self.assertEqual(out["status"], "unknown_pool")
+        self.assertEqual(out["error"], "Unknown logical model: fabric-nope")
+        self.assertNotIn("Retry-After", hdrs)
+
+    def test_anthropic_select_error_envelope_and_retry_after(self):
+        self._put({"fabric-web": _pool(enabled=False, candidates=[
+            _cloud("c1", 1, "prov-ok")])})
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{MSG}",
+            {"model": "fabric-web", "max_tokens": 8,
+             "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 503)
+        self.assertEqual(out["type"], "error")
+        self.assertEqual(out["error"]["type"], "overloaded_error")
+        self.assertIn("No eligible target", out["error"]["message"])
+        self.assertEqual(hdrs.get("Retry-After"), "10")  # A-PS2
+
+    def test_openai_select_error_shape_and_retry_after(self):
+        self._put({"fabric-web": _pool(enabled=False, candidates=[
+            _cloud("c1", 1, "prov-ok")])})
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{CHAT}", {"model": "fabric-web", "messages": []})
+        self.assertEqual(status, 503)
+        self.assertEqual(out["status"], "pool_disabled")
+        self.assertIn("No eligible target", out["error"])
+        self.assertEqual(hdrs.get("Retry-After"), "10")
+
+    def test_no_compatible_target_400_both_protocols(self):
+        """归位核对（audit/pools-storage #2）：no_compatible_target = 请求形状/
+        协议对该池结构性无解 → 400（IF 同值），非 503、无 Retry-After。"""
+        self._put({"fabric-web": _pool(
+            allowed_locations=["cloud"],
+            candidates=[{"id": "l1", "priority": 1, "kind": "local",
+                         "model_name": "engine-model"}])})
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{MSG}",
+            {"model": "fabric-web", "max_tokens": 8,
+             "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 400)  # RED：现状随 select 错误一律 503
+        self.assertEqual(out["error"]["type"], "invalid_request_error")
+        self.assertNotIn("Retry-After", hdrs)
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{CHAT}", {"model": "fabric-web", "messages": []})
+        self.assertEqual(status, 400)
+        self.assertEqual(out["status"], "no_compatible_target")
+        self.assertNotIn("Retry-After", hdrs)
+        row = _latest_row(self, self.gw)
+        self.assertEqual(row["status"], 400)
+        self.assertEqual(row["error"], "no_compatible_target")
+
+    def test_no_ready_target_anthropic_envelope(self):
+        self._put({"fabric-web": _pool(candidates=[
+            _cloud("c1", 1, "prov-ok", model_id="not-enabled")])})
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{MSG}",
+            {"model": "fabric-web", "max_tokens": 8,
+             "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 503)
+        self.assertEqual(out["error"]["type"], "overloaded_error")
+        self.assertEqual(hdrs.get("Retry-After"), "10")
+
+    def test_pool_unavailable_final_envelopes_and_retry_after(self):
+        """终局未提交失败（全候选连接失败 → pool_unavailable）同契约成形：
+        503 + Retry-After: 10 + 协议信封（IF _finish_outcome →
+        _send_pool_error_* 同构）。"""
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-dead": {"enabled": True,
+                              "openai_base": "http://127.0.0.1:1",
+                              "anthropic_base": None,
+                              "enabled_models": ["cloud-model"],
+                              "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 1)
+        self._put({"fabric-web": _pool(candidates=[
+            _cloud("c1", 1, "prov-dead")])})
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{MSG}",
+            {"model": "fabric-web", "max_tokens": 8,
+             "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 503)
+        self.assertEqual(out, {"type": "error",
+                               "error": {"type": "overloaded_error",
+                                         "message": "All targets failed for "
+                                                    "fabric-web"}})
+        self.assertEqual(hdrs.get("Retry-After"), "10")
+        status, out, hdrs = _call_hdrs(
+            f"{self.gw.base_url}{CHAT}", {"model": "fabric-web", "messages": []})
+        self.assertEqual(status, 503)
+        self.assertEqual(out, {"error": "All targets failed for fabric-web",
+                               "status": "pool_unavailable"})
+        self.assertEqual(hdrs.get("Retry-After"), "10")
+
+    def test_terminated_upstream_error_envelopes(self):
+        """动作表终态（非回退 400 终止）：固定文案回客户端，协议信封按入口
+        成形（IF _finish_outcome_*：openai {"error","status":"upstream_error"} /
+        anthropic _ANTHROPIC_STATUS_TYPE），上游错误体原文不回传。"""
+        stub400 = BodyStub({CHAT: ("json", (400, {
+            "error": {"code": "context_length_exceeded",
+                      "message": "ctx too long secret-detail"}}))})
+        stub400.start()
+        try:
+            cloud_mod.write_cloud(self.gw.root, {
+                "providers": {
+                    "prov-400": {"enabled": True,
+                                 "openai_base": stub400.base_url,
+                                 "anthropic_base": None,
+                                 "enabled_models": ["cloud-model"],
+                                 "model_specs": {}, "aliases": {}}},
+                "retired_aliases": {}}, 1)
+            self._put({"fabric-web": _pool(candidates=[
+                _cloud("c1", 1, "prov-400")])})
+            status, out, hdrs = _call_hdrs(
+                f"{self.gw.base_url}{MSG}",
+                {"model": "fabric-web", "max_tokens": 8,
+                 "messages": [{"role": "user", "content": "hi"}]})
+            self.assertEqual(status, 400)
+            self.assertEqual(out, {"type": "error",
+                                   "error": {"type": "invalid_request_error",
+                                             "message": "upstream returned "
+                                                        "HTTP 400"}})
+            self.assertNotIn("Retry-After", hdrs)
+            status, out, hdrs = _call_hdrs(
+                f"{self.gw.base_url}{CHAT}",
+                {"model": "fabric-web", "messages": []})
+            self.assertEqual(status, 400)
+            self.assertEqual(out, {"error": "upstream returned HTTP 400",
+                                   "status": "upstream_error"})
+            self.assertNotIn("Retry-After", hdrs)
+        finally:
+            stub400.stop()
+
+
+class PoolMaxAttemptsStockTest(unittest.TestCase):
+    """A-PS6 端到端（fabric-max 事故修复同构，IF config.py@35aeb10:298-309；
+    池 SDD R1）：磁盘存量（旧版写入、未经新写侧归一）max_attempts < 候选数
+    → 运行时扩展生效（后续候选可达）+ 诊断事件（IF 告警同构）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub_ok = BodyStub({CHAT: ("json", (200, _UPSTREAM_OK))})
+        self.stub_ok.start()
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-dead-a": {"enabled": True,
+                                "openai_base": "http://127.0.0.1:1",
+                                "anthropic_base": None,
+                                "enabled_models": ["cloud-model"],
+                                "model_specs": {}, "aliases": {}},
+                "prov-dead-b": {"enabled": True,
+                                "openai_base": "http://127.0.0.1:2",
+                                "anthropic_base": None,
+                                "enabled_models": ["cloud-model"],
+                                "model_specs": {}, "aliases": {}},
+                "prov-ok": {"enabled": True,
+                            "openai_base": self.stub_ok.base_url,
+                            "anthropic_base": None,
+                            "enabled_models": ["cloud-model"],
+                            "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+
+    def tearDown(self):
+        self.stub_ok.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_disk_stock_expansion_reaches_third_candidate_with_event(self):
+        # 直接 write_pools 原始体（绕过 validate_pools 写侧归一——模拟
+        # 0.1.16 存量文件；max_attempts=2 < 候选数 3）
+        stock = _pool(max_attempts=2, candidates=[
+            _cloud("c1", 1, "prov-dead-a", "cloud-model"),
+            _cloud("c2", 2, "prov-dead-b", "cloud-model"),
+            _cloud("c3", 3, "prov-ok", "cloud-model")])
+        config.write_pools(self.gw.root, {"fabric-web": stock}, 0)
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-web", "messages": [{"role": "user",
+                                                               "content": "hi"}]})
+        self.assertEqual(code, 200, out)  # RED：现状 2 槽位后 pool_unavailable 503
+        row = _latest_row(self, self.gw)
+        self.assertEqual(row["upstream"], "pool:c3")
+        s = row.get("pool_summary") or {}
+        self.assertEqual(s.get("attempt_count"), 3)
+        # 扩展生效须有诊断事件（IF 告警同构：提示择机对齐 max_attempts）
+        _, ev = call(f"{self.gw.base_url}/api/anomalies?limit=100")
+        hit = [e for e in ev["events"]
+               if e["category"] == "config"
+               and "max_attempts" in (e.get("message") or "")]
+        self.assertTrue(hit, "缺 max_attempts 扩展诊断事件")
+        self.assertIn("fabric-web", hit[0].get("detail") or "")
+        self.assertIn("auto-extended", hit[0]["message"])
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+_POOL_SSE = (b'data: {"id":"c1","choices":[{"delta":{"role":"assistant"}}]}\n\n'
+             b'data: {"id":"c1","choices":[{"delta":{"content":"pool-ok"}}]}\n\n'
+             b'data: {"choices":[],"usage":{"prompt_tokens":13,"completion_tokens":5,'
+             b'"prompt_tokens_details":{"cached_tokens":1}}}\n\n'
+             b'data: [DONE]\n\n')
+
+_POOL_ANTH_MSG = {"id": "msg-pool-1", "type": "message", "role": "assistant",
+                  "content": [{"type": "text", "text": "pool-ok"}],
+                  "stop_reason": "end_turn",
+                  "usage": {"input_tokens": 5, "output_tokens": 2}}
+
+
+class PoolIncludeUsageTest(unittest.TestCase):
+    """A-PS4（池域审计 A-4，IF dispatch.py@35aeb10:326-329 PR-G2 同构）：
+    池 openai 直通分支流式注入 stream_options.include_usage——OpenAI SSE
+    默认不回 usage 块，不注入则客户端未显式 opt-in 的池流式记账恒 0。
+    setdefault 不覆盖客户端显式值；非流式与 Anthropic 直通不注入。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub = BodyStub({CHAT: ("sse", _POOL_SSE)})
+        self.stub.start()
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-ok": {"enabled": True,
+                            "openai_base": self.stub.base_url,
+                            "anthropic_base": None,
+                            "enabled_models": ["cloud-model"],
+                            "model_specs": {}, "aliases": {}},
+                "prov-anth": {"enabled": True,
+                              "openai_base": None,
+                              "anthropic_base": self.stub.base_url,
+                              "enabled_models": ["cloud-model"],
+                              "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+
+    def tearDown(self):
+        self.stub.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _put(self, candidates):
+        return call(f"{self.gw.base_url}/admin/pools", "PUT",
+                    {"expected_revision": 0,
+                     "pools": {"fabric-pf": _pool(candidates=candidates)}})
+
+    def test_openai_stream_injects_include_usage(self):
+        self._put([_cloud("c1", 1, "prov-ok", "cloud-model")])
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-pf", "stream": True,
+                          "messages": [{"role": "user", "content": "hi"}]})[:2]
+        self.assertEqual(code, 200, out)
+        sent = json.loads(self.stub.received[0]["body"])
+        self.assertTrue(sent["stream_options"]["include_usage"])
+        row = _latest_row(self, self.gw)
+        self.assertEqual(row["upstream"], "pool:c1")
+        self.assertEqual((row["tokens_in"], row["tokens_in_cached"],
+                          row["tokens_out"]), (13, 1, 5))
+
+    def test_openai_stream_client_explicit_not_overridden(self):
+        self._put([_cloud("c1", 1, "prov-ok", "cloud-model")])
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-pf", "stream": True,
+                          "stream_options": {"include_usage": False},
+                          "messages": [{"role": "user", "content": "hi"}]})[:2]
+        self.assertEqual(code, 200, out)
+        sent = json.loads(self.stub.received[0]["body"])
+        self.assertEqual(sent["stream_options"], {"include_usage": False})
+
+    def test_openai_non_stream_not_injected(self):
+        self.stub.behavior = {CHAT: ("json", (200, _UPSTREAM_OK))}
+        self._put([_cloud("c1", 1, "prov-ok", "cloud-model")])
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-pf", "messages": []})
+        self.assertEqual(code, 200, out)
+        sent = json.loads(self.stub.received[0]["body"])
+        self.assertNotIn("stream_options", sent)
+
+    def test_anthropic_passthrough_not_injected(self):
+        # A-B11：anthropic_base 尾带 /v1（预设惯例）→ 线缆路径 /v1/messages
+        # （prefix 携 /v1 + 拼 /messages；本测试兼钉池路径 /v1 分支；裸 base
+        # 分支见 PoolAnthropicBaseConventionTest）
+        self.stub.behavior = {"/v1/messages": ("json", (200, _POOL_ANTH_MSG))}
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-anth": {"enabled": True,
+                              "openai_base": None,
+                              "anthropic_base": self.stub.base_url + "/v1",
+                              "enabled_models": ["cloud-model"],
+                              "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 1)
+        self._put([_cloud("c1", 1, "prov-anth", "cloud-model")])
+        code, out = call(f"{self.gw.base_url}{MSG}", "POST",
+                         {"model": "fabric-pf", "max_tokens": 16,
+                          "stream": True,
+                          "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(self.stub.received[0]["path"], "/v1/messages")
+        sent = json.loads(self.stub.received[0]["body"])
+        self.assertNotIn("stream_options", sent)
 
 
 class PoolLocalCandidateTest(unittest.TestCase):
@@ -249,7 +945,7 @@ class PoolLocalCandidateTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-loc", "messages": []})
         self.assertEqual(code, 503)
-        self.assertEqual(out["error"], "no_ready_target")
+        self.assertEqual(out["status"], "no_ready_target")
 
     def test_dry_run_reflects_engine_state(self):
         self._put_pool()
@@ -272,3 +968,25 @@ class PoolLocalCandidateTest(unittest.TestCase):
         row = _latest_row(self, self.gw)
         self.assertEqual(row["upstream"], "pool:l1")
         self.assertEqual(row["status"], 200)
+        # A-PS3（R-T9-2）：local 候选物理目标 = 引擎 model_name（无 provider 维）
+        self.assertEqual(row["model"], "engine-m")
+
+
+class ParseRetryAfterOverflowTest(unittest.TestCase):
+    """T9 收口（安全评审 9-12 波残留）：天文数字秒串被 float 溢出成 inf →
+    非有限分支折 None → 默认 10s 同目标重试——fail-open 从超大值侧面回归。
+    正向溢出=有效但超上限 → 钳 3600（与 9223ac3 语义同侧）；nan/负值仍 None。"""
+
+    def test_huge_digit_string_clamps_not_fails_open(self):
+        from atlasfabric_gateway import pools as pools_mod
+        # 纯数字文法（1*DIGIT）：任意精度 int，超大=有效超上限 → 钳 3600
+        self.assertEqual(pools_mod.parse_retry_after("1" * 400), 3600.0)
+        self.assertEqual(pools_mod.parse_retry_after("7200"), 3600.0)
+        # 非文法 float 字面量（inf/科学计数）= 畸形 → None（默认等待）
+        self.assertIsNone(pools_mod.parse_retry_after("1e400"))
+        self.assertIsNone(pools_mod.parse_retry_after("inf"))
+
+    def test_nan_and_negative_stay_none(self):
+        from atlasfabric_gateway import pools as pools_mod
+        self.assertIsNone(pools_mod.parse_retry_after("nan"))
+        self.assertIsNone(pools_mod.parse_retry_after("-5"))

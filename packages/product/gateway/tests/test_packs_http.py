@@ -7,6 +7,9 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
+
+from atlasfabric_gateway import packs as packs_mod
 
 from tests._harness import GatewayFixture, put_upstreams_http
 
@@ -74,16 +77,21 @@ class PacksHttpTest(unittest.TestCase):
         self.assertEqual(body["packs"], [])
 
     def test_policy_default_and_validation(self):
+        # A-B10（D4-5）：默认对齐 IF（4B/8192MiB）；区间下限 1（4B 可达）
         _, body = call(f"{self.base}/admin/packs/policy")
-        self.assertEqual(body, {"max_model_parameters_b": 65536,
+        self.assertEqual(body, {"max_model_parameters_b": 4,
                                 "system_reserved_memory_mb": 8192})
         code, saved = call(f"{self.base}/admin/packs/policy", "POST",
                            {"max_model_parameters_b": 4096,
                             "system_reserved_memory_mb": 2048})
         self.assertEqual(code, 200)
         self.assertEqual(saved["max_model_parameters_b"], 4096)
+        code, saved = call(f"{self.base}/admin/packs/policy", "POST",
+                           {"max_model_parameters_b": 1, "system_reserved_memory_mb": 8192})
+        self.assertEqual(code, 200)
+        self.assertEqual(saved["max_model_parameters_b"], 1)
         code, _ = call(f"{self.base}/admin/packs/policy", "POST",
-                       {"max_model_parameters_b": 1, "system_reserved_memory_mb": 8192})
+                       {"max_model_parameters_b": 0, "system_reserved_memory_mb": 8192})
         self.assertEqual(code, 400)
 
     # ---------- install（桥） ----------
@@ -140,6 +148,106 @@ class PacksHttpTest(unittest.TestCase):
         self.assertTrue(rec.get("message"))
         _, engines = call(f"{self.base}/admin/engines")
         self.assertNotIn("llm.stub-echo", engines["engines"])
+
+    # ---------- install 平台维（A-B9 / D4-4） ----------
+
+    def _declared_catalog(self, platforms):
+        """注入带 platforms 声明的目录条目（builtin stub 本体 + 声明覆盖；
+        launch_argv 复用 stub 引擎，兼容路径可真实装配）。fixture 脱敏：
+        不含真实模型名/provider 组合。"""
+        base = packs_mod.load_catalog()[0]
+        entry = json.loads(json.dumps(base))
+        entry["manifest"]["platforms"] = platforms
+        return [entry]
+
+    def _anomaly_causes(self):
+        with urllib.request.urlopen(f"{self.base}/api/anomalies?category=config",
+                                    timeout=5) as r:
+            return [e["possible_cause"] for e in json.loads(r.read())["events"]]
+
+    def test_install_platform_mismatch_409(self):
+        # platform∉声明 → 409 platform_mismatch（fail-visible：异常面告警；
+        # 零 worker、零 state 写入、零 engines.json 写入）
+        with mock.patch.object(packs_mod, "load_catalog",
+                               return_value=self._declared_catalog(["darwin-arm"])), \
+             mock.patch.object(packs_mod, "detect_platform",
+                               return_value="linux-cpu"):
+            code, body = call(f"{self.base}/admin/packs/install", "POST",
+                              {"pack_id": "llm.stub-echo"})
+        self.assertEqual(code, 409)
+        self.assertEqual(body["error"], "platform_mismatch")
+        self.assertEqual(body["decision"]["dimension"], "platform")
+        _, engines = call(f"{self.base}/admin/engines")
+        self.assertNotIn("llm.stub-echo", engines["engines"])
+        _, status = call(f"{self.base}/admin/packs/status")
+        self.assertEqual(status["packs"], [])
+        self.assertIn("platform_mismatch", self._anomaly_causes())
+
+    def test_install_platform_unverified_409(self):
+        # 本机平台事实不足（unknown）+ 有声明 → 无法核验 → 409 platform_unverified
+        # （同样零 state 写入）
+        with mock.patch.object(packs_mod, "load_catalog",
+                               return_value=self._declared_catalog(["linux-nvidia"])), \
+             mock.patch.object(packs_mod, "detect_platform",
+                               return_value="unknown"):
+            code, body = call(f"{self.base}/admin/packs/install", "POST",
+                              {"pack_id": "llm.stub-echo"})
+        self.assertEqual(code, 409)
+        self.assertEqual(body["error"], "platform_unverified")
+        _, status = call(f"{self.base}/admin/packs/status")
+        self.assertEqual(status["packs"], [])
+        self.assertIn("platform_unverified", self._anomaly_causes())
+
+    def test_install_memory_unknown_fail_closed(self):
+        # 评审处置 R-T9-4：物理内存探测失败 → 422 resource_unknown 拒绝，
+        # 不放行、不启 worker、零 state 写入（撤回降级放行）
+        with mock.patch.object(packs_mod, "detect_total_memory_mb",
+                               return_value=None):
+            code, body = call(f"{self.base}/admin/packs/install", "POST",
+                              {"pack_id": "llm.stub-echo"})
+        self.assertEqual(code, 422)
+        self.assertEqual(body["error"], "admission_rejected")
+        self.assertEqual(body["decision"]["reason"], "resource_unknown")
+        _, status = call(f"{self.base}/admin/packs/status")
+        self.assertEqual(status["packs"], [])
+        self.assertIn("resource_unknown", self._anomaly_causes())
+
+    def test_install_memory_insufficient_422(self):
+        # available = max(0, total − reserved)；total 1024 − 8192 → 0 <
+        # 声明峰值 256 → 422 insufficient_memory，零 state 写入
+        with mock.patch.object(packs_mod, "detect_total_memory_mb",
+                               return_value=1024):
+            code, body = call(f"{self.base}/admin/packs/install", "POST",
+                              {"pack_id": "llm.stub-echo"})
+        self.assertEqual(code, 422)
+        self.assertEqual(body["decision"]["reason"], "insufficient_memory")
+        _, status = call(f"{self.base}/admin/packs/status")
+        self.assertEqual(status["packs"], [])
+
+    def test_install_undeclared_emits_downgrade_event(self):
+        # builtin stub 无 platforms 声明 → 降级放行 + platform_undeclared
+        # 告警（fail-visible），装配不受影响；peak 已声明 → 无内存缺事实告警
+        code, _ = call(f"{self.base}/admin/packs/install", "POST",
+                       {"pack_id": "llm.stub-echo"})
+        self.assertEqual(code, 202)
+        rec = wait_installed(self.base, "llm.stub-echo")
+        self.assertEqual(rec["stage"], "installed")
+        causes = self._anomaly_causes()
+        self.assertIn("platform_undeclared", causes)
+        self.assertNotIn("resource_unknown", causes)
+
+    def test_install_declared_compatible_no_platform_warning(self):
+        with mock.patch.object(packs_mod, "load_catalog",
+                               return_value=self._declared_catalog(
+                                   ["darwin-arm", "linux-nvidia", "linux-cpu"])), \
+             mock.patch.object(packs_mod, "detect_platform",
+                               return_value="linux-cpu"):
+            code, _ = call(f"{self.base}/admin/packs/install", "POST",
+                           {"pack_id": "llm.stub-echo"})
+        self.assertEqual(code, 202)
+        rec = wait_installed(self.base, "llm.stub-echo")
+        self.assertEqual(rec["stage"], "installed")
+        self.assertNotIn("platform_undeclared", self._anomaly_causes())
 
     # ---------- uninstall（序列 + 安全默认） ----------
 

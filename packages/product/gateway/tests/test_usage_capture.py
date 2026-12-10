@@ -29,8 +29,16 @@ class ParseUsageTest(unittest.TestCase):
         self.assertEqual(parse_usage(body, "application/json"), (10, 4, 5))
 
     def test_anthropic_non_stream(self):
+        # A-B6（块6 T1 审计 D3-18，IF proxy/usage.py@8c9f490:37-81 normalize
+        # 语义）：Anthropic input_tokens 仅是未缓存新增输入——tokens_in 总量
+        # = input + cache_read + cache_creation；cached 仍单列 cache_read。
+        body = (b'{"usage":{"input_tokens":7,"output_tokens":3,'
+                b'"cache_read_input_tokens":2,"cache_creation_input_tokens":5}}')
+        self.assertEqual(parse_usage(body, "application/json"), (14, 2, 3))
+
+    def test_anthropic_non_stream_without_cache_creation(self):
         body = b'{"usage":{"input_tokens":7,"output_tokens":3,"cache_read_input_tokens":2}}'
-        self.assertEqual(parse_usage(body, "application/json"), (7, 2, 3))
+        self.assertEqual(parse_usage(body, "application/json"), (9, 2, 3))
 
     def test_missing_or_malformed_yields_zero(self):
         self.assertEqual(parse_usage(b'{"choices":[]}', "application/json"), (0, 0, 0))
@@ -74,7 +82,51 @@ class SseUsageScannerTest(unittest.TestCase):
                b'"cache_read_input_tokens":4}}}\n\n')
         s.feed(b'event: message_delta\n')
         s.feed(b'data: {"type":"message_delta","usage":{"output_tokens":17}}\n\n')
-        self.assertEqual(s.result, (25, 4, 17))
+        self.assertEqual(s.result, (29, 4, 17))  # A-B6：25 input + 4 cache_read 总量口径
+
+    def test_anthropic_stream_cache_creation_counted(self):
+        # A-B6：cache_creation_input_tokens 不再全链丢弃——计入 tokens_in 总量
+        # （requestlog 无独立列，不单列存储、不扩 schema）
+        s = SseUsageScanner()
+        s.feed(b'data: {"type":"message_start","message":{"usage":{"input_tokens":25,'
+               b'"cache_read_input_tokens":4,"cache_creation_input_tokens":6}}}\n\n')
+        self.assertEqual(s.result, (35, 4, 0))
+
+    def test_openai_stream_zero_usage_does_not_clobber(self):
+        # A-B7（块6 T1 审计 D3-19，IF proxy/sse_buffer.py@8c9f490:146-158
+        # PR#17 H1 同构）：分片/重复/缺字段 usage 块不得把已计 tokens 打回 0。
+        s = SseUsageScanner()
+        s.feed(b'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8,'
+               b'"prompt_tokens_details":{"cached_tokens":6}}}\n\n')
+        s.feed(b'data: {"choices":[],"usage":{}}\n\n')
+        s.feed(b'data: {"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0}}\n\n')
+        self.assertEqual(s.result, (12, 6, 8))
+
+    def test_openai_stream_smaller_usage_does_not_reduce(self):
+        # A-B7：按字段 max-not-sum——后到的小值帧不得压低已计字段。
+        s = SseUsageScanner()
+        s.feed(b'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8}}\n\n')
+        s.feed(b'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}\n\n')
+        self.assertEqual(s.result, (12, 0, 8))
+
+    def test_anthropic_stream_delta_zero_output_not_clobber(self):
+        # A-B7：message_delta output_tokens 为累计值——0 帧不得打回。
+        s = SseUsageScanner()
+        s.feed(b'data: {"type":"message_start","message":{"usage":'
+               b'{"input_tokens":25,"output_tokens":1}}}\n\n')
+        s.feed(b'data: {"type":"message_delta","usage":{"output_tokens":17}}\n\n')
+        s.feed(b'data: {"type":"message_delta","usage":{"output_tokens":0}}\n\n')
+        self.assertEqual(s.result, (25, 0, 17))
+
+    def test_anthropic_stream_delta_repeated_input_keeps_total(self):
+        # A-B7：IF 生产实证（sse_buffer.py:146-158 注释）——message_delta 常只报
+        # input+output，last-wins 会把含缓存总量打回未含缓存小值；max 保真。
+        s = SseUsageScanner()
+        s.feed(b'data: {"type":"message_start","message":{"usage":{"input_tokens":25,'
+               b'"cache_read_input_tokens":4,"output_tokens":1}}}\n\n')
+        s.feed(b'data: {"type":"message_delta","usage":{"input_tokens":25,'
+               b'"output_tokens":17}}\n\n')
+        self.assertEqual(s.result, (29, 4, 17))
 
     def test_plain_text_stream_yields_zero(self):
         s = SseUsageScanner()
@@ -87,6 +139,66 @@ class SseUsageScannerTest(unittest.TestCase):
         s.feed(b'data: {broken json\n\n')
         s.feed(b'\x00\xff irregular bytes\n\n')
         self.assertEqual(s.result, (0, 0, 0))
+
+    def test_ttft_first_content_delta_openai(self):
+        # A-B8（块6 T1 审计 D3-20，IF proxy/sse_buffer.py@8c9f490:14-18 v6.1
+        # 同构）：TTFT = 首个生成内容 delta——header/首字节/role-only 前言
+        # 不算 token（基线明文判定首字节语义为错误）。
+        s = SseUsageScanner()
+        s.feed(b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n')
+        self.assertIsNone(s.ttft_ms, "role-only 前言不得置 TTFT")
+        s.feed(b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n')
+        self.assertIsNotNone(s.ttft_ms)
+
+    def test_ttft_first_content_delta_anthropic(self):
+        s = SseUsageScanner()
+        s.feed(b'event: message_start\n')
+        s.feed(b'data: {"type":"message_start","message":{"usage":'
+               b'{"input_tokens":25}}}\n\n')
+        self.assertIsNone(s.ttft_ms, "message_start 前言不得置 TTFT")
+        s.feed(b'event: content_block_delta\n')
+        s.feed(b'data: {"type":"content_block_delta","delta":'
+               b'{"type":"text_delta","text":"hi"}}\n\n')
+        self.assertIsNotNone(s.ttft_ms)
+
+    def test_ttft_tool_call_delta_counts(self):
+        # OpenAI 工具调用 delta 同为生成内容（任务口径：choices[].delta.content
+        # 或 tool_calls 非空）。
+        s = SseUsageScanner()
+        s.feed(b'data: {"choices":[{"delta":{"tool_calls":'
+               b'[{"index":0,"id":"t","function":{"name":"f","arguments":""}}]}}]}\n\n')
+        self.assertIsNotNone(s.ttft_ms)
+
+    def test_ttft_input_json_delta_counts(self):
+        # Anthropic input_json_delta（wire 键 partial_json）同为生成内容。
+        s = SseUsageScanner()
+        s.feed(b'data: {"type":"content_block_delta","delta":'
+               b'{"type":"input_json_delta","partial_json":"{\\"a\\":1"}}\n\n')
+        self.assertIsNotNone(s.ttft_ms)
+
+    def test_ttft_empty_content_delta_not_token(self):
+        # 空串 delta 不构成内容 token（IF _has_content_token：非空 str 判据）。
+        s = SseUsageScanner()
+        s.feed(b'data: {"choices":[{"delta":{"content":""}}]}\n\n')
+        s.feed(b'data: {"type":"content_block_delta","delta":'
+               b'{"type":"text_delta","text":""}}\n\n')
+        self.assertIsNone(s.ttft_ms)
+
+    def test_ttft_content_delta_frozen_not_growing(self):
+        # 终审 Important 语义保留：TTFT 固定于首个内容 delta，不随后续增长。
+        s = SseUsageScanner()
+        s.feed(b'data: {"choices":[{"delta":{"content":"x"}}]}\n\n')
+        frozen = s.ttft_ms
+        time.sleep(0.06)
+        s.feed(b'data: {"choices":[{"delta":{"content":"y"}}]}\n\n')
+        self.assertEqual(s.ttft_ms, frozen)
+
+    def test_ttft_content_delta_measured_from_request_start(self):
+        start = time.monotonic()
+        s = SseUsageScanner(start_monotonic=start)
+        time.sleep(0.08)
+        s.feed(b'data: {"choices":[{"delta":{"content":"x"}}]}\n\n')
+        self.assertGreaterEqual(s.ttft_ms, 60)
 
     def test_ttft_marked_before_first_feed(self):
         s = SseUsageScanner()
@@ -135,6 +247,8 @@ class UsageCaptureHttpTest(unittest.TestCase):
     SSE_CHUNKS = [
         b'event: message_start\n',
         b'data: {"type":"message_start","message":{"usage":{"input_tokens":25,"output_tokens":1,"cache_read_input_tokens":4}}}\n\n',
+        b'event: content_block_delta\n',
+        b'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}\n\n',
         b'event: message_delta\n',
         b'data: {"type":"message_delta","usage":{"output_tokens":17}}\n\n',
         b'event: message_stop\n',
@@ -183,16 +297,21 @@ class UsageCaptureHttpTest(unittest.TestCase):
         self.assertEqual(row["tokens_in"], 10)
         self.assertEqual(row["tokens_in_cached"], 4)
         self.assertEqual(row["tokens_out"], 5)
-        self.assertIsNotNone(row["ttft_ms"])
+        # A-B8/IF chat_handlers.py@8c9f490:549-551：非流式不记 TTFT——引擎算完
+        # 整响应才回 header，「收到 header」≈总耗时，记为 ttft 会令聚合 TPOT
+        # 派生失真；保持 null 不伪造。
+        self.assertIsNone(row["ttft_ms"])
 
     def test_stream_passthrough_bytes_unchanged_and_tokens_recorded(self):
         status, body = self._post(MSG)
         self.assertEqual(status, 200)
         self.assertEqual(body, b"".join(self.SSE_CHUNKS))  # 旁路采集不破坏透传字节序
         row = self._latest_row()
-        self.assertEqual(row["tokens_in"], 25)
+        self.assertEqual(row["tokens_in"], 29)  # A-B6：input 25 + cache_read 4 总量口径
         self.assertEqual(row["tokens_in_cached"], 4)
         self.assertEqual(row["tokens_out"], 17)
+        # A-B8：SSE 行 TTFT = 首个内容 delta（server 不再以首字节固定）。
+        self.assertIsNotNone(row["ttft_ms"])
 
     def test_no_usage_json_records_zero(self):
         self.stub.behavior[CHAT] = ("json", (200, {"choices": []}))

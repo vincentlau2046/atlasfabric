@@ -74,15 +74,21 @@ class _BodyStubHandler(BaseHTTPRequestHandler):
         if kind == "json":
             status, obj = payload
             self._send(status, [json.dumps(obj).encode()])
+        elif kind == "jsonh":  # json + 响应头（池 Retry-After HTTP-date 等头断言用）
+            status, obj, hdrs = payload
+            self._send(status, [json.dumps(obj).encode()], extra_headers=hdrs)
         elif kind == "sse":
             self._send(200, [payload], ctype="text/event-stream")
         elif kind == "raw":
             status, chunks, ctype = payload
             self._send(status, chunks, ctype=ctype)
 
-    def _send(self, status, chunks, ctype="application/json"):
+    def _send(self, status, chunks, ctype="application/json",
+              extra_headers=None):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
         self.send_header("Content-Length", str(sum(len(c) for c in chunks)))
         self.end_headers()
         for c in chunks:

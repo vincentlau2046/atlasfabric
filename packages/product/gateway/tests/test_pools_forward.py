@@ -2,6 +2,8 @@
 #   spec §6.2 固定动作表 + §6.3 预算（首试占槽、同目标重试不占、≤2×max_attempts、
 #   deadline 全局硬上限）+ CooldownStore（401/403 冷却 60s、404 隔离 1800s、
 #   半开单飞）+ pool_summary v1（N7：固定码、无上游原文）。
+import email.utils
+import time
 import unittest
 
 from atlasfabric_gateway import pools
@@ -214,6 +216,20 @@ class ActionTableTest(ForwardBase):
         self.assertEqual(len(self.events), 2)  # c3 未尝试
         self.assertEqual(out.error_code, "pool_unavailable")
 
+    def test_max_attempts_disk_stock_expands_effective_slots(self):
+        """A-PS6 生效路径（磁盘存量容忍）：池体全量候选数 > max_attempts →
+        有效槽位扩展到全覆盖——0.1.16 存量（未经写侧归一）的后续候选可达
+        （fabric-max 事故语义；IF config.py@35aeb10:298-309 同构）。"""
+        cands = [_cand("c1"), _cand("c2"), _cand("c3")]
+        pool = _pool_body(max_attempts=2, candidates=cands)
+        acs = [pools.AttemptCandidate(c, f"cloud:{c['id']}") for c in cands]
+        tr = self.make_transport([_res(status=None), _res(status=None),
+                                  _res(ok=True, status=200)])
+        out = pools.run_attempts(pool, acs, tr, monotonic=self.clock.mono,
+                                 sleep=self.clock.sleep)
+        self.assertTrue(out.ok)  # RED：现状 2 槽位后 break，c3 不可达
+        self.assertEqual([e[0] for e in self.events], ["c1", "c2", "c3"])
+
     def test_deadline_breaks_loop(self):
         acs = [_ac("c1"), _ac("c2")]
 
@@ -248,6 +264,63 @@ class ActionTableTest(ForwardBase):
         self.assertEqual([e[0] for e in self.events], ["c2"])  # c1 准入跳过
         rec = next(r for r in out.attempts if r.admitted)
         self.assertEqual(rec.candidate_id, "c2")
+
+
+class ParseRetryAfterTest(ForwardBase):
+    """A-B4（块6 T9，IF forwarder.py:82-105 终审 #12 同构）：Retry-After 双形
+    解析——延迟秒数（含小数）与 HTTP-date。缺失/畸形/非有限/负值 → None
+    （调用方回退默认等待）；0..3600 原值保留；超 3600 钳到 3600（不折 None，
+    保 run_attempts 30s failover 阈值生效——评审 2026-12-09 fail-open 处置）。
+    部分 provider 返回 date 形，float(int(...)) 解析会静默丢弃 → 池层拿不到
+    等待时长、长等待窗内过早打同一候选。"""
+
+    def test_integer_and_float_seconds(self):
+        self.assertEqual(pools.parse_retry_after("120"), 120.0)
+        self.assertEqual(pools.parse_retry_after("1.5"), 1.5)
+        self.assertEqual(pools.parse_retry_after(" 30 "), 30.0)
+
+    def test_http_date_future(self):
+        future = email.utils.formatdate(time.time() + 120, usegmt=True)
+        self.assertAlmostEqual(pools.parse_retry_after(future), 120.0, delta=2.0)
+
+    def test_http_date_past_is_none(self):
+        past = email.utils.formatdate(time.time() - 30, usegmt=True)
+        self.assertIsNone(pools.parse_retry_after(past))
+
+    def test_clamp_beyond_3600_caps_not_discards(self):
+        # 0..3600 钳制：超长值钳到 3600（不折 None）——超长 Retry-After 须走
+        # run_attempts 的 30s failover 阈值切候选，不得折成默认 10s 同目标
+        # 重试打回限流上游（评审 2026-12-09 fail-open 处置）
+        far = email.utils.formatdate(time.time() + 7200, usegmt=True)
+        self.assertEqual(pools.parse_retry_after(far), 3600.0)
+        self.assertEqual(pools.parse_retry_after("99999"), 3600.0)
+
+    def test_non_finite_is_malformed_none(self):
+        # 非有限 float（inf/nan）视同畸形 → None（默认等待）
+        self.assertIsNone(pools.parse_retry_after("inf"))
+        self.assertIsNone(pools.parse_retry_after("nan"))
+        self.assertIsNone(pools.parse_retry_after("1e999"))
+
+    def test_negative_is_none(self):
+        self.assertIsNone(pools.parse_retry_after("-5"))
+
+    def test_garbage_and_missing(self):
+        self.assertIsNone(pools.parse_retry_after("not-a-date"))
+        self.assertIsNone(pools.parse_retry_after(None))
+        self.assertIsNone(pools.parse_retry_after(""))
+
+    def test_clamped_value_drives_failover_switch(self):
+        """钳值经动作表生效：retry_after=3600（>30s 阈值）→ 立即切下一候选，
+        不等待、不同目标重试。"""
+        clock = FakeClock()
+        acs = [_ac("c1"), _ac("c2")]
+        tr = self.make_transport([_res(status=429, retry_after=3600.0),
+                                  _res(ok=True, status=200)])
+        out = pools.run_attempts(_pool_body(), acs, tr, monotonic=clock.mono,
+                                 sleep=clock.sleep)
+        self.assertTrue(out.ok)
+        self.assertEqual(out.candidate_id, "c2")
+        self.assertEqual(clock.t, 1000.0)  # 不等待
 
 
 class CooldownStoreTest(unittest.TestCase):

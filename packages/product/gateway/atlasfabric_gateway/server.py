@@ -3,6 +3,7 @@
 # 409 revision_conflict / 502 upstream_unreachable；代理响应统一 close-delimited 字节透传。
 from __future__ import annotations
 
+import email.utils
 import fnmatch
 import json
 import os
@@ -44,6 +45,140 @@ from . import upgrade
 CHAT_COMPLETIONS = "/v1/chat/completions"
 ANTHROPIC_MESSAGES = "/v1/messages"
 INFERENCE_PATHS = (CHAT_COMPLETIONS, ANTHROPIC_MESSAGES)
+
+# A-B1（块6 T9，bridge-packs D3-6）：云出站显式 User-Agent（IF
+# forwarder.py:33-36 同构——缺 UA 被云入口边缘 CDN 判客户端签名封禁
+# 403/1010，urllib/http.client 缺省不发 UA 或发解释器签名）。仅云分支携带
+#（直路云分支 + 池云候选）；本地/引擎/upstream 直路不带（IF local 分支
+# 无 UA 同构）。值 = 产品标识 + 版本号，不含版本号以外可识别主机信息
+#（fixture 脱敏口径）。
+CLOUD_USER_AGENT = f"atlasfabric-gateway/{__version__}"
+
+# A-B3（块6 T9，R-T9-1）：直路云分支同目标重试 + 指数退避（IF
+# forwarder.py:427-467 CCR 同构；裁决：3 次重试 0.5/1/2s——故障窗直路
+# 延迟上限 +3.5s）。重试态 = 429/5xx/连接错（UpstreamUnreachable）；
+# 429 带 Retry-After 按其等待（复用 pools.parse_retry_after，0..3600
+# 钳制同源，不复制实现）。本地/引擎/upstream 直路不重试（IF 同构：本地
+# 重试链是另一套，AF 已按池语义处理——池路径走 run_attempts 动作表）。
+CLOUD_DIRECT_RETRIES = 3
+CLOUD_BACKOFF_BASE_S = 0.5
+CLOUD_BACKOFF_MAX_S = 2.0
+# 直路传输预算（proxy.forward 既有缺省 610s 显式化）：pre-commit socket
+# 超时按重试剩余窗钳制，committed 后 post-commit idle 取 max(610, 300)=610
+# ——直路流式语义与单次尝试时代逐字节一致（A-B3 安全评审 M1 同词汇传导）。
+_DIRECT_PRE_COMMIT_TIMEOUT_S = 610.0
+# A-B3 安全评审 M1：直路云重试单集 pre-response 截止窗（=直路传输预算）——
+# 旧实现最坏 4×610s 尝试 + 3×无界 Retry-After 等待完全不受控。
+CLOUD_RETRY_WINDOW_S = 610.0
+# 六波 5/七波 4：终态桥接错误体墙钟上限（字节限 64KB 见 _bridge_json_response）；
+# 可取消 watchdog 到点关连，读取阻塞中亦收口。
+_ERR_BODY_WALL_CLOCK_S = 5.0
+
+
+def _cloud_backoff(attempt: int) -> float:
+    """CCR 风格指数退避：base * 2^attempt，钳到 max（IF config.py:1059 同构）。"""
+    return min(CLOUD_BACKOFF_MAX_S, CLOUD_BACKOFF_BASE_S * (2 ** attempt))
+
+
+def _cloud_retryable_status(status: int) -> bool:
+    """R-T9-1 重试态（六波 2 精化 + 七波 2 保守收窄）：**429/502/503**。
+
+    业务副作用显式化（与 ledger R-T9-1 精化行互指）：本面被重放的是
+    LLM 推理请求（计费型），并非登记型副作用——之所以对下列状态自动
+    重试，依据是状态语义本身构成「未执行」证据：
+      429 = 上游准入限流拒绝（业务逻辑未启动）；
+      502/503 = 上游网关/基础设施连接级拒绝（未达业务层）。
+    504 移除（七波 2）：网关等后端超时——后端可能已执行（重放歧义，
+    保守方向优先）；500 = 应用中途失败信号，不重试（六波 2）。
+    0.1.17 无 provider 幂等键/未执行保证；如未来引入幂等键可重开 504。"""
+    return status in (429, 502, 503)
+
+
+def _retry_after_canonical(raw):
+    """六波 3/4 + 七波 3：Retry-After 差分校验——只取一个头值；**HTTP-date
+    文法单独校验**（date 内空格合法——拒严格控制字符（<0x20）与 DEL，
+    续行折叠残留（换行/制表属控制字符）随之拒绝）；delay-seconds 整数
+    解析（不走 float，无溢出面；负值/带符号/小数/内嵌空格按畸形处理）。
+
+    返回 (canonical, wait) 或 None（缺失/畸形）：
+      canonical = 规范形（ASCII 十进制或**原样规范 date**——不换算成秒数
+      丢精度），供终态透传客户端（保留 provider 实际冷却——不代换内部
+      上限、不透传原始脏值）；
+      wait      = 重试判定用实际剩余冷却（date 为完整剩余区间，秒数形为
+      整数值；可能超内部上限：内部不重试，仍保留给客户端——「有效但超
+      上限」与「缺失/畸形」两态分立）。"""
+    if not raw:
+        return None
+    text = str(raw).strip()
+    # 七波 3：只拒严格控制字符与 DEL（<0x20 / 0x7F）——HTTP-date 内空格
+    # （0x20）合法；换行/制表（折叠残留）属控制字符随之拒绝
+    if not text or any(ord(c) < 0x20 or ord(c) == 0x7F for c in text):
+        return None
+    if text.isdigit():
+        # delay-seconds：整数解析（RFC 7231 delta-seconds 为非负整数）
+        try:
+            seconds = int(text)
+        except ValueError:
+            return None
+        return str(seconds), seconds
+    # HTTP-date 形（RFC 7231 IMF-fixdate；解析失败 → 畸形）
+    try:
+        dt = email.utils.parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    # 重试判定用完整剩余区间（不向零取整——宁可多等不过早重打）
+    wait = max((dt - datetime.now(timezone.utc)).total_seconds(), 0.0)
+    return email.utils.formatdate(dt.timestamp(), usegmt=True), wait
+
+
+def _anthropic_messages_path(base_url: str) -> str:
+    """A-B11（块6 T9，IF forwarder.py:375-379 同构）：云 anthropic base 双约定
+    兼容（Anthropic SDK 行业惯例）——base 尾带 /v1（预设惯例）→ 拼 /messages；
+    裸 base（用户照抄厂商文档）→ 拼 /v1/messages。无条件拼 /messages 对裸
+    base 拼出错误 URL（直路与池路径同病）。"""
+    stripped = (base_url or "").rstrip("/")
+    return "/messages" if stripped.endswith("/v1") else "/v1/messages"
+
+
+# ---------- A-PS1/A-PS2（块6 T9）：池错误契约（IF dispatch.py@35aeb10:47-58,
+# 249-256,373-392 _ERROR_CONTRACT/_ANTHROPIC_CONTRACT 同构）。unknown_pool
+# AF=400 为 D5 在案有意差异（IF=404）；no_compatible_target 归位 400（请求
+# 形状/协议对该池结构性无解），不随 select 错误一律 503。----------
+
+_POOL_ERROR_STATUS = {
+    "unknown_pool": 400,
+    "no_compatible_target": 400,
+    "pool_disabled": 503,
+    "no_ready_target": 503,
+    "fallback_disabled": 503,
+    "pool_unavailable": 503,
+}
+_POOL_RETRY_AFTER_S = 10  # IF _RETRY_AFTER_S
+_POOL_ANTHROPIC_ERROR_TYPES = {
+    # IF _ANTHROPIC_CONTRACT error type 分形；未列码（503 类）→ overloaded_error
+    "unknown_pool": "not_found_error",
+    "no_compatible_target": "invalid_request_error",
+}
+# 动作表终态（非回退类上游错误终止）→ Anthropic error type（IF
+# _ANTHROPIC_STATUS_TYPE 同构）
+_POOL_UPSTREAM_STATUS_TYPES = {
+    400: "invalid_request_error", 404: "invalid_request_error",
+    413: "request_too_large", 422: "invalid_request_error",
+    429: "rate_limit_error",
+}
+
+
+def _pool_no_eligible_message(model: str, sel) -> str:
+    """no eligible target 的自解释消息（IF _no_eligible_message 同构）：
+    逐候选列出排除理由，openai/anthropic 共用。"""
+    parts = [f"{d.candidate_id}: {d.reason}"
+             for d in sel.decisions if not d.included]
+    return (f"No eligible target for {model} "
+            f"({', '.join(parts) or 'no candidates'})")
 
 
 class GatewayServer(ThreadingHTTPServer):
@@ -254,6 +389,25 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def _pool_error_json(self, path: str, status: int, code: str,
+                             model: str, message: str | None = None) -> None:
+            """A-PS1/A-PS2：池错误信封按入站协议成形 + 503 类附 Retry-After
+            （IF _send_pool_error_openai/_anthropic 同构）——/v1/messages 回
+            Anthropic error 信封，openai 入口回 {"error","status"} 形。"""
+            headers = ({"Retry-After": str(_POOL_RETRY_AFTER_S)}
+                       if status == 503 else None)
+            if message is None:
+                message = code
+            if path == ANTHROPIC_MESSAGES:
+                etype = _POOL_ANTHROPIC_ERROR_TYPES.get(code, "overloaded_error")
+                self._json(status, {"type": "error",
+                                    "error": {"type": etype,
+                                              "message": message}},
+                           headers=headers)
+            else:
+                self._json(status, {"error": message, "status": code},
+                           headers=headers)
 
         def _read_body(self) -> bytes:
             try:
@@ -1269,12 +1423,33 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                             "包不得占用（请改名或先移除该声明）"})
                 return
             manifest = entry["manifest"]
-            decision = packs_mod.admit(manifest, packs_mod.read_policy(root),
-                                       _disk_free_mb(root))
-            if decision is not None:
-                self._json(422, {"error": "admission_rejected", "pack_id": pid,
-                                 "message": decision.get("message", "准入拒绝"),
-                                 "decision": decision})
+            # A-B9/A-B10 准入：拒绝与降级均发诊断事件（fail-visible）；
+            # platform/total_memory 传真实本机探测事实（D4-4：形参收下不用 →
+            # 参与判定）；内存门 fail-closed（评审 R-T9-4）——峰值/物理内存
+            # 缺事实 resource_unknown 拒绝；platforms 未声明降级放行 + 告警
+            # （B5-14 处置，基线差异在案）
+            verdict = packs_mod.admit(manifest, packs_mod.read_policy(root),
+                                      _disk_free_mb(root),
+                                      platform=packs_mod.detect_platform(),
+                                      total_memory_mb=packs_mod.detect_total_memory_mb())
+            for warning in verdict["warnings"]:
+                self._emit("config", "warning", None, None,
+                           f"能力包 {pid} 降级放行：{warning['message']}",
+                           warning["reason"], detail=f"dimension={warning['dimension']}")
+            if not verdict["allowed"]:
+                d = verdict["decision"]
+                if d["dimension"] == "platform":
+                    # platform∉声明 → 409 platform_mismatch；本机事实不足且有
+                    # 声明 → 409 platform_unverified（IF 判定语义同构）
+                    code, err = 409, d["reason"]
+                else:
+                    code, err = 422, "admission_rejected"
+                self._emit("config", "warning", None, code,
+                           f"能力包 {pid} 拒绝安装：{d['message']}",
+                           d["reason"], detail=f"dimension={d['dimension']}")
+                self._json(code, {"error": err, "pack_id": pid,
+                                  "message": d.get("message", "准入拒绝"),
+                                  "decision": d})
                 return
             # 记账先于响应：所有权登记（installed_at 先空，worker 完成时补）
             state = packs_mod.read_state(root)["packs"]
@@ -1605,15 +1780,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             sent = 0
             client_broken = False
             upstream_broken = False
-            first = True
             self.send_response(resp.status)
             self.send_header("Content-Type", resp.content_type or "application/json")
             self.end_headers()
             try:
                 for chunk in resp.iter_chunks():
-                    if first:
-                        scanner.mark_first_byte()
-                        first = False
                     if is_sse:
                         scanner.feed(chunk)
                     elif len(acc) < _USAGE_CAP:
@@ -1647,7 +1818,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 if path == ANTHROPIC_MESSAGES:
                     anth_base = crec.get("anthropic_base")
                     if anth_base:
-                        base_url, bridge, upstream_path = anth_base, False, "/messages"
+                        base_url, bridge, upstream_path = \
+                            anth_base, False, _anthropic_messages_path(anth_base)
                     else:
                         base_url = crec.get("openai_base")
                         if not base_url:
@@ -1698,6 +1870,19 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     return pools_mod.AttemptResult(status=400,
                                                    error="invalid_request")
             else:
+                # A-PS4（池域审计 A-4，块6 T9）：openai 直通流式注入
+                # stream_options.include_usage——对齐 IF dispatch.py@35aeb10:
+                # 326-329（PR-G2）。OpenAI SSE 默认不回 usage 块，不注入则客户端
+                # 未显式 opt-in 的池流式记账恒 0；setdefault 不覆盖客户端显式值。
+                # 仅 openai 流式（path==CHAT_COMPLETIONS 非桥）：Anthropic 直通
+                # 流恒带 usage（message_start/message_delta）无对应缺口；非流式
+                # 响应体自含 usage 不动。桥分支由 translate.anthropic_to_openai
+                # 注入（translate.py 先例），不经此处。
+                if path == CHAT_COMPLETIONS and pl.get("stream"):
+                    opts = pl.get("stream_options")
+                    opts = dict(opts) if isinstance(opts, dict) else {}
+                    opts.setdefault("include_usage", True)
+                    pl["stream_options"] = opts
                 upstream_body = json.dumps(pl).encode()
             if bridge:
                 headers = {"Content-Type": "application/json"}
@@ -1712,23 +1897,41 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 headers = {"Content-Type": "application/json"}
                 if eng_key:
                     headers["Authorization"] = f"Bearer {eng_key}"
+            if c.get("kind") == "cloud":
+                # A-B1（块6 T9，D3-6）：池云候选同属云出口（IF forward_to_cloud
+                # 恒带显式 UA，suppress 池模式同一组装）——缺 UA 同样暴露于
+                # 云入口边缘 CDN 客户端签名封禁
+                headers["User-Agent"] = CLOUD_USER_AGENT
             try:
-                resp = proxy.forward(base_url, upstream_path, upstream_body, headers)
+                # A-B2（块6 T9）：池路径剩余预算传导——pre-commit（connect/
+                # headers）socket 超时 = 剩余预算（IF 终审 #7 同构，排队堆积
+                # 防线，替换固定 610s）；committed 后独立 idle =
+                # max(remaining, LOCAL_STREAM_IDLE_TIMEOUT=300)（IF
+                # forwarder.py:184-239 #41/#42 同构），长推理静默不截断已提交流
+                resp = proxy.forward(
+                    base_url, upstream_path, upstream_body, headers,
+                    timeout=remaining,
+                    post_commit_idle=proxy.effective_post_commit_idle(remaining))
             except proxy.UpstreamUnreachable:
                 return pools_mod.AttemptResult(status=None, error="unreachable")
             if resp.status != 200:
                 # 动作表候选失败：捕获 Retry-After 后不落笔（iter_chunks finally 收口）
-                retry_after = None
-                ra = resp.header("Retry-After")
-                if ra:
-                    try:
-                        retry_after = float(int(ra.strip()))
-                    except ValueError:
-                        retry_after = None  # HTTP-date 形 → 默认等待
-                for _ in resp.iter_chunks():
-                    pass  # 排空收口（失败候选体不采——usage 不入账）
+                # A-B4（块6 T9）：双形解析（延迟秒数 + HTTP-date）+ 0..3600 钳制
+                retry_after = pools_mod.parse_retry_after(resp.header("Retry-After"))
+                # A-B5（块6 T9）：400 体 error.code ∈ 能力不匹配集 → incompatible
+                # 信号（动作表切下一候选不冷却，池 SDD R4）；排空收口同前，
+                # 失败候选体不采 usage，仅在 64KB 上限内采样供码提取
+                err_body = bytearray()
+                for chunk in resp.iter_chunks():
+                    if len(err_body) < 65536:
+                        err_body += chunk
+                incompatible = (
+                    resp.status == 400
+                    and pools_mod.upstream_error_code(bytes(err_body))
+                    in pools_mod.INCOMPATIBLE_UPSTREAM_CODES)
                 return pools_mod.AttemptResult(status=resp.status,
-                                               retry_after=retry_after)
+                                               retry_after=retry_after,
+                                               incompatible=incompatible)
             is_sse = "event-stream" in (resp.content_type or "").lower()
             scanner = obs.SseUsageScanner(t0)
             acc = bytearray()
@@ -1786,7 +1989,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                              len(body), 0, "unknown_pool")
                 self._emit("routing", "warning", model, 400, "unknown_pool",
                            "fabric-* 请求未命中任何池（D5 唯一数据面行为变化）")
-                self._json(400, {"error": "unknown_pool", "model": model})
+                self._pool_error_json(path, 400, "unknown_pool", model,
+                                      message=f"Unknown logical model: {model}")
                 return
             with _ADMIN_WRITE_LOCK:
                 runtime = pools_mod.build_runtime_view(
@@ -1798,17 +2002,37 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 {**pool_body, "name": model}, cand_view,
                 pools_mod.RequestRequirements(protocol), runtime)
             if sel.error is not None:
-                self._record(path, model, f"pool:{model}", 503, _ms(t0),
+                # A-PS1/A-PS2：状态按契约归位（no_compatible_target=400）、
+                # 信封按入站协议成形、503 类附 Retry-After: 10
+                status = _POOL_ERROR_STATUS.get(sel.error, 503)
+                self._record(path, model, f"pool:{model}", status, _ms(t0),
                              len(body), 0, sel.error)
-                self._emit("routing", "warning", model, 503, sel.error,
+                self._emit("routing", "warning", model, status, sel.error,
                            "池选择无就绪目标（/admin/pools/dry-run 可诊断逐候选排除原因）")
-                self._json(503, {"error": sel.error, "pool": model})
+                self._pool_error_json(path, status, sel.error, model,
+                                      message=_pool_no_eligible_message(model,
+                                                                        sel))
                 return
             candidates = [
                 pools_mod.AttemptCandidate(
                     c, (cand_view.get(c.get("id")) or {}).get("fingerprint")
                     or f"pool-cand:{c.get('id')}")
                 for c in sel.ordered]
+            # A-PS6：磁盘存量（未经写侧归一）max_attempts < 候选数 → 运行时
+            # 扩展生效并告警（IF config.py@35aeb10:298-309 告警同构，提示择机
+            # 对齐）；写侧归一后的配置不再触发（扩展值已入盘）
+            cfg_ma = pool_body.get("max_attempts")
+            n_cands = len([c for c in (pool_body.get("candidates") or [])
+                           if isinstance(c, dict)])
+            if (isinstance(cfg_ma, int) and not isinstance(cfg_ma, bool)
+                    and n_cands > cfg_ma):
+                self._emit(
+                    "config", "warning", model, None,
+                    f"max_attempts ({cfg_ma}) < candidate count ({n_cands})"
+                    f" — auto-extended to {n_cands}",
+                    "配置 max_attempts 低于候选数（fabric-max 事故同构，"
+                    "A-PS6 自动扩展生效；请择机对齐 max_attempts）",
+                    f"pool={model}")
             cproviders = cloud_mod.read_cloud(root)["providers"]
             engines_cfg = config.read_engines(root)["engines"]
 
@@ -1838,8 +2062,18 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 requested_model=model, candidates=candidates)
             usage = out.usage or {}
             upstream = f"pool:{out.candidate_id}" if out.candidate_id else f"pool:{model}"
+            # A-PS3（R-T9-2，IF 终审 #15 同构）：请求账 model 列记物理目标——
+            # by_model 聚合与冷却归因按物理模型；逻辑池名保留在既有池字段
+            #（pool_summary.requested_model / upstream=pool:<candidate_id>）。
+            # AF 无独立 cloud_provider 列 → 云候选以 provider/model_id 入列
+            #（与选择器 cloud_models 同形），local 候选记引擎 model_name；
+            # 无 admitted 候选（pool_unavailable）回落逻辑池名（IF
+            # _send_pool_error_* 同构，物理身份无从谈起）。
+            phys = out.physical_model or model
+            if out.cloud_provider and out.physical_model:
+                phys = f"{out.cloud_provider}/{out.physical_model}"
             if out.ok:
-                self._record(path, model, upstream, out.status or 200, _ms(t0),
+                self._record(path, phys, upstream, out.status or 200, _ms(t0),
                              len(body), int(usage.get("sent", 0)), None,
                              ttft_ms=out.ttft_ms,
                              tokens_in=int(usage.get("tokens_in", 0)),
@@ -1849,25 +2083,32 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             if out.committed:
                 # §6.4：已提交（含流中断）——客户端已收字节，不再写错误信封
-                self._record(path, model, upstream,
+                self._record(path, phys, upstream,
                              out.status if out.status is not None else 200,
                              _ms(t0), len(body), int(usage.get("sent", 0)),
                              out.error or "committed_error", pool_summary=summary)
                 return
-            # 未提交失败 → 结构化错误信封（客户端未收任何字节）
-            status = out.status if out.status is not None else 503
-            error_code = (out.error_code or ("upstream_error" if out.status is not None
-                                             else "pool_unavailable"))
-            self._record(path, model, upstream, status, _ms(t0), len(body), 0,
-                         None if out.status is not None else error_code,
-                         pool_summary=summary)
-            detail = {"error": error_code, "pool": model,
-                      "candidate_id": out.candidate_id, "status": out.status}
+            # 未提交失败 → 结构化错误信封（客户端未收任何字节）。
+            # A-PS1/A-PS2：pool_unavailable 走池契约（503 + Retry-After + 协议
+            # 信封）；动作表终态（非回退类终止）固定文案 + 协议信封（IF
+            # _finish_outcome_* 同构——上游错误体原文不回传客户端，C1）。
+            if out.status is None:
+                self._record(path, model, upstream, 503, _ms(t0), len(body), 0,
+                             "pool_unavailable", pool_summary=summary)
+                self._pool_error_json(path, 503, "pool_unavailable", model,
+                                      message=f"All targets failed for {model}")
+                return
+            status = out.status
+            self._record(path, phys, upstream, status, _ms(t0), len(body), 0,
+                         None, pool_summary=summary)
+            detail_msg = f"upstream returned HTTP {status}"
             if path == ANTHROPIC_MESSAGES:
-                self._json(status, translate_mod.map_upstream_error(
-                    status, json.dumps(detail).encode())[1])
+                self._json(status, {"type": "error", "error": {
+                    "type": _POOL_UPSTREAM_STATUS_TYPES.get(status, "api_error"),
+                    "message": detail_msg}})
             else:
-                self._json(status, detail)
+                self._json(status, {"error": detail_msg,
+                                    "status": out.error_code or "upstream_error"})
 
 
         def _handle_put_engines(self, body: bytes) -> None:
@@ -2609,6 +2850,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
             # 引擎路由优先（③-2）：模型被自有引擎声明时按引擎态处置，不落 upstream
             bridge = False  # 云路由分支不转换（per-protocol base 即协议声明）
+            cloud_route = False  # A-B1/A-B3：云分支旗标（显式 UA / 同目标重试）
             engines_cfg = config.read_engines(root)["engines"]
             eng_id = next((eid for eid, s in engines_cfg.items()
                            if model in s.get("models", [])), None)
@@ -2703,6 +2945,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     provider_name, target_model = hit
                     crec = cproviders[provider_name]
                     target_id = f"cloud:{provider_name}"
+                    cloud_route = True
                     eng_key = self._cloud_key(crec)
                     aliased = target_model != model
                     if aliased:
@@ -2719,7 +2962,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             # 客户端已用全名时 json 重序列化会改变字节形
                             #（Review Focus：直通绝不经过转换/重排）。
                             upstream_body = json.dumps(payload).encode() if aliased else body
-                            upstream_path = "/messages"
+                            # A-B11：双约定兼容（尾 /v1 → +/messages；裸 base →
+                            # +/v1/messages，IF forwarder.py:375-379 同构）
+                            upstream_path = _anthropic_messages_path(anth_base)
                             bridge = False
                         else:
                             base_url = crec.get("openai_base")
@@ -2817,10 +3062,113 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 headers = {"Content-Type": "application/json"}
                 if eng_key:
                     headers["Authorization"] = f"Bearer {eng_key}"
+            if cloud_route:
+                # A-B1（块6 T9，D3-6）：云出站显式 UA（缺 UA 被云入口边缘
+                # CDN 判客户端签名封禁，IF 实证）；本地/引擎/upstream 直路
+                # 不带（IF local 分支无 UA 同构）
+                headers["User-Agent"] = CLOUD_USER_AGENT
 
-            try:
-                resp = proxy.forward(base_url, upstream_path, upstream_body, headers)
-            except proxy.UpstreamUnreachable as exc:
+            # A-B3（块6 T9，R-T9-1）：直路云分支同目标重试+指数退避——
+            # 429/5xx/连接错，初次 + 至多 CLOUD_DIRECT_RETRIES 次重试
+            # （0.5/1/2s，IF forwarder.py:427-467 CCR 同构；故障窗延迟上限
+            # +3.5s）。429 带 Retry-After 按其等待（A-B4 解析复用
+            # pools.parse_retry_after，0..3600 钳制同源）。重试只发生在
+            # 客户端未收任何字节之前（pre-pump），无 §6.4 重放面。
+            # 安全评审处置（3 MEDIUM，随 A-B3 落）：
+            # M1 重试预算不受上游操控——单一 monotonic pre-response 截止窗
+            #   （CLOUD_RETRY_WINDOW_S）+ 单次等待上限 MAX_RETRY_WAIT_S（池侧
+            #   同值同源）；有效 Retry-After 两条线都装不下 → 不睡不早打，
+            #   限流响应原样透传客户端；每次尝试传剩余预算（A-B2 池侧传导
+            #   同词汇：pre-commit socket 超时 = min(直路预算, 剩余窗)，
+            #   committed 后 post-commit idle 解耦不变）；客户端断连取消
+            #   未决重试。
+            # M2 重试弃用旧响应不读 body 直接关（逐字节排空无墙钟）。
+            # M3 非幂等云请求重放——重试集 = 429/5xx 响应（已收响应，无歧义）
+            #   + connect/headers 阶段连接失败（UpstreamUnreachable.retryable）；
+            #   send 中途/读超时 = 可能已送达，不重试直接失败（0.1.17 无
+            #   provider 幂等键机制）；每次被重试的上游尝试独立落异常环
+            #  （cloud_retry 携失败态，与最终客户端结果分离）。
+            resp = None
+            unreachable: proxy.UpstreamUnreachable | None = None
+            attempts = (CLOUD_DIRECT_RETRIES + 1) if cloud_route else 1
+            deadline = ((time.monotonic() + CLOUD_RETRY_WINDOW_S)
+                        if cloud_route else None)
+            resp = None
+            resp_discarded = False  # 二轮 M4：区分拟交付响应与为重试丢弃的响应
+            unreachable: proxy.UpstreamUnreachable | None = None
+            attempts = (CLOUD_DIRECT_RETRIES + 1) if cloud_route else 1
+            deadline = ((time.monotonic() + CLOUD_RETRY_WINDOW_S)
+                        if cloud_route else None)
+            for attempt in range(attempts):
+                if attempt > 0:
+                    # 六波 6：recv(MSG_PEEK) 接收侧 EOF 不作取消信号——
+                    # 取消只由截止线/传输层证据驱动；未决重试照常，
+                    # 终态限流响应（含 Retry-After）照常交付
+                    if deadline - time.monotonic() <= 0:
+                        break  # 截止窗耗尽：不早打（二轮 M4 收场）
+                try:
+                    if cloud_route:
+                        # 二轮 M3：pre-response I/O 全程 enforce 同一绝对截止线
+                        #（forward 内逐阻塞操作重算 remaining，迟到处期响应头
+                        # 在切 idle 前拒绝）；流式独立 idle 仅在最终响应接受后
+                        # 启用（循环不传 post_commit_idle）
+                        resp = proxy.forward(
+                            base_url, upstream_path, upstream_body, headers,
+                            timeout=_DIRECT_PRE_COMMIT_TIMEOUT_S,
+                            deadline=deadline)
+                    else:
+                        resp = proxy.forward(base_url, upstream_path,
+                                             upstream_body, headers)
+                    unreachable = None
+                    resp_discarded = False
+                except proxy.UpstreamUnreachable as exc:
+                    unreachable, resp = exc, None
+                if unreachable is not None:
+                    if attempt < attempts - 1 and unreachable.retryable:
+                        self._emit("model", "warning", model, None,
+                                   "cloud_retry",
+                                   "直路云同目标重试（连接阶段失败）",
+                                   f"attempt={attempt + 1}/{attempts}"
+                                   f" phase={unreachable.phase}"
+                                   f" target={target_id}")
+                        delay = _cloud_backoff(attempt)
+                        # 二轮 M3：退避 sleep 前再查时间——装不下即止不越线
+                        if (deadline is not None
+                                and time.monotonic() + delay > deadline):
+                            break
+                        time.sleep(delay)
+                        continue
+                    break
+                if attempt < attempts - 1 and _cloud_retryable_status(resp.status):
+                    wait = _cloud_backoff(attempt)
+                    retry_canonical = None
+                    if resp.status == 429:
+                        # 六波 3/4：差分解析——规范形 + 实际冷却秒数；畸形 →
+                        # None（走退避），有效但超上限 → 内部不重试、客户端
+                        # 仍保留规范值
+                        retry_canonical = _retry_after_canonical(
+                            resp.header("Retry-After"))
+                        if retry_canonical is not None:
+                            wait = retry_canonical[1]
+                    # M1：等待两条线（单次上限 + 截止窗）——装不下 = 不睡
+                    # 不早打，限流/错误响应原样透传（规范 Retry-After 随行，
+                    # 见下方泵段）
+                    if (wait > pools_mod.MAX_RETRY_WAIT_S
+                            or time.monotonic() + wait > deadline):
+                        break
+                    self._emit("model", "warning", model, resp.status,
+                               "cloud_retry",
+                               "直路云同目标重试（上游可重试状态）",
+                               f"attempt={attempt + 1}/{attempts}"
+                               f" target={target_id}")
+                    resp.close()  # M2：不读 body 直接关（排空无墙钟）
+                    resp = None       # 二轮 M4：弃置响应立即清引用
+                    resp_discarded = True
+                    time.sleep(wait)
+                    continue
+                break
+
+            if unreachable is not None:
                 self._record(path, model, target_id, 502, _ms(t0), len(upstream_body), 0,
                              "upstream_unreachable")
                 self._emit("model", "error", model, 502, "upstream_unreachable",
@@ -2828,14 +3176,51 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 if bridge:
                     # Anthropic 客户端 → error 信封（不裸 {"error": …}）
                     self._json(502, translate_mod.map_upstream_error(
-                        502, f"upstream unreachable: {exc}".encode())[1])
+                        502, f"upstream unreachable: {unreachable}".encode())[1])
                     return
-                self._json(502, {"error": "upstream_unreachable", "detail": str(exc)})
+                self._json(502, {"error": "upstream_unreachable",
+                                 "detail": str(unreachable)})
                 return
+            if resp is None or resp_discarded:
+                # 二轮 M4：客户端断连/截止线到期且无保留响应——记账 + 有界
+                # 网关错误（固定文案，不含上游内容），绝不泵已丢弃流
+                self._record(path, model, target_id, 502, _ms(t0),
+                             len(upstream_body), 0, "upstream_retry_exhausted")
+                self._emit("model", "error", model, 502,
+                           "upstream_retry_exhausted",
+                           "直路云重试预算耗尽或客户端断连（无完整上游响应可交付）",
+                           f"target={target_id}")
+                if bridge:
+                    self._json(502, translate_mod.map_upstream_error(
+                        502, b"upstream retry budget exhausted")[1])
+                    return
+                self._json(502, {"error": "upstream_retry_exhausted",
+                                 "detail": "cloud retry budget exhausted"
+                                           "（无完整上游响应可交付）"})
+                return
+
+            # 二轮 M3 + 六波 5：流式独立 idle 超时仅在最终「成功」响应接受后
+            # 启用（终态错误体的采集不换流式 idle——pre-commit socket 超时
+            # 与桥接层墙钟限照常约束）
+            if cloud_route and resp.status == 200:
+                proxy.apply_post_commit_idle(
+                    resp, proxy.effective_post_commit_idle(
+                        _DIRECT_PRE_COMMIT_TIMEOUT_S))
+            # 二轮 M5 + 六波 3/4：终态 429 透传保留「规范形」Retry-After——
+            # 解析重排（ASCII 十进制/HTTP-date），保留 provider 实际冷却；
+            # 脏值（控制字符/折叠残留/畸形）不透传、客户端响应不带该头
+            retry_after_out = None
+            if resp.status == 429:
+                canonical = _retry_after_canonical(resp.header("Retry-After"))
+                if canonical is not None:
+                    retry_after_out = canonical[0]
 
             # 统一 close-delimited 透传：Content-Type 原样、逐块写回、字节序保真；
             # 桥接请求（bridge=True）在写回前做 OpenAI→Anthropic 转换
-            is_sse = "event-stream" in (resp.content_type or "").lower()
+            # 七波 5：元数据快照——有界错误路径关上游/清引用后仍可用于记账
+            resp_status = resp.status
+            resp_content_type = resp.content_type
+            is_sse = "event-stream" in (resp_content_type or "").lower()
             scanner = obs.SseUsageScanner(t0)  # TTFT 起点 = 请求受理时刻
             acc = bytearray()  # 非 SSE 响应体累积（上限内）供 usage 解析；超限即停采不扰透传
             _USAGE_CAP = 1 << 20
@@ -2843,26 +3228,28 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             sent = 0
             client_broken = False
             upstream_broken = False
-            rec_status = resp.status
+            rec_status = resp_status
             bridge_err = None  # 块3 T2：桥接路径错误分类（inband_error/stream_truncated）
-            if bridge and is_sse and resp.status == 200:
+            if bridge and is_sse and resp_status == 200:
                 # 状态先行（I13）：非 200 的 SSE 体走错误映射，不按 200 泵给客户端
                 # 原始 chunk 喂 scanner（记账不丢），转换事件写客户端
                 sent, client_broken, upstream_broken, bridge_err = self._bridge_sse_pump(
                     resp, scanner, translate_mod.SseToAnthropic(model=model))
             elif bridge:
                 sent, client_broken, upstream_broken, rec_status = \
-                    self._bridge_json_response(resp, scanner, model, acc)
+                    self._bridge_json_response(resp, scanner, model, acc,
+                                               extra_headers=(
+                                                   {"Retry-After": retry_after_out}
+                                                   if retry_after_out else None))
             else:
-                self.send_response(resp.status)
-                self.send_header("Content-Type", resp.content_type or "application/json")
+                self.send_response(resp_status)
+                self.send_header("Content-Type", resp_content_type or "application/json")
+                if retry_after_out:
+                    # 二轮 M5：终态 429 的对外冷却指引原样透传
+                    self.send_header("Retry-After", retry_after_out)
                 self.end_headers()
-                first = True
                 try:
                     for chunk in resp.iter_chunks():
-                        if first:
-                            scanner.mark_first_byte()
-                            first = False
                         if is_sse:
                             scanner.feed(chunk)
                         elif len(acc) < _USAGE_CAP:
@@ -2881,7 +3268,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if is_sse:
                 tokens_in, tokens_cached, tokens_out = scanner.result
             else:
-                tokens_in, tokens_cached, tokens_out = obs.parse_usage(bytes(acc), resp.content_type or "")
+                tokens_in, tokens_cached, tokens_out = obs.parse_usage(bytes(acc), resp_content_type or "")
             ttft = scanner.ttft_ms
             # 块3 T2（§1.1 流内失败记账一条）：优先级 客户端断写 > 上游断流 >
             # 带内错误帧（透传扫描/桥接馈入）> 桥接截断；保留已发状态与已观测
@@ -2923,7 +3310,6 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             upstream_broken = False
             buf = b""
             done = False
-            first = True
             err_kind = None  # 块3 T2：feed 来源=带内错误；finish 截断=流截断
 
             def emit(events, source="feed"):
@@ -2959,9 +3345,6 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             self.end_headers()
             try:
                 for chunk in resp.iter_chunks():
-                    if first:
-                        scanner.mark_first_byte()
-                        first = False
                     if done or client_broken:
                         break  # [DONE] 终态：其后字节不读不计账（I15）
                     buf += chunk
@@ -3001,21 +3384,58 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     emit(machine.abort("upstream disconnected mid-stream"))
             return sent, client_broken, upstream_broken, err_kind
 
-        def _bridge_json_response(self, resp, scanner, model, acc):
+        def _bridge_json_response(self, resp, scanner, model, acc,
+                                  extra_headers: dict | None = None):
             """桥接非流式：读全（≤1MB 采账，原始体进 acc 供 usage 解析）
-            → 转换 → Anthropic 信封。200 内嵌错误体同样映射（I13）。"""
+            → 转换 → Anthropic 信封。200 内嵌错误体同样映射（I13）。
+            extra_headers：随终态透传的响应头（二轮 M5 终态 429 的
+            Retry-After 规范形保留——直路云专用，池路径不传）。
+            六波 5 + 七波 4/5：终态错误体（status != 200，pre-delivery）封
+            字节（64KB）+ 墙钟（5s，可取消绝对时限——watchdog 到点关连，
+            读取中阻塞亦收口）双限——先查 prospective 长度再 append（最多
+            读到剩余额度+1 字节判溢出）；任一触发先关上游、原地清调用方
+            accumulator、发固定错误信封（不带上游体内容）；被丢弃内容跳过
+            usage parse（acc 已空）。成功响应（200）仍按 1MB 采账读全。"""
             cap = 1 << 20
+            err_cap = 65536
+            code = resp.status   # 六波 5：先快照元数据——有界弃流后引用已清
+            err_watchdog = None
+            err_expires = None
+            if code != 200:
+                err_expires = time.monotonic() + _ERR_BODY_WALL_CLOCK_S
+                # 七波 4：可取消绝对时限——读取阻塞中到点亦收口
+                err_watchdog = threading.Timer(
+                    _ERR_BODY_WALL_CLOCK_S, resp.close)
+                err_watchdog.daemon = True
+                err_watchdog.start()
+            body_bounded = False
             client_broken = False
             upstream_broken = False
-            scanner.mark_first_byte()
             try:
                 for chunk in resp.iter_chunks():
-                    if len(acc) < cap:
+                    if code != 200:
+                        quota = err_cap - len(acc)
+                        if quota <= 0:
+                            body_bounded = True   # 额度已尽
+                            break
+                        keep = chunk[:quota]
+                        acc += keep
+                        if len(keep) < len(chunk):
+                            body_bounded = True   # 剩余额度+1 内判溢出
+                            break
+                    elif len(acc) < cap:
                         acc += chunk
             except OSError:
                 upstream_broken = True
+            finally:
+                if err_watchdog is not None:
+                    err_watchdog.cancel()
+            if body_bounded or (err_expires is not None
+                                and time.monotonic() > err_expires):
+                resp.close()          # 先关上游（watchdog/字节限触发）
+                acc.clear()           # 七波 5：原地清调用方 accumulator
+                upstream_broken = True
             raw = bytes(acc)
-            code = resp.status
             try:
                 obj = json.loads(raw.decode("utf-8", "replace"))
             except ValueError:
@@ -3035,6 +3455,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             try:
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
+                for k, v in (extra_headers or {}).items():
+                    self.send_header(k, v)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -3133,6 +3555,22 @@ def _validate_bindings(bindings) -> list[str]:
 
 
 _VALID_GPU_ROLES = ("exclusive", "shared", "none")
+
+# A-ENG3（IF config.py@8c9f490:30 _PROTECTED_ENV_KEYS 基线 + 本块扩展）：launch.env
+# 禁止覆盖的子进程环境键。IF 基线：PATH/HOME/CONDA_DEFAULT_ENV/CUDA_VISIBLE_DEVICES/
+# PYTHONPATH/LD_LIBRARY_PATH；AF 扩展（块6 T9 任务口径）：LD_* 动态链接面（前缀规则）
+# 与 NPU 可见性类（ASCEND_RT_VISIBLE_DEVICES/ASCEND_VISIBLE_DEVICES）。fail-closed：
+# 引擎声明校验拒绝——启动器运行链路与加速设备可见性不开放声明覆盖。
+_PROTECTED_ENV_KEYS = frozenset({
+    "PATH", "HOME", "CONDA_DEFAULT_ENV", "PYTHONPATH",  # IF 基线
+    "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES",          # IF 基线
+    "ASCEND_RT_VISIBLE_DEVICES", "ASCEND_VISIBLE_DEVICES",  # NPU 可见性类（AF 扩展）
+})
+
+
+def _is_protected_env_key(key: str) -> bool:
+    """IF 基线集合 + LD_ 前缀（LD_* 动态链接面：LD_PRELOAD/LD_DEBUG 等同类）。"""
+    return key in _PROTECTED_ENV_KEYS or key.startswith("LD_")
 
 
 # ---------- P3 能力包模块级辅助（类作用域对方法不可见，故置于模块层） ----------
@@ -3263,6 +3701,18 @@ def _packs_install_worker(root, pid: str, manifest: dict) -> None:
                     message=str(exc), action="检查日志后重试")
 
 
+def _valid_health_request_target(hu: str) -> bool:
+    """A-ENG5 安全评审 M1：health_url 是 HTTP request-target——原始空格与
+    控制字符拒绝（request line 注入面）、非 ASCII 必须百分号编码（raw 非
+    ASCII 非合法 request-target）。写入侧 400 拒绝；探测期同类残错由
+    engines.probe_health 映射为非就绪（不逃逸回滚机制）。"""
+    try:
+        hu.encode("ascii")
+    except UnicodeEncodeError:
+        return False
+    return all(ord(c) > 0x20 and ord(c) != 0x7F for c in hu)
+
+
 def _validate_engines(engines) -> list[str]:
     if not isinstance(engines, dict):
         return ["engines must be an object"]
@@ -3309,6 +3759,13 @@ def _validate_engines(engines) -> list[str]:
             if not isinstance(env, dict) or not all(
                     isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
                 issues.append(f"{eid}: launch.env must be an object of string to string")
+            else:
+                hits = sorted(k for k in env if _is_protected_env_key(k))
+                if hits:  # A-ENG3：保护键覆盖 fail-closed（错误列出拒绝键）
+                    issues.append(
+                        f"{eid}: launch.env 保护键禁止覆盖: {', '.join(hits)}"
+                        "（IF config.py@8c9f490:776-782 同规；"
+                        "运行链路/设备可见性键不开放声明覆盖）")
         sleep = spec.get("sleep")
         if sleep is not None and \
                 (not isinstance(sleep, dict) or not isinstance(sleep.get("enabled"), bool)):
@@ -3322,6 +3779,15 @@ def _validate_engines(engines) -> list[str]:
         an = spec.get("anthropic_native")  # 0.1.6 桥：缺省容忍，非 bool 拒绝
         if an is not None and not isinstance(an, bool):
             issues.append(f"{eid}: anthropic_native must be a boolean")
+        hu = spec.get("health_url")  # A-ENG5：可选健康端点覆盖（相对路径）
+        if hu is not None and (
+                not isinstance(hu, str) or not hu.startswith("/")
+                or hu.startswith("//") or len(hu) < 2
+                or not _valid_health_request_target(hu)):
+            issues.append(
+                f"{eid}: health_url must be a relative request-target starting"
+                " with '/'（探活端点覆盖；绝对/协议相对 URL、原始空格/控制"
+                "字符、未编码非 ASCII 拒绝——探针只打引擎本机端口）")
     return issues
 
 

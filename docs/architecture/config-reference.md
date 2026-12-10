@@ -132,6 +132,36 @@ curl -X PUT http://127.0.0.1:9200/admin/keys \
 单实例由启动锁（exit 4 = 锁占用）保证单写者；控制台并发写防御（stale 编辑
 拒存）在 0.1.9 前端层同语义实现。
 
+## 引擎生命周期与安装桥语义（块5/5a）
+
+**进程归属分类**（`classify`，探测口进程表）：`owned`（本网关启动并持有）/
+`foreign`（端口被其他进程占用）/ `stopped`（无监听）。
+
+**就绪三态**（健康探测，两方同源）：`starting`（端口已监听、HTTP 健康未就绪）→
+`healthy` → `unreachable`（端口未监听/探针不可达）。本地路由就绪 = classify 为
+`owned` 且健康态为 `healthy`（A-ENG2 就绪门）；非就绪/过渡态按语义层分别拒绝：
+`switching` 为网关全局切换窗（路由面 503）；`sleeping` 为引擎域休眠
+（503 `engine_sleeping`）；`removing` 为能力包卸载 stage（503 `pack_uninstalling`）。
+不静默转发。
+
+**生命周期动作**：`/admin/engines/<id>/{start,stop,sleep,wake,adopt}`。互斥并发
+持有 → **409**（生命周期操作冲突，稍后重试，入异常账）。
+
+**配置变更不自动重启（漂移可见）**：`PUT engines` 声明变更不触发进程重启；
+owned 引擎声明被改 → `engine_spec_drift` 诊断事件；声明被删而引擎仍运行 →
+`engine_spec_removed_drift`（对称形态）。实发继续按旧进程直至显式 stop/start。
+
+**孤儿卸载收敛**：卸载序列 `removing → 停引擎（尽力）→ CAS 移除 → removed`。
+中断残留的 removing 记录（无 worker）由 reconcile 收敛：先收集计划、engines CAS
+成功后才改记录落盘；CAS 耗尽 → `converge_incomplete` 留痕，下轮重试。收敛后
+对应引擎路由不再永久 503（收敛窗内按 `removing` 语义拒绝接流）。
+
+**安装桥（能力包）**：门禁分层——manifest fail-closed 校验（未知字段拒绝、
+platforms 白名单、peak_memory_mb 必填）在 `validate_manifest`（目录加载即拒）；
+`admit` 做平台三态判定 + 参数/内存/磁盘策略门（fail-visible 告警事件随行）。
+已装或在装重复安装 → 409；`removed`/`failed` 为终态（failed 行重装即恢复）。
+manifest 经 `build_engine_spec` 生成引擎声明后走上述引擎生命周期。
+
 ## 迁移与回滚（0.1.7 → 0.1.9）
 
 - 0.1.7 旧 `config/upstreams.json`（单文件混合 profiles+bindings+明文 key）在

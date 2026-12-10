@@ -1,0 +1,2939 @@
+# 冻结快照：InferFabric api-spec/ @ 6e72775（spec/model-pools-contract 顶点，块6 T5，2026-12-09）
+# 契约唯一事实源内化入仓。来源：IF 契约分支顶点（对象级只读提取，git archive）；
+# 该分支含池族契约与评审精化，尚未并入 IF main；三向桥注记（release/7.12.48 @35aeb10）不在本快照——T1 审计挂账。
+# 另含 AF 实装精化 4 处（security 域 off/null 语义文案 + effective_keys 字段 + key_count 口径）：
+# 该精化只存在于 Mac IF 工作树未提交态——本快照即生成 src/api/schema.ts 的确切事实源。
+openapi: "3.1.0"
+
+info:
+  title: InferFabric API
+  version: "0.0.0"
+  description: |
+    **InferFabric** — LLM Inference Gateway
+    
+    Unified API for local vLLM/SGLang/Ollama models and cloud providers (OpenAI, Anthropic, 百度千帆, DeepSeek, etc.).
+    
+    ## Authentication
+    
+    - **Control-plane routes** (`/switch`, `/stop`, `/deploy`, `/pull`, `/admin/cloud/*`, etc.) require no credentials (issue #47: single-user local workstation, zero-friction). Browser-security Host/Origin checks still apply; API-key sensitive operations are protected by the console session + password.
+    - **Inference routes** (`/v1/chat/completions`, `/v1/messages`, etc.) do not require admin auth; they may require API keys for cloud provider forwarding.
+    - **Cloud provider API keys** are referenced via `${ENV_VAR}` syntax and stored in a `chmod 600` secrets file — never in plaintext config.
+    
+    ## Three-State GPU Model
+    
+    ```
+    idle → exclusive  (one heavy model, full GPU)
+      └→ shared      (many small models, coexist)
+         └→ idle     (return to idle anytime)
+    ```
+    
+    ## Version Injection
+    
+    The `info.version` field is injected at runtime from the installed package version.
+    This file carries `"0.0.0"` as a placeholder.
+
+servers:
+  - url: http://localhost:8999
+    description: Default InferFabric proxy
+
+security: []
+
+tags:
+  - name: Inference
+    description: Core LLM inference endpoints
+  - name: Ollama
+    description: Ollama-compatible native endpoints (transparent pass-through)
+  - name: Control
+    description: Model lifecycle control (no credentials; localhost workstation)
+  - name: Cloud Admin
+    description: Cloud provider management (no credentials; localhost workstation)
+  - name: Monitoring
+    description: Health, status, metrics, and system info
+  - name: Dashboard
+    description: Dashboard static assets
+
+paths:
+  # ═══════════════════════════════════════════════════════════════
+  # 2.1 Core Inference API
+  # ═══════════════════════════════════════════════════════════════
+
+  /v1/chat/completions:
+    post:
+      tags: [Inference]
+      summary: OpenAI-compatible chat completions (streaming)
+      description: |
+        Creates a model response for a chat conversation. Supports streaming via `stream: true`.
+        The `model` field routes to local models or cloud providers transparently.
+      operationId: createChatCompletion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/ChatRequest
+      responses:
+        "200":
+          description: OK (non-streaming)
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ChatResponse
+        "200-stream":
+          description: OK (streaming SSE)
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "503":
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/completions:
+    post:
+      tags: [Inference]
+      summary: Text completions (delegated to chat)
+      description: |
+        OpenAI-compatible text completions endpoint. Internally delegates to `/v1/chat/completions`.
+        Accepts standard completion request format.
+      operationId: createCompletion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                model:
+                  type: string
+                prompt:
+                  oneOf:
+                    - type: string
+                    - type: array
+                stream:
+                  type: boolean
+                max_tokens:
+                  type: integer
+                temperature:
+                  type: number
+              required: [model]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ChatResponse
+        "400":
+          $ref: '#/components/responses/BadRequest'
+
+  /v1/messages:
+    post:
+      tags: [Inference]
+      summary: Anthropic Messages API (model-name routing + cloud fallback)
+      description: |
+        Anthropic-compatible Messages API endpoint with fallback chain:
+        
+        1. If `model` field matches an active local model → route to its port
+        2. If model is known but not active → auto-switch (if AUTO_SWITCH enabled)
+        3. Cloud Discovery `resolve_route()` match → cloud provider
+        4. Fallback to first active LLM, then 503
+        
+        **Note**: Baidu-specific fallback removed in v5.5.0.
+        
+        During model switching, requests for non-target models receive 503 with `Retry-After: 30`.
+      operationId: createMessage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/AnthropicMessageRequest
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "409":
+          description: Switch already in progress
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "503":
+          description: No route available or switching
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  /v1/embeddings:
+    post:
+      tags: [Inference]
+      summary: OpenAI-compatible embeddings
+      description: |
+        Generate embeddings for text input. Auto-starts the embedding model if not running.
+        Requires a configured embedding model (e.g., `bge-m3` via llama.cpp).
+      operationId: createEmbedding
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/EmbeddingRequest
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/EmbeddingResponse
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "404":
+          description: Model not found
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "503":
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/rerank:
+    post:
+      tags: [Inference]
+      summary: Re-rank documents
+      description: |
+        Re-rank a list of documents against a query. Auto-starts the rerank model if not running.
+        Requires a configured rerank model (e.g., `bge-reranker` via llama.cpp).
+      operationId: rerank
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/RerankRequest
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/RerankResponse
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "404":
+          description: Model not found
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "503":
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  # ═══════════════════════════════════════════════════════════════
+  # 2.2 Ollama Pass-through
+  # ═══════════════════════════════════════════════════════════════
+
+  /api/chat:
+    post:
+      tags: [Ollama]
+      summary: Ollama chat (passthrough)
+      description: |
+        Ollama-compatible chat endpoint. Proxied through to chat completions internally.
+        Same behavior as `/v1/chat/completions`.
+      operationId: ollamaChat
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/ChatRequest
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ChatResponse
+        "503":
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/generate:
+    post:
+      tags: [Ollama]
+      summary: Ollama generate (passthrough)
+      description: |
+        Ollama-compatible generate endpoint. Delegated to chat completions internally.
+      operationId: ollamaGenerate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/ChatRequest
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ChatResponse
+
+  # ═══════════════════════════════════════════════════════════════
+  # 2.3 Control Plane
+  # ═══════════════════════════════════════════════════════════════
+
+  /switch:
+    post:
+      tags: [Control]
+      summary: Switch to a model
+      description: |
+        Switch the active model. Accepts `model` (or deprecated `profile`) field.
+        Setting model to `"idle"` stops all active services.
+      operationId: switchModel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/SwitchRequest
+      responses:
+        "200":
+          description: Switch result
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/SwitchResponse
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /stop:
+    post:
+      tags: [Control]
+      summary: Stop a service
+      description: Stop a specific shared service by model name.
+      operationId: stopModel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/StopRequest
+      responses:
+        "200":
+          description: Stop result
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/StopResponse
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /sleep:
+    post:
+      tags: [Control]
+      summary: Sleep a model
+      description: Put a model to sleep (suspends its process).
+      operationId: sleepModel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/SleepRequest
+      responses:
+        "200":
+          description: Sleep result
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /wake:
+    post:
+      tags: [Control]
+      summary: Wake a sleeping model
+      description: Resume a model that was put to sleep.
+      operationId: wakeModel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/WakeRequest
+      responses:
+        "200":
+          description: Wake result
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /reset:
+    post:
+      tags: [Control]
+      summary: Force reset to idle
+      description: |
+        Force all models to idle state. Stops all active services and resets GPU mode to idle.
+      operationId: resetAll
+      responses:
+        "200":
+          description: Reset result
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ResetResponse
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /reconcile:
+    post:
+      tags: [Control]
+      summary: Reconcile state
+      description: Fix inconsistencies between `state.db` and actual running services.
+      operationId: reconcile
+      responses:
+        "200":
+          description: Reconcile result
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ReconcileResponse
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /deploy:
+    post:
+      tags: [Control]
+      summary: Deploy a model
+      description: Auto-deploy a new model by name. If already configured, performs a switch.
+      operationId: deployModel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/DeployRequest
+      responses:
+        "200":
+          description: Deploy result
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployResponse
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /pull:
+    post:
+      tags: [Control]
+      summary: Pull a model
+      description: Pull/download a model by name, optionally specifying the framework.
+      operationId: pullModel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/PullRequest
+      responses:
+        "200":
+          description: Pull result
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PullResponse
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /reload-config:
+    post:
+      tags: [Control]
+      summary: Hot-reload configuration
+      description: |
+        Reload `models.d/*.yaml` configuration files and refresh the dashboard cache.
+        Added in v5.2.0 via ConfigReloader.
+      operationId: reloadConfig
+      responses:
+        "200":
+          description: Config reloaded
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ReloadConfigResponse
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  # ═══════════════════════════════════════════════════════════════
+  # 2.4 Cloud Admin
+  # ═══════════════════════════════════════════════════════════════
+
+  /admin/cloud/providers:
+    get:
+      tags: [Cloud Admin]
+      summary: List cloud providers and models
+      description: Returns all configured cloud providers, their discovered models, and metadata.
+      operationId: listCloudProviders
+      responses:
+        "200":
+          description: Provider list
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/CloudProvidersResponse
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Cloud Admin]
+      summary: Add a cloud provider
+      description: |
+        Add a new cloud provider. Supports:
+        - **Preset-based**: provide `preset` field with a preset ID (e.g., `"baidu-codingplan"`)
+        - **Manual**: provide `name`, `openai_base`, `anthropic_base`, etc.
+        
+        API keys are automatically persisted to `secrets.env` (chmod 600) as `${ENV_VAR}` references.
+      operationId: addCloudProvider
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/ProviderAddRequest
+      responses:
+        "200":
+          description: Provider added
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  provider:
+                    type: string
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "500":
+          $ref: '#/components/responses/ServerError'
+    delete:
+      tags: [Cloud Admin]
+      summary: Delete a cloud provider
+      description: Remove a cloud provider and all its discovered models. Persists the change to config.
+      operationId: deleteCloudProvider
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/ProviderDeleteRequest
+      responses:
+        "200":
+          description: Provider deleted
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ProviderDeleteResponse
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "404":
+          description: Provider not found
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  /admin/cloud/presets:
+    get:
+      tags: [Cloud Admin]
+      summary: List cloud provider presets
+      description: "Returns all pre-configured cloud provider presets (9 presets: 百度千帆, 火山方舟, 阿里百炼, DeepSeek, 智谱AI, Moonshot, OpenAI, Anthropic, Custom Relay)."
+      operationId: listCloudPresets
+      responses:
+        "200":
+          description: Preset list
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PresetsResponse
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /admin/cloud/reload:
+    post:
+      tags: [Cloud Admin]
+      summary: Hot-reload cloud provider config
+      description: Reload `cloud_provider.yaml` and re-discover all models. Restarts the polling thread.
+      operationId: reloadCloudConfig
+      responses:
+        "200":
+          description: Config reloaded
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/CloudReloadResponse
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /admin/cloud/discover:
+    post:
+      tags: [Cloud Admin]
+      summary: Manually trigger cloud discovery
+      description: Trigger immediate model discovery from all enabled cloud providers.
+      operationId: discoverCloudModels
+      responses:
+        "200":
+          description: Discovery result
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/CloudDiscoverResponse
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /admin/cloud/test:
+    post:
+      tags: [Cloud Admin]
+      summary: Probe a cloud provider base URL (v6.6 relaxed policy)
+      description: |
+        Probe connectivity to a provider base URL BEFORE it is registered,
+        so no registry whitelist is applied. SSRF boundary (admin-gated,
+        localhost-reachable endpoint):
+        - scheme must be http or https (plain http allowed for intranet relay stations)
+        - unregistered / not-yet-known hostnames are allowed
+        - private / LAN / loopback targets are ALLOWED and warning-logged
+          (admin-initiated intranet relay scenario)
+        - cloud metadata address 169.254.169.254 is still rejected
+        - DNS-rebinding protection via TOCTOU-safe pinned connection
+          (TCP connects to the validated IP, TLS SNI against the original host)
+        Result classification (HTTP 200 envelope; connection problems are
+        reported in-band via `status: error`, never as 5xx):
+        ok | ok_no_listing | rate_limited | auth_failed | model_unavailable | error
+      operationId: testCloudProvider
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/CloudTestRequest
+      responses:
+        "200":
+          description: Probe result (see status enum)
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/CloudTestResponse
+        "400":
+          description: Missing url / invalid protocol / URL check failed
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /admin/cloud/provider-test:
+    post:
+      tags: [Cloud Admin]
+      summary: Test a registered provider's base URLs with its stored key
+      description: |
+        Probe all configured base URLs (openai_base / anthropic_base) of an
+        already-registered provider using the stored API key. The key value is
+        never returned — only `key_set: bool`. Same SSRF boundary and pinned
+        connection as /admin/cloud/test.
+      operationId: testCloudProviderStored
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/CloudProviderTestRequest
+      responses:
+        "200":
+          description: Probe results for each base URL (`ok` = all passed)
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/CloudProviderTestResponse
+        "400":
+          description: Missing provider, or provider has no base URLs configured
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "404":
+          description: Provider not registered
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  # ── 云端策展三端点（P2 槽位10 岛迁移契约入库；AtlasFabric cloud 岛消费）。
+  # 错误形态：{error, detail?}（机器短语 + 人话）；指纹 CAS 冲突 409 带
+  # config_fingerprint 供刷新重试；门禁 = issue #47 零凭证 403（untrusted
+  # peer/host/origin，经 _admin 包装层），无 API-key 401 路径。
+  /admin/cloud/provider-models:
+    post:
+      tags: [Cloud Admin]
+      summary: 模型策展（enable/disable/add/remove/tag + 能力打标）
+      description: |
+        模型策展（v6.1 Phase 1；L2b 打标）。action 语义见
+        ProviderModelsRequest；每次操作 save_config() 持久化 + 刷新内存
+        注册表 + 同步计费价格表（改价后 /api/metrics 与 monitor_report
+        不再按旧价计费直至重启）。能力键校验：布尔/整数/有限数字分字段
+        400；非有限价格（NaN/Infinity）拒绝（成本字段污染防线）。
+        消费方：config 页云端面板（region A 策展面板 + 模型页 region B
+        行级开关——cloud 岛双挂载）。
+      operationId: curateCloudProviderModels
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/ProviderModelsRequest
+      responses:
+        "200":
+          description: 操作完成（含操作后可路由数）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ProviderModelsResponse
+        "400":
+          description: 缺参 / 非法 action / 能力键类型或有限性校验失败
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "404":
+          description: Provider 不存在，或模型不在该 Provider（remove 场景）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "500":
+          description: 策展或落盘失败（save_config 异常）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  /admin/cloud/provider-alias:
+    post:
+      tags: [Cloud Admin]
+      summary: 模型调用别名设置/移除（指纹 CAS）
+      description: |
+        语义见 ProviderAliasRequest。撞名校验集合：本地模型 served_name 与
+        name、池逻辑名、云短名、其他别名、退役别名（跨 provider 抢设已删除
+        提供方的别名拒绝；同 provider 显式重设放行——unretire 语义）。
+        409 = 指纹冲突（外部手改 YAML 或另一处编辑抢先写盘），响应带当前
+        指纹；400 = model_not_routable / alias_conflict / invalid_field。
+      operationId: setCloudProviderAlias
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/ProviderAliasRequest
+      responses:
+        "200":
+          description: 设置/移除完成（含新指纹）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ProviderAliasResponse
+        "400":
+          description: model 不在可路由集 / 别名撞名 / 字段缺失
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "404":
+          description: Provider 不存在
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "409":
+          description: 指纹 CAS 冲突（响应带当前 config_fingerprint）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/CloudConfigConflictResponse
+        "500":
+          description: 落盘失败（内存以编辑前快照回滚）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  /admin/cloud/provider-update:
+    post:
+      tags: [Cloud Admin]
+      summary: Provider 原地编辑（指纹 CAS + 凭证门禁 + 生成探针）
+      description: |
+        语义见 ProviderUpdateRequest。CAS 对磁盘现算指纹（缓存≠磁盘先
+        reload 拉入外部修改再判定——绝不以旧内存视图覆盖磁盘上的新设置）。
+        凭证门禁：换域 + keep → 400 destination_key_unconfirmed；外部托管
+        Key → 400 external_key_managed；api_key/base 变更 → 拟应用值发
+        1-token 真实生成探针（超时 60s），任一协议失败 → 400 probe_failed
+        零写入。放行后 save_config() 成功才写 secrets.env 并覆盖 env 注入
+        残留；500 落盘失败时内存以编辑前快照回滚、env 同步还原。
+      operationId: updateCloudProvider
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/ProviderUpdateRequest
+      responses:
+        "200":
+          description: 更新完成（含新指纹）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ProviderUpdateResponse
+        "400":
+          description: >-
+            字段校验失败（invalid_field / invalid_key_action /
+            api_key_required）/ 凭证门禁（destination_key_unconfirmed /
+            external_key_managed）/ 探针目标缺失（probe_target_missing——
+            无 probe_model 且该 Provider 无已启用模型）/ 生成探针失败
+            （probe_failed，零写入）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "404":
+          description: Provider 不存在（provider_not_found）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "409":
+          description: 指纹 CAS 冲突（响应带当前 config_fingerprint）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/CloudConfigConflictResponse
+        "500":
+          description: 落盘失败（save_failed；内存回滚 + env 还原）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  # ═══════════════════════════════════════════════════════════════
+  # 2.5 Monitoring
+  # ═══════════════════════════════════════════════════════════════
+
+  /health:
+    get:
+      tags: [Monitoring]
+      summary: Health check
+      description: Simple health check. Returns OK status and current GPU mode.
+      operationId: healthCheck
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/HealthResponse
+
+  /status:
+    get:
+      tags: [Monitoring]
+      summary: Full system status
+      description: |
+        Complete status including GPU mode, active services, health states,
+        GPU memory usage, process PIDs, and local service info.
+      operationId: getStatus
+      responses:
+        "200":
+          description: Status
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/StatusResponse
+
+  /models:
+    get:
+      tags: [Monitoring]
+      summary: List configured models
+      description: Returns all models from `models.d/`, including metadata, GPU role, and active state.
+      operationId: listModels
+      responses:
+        "200":
+          description: Model list
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ModelListResponse
+
+  /local-models:
+    get:
+      tags: [Monitoring]
+      summary: Local model discovery
+      description: Returns discovered and configured local model names.
+      operationId: listLocalModels
+      responses:
+        "200":
+          description: Local models
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/LocalModelsResponse
+
+  /v1/models:
+    get:
+      tags: [Monitoring]
+      summary: OpenAI-compatible model list
+      description: Returns local + cloud models in OpenAI `/v1/models` format. Merges vLLM-scraped models, configured models, and discovered cloud models.
+      operationId: listV1Models
+      responses:
+        "200":
+          description: Model list
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/V1ModelsResponse
+        "503":
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /system:
+    get:
+      tags: [Monitoring]
+      summary: System resource info
+      description: CPU/GPU utilization, RAM usage, uptime, and version.
+      operationId: getSystemInfo
+      responses:
+        "200":
+          description: System info
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/SystemInfoResponse
+
+  /api/metrics:
+    get:
+      tags: [Monitoring]
+      summary: Aggregated request metrics
+      description: Returns aggregated token and request metrics over a sliding window.
+      operationId: getApiMetrics
+      parameters:
+        - name: window
+          in: query
+          description: Time window for metrics aggregation
+          schema:
+            type: string
+            enum: [1h, 24h, 7d, all]
+            default: "24h"
+      responses:
+        "200":
+          description: Metrics data
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/MetricsResponse
+        "500":
+          $ref: '#/components/responses/ServerError'
+
+  /api/request_log:
+    get:
+      tags: [Monitoring]
+      summary: Recent request log (two modes)
+      description: |
+        Read-only query over the request log. Two modes, selected by the
+        presence of an explicit `window` parameter:
+
+        **Legacy mode** (no `window` parameter): returns the most recent
+        entries. `limit` is clamped to 500 from above; a negative value is
+        passed through to the store (SQL semantics: -1 = unbounded) and a
+        non-numeric `limit`/`since` yields 500. Rows are those with
+        `timestamp >= since` (inclusive lower bound).
+
+        **Window mode** (B1, explicit `window=1h|24h|7d`): filtered and
+        paginated query over a fixed time window. Filters: `status`
+        (all/2xx/4xx/5xx), `model`, `agent`, `q` (substring, ≤64 chars) —
+        blank filter values are treated as unprovided, and an unknown
+        `model`/`agent` simply matches no rows (200 with an empty page,
+        not 400). Pagination: `limit` (1–500, default 50) + `offset`
+        (0–2^63−1); blank or out-of-range `window`/`limit`/`offset` values
+        and non-numeric `until` are rejected with 400 (error values are
+        not echoed back). The window is `[until − window, until)` —
+        `until` itself is excluded; `until` defaults to the server's
+        current time and must be a finite value not in the future.
+        Counts (`total`, `failed_total`) are computed over the same
+        snapshot as `logs`.
+
+        Window-mode rows carry a server-assigned `req_id` and a safe pool
+        summary projection (`pool`: five keys `{name, route_kind,
+        target_port, retry_count, fallback_count}`, or null); `error` is
+        always null in window mode. In legacy mode the stored upstream
+        error text is returned as-is (possibly empty; may contain
+        provider diagnostic detail — it is not the gateway's own copy).
+        Key names are returned, but API key material and other
+        credentials are never returned in either mode.
+      operationId: getRequestLog
+      parameters:
+        - name: window
+          in: query
+          required: false
+          description: >
+            Selects window mode. One of 1h | 24h | 7d. An explicit blank
+            value (window=) is an invalid mode selector → 400.
+          schema:
+            type: string
+            enum: [1h, 24h, 7d]
+        - name: limit
+          in: query
+          description: >
+            Max log entries (default 50). Window mode: enforced 1–500,
+            else 400. Legacy mode: clamped to 500 from above; a negative
+            value passes through to the store (SQL: -1 = unbounded).
+          schema:
+            type: integer
+            default: 50
+            minimum: 1
+            maximum: 500
+        - name: since
+          in: query
+          description: >
+            Legacy mode only — Unix timestamp; rows with
+            `timestamp >= since` (inclusive) are returned.
+          schema:
+            type: number
+            default: 0
+        - name: until
+          in: query
+          description: >
+            Window mode only — Unix timestamp closing the window; defaults
+            to server time; finite and not in the future, else 400.
+          schema:
+            type: number
+        - name: status
+          in: query
+          description: Window mode only — HTTP status class filter
+          schema:
+            type: string
+            enum: [all, 2xx, 4xx, 5xx]
+            default: all
+        - name: model
+          in: query
+          description: Window mode only — exact model name filter
+          schema:
+            type: string
+        - name: agent
+          in: query
+          description: Window mode only — exact client agent id filter
+          schema:
+            type: string
+        - name: q
+          in: query
+          description: Window mode only — substring filter (≤64 chars, else 400)
+          schema:
+            type: string
+            maxLength: 64
+        - name: offset
+          in: query
+          description: Window mode only — pagination offset (0–2^63−1)
+          schema:
+            type: integer
+            default: 0
+            minimum: 0
+            maximum: 9223372036854775807
+      responses:
+        "200":
+          description: >
+            Request logs. Window mode additionally returns total,
+            failed_total, until, and per-row req_id / pool.
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/RequestLogResponse
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "500":
+          $ref: '#/components/responses/ServerError'
+
+  /api/token-stats:
+    get:
+      tags: [Monitoring]
+      summary: Token usage statistics
+      description: Returns the full token-stats state.
+      operationId: getTokenStats
+      responses:
+        "200":
+          description: Token stats
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/TokenStatsResponse
+        "500":
+          $ref: '#/components/responses/ServerError'
+
+  /api/snapshot:
+    get:
+      tags: [Monitoring]
+      summary: Consistent control-plane snapshot
+      description: |
+        Single consistent snapshot consolidating /status, /system, /models,
+        /history, token stats, recent request log, and 24h metrics into one
+        response. The dashboard polls this single endpoint (3s interval),
+        eliminating the cross-panel state gap caused by polling several
+        endpoints independently.
+
+        **Change detection:** the response carries `etag` (content hash of
+        the control plane) and `rev` (short revision string). Clients may
+        send the previous `etag` via `If-None-Match`; the server replies
+        `304 Not Modified` when the control plane is unchanged.
+      operationId: getSnapshot
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: false
+          description: ETag of the previously received snapshot (enables 304)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Full snapshot
+          headers:
+            ETag:
+              description: Content hash of the control plane (all field groups; device values/capabilities invalidate, device sampling timestamp alone does not)
+              schema:
+                type: string
+            X-IFF-Device-Sample-Age:
+              description: Age in whole seconds (non-negative) of the served device sample at send time — present on 200 and 304 alike; omitted when no trustworthy sample timestamp exists (treat freshness as unconfirmed, never assume 304 means a fresh sample)
+              schema:
+                type: integer
+                minimum: 0
+            Cache-Control:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/SnapshotResponse
+              # device 信封示例见 components/schemas.yaml#/DeviceSnapshotEnvelope
+              # （F10: 示例须满足所挂 schema 的必填集，SnapshotResponse 还
+              #   要求 ts/rev/etag/status/system/models，device-only 片段无效）
+        "304":
+          description: Not modified — control plane unchanged, client keeps last state
+          headers:
+            ETag:
+              schema:
+                type: string
+            X-IFF-Device-Sample-Age:
+              description: Same contract as the 200 header — do NOT interpret 304 as a fresh sample
+              schema:
+                type: integer
+                minimum: 0
+        "500":
+          $ref: '#/components/responses/ServerError'
+
+  /vllm_metrics:
+    get:
+      tags: [Monitoring]
+      summary: vLLM Prometheus metrics
+      description: Proxy to vLLM's Prometheus metrics endpoint for a given port.
+      operationId: getVllmMetrics
+      parameters:
+        - name: port
+          in: query
+          description: vLLM service port
+          schema:
+            type: integer
+            default: 8000
+      responses:
+        "200":
+          description: Metrics data
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/VllmMetricsResponse
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "502":
+          description: Upstream unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  /watchdog_status:
+    get:
+      tags: [Monitoring]
+      summary: Health watchdog status
+      description: Returns the runtime health watchdog's failure counts and running state.
+      operationId: getWatchdogStatus
+      responses:
+        "200":
+          description: Watchdog status
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/WatchdogStatusResponse
+        "503":
+          description: Watchdog not initialized
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  /history:
+    get:
+      tags: [Monitoring]
+      summary: State change history
+      description: Returns the last 30 state changes (switch events, etc.).
+      operationId: getHistory
+      responses:
+        "200":
+          description: History entries
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/HistoryResponse
+
+  # ═══════════════════════════════════════════════════════════════
+  # 2.6 Dashboard Static Assets
+  # ═══════════════════════════════════════════════════════════════
+
+  /:
+    get:
+      tags: [Dashboard]
+      summary: Dashboard HTML
+      description: Returns the macOS-inspired sidebar dashboard with injected token stats.
+      operationId: getDashboard
+      responses:
+        "200":
+          description: Dashboard HTML page
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /static/style.css:
+    get:
+      tags: [Dashboard]
+      summary: Dashboard CSS
+      operationId: getStylesheet
+      responses:
+        "200":
+          description: CSS stylesheet
+          content:
+            text/css:
+              schema:
+                type: string
+
+  /static/app.js:
+    get:
+      tags: [Dashboard]
+      summary: Dashboard JavaScript
+      operationId: getAppJs
+      responses:
+        "200":
+          description: JavaScript bundle
+          content:
+            application/javascript:
+              schema:
+                type: string
+
+  /static/monitor.js:
+    get:
+      tags: [Dashboard]
+      summary: Dashboard monitor JavaScript
+      operationId: getMonitorJs
+      responses:
+        "200":
+          description: JavaScript bundle
+          content:
+            application/javascript:
+              schema:
+                type: string
+
+  # ═══════════════════════════════════════════════════════════════
+  # OpenAPI Spec (self-documenting)
+  # ═══════════════════════════════════════════════════════════════
+
+  /api/openapi.json:
+    get:
+      tags: [Monitoring]
+      summary: OpenAPI specification (JSON)
+      description: |
+        Returns the OpenAPI 3.1.0 specification for the InferFabric API.
+        The `info.version` is injected at runtime from the installed package version.
+      operationId: getOpenApiSpec
+      responses:
+        "200":
+          description: OpenAPI specification
+          content:
+            application/json:
+              schema:
+                type: object
+
+  # ═══════════════════════════════════════════════════════════════
+  # 本机客户端接入（F10 Connect 控制面；legacy connect.js 与 AtlasFabric
+  # connect 岛共同消费）。门禁：对端/Host/Origin（issue #47 零凭证）；
+  # 写操作显式 confirmed:true + expected_revision CAS；409=conflict 须
+  # 重读状态重新确认，绝不自动重试；响应 no-store，绝不回显 api_key/原配置。
+  # ═══════════════════════════════════════════════════════════════
+
+  /admin/connect/status:
+    get:
+      tags: [Dashboard]
+      summary: 本机客户端接入状态（只读 inspect）
+      description: |
+        返回 Claude Code / Codex 各自的 {client, state, target, revision}。
+        进入页面只 GET 不改配置；revision 留作写回 CAS 的 expected_revision。
+        不展示原配置正文或旧 URL。
+      operationId: getConnectStatus
+      responses:
+        "200":
+          description: 各客户端接入状态
+          headers:
+            Cache-Control:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectStatusResponse
+        "403":
+          description: 对端/Host/Origin 门禁拒绝（untrusted peer/host/origin）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectErrorResponse
+        "422":
+          description: inspect 不可用（unavailable）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectErrorResponse
+        "409":
+          description: inspect 读到损坏/不完整的备份记录（conflict）——需人工处理后重试
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectErrorResponse
+        "500":
+          description: inspect 内部错误（io_error）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectErrorResponse
+
+  /admin/connect/apply:
+    post:
+      tags: [Dashboard]
+      summary: 托管客户端配置到本网关（显式确认 + CAS）
+      description: |
+        把客户端配置指向本网关（保留其余设置；写入前自动备份，可一键回退）。
+        key 校验：key_id 必须命中 api_key 且密钥活动（统一 400 invalid_key，
+        不区分命中情况）。409=配置已外部变化——重读状态重新确认，不自动重试。
+        写入后需重启对应客户端生效。
+      operationId: postConnectApply
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/ConnectApplyRequest
+      responses:
+        "200":
+          description: 写入后的客户端状态（no-store）
+          headers:
+            Cache-Control:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectClientStatus
+        "400":
+          description: invalid_request（形态/confirmed/缺 key）或 invalid_key
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectErrorResponse
+        "403":
+          description: 对端/Host/Origin 门禁拒绝
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectErrorResponse
+        "409":
+          description: conflict——expected_revision 已过期（外部修改）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectErrorResponse
+        "422":
+          description: unavailable（备份/事务不可用）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectErrorResponse
+        "500":
+          description: io_error（事务内部错误，不泄漏细节）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectErrorResponse
+
+  /admin/connect/rollback:
+    post:
+      tags: [Dashboard]
+      summary: 回退客户端配置到写入前备份（显式确认 + CAS）
+      description: 409 语义同 apply。无备份/已回退尽 → 422 unavailable。
+      operationId: postConnectRollback
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/ConnectRollbackRequest
+      responses:
+        "200":
+          description: 回退后的客户端状态（no-store）
+          headers:
+            Cache-Control:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectClientStatus
+        "400":
+          description: invalid_request（形态/confirmed）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectErrorResponse
+        "403":
+          description: 对端/Host/Origin 门禁拒绝
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectErrorResponse
+        "409":
+          description: conflict——expected_revision 已过期
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectErrorResponse
+        "422":
+          description: unavailable（无备份可回退）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectErrorResponse
+        "500":
+          description: io_error
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConnectErrorResponse
+
+  # ═══════════════════════════════════════════════════════════════
+  # 能力包（PK 生命周期；legacy packs.js 与 AtlasFabric packs 岛共同消费）
+  # 错误形态：issue #49 自解释载荷 {error, reason?, kind?, message?, action?,
+  # affected_pools?, decision?}——message 是人话，error 是机器短语（例外：
+  # uninstall 409 仅 {affected_pools}）；门禁 = issue #47 零凭证 403
+  # （untrusted peer/host/origin，经 _admin 包装层），无 API-key 401 路径；
+  # 写操作失败不自动重试。
+  # ═══════════════════════════════════════════════════════════════
+
+  /admin/packs/catalog:
+    get:
+      tags: [Dashboard]
+      summary: 能力包目录（只读；官方包 + 自定义包同目录）
+      description: |
+        惰性加载一次即可（目录静态）。官方包带 manifest 准入决策
+        （decision 可选）；自定义包带 user_custom:true，校验链未走完的
+        失败残项也占位出现（可重试）。
+      operationId: getPacksCatalog
+      responses:
+        "200":
+          description: 目录条目集
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksCatalogResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+
+  /admin/packs/status:
+    get:
+      tags: [Dashboard]
+      summary: 装机状态机（阶段实时；无下载字节数/百分比）
+      description: |
+        stage 全集 = INSTALL_STAGES 9 态 + failed + 终态 degraded/removed/
+        available；未知值中性回退原文显示，不伪造进度。failed 行自解释
+        （reason/kind/message/action）；kind=download 的失败可用 install
+        重试（同一校验链）。消费方在页签激活期间轮询，切出即停。
+      operationId: getPacksStatus
+      responses:
+        "200":
+          description: 装机记录集（含进行中条目的实时阶段覆盖）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksStatusResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+
+  /admin/packs/policy:
+    get:
+      tags: [Dashboard]
+      summary: 装机策略（准入预算与系统保留）
+      operationId: getPacksPolicy
+      responses:
+        "200":
+          description: 当前策略
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksPolicy
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+    post:
+      tags: [Dashboard]
+      summary: 保存装机策略（保存后对后续装机即时生效）
+      description: max_model_parameters_b ≥1；system_reserved_memory_mb ∈
+        [1024, 65536] MiB。非法值 400，不部分保存。
+      operationId: postPacksPolicy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/PacksPolicy
+      responses:
+        "200":
+          description: 保存后的策略（回显）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksPolicy
+        "400":
+          description: 非整数或越界
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+
+  /admin/packs/install:
+    post:
+      tags: [Dashboard]
+      summary: 开始安装能力包（Catalog-only；URL/hash 后端冻结）
+      description: |
+        202 = 安装事务已入后台线程（进度走 status 轮询）。422 = 安装期
+        三维准入拒绝（平台/隔离/资源，decision 附判定细节）；kind=download
+        的失败重试复用本端点。同包进行中或已装 → 409（已装包重装须先卸载）。
+      operationId: postPacksInstall
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/PacksInstallRequest
+      responses:
+        "202":
+          description: 已受理（preflight 起）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksAcceptedResponse
+        "400":
+          description: gpu_devices 形态非法（仅数字设备号）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+        "404":
+          description: 未知 pack_id（自定义失败残项除外——残项可重试）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+        "409":
+          description: 已安装（须先卸载）或安装进行中
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+        "422":
+          description: 准入拒绝（平台/隔离/资源三维；decision 附细节）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+
+  /admin/packs/custom:
+    post:
+      tags: [Dashboard]
+      summary: 自定义包安装（URL 拉取 → 校验链 → 隔离健康检查）
+      description: |
+        仅 name/url/capability/sha256?；校验链在后台线程执行，进度与结果
+        走 status 状态机。capability 服务端只收 llm/vl/embedding（需复用
+        已装 llama.cpp 引擎做试加载；无引擎 → 400 no_llama_cpp_engine）。
+        同名已存在（目录或已装）→ 409；上次校验未走完的失败残项可直接
+        重新提交覆盖（修正链接后无需先卸载）。
+      operationId: postPacksCustom
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/PacksCustomRequest
+      responses:
+        "202":
+          description: 已受理（downloading 起）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksAcceptedResponse
+        "400":
+          description: 请求体非法或无可复用引擎
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+        "409":
+          description: 同 ID 包已存在或进行中
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+
+  /admin/packs/uninstall-preview:
+    get:
+      tags: [Dashboard]
+      summary: 卸载预览（受影响模型池候选；失败不提交卸载）
+      description: 预览 200 后客户端显式确认才 POST uninstall；预览失败
+        一律不提交。最终候选引用以服务端执行时重新计算为准。
+      operationId: getPacksUninstallPreview
+      parameters:
+        - name: pack_id
+          in: query
+          required: true
+          schema: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: 受影响候选清单（可为空 = 无关联候选）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/UninstallPreviewResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+        "404":
+          description: 未知 pack_id
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+
+  /admin/packs/uninstall:
+    post:
+      tags: [Dashboard]
+      summary: 卸载能力包（预览 → 显式确认 → confirmed:true）
+      description: |
+        停关联服务、删受控配置与包目录（模型权重不删）。confirmed=false
+        且有关联候选 → 409 {affected_pools}（引导先预览）；池候选清理被
+        校验拒绝 → 400（可操作，零删除副作用）。执行期新请求对该模型 503。
+      operationId: postPacksUninstall
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/PacksUninstallRequest
+      responses:
+        "200":
+          description: 已卸载（status=removed；affected_pools 回显）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksUninstallResponse
+        "400":
+          description: 池候选清理被校验拒绝（零删除副作用）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+        "404":
+          description: 未知 pack_id
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+        "409":
+          description: 有关联候选且未确认（confirmed=false）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/PacksErrorResponse
+
+  # ═══════════════════════════════════════════════════════════════
+  # 部署向导（/admin/deploy/*，legacy wizard.js 与 AtlasFabric packs 岛
+  # WizardPanel 共同消费）。/deploy 与 /pull（旧版部署表单）契约在
+  # Control 段——错误经 HTTP 200 {status:"error"} 返回，消费方必须判 status。
+  # ═══════════════════════════════════════════════════════════════
+
+  /admin/deploy/options:
+    get:
+      tags: [Dashboard]
+      summary: 向导首屏选项（能力×引擎×平台收窄；Python 侧收窄不可绕过）
+      description: |
+        darwin → llama_cpp；nvidia-smi -L 探测到 GPU → vllm/sglang/
+        llama_cpp；探测失败按无 NVIDIA 收窄（绝不出 vllm 选项）。引擎
+        available 仅探测不安装（未装引擎去能力包安装）。deployment_modes
+        为引擎→部署方式全集（local-dir 本版本未接线，前端禁用并明示）。
+      operationId: getDeployOptions
+      responses:
+        "200":
+          description: 收窄后的选项
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployOptionsResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployWizardError
+
+  /admin/deploy/search:
+    get:
+      tags: [Dashboard]
+      summary: ModelScope 搜索代理（归一化 + 错误归一）
+      description: |
+        q 必填（≤200 字符，拒 ..）；page ∈ [1,100]。单行 schema 垃圾
+        跳过、整页不崩；invalid_request → 400，search_failed（网络/
+        超时/上游响应畸形）→ 502。capability_guess 仅 UI 提示。
+      operationId: searchDeployModels
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+        - name: page
+          in: query
+          required: false
+          schema: { type: integer, default: 1, minimum: 1, maximum: 100 }
+      responses:
+        "200":
+          description: 归一化结果（models + total）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeploySearchResponse
+        "400":
+          description: invalid_request（q/page 本地参数非法）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployWizardError
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployWizardError
+        "502":
+          description: search_failed（网络/超时/上游响应畸形）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployWizardError
+
+  /admin/deploy/download:
+    post:
+      tags: [Dashboard]
+      summary: 启动 ModelScope GGUF 下载（校验 → files 清单 → daemon 落盘）
+      description: |
+        {model_id, path?}。repo 有多个量化变体且未指定 path → 400
+        code=select_file + choices（前端渲染变体 picker）；split 分片
+        必须成族完整（半套拒绝）；落盘 <ws>/models/org__name/。下载
+        进度经 /admin/deploy/download/status 轮询，切页不中断下载。
+      operationId: startDeployDownload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/DeployDownloadRequest
+      responses:
+        "200":
+          description: 已受理（download_id + files 清单 + total_bytes）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployDownloadResponse
+        "400":
+          description: 校验失败（select_file 变体选择 / model_id 非法 / 无 .gguf / staging 冲突）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployWizardError
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployWizardError
+        "502":
+          description: listing_failed（files API 网络失败）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployWizardError
+
+  /admin/deploy/download/status:
+    get:
+      tags: [Dashboard]
+      summary: 下载进度轮询（?download_id=）
+      description: |
+        stage ∈ {listing, downloading, done, error}；error 带原因。
+        消费方 2s 轮询、切出即停（下载继续，本页不再跟踪）。
+        未知 download_id → 404。
+      operationId: getDeployDownloadStatus
+      parameters:
+        - name: download_id
+          in: query
+          required: true
+          schema: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: 下载状态
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployDownloadStatusResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployWizardError
+        "404":
+          description: 未知 download_id
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployWizardError
+
+  /admin/models/set-autostart:
+    post:
+      tags: [Dashboard]
+      summary: 改 models.d YAML autostart 字段 + 热重载
+      description: |
+        {name, enabled}（enabled 严格 bool，缺 key/字符串一律 400）。
+        行级编辑保持 YAML 可读；原子写（tmp 0600 + 写前验证 +
+        os.replace，失败原文件分毫未动）；响应带热重载状态
+        reload ∈ {ok, skipped, failed: …}。
+      operationId: setModelAutostart
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/SetAutostartRequest
+      responses:
+        "200":
+          description: 已写入 + 热重载状态
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/SetAutostartResponse
+        "400":
+          description: name 缺失或 enabled 非 bool
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployWizardError
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployWizardError
+        "404":
+          description: 未知模型或 YAML 缺失
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployWizardError
+        "500":
+          description: YAML 写前验证失败或写盘失败（原文件未被破坏）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DeployWizardError
+
+  # ═══════════════════════════════════════════════════════════════
+  # 授权设置（legacy settings.js 与 AtlasFabric settings 岛共同消费；
+  # issue #47 零凭证——/admin/security/* 与 /admin/cache|auto-switch 无
+  # API-key 401 路径；/admin/keys/* 例外：会话 + CSRF，401 = 未登录）
+  # ═══════════════════════════════════════════════════════════════
+
+  /admin/security/console-password:
+    post:
+      tags: [Dashboard]
+      summary: 首次网页设密（Key 保护口令，本机零凭证）
+      description: |
+        {new_password}。口令规则 12–1024 UTF-8 字节（任何落盘之前校验）；
+        已设口令 → 409（更改走 /admin/keys/* 会话两跳或本机
+        "iff keys set-password"）；并发竞态条件写入（expect='unset'）。
+        不置 policy、不建 key——鉴权开关是独立的用户主动动作。
+      operationId: setConsolePassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/ConsolePasswordRequest
+      responses:
+        "200":
+          description: 已设置（provisioned = 本次是否顺带初始化了密钥库）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ConsolePasswordResponse
+        "400":
+          description: 体非 JSON 对象 / 口令 <12B / origins 校验不过
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "409":
+          description: 口令已设置或并发竞态（后写不得静默覆盖）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "500":
+          description: security init failed（console-password 首设顺带初始化密钥库失败）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "503":
+          description: security store 不可用
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  /admin/keys/login:
+    post:
+      tags: [Dashboard]
+      summary: 控制台会话登录（当前密码换会话 + CSRF）
+      description: |
+        {password}。成功签发 HttpOnly 会话 cookie（Path=/admin/keys，
+        SameSite=Strict）并返回 {csrf, expires_in}——改密第二跳携
+        X-CSRF-Token。当前密码错误 → 401（LoginError）。
+      operationId: consoleLogin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/KeysLoginRequest
+      responses:
+        "200":
+          description: 会话已建立（cookie + CSRF token）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/KeysLoginResponse
+        "400":
+          description: 请求体非法
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "401":
+          description: 当前密码验证失败（LoginError）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "403":
+          description: 对端/Host/Origin 门禁拒绝
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "413":
+          description: 请求体过大（request too large）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "429":
+          description: 登录限流（60s 内 ≥5 次失败）或会话总数超上限（128）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "503":
+          description: security store 不可用
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  /admin/keys/password:
+    post:
+      tags: [Dashboard]
+      summary: 会话改密（两跳第二跳）
+      description: |
+        {current_password, new_password}，需 /admin/keys/login 会话
+        cookie + X-CSRF-Token 头。改毕既有会话全部失效。
+        当前密码不正确/竞态 → 400（error 人话 + 恢复路径提示）。
+      operationId: changeConsolePassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/KeysPasswordRequest
+      responses:
+        "200":
+          description: 已修改（status ok；既有会话失效）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/KeysPasswordResponse
+        "400":
+          description: 当前密码不正确 / 记录竞态已变 / 请求体非法
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "401":
+          description: console login required（会话缺失/过期或 CSRF 不符）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "403":
+          description: 对端/Host/Origin 门禁拒绝
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "413":
+          description: 请求体过大（request too large）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "503":
+          description: security store 不可用
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  /admin/cache/toggle:
+    post:
+      tags: [Dashboard]
+      summary: 切换响应缓存开关（即时生效）
+      description: 无请求体；返回切换后的新状态。设置页「网关控制」卡消费。
+      operationId: toggleCache
+      responses:
+        "200":
+          description: 新状态
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/CacheToggleResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  /admin/auto-switch/toggle:
+    post:
+      tags: [Dashboard]
+      summary: 切换自动切换开关（立即生效，无需重启 proxy）
+      description: |
+        无请求体。返回 {auto_switch, source, env_locked, hint}：
+        source ∈ {env, file, default} = 启动时取值来源；env_locked=显式
+        EDGE_AUTO_SWITCH 环境变量存在（UI 写入只作用于当前进程，重启回
+        env 值，hint 非 null 说明此事）。
+      operationId: toggleAutoSwitch
+      responses:
+        "200":
+          description: 新状态 + 来源
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/AutoSwitchToggleResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  # ═══════════════════════════════════════════════════════════════
+  # 用量数据（D2 用量页岛消费；只读，无鉴权 401 路径——issue #47 本机零门槛）
+  # ═══════════════════════════════════════════════════════════════
+
+  /api/monitor-report:
+    get:
+      tags: [Monitoring]
+      summary: 同快照用量报告（键集分页全量扫描）
+      description: |
+        window=1h|24h|7d|30d（默认 24h），scope=all|local|cloud（默认 all）。
+        30d 桶为 24h 粒度等分合成（不冒称本地自然日对齐）。短 TTL 单飞缓存；
+        改价后指纹失配即重建（M2）。cost_coverage：priced=全计价 /
+        partial=部分未计价（金额为下界）/ unpriced=无计价证据（金额 null，
+        不冒认 ¥0）。cache_share 分母无数据为 null（不画 0%）。
+      operationId: getMonitorReport
+      parameters:
+        - name: window
+          in: query
+          schema:
+            type: string
+            enum: ["1h", "24h", "7d", "30d"]
+          description: 统计窗口（缺省 24h）
+        - name: scope
+          in: query
+          schema:
+            type: string
+            enum: [all, local, cloud]
+          description: 路由范围（缺省 all）
+      responses:
+        "200":
+          description: 用量报告
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/MonitorReportResponse
+        "400":
+          description: window/scope 非法
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "500":
+          description: monitor report unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  /api/device_power:
+    get:
+      tags: [Monitoring]
+      summary: 设备功耗分桶序列（当前聚合流，GPU 板卡估算）
+      description: |
+        gran=hour|day|week|month（缺省 hour；用量页按窗口映射 1h→hour、
+        24h→day、7d→week、30d→month）。5min TTL 单飞缓存。桶缺测
+        avg_w=null（不计入合计，不把缺测当免费）。聚合覆盖区间与报告
+        窗口系统性错位——金额旁必须披露来源区间。
+      operationId: getDevicePower
+      parameters:
+        - name: gran
+          in: query
+          schema:
+            type: string
+            enum: [hour, day, week, month]
+          description: 聚合粒度（缺省 hour）
+      responses:
+        "200":
+          description: 功耗序列
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/DevicePowerResponse
+        "500":
+          description: device power series unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  # ═══════════════════════════════════════════════════════════════
+  # 异常事件（R9 环缓冲；legacy anomaly.js 与 AtlasFabric anomaly 岛共同消费）
+  # ═══════════════════════════════════════════════════════════════
+
+  /api/anomalies:
+    get:
+      tags: [Monitoring]
+      summary: 异常事件查询（结构化环缓冲）
+      description: |
+        返回结构化异常事件（时间倒序）。category/severity 为服务端过滤；
+        客户端全文搜索不做在本端点（消费方自行过滤）。
+      operationId: getAnomalies
+      parameters:
+        - name: since
+          in: query
+          required: false
+          schema: { type: number, default: 0 }
+          description: 只返回 ts > since 的事件（epoch 秒）
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, default: 100, minimum: 1, maximum: 500 }
+          description: 返回条数上限（服务端封顶 500）
+        - name: category
+          in: query
+          required: false
+          schema: { type: string, enum: [routing, model, auth, config, cloud] }
+        - name: severity
+          in: query
+          required: false
+          schema: { type: string, enum: [info, warning, error, critical] }
+      responses:
+        "200":
+          description: 事件列表 + 计数
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/AnomaliesResponse
+        "500":
+          $ref: '#/components/responses/ServerError'
+
+  # ═══════════════════════════════════════════════════════════════
+  # App 设置页鉴权开关（/admin/security/*，legacy security.js 与
+  # AtlasFabric security island 共同消费；契约以本文件为单一源）
+  # ═══════════════════════════════════════════════════════════════
+
+  /admin/security/status:
+    get:
+      tags: [Dashboard]
+      summary: 鉴权状态 + 密钥清单（无明文）
+      description: |
+        三态分立：`active`=密钥存储可用（SecurityAuth）；`policy`=新策略
+        （all/off）；`enforced`=实际拦截。policy off = 本机免密推理（无 key 门禁）；
+        null ≡ all（fail-closed）。密钥列表只含有效 key（吊销即硬删）。
+      operationId: getSecurityStatus
+      responses:
+        "200":
+          description: 状态三态 + 有效密钥清单
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/SecurityStatusResponse
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /admin/security/enable:
+    post:
+      tags: [Dashboard]
+      summary: 一键鉴权开关（enforce=true 初始化 + 首个 key）
+      description: |
+        enforce=true：security.db 缺失时按启动同源路径初始化并热替换 auth；
+        policy → all；无任何有效 key 时自动生成首个（明文仅本次响应返回一次）。
+        enforce=false：policy → off（迁移宽限，不删除已建 key）。
+        策略变更后客户端应重读 status，不凭本响应推断实际鉴权。
+      operationId: postSecurityEnable
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/SecurityEnableRequest
+      responses:
+        "200":
+          description: 开关结果（可能携带一次性明文 key，响应头 no-store）
+          headers:
+            Cache-Control:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/SecurityEnableResponse
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "500":
+          $ref: '#/components/responses/ServerError'
+
+  /admin/security/keys:
+    post:
+      tags: [Dashboard]
+      summary: 新建 API key（明文仅本次回显一次）
+      operationId: postSecurityCreateKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/SecurityCreateKeyRequest
+      responses:
+        "200":
+          description: 创建成功（含一次性明文，响应头 no-store）
+          headers:
+            Cache-Control:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/SecurityCreateKeyResponse
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /admin/security/keys/revoke:
+    post:
+      tags: [Dashboard]
+      summary: 撤销指定 key（吊销即硬删）
+      operationId: postSecurityRevokeKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/SecurityRevokeKeyRequest
+      responses:
+        "200":
+          description: 撤销成功
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/SecurityRevokeKeyResponse
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "404":
+          $ref: '#/components/responses/NotFound'
+
+  # ═══════════════════════════════════════════════════════════════
+  # 场景预设 + 模型池（P2 槽位8 models 岛消费；只读 GET 为主，
+  # /admin/tune POST 是唯一写路径——应用场景并重启，失败自动回滚。
+  # issue #47 零凭证：无 401 路径，浏览器 Host/Origin 门禁仍生效）
+  # ═══════════════════════════════════════════════════════════════
+
+  /admin/tune/scenarios:
+    get:
+      tags: [Dashboard]
+      summary: 场景选择集 + 当前生效场景（D5：后端直读应用层文件）
+      description: |
+        choices = ["default"] + 已定义场景（default = 模型 YAML 当前值，
+        永远存在）。active 直读应用层 active_scenarios.yaml（≡ 容器实际值）。
+        模型页「场景」弹窗阶段 1 消费。
+      operationId: getTuneScenarios
+      parameters:
+        - name: model
+          in: query
+          required: true
+          schema: { type: string }
+          description: 模型名（内部名，非 served_name）
+      responses:
+        "200":
+          description: 选择集 + 当前生效
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/TuneScenariosResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "400":
+          description: 缺 model 参数
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "404":
+          description: 未知模型
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  /admin/tune/preview:
+    get:
+      tags: [Dashboard]
+      summary: 场景差异预览（不写盘）
+      description: |
+        before/after 逐键 diff（键 = after 键集）+ 校验 issues（❌ 前缀 =
+        阻断项）+ clamp_notes（越界收敛说明）。模型页「场景」弹窗阶段 2
+        消费；apply 前必经。
+      operationId: getTunePreview
+      parameters:
+        - name: model
+          in: query
+          required: true
+          schema: { type: string }
+        - name: preset
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 差异预览
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/TunePreviewResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "400":
+          description: 缺参数或 TuneError（引擎不支持该场景等）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "404":
+          description: 未知模型
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  /admin/tune:
+    post:
+      tags: [Dashboard]
+      summary: 应用场景并重启（默认 restart=true）
+      description: |
+        写应用层 + 触发引擎重启（NInfer 约 3-6s，在途请求短暂 503）；
+        启动失败自动回滚到上一状态。status 全集：
+        applied / restarted / rolled_back / already_default /
+        applied_restart_pending / rolled_back_pending（均 200）；
+        failed_rolled_back / failed_rollback_failed / failed_rollback_error
+        （HTTP 500，body 仍为完整结果含 error 说明）。
+      operationId: applyTune
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/TuneApplyRequest
+      responses:
+        "200":
+          description: 应用结果（status 语义见 description）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/TuneApplyResponse
+        "403":
+          description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "400":
+          description: 缺参数或 TuneError
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "404":
+          description: 未知模型
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "500":
+          description: 重启失败（failed_* 状态，body 为完整结果）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/TuneApplyResponse
+
+  # ─── Admin: Logical Model Pools（模型池族契约对账 2026-12-03）────
+  # 注册↔spec 0 缺口由 tests/unit/model_pool/test_openapi_contract.py 钉死。
+  # 模型池族仅 GET/POST（server 无 PUT 路由）：全量更新与字段级 CAS 均
+  # 用 POST 携带 expected_revision（body），不使用 PUT。
+
+  /admin/model-pools:
+    get:
+      tags: [Dashboard]
+      summary: 模型池定义视图（GET 有损视图 + raw 编辑基底）
+      description: |
+        pools → candidates[{kind,target,priority}] 是模型页「在池」提示与
+        路由页编辑器的数据源（kind=local 的 target=model_name 进模型页
+        索引；kind=cloud 的 target=provider/model_id 进云端卡提示）。
+        raw 为配置对象（编辑器读-改-写基底，防丢数据）；revision 与
+        raw 同代返回（POST 更新时作 expected_revision 基点）。
+      operationId: getModelPools
+      responses:
+        "200":
+          description: 池定义视图
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ModelPoolsView
+        "403":
+          $ref: '#/components/responses/AdminForbidden'
+    post:
+      tags: [Dashboard]
+      summary: 池配置原子全量更新（服务端 CAS；POST 非 PUT）
+      description: |
+        body = 完整池配置（与 GET 的 raw 同构）+ expected_revision。
+        服务端整份重解析后原子落盘，内存与磁盘都不落半份配置；非法配置
+        400 invalid_config（issues 逐条），修订冲突 409 revision_conflict
+        （携 current_revision，重拉后重试）。编辑基底必须是同代 GET 的
+        raw + revision — GET 视图有损，禁止以视图重建配置回写。
+      operationId: updateModelPools
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/ModelPoolsUpdateRequest
+      responses:
+        "200":
+          description: 更新成功（返回新修订号）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ModelPoolsMutationResult
+        "400":
+          description: expected_revision 缺失/非 int（bad_request）或配置非法（invalid_config + issues）
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: ./components/schemas.yaml#/ErrorResponse
+                  - $ref: ./components/schemas.yaml#/InvalidConfigResponse
+        "403":
+          $ref: '#/components/responses/AdminForbidden'
+        "409":
+          description: 修订冲突（expected_revision 过期）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/RevisionConflictResponse
+
+  /admin/model-pools/status:
+    get:
+      tags: [Dashboard]
+      summary: 每池双协议当前选择视图（只读）
+      description: |
+        对每池分别以 openai / anthropic 两种协议需求各跑一次选择器，
+        返回 chosen/decisions 与排除原因（pool_disabled、
+        no_ready_target、no_compatible_target、fallback_disabled）。
+        零副作用、零出网。
+      operationId: getModelPoolsStatus
+      responses:
+        "200":
+          description: 双协议选择视图
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ModelPoolsStatusView
+        "403":
+          $ref: '#/components/responses/AdminForbidden'
+
+  /admin/model-pools/runtime:
+    get:
+      tags: [Dashboard]
+      summary: 每池每候选运行态（只读，前端 5s 轮询源）
+      description: |
+        active（本地=已启动/云=已发现）、cooling（冷却/隔离剩余与原因、
+        半开探测在途）、last_attempt（最近一次真实传输尝试）。
+        registry 未配置时返回空 pools（200，不 500）。
+      operationId: getModelPoolsRuntime
+      responses:
+        "200":
+          description: 运行态视图
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ModelPoolsRuntimeView
+        "403":
+          $ref: '#/components/responses/AdminForbidden'
+
+  /admin/model-pools/catalog:
+    get:
+      tags: [Dashboard]
+      summary: 池候选目录（只读，运营视图唯一候选元数据总线）
+      description: |
+        local = llm/vl 模型（条目名 = served_name；能力归模型：
+        vision = model_type 是 vl），cloud = routable 云模型
+        （provider/model_id 前缀键；含 / 的 model_id 不做键拆分）。
+        protocols 为声明态（云来自发现结果、本地按引擎映射），非探测
+        结论。目录降级不阻塞页面（list_models 失败 → 空列表 200）。
+      operationId: getModelPoolsCatalog
+      responses:
+        "200":
+          description: 候选目录
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ModelPoolsCatalog
+        "403":
+          $ref: '#/components/responses/AdminForbidden'
+
+  /admin/model-pools/latency:
+    get:
+      tags: [Dashboard]
+      summary: 每池每候选延迟环（只读）
+      description: |
+        数据源 PoolHistory（成功且含 TTFT 的请求旁录）；每候选最近
+        20 点，新在后。未挂 history（旧实例/测试）→ 空 pools（200，
+        不 500）。
+      operationId: getModelPoolsLatency
+      responses:
+        "200":
+          description: 延迟环视图
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ModelPoolsLatencyView
+        "403":
+          $ref: '#/components/responses/AdminForbidden'
+
+  /admin/model-pools/events:
+    get:
+      tags: [Dashboard]
+      summary: 每池事件时间线（只读）
+      description: |
+        数据源 CooldownStore 事件环；孤儿指纹（候选已不在任何池配置）
+        丢弃；每池最近 50 条，新在后。
+      operationId: getModelPoolsEvents
+      responses:
+        "200":
+          description: 事件时间线视图
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ModelPoolsEventsView
+        "403":
+          $ref: '#/components/responses/AdminForbidden'
+
+  /admin/model-pools/validate:
+    post:
+      tags: [Dashboard]
+      summary: 池配置静态校验（零出网、零副作用）
+      description: |
+        body 为完整池配置 dict（与 raw 同构，不带 expected_revision）。
+        纯静态校验：不查运行时、不出网、不改状态；无论 valid 与否都
+        200 返回 issues 列表。
+      operationId: validateModelPools
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              description: 完整池配置 dict（与 GET 的 raw 同构）
+      responses:
+        "200":
+          description: 校验结果（valid=false 时 issues 逐条）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ModelPoolsValidateResult
+        "403":
+          $ref: '#/components/responses/AdminForbidden'
+
+  /admin/model-pools/dry-run:
+    post:
+      tags: [Dashboard]
+      summary: 选择预览（编辑态 dry-run，零副作用）
+      description: |
+        给定池名 + 协议/视觉需求 → 选择/排除原因。可选 config（完整池
+        配置）预览编辑后而非已发布快照；不传时按已发布快照选择。
+        protocol 限 openai|anthropic；池不存在报 404 unknown_pool
+        （含 config 合法但池名未知的情况）。
+      operationId: dryRunModelPools
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/ModelPoolsDryRunRequest
+      responses:
+        "200":
+          description: 选择/排除明细
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ModelPoolsDryRunResult
+        "400":
+          description: protocol 非法（bad_request）或 config 非法（invalid_config + issues）
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: ./components/schemas.yaml#/ErrorResponse
+                  - $ref: ./components/schemas.yaml#/InvalidConfigResponse
+        "403":
+          $ref: '#/components/responses/AdminForbidden'
+        "404":
+          description: 未知池（unknown_pool）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+
+  /admin/model-pools/toggle:
+    post:
+      tags: [Dashboard]
+      summary: 单池 enabled 原子开关（服务端字段级 CAS）
+      description: |
+        服务端字段级修改，非客户端读-改-写（GET 视图有损，经视图重建
+        配置会丢数据）。expected_revision CAS；409 时重拉后重试；未知池
+        404 unknown_pool；无效配置 400 invalid_config（整份重解析，
+        内存与磁盘不落半份）。
+      operationId: toggleModelPool
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/ModelPoolsToggleRequest
+      responses:
+        "200":
+          description: 开关成功（返回新修订号与最终态）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ModelPoolsToggleResult
+        "400":
+          description: 参数缺失/类型错（bad_request）或整份重解析失败（invalid_config + issues）
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: ./components/schemas.yaml#/ErrorResponse
+                  - $ref: ./components/schemas.yaml#/InvalidConfigResponse
+        "403":
+          $ref: '#/components/responses/AdminForbidden'
+        "404":
+          description: 未知池（unknown_pool）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "409":
+          description: 修订冲突（expected_revision 过期）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/RevisionConflictResponse
+
+  /admin/model-pools/strategy:
+    post:
+      tags: [Dashboard]
+      summary: 单池回退策略开关（服务端字段级 CAS，WS2）
+      description: |
+        body {pool, strategy: priority_failover|first_only,
+        expected_revision}。与 toggle 同一 CAS 字段级路径；无效策略经
+        整份重解析报 400 invalid_config（内存与磁盘都不落半份配置）。
+      operationId: setModelPoolStrategy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components/schemas.yaml#/ModelPoolsStrategyRequest
+      responses:
+        "200":
+          description: 策略更新成功（返回新修订号与最终态）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ModelPoolsStrategyResult
+        "400":
+          description: 参数缺失/类型错（bad_request）或整份重解析失败（invalid_config + issues）
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: ./components/schemas.yaml#/ErrorResponse
+                  - $ref: ./components/schemas.yaml#/InvalidConfigResponse
+        "403":
+          $ref: '#/components/responses/AdminForbidden'
+        "404":
+          description: 未知池（unknown_pool）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/ErrorResponse
+        "409":
+          description: 修订冲突（expected_revision 过期）
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas.yaml#/RevisionConflictResponse
+
+  # ═══════════════════════════════════════════════════════════════
+  # AtlasFabric island 静态资源（P1b 接缝：legacy 壳 + React 岛）
+  # ═══════════════════════════════════════════════════════════════
+
+  /dist/islands/{file}:
+    get:
+      tags: [Dashboard]
+      summary: Island 静态 bundle（js/css）
+      description: |
+        伺服 dashboard/dist/islands/ 内顶层的 .js/.css（dist-sync 入库）。
+        containment：路径穿越/子目录/其它扩展名一律 404。
+      operationId: getIslandAsset
+      parameters:
+        - name: file
+          in: path
+          required: true
+          schema:
+            type: string
+          description: 顶层文件名（如 security.js）
+      responses:
+        "200":
+          description: 岛 bundle（application/javascript 或 text/css）
+          content:
+            application/javascript:
+              schema: { type: string }
+            text/css:
+              schema: { type: string }
+        "404":
+          $ref: '#/components/responses/NotFound'
+
+components:
+
+  responses:
+    BadRequest:
+      description: Bad request
+      content:
+        application/json:
+          schema:
+            $ref: ./components/schemas.yaml#/ErrorResponse
+
+    AdminForbidden:
+      description: "对端/Host/Origin 门禁拒绝（issue #47 零凭证——untrusted peer/host/origin；无 API-key 401 路径）"
+      content:
+        application/json:
+          schema:
+            $ref: ./components/schemas.yaml#/ErrorResponse
+
+    Unauthorized:
+      description: Unauthorized (e.g. console session missing for /admin/keys/*)
+      content:
+        application/json:
+          schema:
+            $ref: ./components/schemas.yaml#/UnauthorizedResponse
+
+    ServiceUnavailable:
+      description: Service unavailable
+      content:
+        application/json:
+          schema:
+            $ref: ./components/schemas.yaml#/ErrorResponse
+
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema:
+            $ref: ./components/schemas.yaml#/NotFoundResponse
+
+    ServerError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: ./components/schemas.yaml#/ErrorResponse

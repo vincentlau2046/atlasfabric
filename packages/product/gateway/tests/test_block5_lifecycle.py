@@ -334,3 +334,44 @@ class T3ConvergeIncompleteTest(Block5LifecycleBase):
                         actions)
         state = packs_mod.read_state(self.gw.root)["packs"][self.PID]
         self.assertEqual(state["status"], "removing")  # 未收敛，留待下次
+
+
+class T5ConcurrencyPinTest(Block5LifecycleBase):
+    """块6 T3（A08 矩阵补齐格）：CLI/HTTP 并发切换只启动一次——两个并发 switch
+    打同一目标：互斥门保证不双启动（409 concurrent_switch 或时序上顺序重入为
+    no-op/already_running），终态一致（目标 owned 恰一、旧引擎让位、网关存活）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.put_engines({
+            "e1": engine_spec(self.ports["e1"], "healthy", models=["m1"]),
+            "e2": engine_spec(self.ports["e2"], "healthy", models=["m2"])})
+        code, out, _ = self.start("e1")
+        self.assertEqual(code, 200, out)
+
+    def test_concurrent_switch_starts_target_once(self):
+        import threading
+        results = []
+        barrier = threading.Barrier(2)
+
+        def go():
+            barrier.wait()
+            results.append(call(f"{self.gw.base_url}{SWITCH}", "POST",
+                                {"target": "e2"}))
+
+        threads = [threading.Thread(target=go) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+        self.assertEqual(len(results), 2, "两线程都须返回")
+        codes = [code for code, _, _ in results]
+        self.assertEqual(codes.count(200) + codes.count(409), 2, codes)
+        self.assertEqual(codes.count(200), 1,
+                         "恰一次成功（不双启动、不双 409 死锁）" if 409 in codes else codes)
+        self.assertEqual(self.ownership("e2"), "owned")
+        self.assertEqual(self.ownership("e1"), "stopped")
+        # 网关存活：互斥已释放（后续 switch 可用）
+        code3, out3, _ = call(f"{self.gw.base_url}{SWITCH}", "POST",
+                              {"target": "idle"})
+        self.assertEqual(code3, 200, out3)

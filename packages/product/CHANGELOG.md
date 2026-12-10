@@ -2,6 +2,51 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.17] — 2026-12-10（块6 冻结夯实）
+
+### 冻结基线全量对标（T1：4 域审计，A 类 22 项全闭合；B 类 27 项挂 0.1.18+ 队列）
+
+**观测与计账**
+- 计账 tokens 口径对齐基线：Anthropic 协议 tokens_in = input + cache_read + cache_creation（cache_creation 不再全链丢弃），跨协议统一总量口径。
+- SSE usage 采集改按字段 max-not-sum、零值/缺失不覆盖（分片/重复 usage 块不再把已计 tokens 打回小值/0）。
+- TTFT 改首个内容 delta 语义（IF v6.1 同构）；非流式响应不记 TTFT。
+
+**池转发语义**
+- 传输超时两段传导：池路径剩余预算下传 socket 超时（替换固定 610s，不再可超 deadline 十倍）；committed 后独立 idle（max(remaining, 300)），长推理静默不截断已提交流。
+- Retry-After 双形解析（整数秒 + HTTP-date）+ 0..3600 钳制；`1*DIGIT` 任意精度解析（天文数字串不再 fail-open 折默认等待）。
+- 池 400 能力不匹配（error.code）→ 切下一候选不冷却（incompatible 信号接线，R4 设计落地）。
+- 云 anthropic base 双约定（尾 /v1 → /messages；裸 base → /v1/messages；探针同构）。
+- 池错误信封按入站协议成形（Anthropic/OpenAI 分形）+ 503 附 Retry-After:10；no_compatible_target 归位 400。
+- max_attempts < 候选数自动扩展有效槽位 + config/warning 诊断事件（fabric-max 事故同构）。
+
+**引擎生命周期**
+- 切换转移表对齐基线：exclusive→shared/none、shared→exclusive → 409 invalid_gpu_transition（指引先显式 idle），不再静默换血。
+- 就绪门升级 HTTP healthy：端口监听不再即提交；ready_timeout 超时走既有回滚（start 清账本 / switch 回拉旧引擎）。stub 契约扩展 unhealthy mode（监听但不 200）。
+- launch.env 保护键 fail-closed：PATH/HOME/CUDA_VISIBLE_DEVICES、NPU 可见性、LD_* 前缀等覆盖 → 400 逐列拒绝。
+- 启动秒退快失败：StartFailed 携日志尾（20 行/2000 字符）。
+- 引擎声明可选 `health_url`（探活端点可指定；request-target 完整校验，重定向拒随，探测预算钳 ready_timeout 剩余）。
+- 并发切换只启动一次（A08 矩阵补齐，回归钉）。
+
+**能力包准入（三维化）**
+- platforms 平台维：catalog/manifest 声明平台白名单（linux-nvidia/linux-cpu/darwin-arm）三态判定——不匹配 409 platform_mismatch（先于任何状态写入）；本机事实不足 409 platform_unverified；无声明降级放行 + 告警事件（B5-14 处置）。
+- 参数门仅施于 llm/vl 能力型；默认 4B 可达（[1, 65536]）。
+- 内存门 fail-closed：manifest 必带 peak_memory_mb；可用预算 = 物理总内存 − 保留（有界探测，失败拒绝）。
+
+**云转发与直路**
+- 云出站显式 User-Agent（IF 实证缺 UA 被边缘 CDN 封禁）。
+- 直路云分支同目标重试 + 指数退避（429/502/503 + connect 阶段失败，3 次 0.5/1/2s；pre-response 截止窗 + MAX_RETRY_WAIT_S 双线、终态 429 规范 Retry-After 保留、逐尝试记账——安全评审四轮收口）。
+
+**存储与记账**
+- 请求账 model 列记物理目标 + provider 形态（池逻辑名由 upstream=pool: 承载）；by_model 聚合与冷却归因对齐基线。
+- upgrade.MANAGED_STORES 补 config/pools.json（整代备份/回退不再漏池域，混代防）。
+
+**工程与交付**
+- API 契约快照内化：api-spec/ 入仓（IF 契约分支 6e72775 + AF 精化），gen:api 去相邻 IF 依赖；CI 增 api-contract drift check（再生 diff --exit-code）。
+- console 测试隔离：test-setup 全局 afterEach 复位兜底 + 存在性探针。
+- 块1–5a 回归矩阵进 CI 常驻（product-e2e job；A08 并发切换钉）。
+- 双端同制品回退演练 0.1.16→0.1.15 全绿（17/0，已发布制品 sha 实证）。
+- 依赖审计：生产 0 漏洞；dev 链 3 条豁免（vitest 5 升级挂 0.1.18+）。
+
 ## [0.1.16] — 2026-12-09（正式发布）
 
 ### 块5a 生命周期硬化（stub 异常路径钉死）

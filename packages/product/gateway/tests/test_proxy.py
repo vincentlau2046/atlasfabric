@@ -4,7 +4,7 @@ import http.client
 import json
 import unittest
 
-from atlasfabric_gateway import config
+from atlasfabric_gateway import config, proxy
 
 from tests._harness import GatewayFixture, seed_upstreams
 from tests._stub import StubUpstream
@@ -67,6 +67,73 @@ class ProxyAuthAndRouteTest(ProxyTestBase):
         self.assertEqual(json.loads(body)["error"], "invalid_json")
 
 
+class UpstreamUnreachablePhaseTest(unittest.TestCase):
+    """A-B3 安全评审 M3（非幂等云请求重放；二轮收紧）：重试仅限「确认未发
+    任何请求字节」——connect（TCP 未建立）唯一可重试。read 相位连接死亡/
+    读超时 = 请求已完整送达（上游可能已执行，重放歧义）；send 中途同歧义。
+    0.1.17 无 provider 幂等键/未执行保证 → 发送后一律不自动重试。"""
+
+    def test_retryable_phase_semantics(self):
+        self.assertTrue(proxy.UpstreamUnreachable(
+            "connect refused", phase="connect").retryable)
+        self.assertFalse(proxy.UpstreamUnreachable(
+            "connection reset waiting headers",
+            phase="read", timed_out=False).retryable)
+        self.assertFalse(proxy.UpstreamUnreachable(
+            "send interrupted", phase="send").retryable)
+        self.assertFalse(proxy.UpstreamUnreachable(
+            "read timeout", phase="read", timed_out=True).retryable)
+
+    def test_phase_default_is_connect(self):
+        # 旧构造形态（无 kwargs）缺省 connect——既有捕获面语义不变
+        self.assertTrue(proxy.UpstreamUnreachable("boom").retryable)
+
+    def test_forward_deadline_preconnect_enforced(self):
+        # A-B3 安全评审二轮 M3：deadline 逐阻塞操作 enforce——connect 前
+        # 预算已尽 → 立即 UpstreamUnreachable，不发起连接
+        import time
+        with self.assertRaises(proxy.UpstreamUnreachable):
+            proxy.forward("http://127.0.0.1:1", "/chat/completions", b"{}", {},
+                          deadline=time.monotonic() - 1)
+
+
+class UpstreamResponseCloseTest(unittest.TestCase):
+    """A-B3 安全评审二轮 M2：close() 同时关响应与底层连接并清引用——
+    丢弃响应后在等待/下轮尝试前不留活引用（不泵已丢弃流）。"""
+
+    def test_close_closes_both_and_clears_refs(self):
+        import socket as _socket
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class _H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(n)
+                self.send_response(429)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        resp = proxy.forward(f"http://127.0.0.1:{srv.server_address[1]}",
+                             "/chat/completions", b"{}", {})
+        sock = resp._conn.sock
+        self.assertIsNotNone(sock)
+        resp.close()
+        self.assertIsNone(resp._resp)   # 响应引用清空
+        self.assertIsNone(resp._conn)   # 连接引用清空
+        self.assertEqual(sock.fileno(), -1)  # 底层 socket 已关
+
+
 class ProxyPassthroughTest(ProxyTestBase):
     def test_nonstream_openai(self):
         self.stub.behavior = {CHAT: ("json", (200, {"id": "chatcmpl-1", "choices": []}))}
@@ -127,3 +194,48 @@ class ProxyPassthroughTest(ProxyTestBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ForwardWatchdogCancelCoverageTest(unittest.TestCase):
+    """T9 收口（安全评审 12 波 #6 独立确认）：watchdog.cancel 只盖住
+    getresponse 的 finally——connect/send 阶段失败路径 timer 存活至到点
+    （对已关连接空触发，线程至多滞留一个完整预算窗）。外层 finally 收口。"""
+
+    def _timer_cancelled_on_failure(self, port_open: bool) -> bool:
+        import threading as _th
+        import time as _t
+        from atlasfabric_gateway import proxy as proxy_mod
+        captured = {}
+        real_timer = _th.Timer
+
+        class SpyTimer(real_timer):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                captured["t"] = self
+
+            def cancel(self):
+                captured["cancelled"] = True
+                super().cancel()
+
+        _th.Timer = SpyTimer
+        try:
+            deadline = _t.monotonic() + 30
+            try:
+                if port_open:
+                    # connect 成功但上游不回 headers → getresponse 抛（读超时路径）
+                    proxy_mod.forward("http://127.0.0.1:1", "/x", b"{}", {},
+                                      timeout=1, deadline=deadline)
+                else:
+                    # connect 直接失败（拒连）→ connect 失败路径
+                    proxy_mod.forward("http://127.0.0.1:1", "/x", b"{}", {},
+                                      timeout=1, deadline=deadline)
+            except proxy_mod.UpstreamUnreachable:
+                pass
+        finally:
+            _th.Timer = real_timer
+        t = captured.get("t")
+        self.assertIsNotNone(t, "失败路径也应创建过 watchdog")
+        return bool(captured.get("cancelled"))
+
+    def test_watchdog_cancelled_on_connect_failure(self):
+        self.assertTrue(self._timer_cancelled_on_failure(port_open=False))
