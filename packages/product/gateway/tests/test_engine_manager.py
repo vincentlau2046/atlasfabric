@@ -292,6 +292,29 @@ class EngineManagerTest(unittest.TestCase):
             self.assertNotIn("e1", StateStore(root).read()["engines"])
             self.assertIsNone(port_owner(port))  # 子进程已被杀
 
+    def test_switch_target_oserror_rolls_back_and_raises_start_failed(self):
+        # S8（D7②）：目标 start 抛裸 OSError（可执行文件缺失——Popen 的
+        # FileNotFoundError 是 OSError 子类）不得逃逸 switch：已停的 rolled
+        # 引擎必须按既有回滚路径回拉，switch 以 StartFailed（engine_start_failed
+        # + 回滚明细）收场。旧行为只捕 EngineOpError，OSError 直接穿出。
+        p1, p2 = fresh_port(), fresh_port()
+        s1 = spec(p1)
+        s2 = spec(p2, argv=["/nonexistent/atlasfabric-no-such-bin", "--port", str(p2)])
+        with TempRoot() as root:
+            mgr = EngineManager(root)
+            mgr.start("e1", s1)
+            try:
+                with self.assertRaises(StartFailed) as cm:
+                    mgr.switch("e2", {"e1": s1, "e2": s2})
+                self.assertEqual(cm.exception.code, "engine_start_failed")
+                rollback = {r["engine"]: r["status"]
+                            for r in cm.exception.extra["rollback"]}
+                self.assertEqual(rollback.get("e1"), "succeeded")
+                self.assertEqual(mgr.classify("e1", s1)[0], "owned")  # 已回拉
+            finally:
+                if mgr.classify("e1", s1)[0] == "owned":
+                    mgr.stop("e1", s1)
+
     @staticmethod
     def _wait_port(port, timeout=10):
         deadline = time.time() + timeout

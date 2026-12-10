@@ -581,16 +581,21 @@ class EngineManager:
                     rolled.append(old)
                 try:
                     out = self.start(target, spec)
-                except EngineOpError as exc:
+                except (EngineOpError, OSError) as exc:
+                    # S8（D7②）：裸 OSError（可执行文件缺失等 Popen 形失败）与
+                    # EngineOpError 同归回滚路径——已停的 rolled 引擎先回拉再以
+                    # StartFailed（带回滚明细）收场，不得逃逸 switch；回滚重启
+                    # 自身的 OSError 同样记 failed 明细而非穿出。
+                    detail = getattr(exc, "detail", None) or str(exc)
                     rollback = []
                     for old in rolled:
                         try:
                             self.start(old, engines_cfg[old])
                             rollback.append({"engine": old, "status": "succeeded"})
-                        except EngineOpError as exc2:
+                        except (EngineOpError, OSError) as exc2:
                             rollback.append({"engine": old, "status": "failed",
                                              "detail": str(exc2)})
-                    raise StartFailed(f"切换失败: {exc.detail}",
+                    raise StartFailed(f"切换失败: {detail}",
                                       rollback=rollback) from exc
                 return {"status": "started", "engine": target, "stopped": rolled,
                         "pid": out["pid"]}
