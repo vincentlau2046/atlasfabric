@@ -105,18 +105,19 @@ class EnginesConfigTest(unittest.TestCase):
         self.assertIn("model_conflict", " ".join(out["issues"]))
 
     def test_engine_model_conflicts_upstream(self):
+        # D4（#92 裁决 + ledger S5）：engine×profile 跨源同名不再 400——
+        # local/<m> 与 <profile>/<m> 寻址消解（原 R1 fail-closed 退役）
         seed_upstreams(self.gw.root,
                        {"u1": {"base_url": "http://127.0.0.1:9", "api_key": "k",
                                "models": ["demo-model"]}})
         code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",
                          {"expected_revision": 0, "engines": {"e1": eng(models=("demo-model",))}})
-        self.assertEqual(code, 400)
-        self.assertIn("model_conflict", " ".join(out["issues"]))
+        self.assertEqual(code, 200, out)
 
     def test_upstream_model_conflicts_engine(self):
+        # D4：profile 与既有引擎同名声明 → 200（原 R1 400 契约退役，同上）
         call(f"{self.gw.base_url}/admin/engines", "PUT",
              {"expected_revision": 0, "engines": {"e1": eng(models=("demo-model",))}})
-        # A1 分层：冲突检查在 PUT /admin/profiles 上（profile 不得与引擎争模型）
         code, out = call(f"{self.gw.base_url}/admin/profiles", "PUT",
                          {"expected_revision": 0,
                           "profiles": {"u1": {"kind": "cloud", "models": ["demo-model"],
@@ -124,8 +125,7 @@ class EnginesConfigTest(unittest.TestCase):
                                               "ingress": {"openai": True, "anthropic": True},
                                               "enabled": True, "source": "user",
                                               "note": ""}}})
-        self.assertEqual(code, 400)
-        self.assertIn("model_conflict", " ".join(out["issues"]))
+        self.assertEqual(code, 200, out)
 
     def test_port_conflict_between_engines(self):
         code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",

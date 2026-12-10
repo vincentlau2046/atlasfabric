@@ -99,7 +99,9 @@ class UpstreamUnreachablePhaseTest(unittest.TestCase):
 
 class UpstreamResponseCloseTest(unittest.TestCase):
     """A-B3 安全评审二轮 M2：close() 同时关响应与底层连接并清引用——
-    丢弃响应后在等待/下轮尝试前不留活引用（不泵已丢弃流）。"""
+    丢弃响应后在等待/下轮尝试前不留活引用（不泵已丢弃流）。
+    块7 O1 S2 适配：httpx 侧 response.close() 触发 httpcore 连接归还/关闭
+    （体未读尽 → 关闭；sock 断言经 network_stream 私有面）。"""
 
     def test_close_closes_both_and_clears_refs(self):
         import socket as _socket
@@ -126,12 +128,13 @@ class UpstreamResponseCloseTest(unittest.TestCase):
         self.addCleanup(srv.shutdown)
         resp = proxy.forward(f"http://127.0.0.1:{srv.server_address[1]}",
                              "/chat/completions", b"{}", {})
-        sock = resp._conn.sock
+        ns = resp._resp.extensions["network_stream"]
+        sock = ns.get_extra_info("socket")
         self.assertIsNotNone(sock)
         resp.close()
         self.assertIsNone(resp._resp)   # 响应引用清空
-        self.assertIsNone(resp._conn)   # 连接引用清空
-        self.assertEqual(sock.fileno(), -1)  # 底层 socket 已关
+        self.assertIsNone(resp._conn)   # 连接侧句柄引用清空
+        self.assertEqual(sock.fileno(), -1)  # 底层 socket 已关（体未读尽不归还池）
 
 
 class ProxyPassthroughTest(ProxyTestBase):
@@ -197,9 +200,10 @@ if __name__ == "__main__":
 
 
 class ForwardWatchdogCancelCoverageTest(unittest.TestCase):
-    """T9 收口（安全评审 12 波 #6 独立确认）：watchdog.cancel 只盖住
-    getresponse 的 finally——connect/send 阶段失败路径 timer 存活至到点
-    （对已关连接空触发，线程至多滞留一个完整预算窗）。外层 finally 收口。"""
+    """T9 收口（安全评审 12 波 #6 独立确认）：watchdog.cancel 盖住
+    build/send 全程的外层 finally——失败路径（connect 拒连/读超时）timer
+    不存活至到点空触发。块7 O1 S2 适配：httpx 传输同一 Timer 机制，
+    cancel 语义不变。"""
 
     def _timer_cancelled_on_failure(self, port_open: bool) -> bool:
         import threading as _th

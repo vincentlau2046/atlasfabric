@@ -13,6 +13,7 @@ import urllib.request
 from pathlib import Path
 
 from atlasfabric_gateway import config, server as server_mod
+from tests._harness import seed_upstreams
 from tests._harness import GatewayFixture
 
 
@@ -396,12 +397,19 @@ class AdminApiTest(unittest.TestCase):
                        {"expected_revision": 0, "upstreams": {}})
         self.assertEqual(code, 404)
 
-    def test_profiles_engine_model_conflict_400(self):
-        """模型冲突双向 fail-closed（R1）：profile 不得与自有引擎声明同一模型。"""
-        issues = server_mod._engine_upstream_model_conflicts(
-            {"eng1": {"models": ["demo-model-a"]}},
-            {"p1": {"models": ["demo-model-a"]}})
-        self.assertTrue(issues)
+    def test_profiles_engine_model_same_name_accepted(self):
+        """D4（#92 裁决 + ledger S5，替代原 R1 冲突 400 契约）：profile 与自有
+        引擎声明同一模型 → 写入 200（local/<m> 与 <profile>/<m> 寻址消解）。"""
+        seed_upstreams(self.gw.root, {
+            "p1": {"base_url": "http://127.0.0.1:9", "api_key": "k",
+                   "models": ["demo-model-a"]}})
+        _, pview = call(f"{self.gw.base_url}/admin/profiles")
+        code, out = call(f"{self.gw.base_url}/admin/profiles", "PUT", {
+            "expected_revision": pview["revision"], "profiles": {"p1": {
+                "kind": "cloud", "models": ["demo-model-a"], "credential_ref": None,
+                "ingress": {"openai": True, "anthropic": True}, "enabled": True,
+                "source": "user", "note": ""}}})
+        self.assertEqual(code, 200, out)
 
     def test_status_counts_effective_only(self):
         body = {"expected_revision": 0, "profiles": {"p1": {

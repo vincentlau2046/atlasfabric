@@ -162,6 +162,51 @@ class SelectorKernelTest(unittest.TestCase):
         self.assertEqual(reasons["c1"], "cooldown")
         self.assertEqual(reasons["c2"], "ok")  # 异 provider 异端点指纹
 
+    def test_candidates_view_emits_dual_fingerprints(self):
+        """S3（#92 §2.1.2）：候选视图双键——fingerprint（端点级）+
+        target_fingerprint（<endpoint_fp>/<物理模型> 目标级）。"""
+        from atlasfabric_gateway import pools as pools_mod
+        cloud_c = [_cloud_cand("c1", 1, provider="prov", model_id="m1")]
+        cv = pools_mod.build_candidates_view(
+            self.root, {"p": _pool_body(cloud_c)}, engines={},
+            providers={"prov": {"enabled": True, "openai_base": "http://x",
+                                "anthropic_base": None,
+                                "enabled_models": ["m1"]}})
+        self.assertEqual(cv["p"]["c1"]["fingerprint"], "cloud:prov")
+        self.assertEqual(cv["p"]["c1"]["target_fingerprint"],
+                         "cloud:prov/m1")
+        local_c = [_local_cand("l1", 1, model_name="m1")]
+        lv = pools_mod.build_candidates_view(
+            self.root, {"p": _pool_body(local_c)},
+            engines={"e1": {"models": ["m1"], "port": 28999}}, providers={})
+        self.assertEqual(lv["p"]["l1"]["fingerprint"], "engine:e1")
+        self.assertEqual(lv["p"]["l1"]["target_fingerprint"],
+                         "engine:e1/m1")
+
+    def test_target_cooldown_excludes_only_matching_target(self):
+        """S3 RED：目标级冷却只排除同 <endpoint_fp>/<model>——同端点其余
+        模型不再连坐（404 隔离粒度修复的选择面）。"""
+        cands = [_cloud_cand("c1", 1, provider="prov", model_id="m1"),
+                 _cloud_cand("c2", 2, provider="prov", model_id="m2")]
+        rt = _view(cloud_models={"prov/m1", "prov/m2"},
+                   cooling_fingerprints={"cloud:prov/m1"})
+        sel = self._sel(_pool_body(cands), cands, runtime=rt)
+        reasons = {d.candidate_id: d.reason for d in sel.decisions}
+        self.assertEqual(reasons["c1"], "cooldown")
+        self.assertEqual(reasons["c2"], "ok")
+
+    def test_endpoint_cooldown_excludes_all_sibling_targets(self):
+        """端点级冷却（401/403/熔断）仍排除同端点全部候选（语义保持）。"""
+        cands = [_cloud_cand("c1", 1, provider="prov", model_id="m1"),
+                 _cloud_cand("c2", 2, provider="prov", model_id="m2")]
+        rt = _view(cloud_models={"prov/m1", "prov/m2"},
+                   cooling_fingerprints={"cloud:prov"})
+        sel = self._sel(_pool_body(cands), cands, runtime=rt)
+        reasons = {d.candidate_id: d.reason for d in sel.decisions}
+        self.assertEqual(reasons["c1"], "cooldown")
+        self.assertEqual(reasons["c2"], "cooldown")
+        self.assertEqual(sel.error, "no_ready_target")
+
     def test_anthropic_bridge_serviceability(self):
         """N1：openai-only 云候选对 anthropic 请求可服务（经桥）——不设
         「声明=原生端点」限定（IF 生产缺陷不复刻）。"""

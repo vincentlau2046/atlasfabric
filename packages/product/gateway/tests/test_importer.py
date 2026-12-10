@@ -271,18 +271,17 @@ class ApplyGuardTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_apply_cross_profile_model_conflict_fail_closed(self):
-        """导入后 profiles 域将出现跨 profile 同名模型 → ImportConflict 零写入。"""
+    def test_apply_cross_profile_model_conflict_now_allowed(self):
+        """D4（#92 裁决 + ledger S5，替代原 D6 fail-closed 契约）：导入后
+        profiles 域跨 profile 同名模型 → 正常写入（<profile>/<m> 寻址消解）；
+        fabric- 前缀写禁仍由下一用例守卫。"""
         seed_upstreams(self.root, {
             "local-p": {"base_url": "https://local.example/v1", "api_key": "x",
                         "models": ["model-a"]}})
-        with self.assertRaises(importer.ImportConflict) as ctx:
-            importer.apply(self.root, self.src, confirmed=True)
-        self.assertTrue(any("model_conflict" in c["name"] or
-                            "model-a" in c["name"]
-                            for c in ctx.exception.conflicts))
+        importer.apply(self.root, self.src, confirmed=True)
         view = _read_af(self.root)
-        self.assertEqual(sorted(view["upstreams"]), ["local-p"])  # 零写入
+        self.assertIn("local-p", view["upstreams"])
+        self.assertIn("relay-a", view["upstreams"])   # 跨 profile 同名共存写入
 
     def test_apply_fabric_namespace_model_refused(self):
         """源声明 fabric- 前缀物理模型 → ImportConflict（池名空间保留）。"""
@@ -293,13 +292,15 @@ class ApplyGuardTest(unittest.TestCase):
         view = _read_af(self.root)
         self.assertEqual(view["upstreams"], {})  # 零写入
 
-    def test_apply_overwrite_cannot_bypass_guards(self):
-        """overwrite 只旁路同名 upstream 冲突，不旁路 D6/I3 守卫。"""
+    def test_apply_overwrite_cannot_bypass_fabric_guard(self):
+        """D4 后守卫语义收窄（原 D6 分支退役；importer.py 内 fabric- 守卫不动）：
+        fabric- 前缀占用仍 ImportConflict，overwrite 不可旁路。"""
         seed_upstreams(self.root, {
             "local-p": {"base_url": "https://local.example/v1", "api_key": "x",
                         "models": ["model-a"]}})
+        src = _make_if_root(self.base / "fx2", yaml_text=FABRIC_YAML)
         with self.assertRaises(importer.ImportConflict):
-            importer.apply(self.root, self.src, confirmed=True, overwrite=True)
+            importer.apply(self.root, src, confirmed=True, overwrite=True)
         view = _read_af(self.root)
         self.assertEqual(sorted(view["upstreams"]), ["local-p"])
 

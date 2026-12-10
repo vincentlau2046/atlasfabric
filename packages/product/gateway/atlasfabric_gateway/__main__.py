@@ -9,7 +9,21 @@ import sys
 import threading
 from pathlib import Path
 
-from . import __version__, config, locking, server
+
+def _bootstrap_vendor() -> None:
+    """块7 O1（D1 裁决）：随包纯 Python 依赖树引导——_vendor 先于环境包仅当
+    环境无 httpx 时注入（环境已装则用环境，避免版本漂移双源）。"""
+    try:
+        import httpx  # noqa: F401
+    except ImportError:
+        _vendor = Path(__file__).resolve().parent / "_vendor"
+        if _vendor.is_dir():
+            sys.path.insert(0, str(_vendor))
+
+
+_bootstrap_vendor()
+
+from . import __version__, config, locking, server  # noqa: E402
 
 
 def _is_loopback_host(host: str) -> bool:

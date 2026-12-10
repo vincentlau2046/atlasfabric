@@ -270,8 +270,20 @@ for (const rt of ["darwin-arm64", "linux-x64"]) {
   }
 }
 const banned = [/node_modules\//, /\.state\.db/, /\.pem($|\.)/];
+const pemBan = banned[2];
+// 块7 O1（D1 裁决）：gateway 源树禁原生二进制扩展——随包依赖限纯 Python
+//（py3-none-any），任何 .so/.dylib/.pyd 入树即构建失败（A01 单 tarball 确定性守门）。
+const nativeExt = /\.(so|dylib|pyd)$/;
+// 块7 O1 S2 处置：S1 供应商树 certifi/cacert.pem = 公共 Mozilla CA 信任库
+//（无私钥，https 上游校验必需件）——_vendor 面豁免 .pem 禁（key 形态扫描
+// 仍全量覆盖 gateway 源树；非 _vendor 的 .pem 禁令不变）。
+const vendorPem = /atlasfabric_gateway\/_vendor\/.*\.pem($|\.)/;
 for (const e of entries) {
+  if (e.includes("atlasfabric_gateway/") && nativeExt.test(e)) {
+    fail(`tar 含 gateway 原生二进制扩展（D1 红线）: ${e}`);
+  }
   for (const b of banned) {
+    if (b === pemBan && vendorPem.test(e)) continue;
     if (b.test(e)) fail(`tar 含禁入条目 ${e}`);
   }
 }

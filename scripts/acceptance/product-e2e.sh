@@ -14,6 +14,7 @@ GW_PORT=9185
 STUB_PORT=9186
 PF_PORT=9190   # 块4 步 30：池首选桩（模式可注入）
 FO_PORT=9191   # 块4 步 30：池次选桩
+DUAL_PORT=9192 # 块7 O1 步 32：/pool 路径入口桩（S4 双入口冒烟）
 GW_ROOT=""   # trap 里要用，启动后填
 STUB_PID=""
 
@@ -50,6 +51,7 @@ trap 'kill "$STUB_PID" 2>/dev/null || true
       pkill -f "stub-upstream.py --port $STUB_PORT" 2>/dev/null || true
       pkill -f "stub-upstream.py --port $PF_PORT" 2>/dev/null || true
       pkill -f "stub-upstream.py --port $FO_PORT" 2>/dev/null || true
+      pkill -f "stub-upstream.py --port $DUAL_PORT" 2>/dev/null || true
       pkill -f "stub-engine.py" 2>/dev/null || true
       rm -rf "$T"' EXIT
 
@@ -1080,5 +1082,57 @@ expect_eq "$PID31B" "owned:$PID31A" "31c 声明漂移不得重启 owned 引擎"
 curl -sf "http://127.0.0.1:$GW_PORT/api/anomalies?limit=50" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const hit=j.events.some(e=>e.category==='config'&&(e.message||'').includes('漂移'));if(!hit)process.exit(1)})" || fail_exit "31c 缺漂移诊断事件"
 curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/e1/stop" >/dev/null
 pass "31c 配置漂移不重启（pid 保持）+ 漂移诊断事件"
+
+# ── 块7 O1 S4 池同端口双入口冒烟（0.1.18：步 32）──
+# 32. /pool/<name>/v1/... 路径前缀入口：请求体写死 model 名不改道、转发命中
+#     池候选（上游改写目标模型名）+ 记账固定路由模板与可信物理目标（块7 O1
+#     安全评审收口；原请求名只在 pool_summary.requested_model）+ 池过滤模型
+#     视图 + 未知池 unknown_pool 400（错误语义对齐既有池面）。步号顺延，
+#     不触步 30/31 既有断言。
+pkill -f "stub-upstream.py --port $DUAL_PORT" 2>/dev/null || true
+python3 "$SCRIPT_DIR/stub-upstream.py" --port $DUAL_PORT --mode healthy &
+STUB_DUAL_PID=$!
+for _ in $(seq 1 50); do
+  curl -sf -o /dev/null "http://127.0.0.1:$DUAL_PORT/" 2>/dev/null && break
+  sleep 0.1
+done
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/providers" \
+  -H 'Content-Type: application/json' \
+  -d "{\"name\":\"pool-relay-e\",\"api_key\":\"sk-pool-fake-e\",\"openai_base\":\"http://127.0.0.1:$DUAL_PORT/v1\"}" | grep -q '"added"' || fail_exit "32 provider e 失败"
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/provider-models" \
+  -H 'Content-Type: application/json' \
+  -d '{"provider":"pool-relay-e","action":"enable","model":"pool-model-a"}' >/dev/null
+REV32="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/pools" | json_field revision)"
+curl -sf -X PUT "http://127.0.0.1:$GW_PORT/admin/pools" \
+  -H 'Content-Type: application/json' \
+  -d '{"expected_revision":'"$REV32"',"pools":{
+    "fabric-dual":{"enabled":true,"strategy":"priority_failover","allowed_locations":["cloud"],"allow_cross_location":false,"max_attempts":3,"deadline_ms":60000,"candidates":[
+      {"id":"d1","priority":1,"kind":"cloud","provider":"pool-relay-e","model_id":"pool-model-a"}]}}}' >/dev/null
+# 32a /pool 路径转发命中 + 记账原 model 名（hardcoded-agent-model 未声明于
+# 任何路由——只有 /pool/dual 路径能把它送进池）
+CODE32="$(curl -s -o "$T/pool32" -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/pool/dual/v1/chat/completions" \
+  -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"model":"hardcoded-agent-model","messages":[{"role":"user","content":"hi"}]}')"
+expect_eq "$CODE32" "200" "32a /pool 路径入口应 200"
+grep -q "atlasfabric-e2e-ok" "$T/pool32" || fail_exit "32a /pool 转发响应异常"
+ROW32="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=1" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).requests[0];console.log([r.route,r.model,r.upstream,r.status].join(' '))})")"
+# S4 记账契约（块7 O1 安全评审收口）：route 列 = 固定路由模板（不带实际
+# 池名——未鉴权/畸形请求不落客户端可控路径）；model 列 = 可信物理目标
+#（final_target 同维，云候选 = provider/model_id）；原请求 model 名只作
+# 净化展示字段进 pool_summary.requested_model
+expect_eq "$ROW32" "/pool/{name}/v1/chat/completions pool-relay-e/pool-model-a pool:d1 200" "32a 记账缺项（route 模板/可信物理目标/upstream）"
+# 32b 池过滤模型视图：该池当前可服务候选投影
+MODELS32="$(curl -s -o "$T/models32" -w '%{http_code}' -H "$AUTH" "http://127.0.0.1:$GW_PORT/pool/dual/v1/models")"
+expect_eq "$MODELS32" "200" "32b 池模型视图应 200"
+node -e "const j=JSON.parse(require('fs').readFileSync('$T/models32','utf8'));if(j.object!=='list'||!j.data.some(e=>e.id==='pool-model-a'&&e.sources.includes('cloud')))process.exit(1)" || fail_exit "32b 池模型视图缺 pool-model-a"
+# 32c 未知池 → 与 fabric-<未知> 同形 400 unknown_pool
+CODE32C="$(curl -s -o "$T/pool32c" -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/pool/nope/v1/chat/completions" \
+  -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"model":"whatever","messages":[]}')"
+expect_eq "$CODE32C" "400" "32c 未知池应 400"
+node -e "const j=JSON.parse(require('fs').readFileSync('$T/pool32c','utf8'));if(j.status!=='unknown_pool')process.exit(1)" || fail_exit "32c 错误体缺 unknown_pool"
+kill "$STUB_DUAL_PID" 2>/dev/null || true
+wait "$STUB_DUAL_PID" 2>/dev/null || true
+pass "32 池同端口双入口（/pool 转发命中 + 记账固定模板/可信物理目标 + 池过滤模型视图 + unknown_pool 400）"
 
 echo "PRODUCT-E2E PASS"

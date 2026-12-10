@@ -189,14 +189,14 @@ class NamespaceGuardHttpTest(unittest.TestCase):
                     {"expected_revision": expected_revision,
                      "profiles": profiles})
 
-    def test_profiles_duplicate_model_names_rejected(self):
-        """D6 RED：两个 profile 声明同一模型 → 400（写入时显式消解，不隐式字典序）。"""
+    def test_profiles_duplicate_model_names_accepted(self):
+        """D4（#92 裁决 + ledger S5，替代原 D6 400 契约）：跨 profile 同名模型
+        写入 200——同名消解走 <profile>/<model> 显式寻址与裸名确定性解析，
+        不再写面 fail-closed；fabric- 前缀写禁不变（下方独立用例）。"""
         code, out = self._put_profiles({
             "p1": _profile(["demo-model-a"]),
             "p2": _profile(["demo-model-a"])})
-        self.assertEqual(code, 400)
-        self.assertEqual(out["error"], "invalid_config")
-        self.assertTrue(any("demo-model-a" in i for i in out["issues"]))
+        self.assertEqual(code, 200, out)
 
     def test_profiles_distinct_models_accepted(self):
         code, out = self._put_profiles({

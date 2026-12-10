@@ -401,8 +401,25 @@ def validate_pools(next_map: dict[str, Any]) -> dict[str, Any]:
                     continue
                 norm_cand = {"id": cid, "priority": priority, "kind": "cloud",
                              "provider": provider, "model_id": model_id}
+            elif kind == "profile":
+                # 块7 O1 S5（D4 对等源，#92 §2.2.2）：profiles∘bindings 远程源
+                # 进池候选——fingerprint=profile:<id>（S3 双指纹衔接，
+                # pools.build_candidates_view）；候选目标禁 fabric- 前缀同前。
+                pid_ref = cand.get("profile")
+                model = cand.get("model")
+                if not isinstance(pid_ref, str) or not pid_ref:
+                    issues.append(f"{name}: profile 候选 {cid} 须 profile")
+                    continue
+                if not isinstance(model, str) or not model:
+                    issues.append(f"{name}: profile 候选 {cid} 须 model")
+                    continue
+                if model.startswith("fabric-"):
+                    issues.append(f"{name}: 候选 {cid} 目标禁 fabric- 前缀（池名空间保留）")
+                    continue
+                norm_cand = {"id": cid, "priority": priority, "kind": "profile",
+                             "profile": pid_ref, "model": model}
             else:
-                issues.append(f"{name}: 候选 {cid} kind 必须为 local|cloud")
+                issues.append(f"{name}: 候选 {cid} kind 必须为 local|cloud|profile")
                 continue
             seen_ids[cid] = name
             seen_priority.add(priority)
@@ -801,21 +818,12 @@ def write_engines(root: Path, engines: dict[str, Any], expected_revision: int) -
 
 
 def _cross_profile_model_conflicts(profiles) -> list[str]:
-    """块4 D6：跨 profile 同名模型 fail-closed——写入时显式消解，不再默认
-    隐式字典序 first-match（存量容忍载入，诊断面点名；tie-break 明文化见契约）。
-    server（三条管理写路径）与 importer（apply 守卫，B4-1）共用本实现。"""
-    seen: dict[str, str] = {}
-    issues: list[str] = []
-    for pid, spec in (profiles or {}).items():
-        if not isinstance(spec, dict):
-            continue
-        for m in spec.get("models", []) or []:
-            if m in seen:
-                issues.append(f"model_conflict: {m} declared in profiles "
-                              f"{seen[m]} and {pid}（跨 profile 同名须显式消解）")
-            else:
-                seen[m] = pid
-    return issues
+    """块4 D6 跨 profile 同名拒绝分支已删除——D4 裁决（#92，ledger
+    docs/sdd/2026-12-10-block7-o1-pool-hardening/progress.md S5）：跨源同名
+    物理模型硬写禁解除，同名消解走 <profile>/<model> 寻址与裸名确定性解析。
+    函数保留（importer apply 守卫 B4-1 共用签名）恒返回空。"""
+    del profiles
+    return []
 
 
 def _fabric_namespace_conflicts(specs, kind: str) -> list[str]:
