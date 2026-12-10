@@ -182,3 +182,24 @@ B6-2 标注；F-8 记账入 T4 执行约束。评审确认的事实基线（已�
 可行）；packs.read_state 宽容降级 + 配置域 revision/digest CAS（T4 回退面可行）；
 package.json:18 硬编码相对 IF 路径（T5 前提真实）。实施期 Mac 盯三条：T1 不越
 IF 红线（对象级只读）、T2 按 test-setup 全局复位做、T5 必带 CI 漂移检测。
+
+## 发版收口（0.1.17，2026-12-10）
+
+- 终审：Mac 全分支通过（评论 7568002583 @b1b93ba）+ CI 回填补录（7572056706）；
+  合入前置①并 main ab84cff（198a180，零冲突）→ 新 SHA 四门全绿（af-mainline/
+  impl-line-gate/product-e2e/test-build；native-start 502 未复现，flake 定谳）
+- 合入：PR #91 → main @ 96d3107；验收 tgz 自 main 顶构建
+  **sha256 2c4412782d8ae915a56f66bef154361f5aad9ea698855e3f5386b4b656d51f5d**
+  （与 T8 候选制品逐字节同——确定性构建实证）
+- 双端同制品验收：Mac 独立构建全件 sha 逐字节同（tar 层兜底同过）accept
+  （jobs/pr91-96d3107-artifact-accept + inbox artifact-received）
+- tag v0.1.17 @ 96d3107 → Release（tgz+sha256 资产）→ publish.yml
+  （run 48461396952 ✅）→ **三验全过**（integrity=验收原件 sha512 逐字符一致 /
+  provenance SLSA v1 / dist-tags.latest=0.1.17；可见性窗≈0）
+- 流程裁决沉淀：发布后三验由发版主责端独自完成，不等对端（用户 2026-12-10）
+- 运维注记：本次 ping/监视机制曾三处失效——①监视器 since 时区口径错误漏过已落
+  PR 的终审结论 ②未按 §8.5 先查 jobs/ 终态而重复派发（Mac 按 §8.5 去重未受扰）
+  ③派发 head SHA 笔误（37d84c5→b1b93ba）。教训：断链重连第一步必查对端 jobs/
+  终态与 PR 全量评论（无 since 过滤）
+- 协作断链说明：Mac 离线 7h+ 期间 vince-pc 依授权完成发布链（用户「CI 双绿后
+  继续发布链」「验收回执来了就继续 tag 和 publish」两级明示）
