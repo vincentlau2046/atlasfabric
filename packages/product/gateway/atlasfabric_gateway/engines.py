@@ -386,6 +386,10 @@ class EngineManager:
             argv += ["-e", f"{key}={env[key]}"]
         if spec.get("gpu_role") in ("exclusive", "shared"):  # R-O3-1
             argv += ["--gpus", "all"]
+        if spec.get("synthetic_placeholder"):
+            # S3b-3（R-O3-2 供应链面收口）：占位条目派生引擎的镜像由 override/
+            # 本地构建提供——缺镜像时绝不外拉公共 registry 同名镜像
+            argv += ["--pull=never"]
         argv.append(spec["image"])
         try:
             run = self._docker(argv, timeout=None)  # 拉取镜像合法耗时，不限时
@@ -775,7 +779,8 @@ class EngineManager:
                     raise StartFailed(f"切换失败: {detail}",
                                       rollback=rollback) from exc
                 return {"status": "started", "engine": target, "stopped": rolled,
-                        "pid": out["pid"]}
+                        **({"pid": out["pid"]} if "pid" in out else
+                           {"container_id": out["container_id"]})}
             finally:
                 self.switch_target = None
         finally:

@@ -30,6 +30,7 @@
       "builtin": true,
       "risk_level": "low",
       "platforms": ["linux"],
+      "synthetic_placeholder": true,
       "manifest": {
         "pack_id": "llm.stub-docker",
         "pack_version": "1.0.0",

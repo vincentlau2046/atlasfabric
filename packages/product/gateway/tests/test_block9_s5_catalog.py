@@ -44,6 +44,8 @@ class BundledCatalogTest(unittest.TestCase):
         self.assertEqual(stub["platforms"], ["linux"])
         self.assertEqual(mac["platforms"], ["darwin"])
         self.assertIs(ninfer["synthetic_placeholder"], True)
+        # S3b-3：合成镜像条目全集必须带占位标记（供应链面收口）
+        self.assertIs(stub["synthetic_placeholder"], True)
         self.assertIs(mac["synthetic_placeholder"], True)
         # docker 形态占位镜像（全合成命名）
         for entry in (ninfer, stub, mac):
@@ -126,10 +128,13 @@ class InstallOverrideTest(unittest.TestCase):
         self.f.cleanup()
 
     def test_placeholder_without_override_refused(self):
-        code, out = call(f"{self.base}/admin/packs/install", "POST",
-                         {"pack_id": "llm.ninfer"})
-        self.assertEqual(code, 400, out)
-        self.assertEqual(out["error"], "catalog_placeholder_requires_override")
+        # S3b-3：占位条目全集（stub-docker/ninfer/darwin-stub）无 override 拒装
+        for pid in ("llm.ninfer", "llm.stub-docker"):
+            code, out = call(f"{self.base}/admin/packs/install", "POST",
+                             {"pack_id": pid})
+            self.assertEqual(code, 400, out)
+            self.assertEqual(out["error"],
+                             "catalog_placeholder_requires_override")
 
     def test_override_invalid_shape_400(self):
         for bad in ("", None, 123):

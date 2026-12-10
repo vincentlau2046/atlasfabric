@@ -472,12 +472,16 @@ def admit(manifest: dict[str, Any], policy: dict[str, int],
 
 def build_engine_spec(manifest: dict[str, Any], *, engine_id: str, port: int,
                       argv: list[str] | None = None, ready_timeout: int = 10,
-                      image_override: str | None = None) -> dict[str, Any]:
+                      image_override: str | None = None,
+                      synthetic_placeholder: bool = False) -> dict[str, Any]:
     runtime = manifest.get("runtime") or {}
     if runtime.get("engine") == "docker":
         # 块9 O3 S5：容器形态 spec——image 取 override 优先（R-O3-2：真镜像
-        # 走安装请求，catalog 公开文件永不写真名/永不回写）
-        return {
+        # 走安装请求，catalog 公开文件永不写真名/永不回写）。S3b-2：manifest
+        # env 通道随桥携带，边界由 install worker 的 _validate_engines 同一
+        # 校验收口（保护键拒绝）。S3b-3：占位条目旗标随桥落 spec——发射期
+        # 据此加 --pull=never（合成镜像永不外拉公共 registry）。
+        spec: dict[str, Any] = {
             "type": "docker",
             "image": image_override or runtime.get("image"),
             "models": [(manifest.get("model") or {}).get("id")],
@@ -485,6 +489,11 @@ def build_engine_spec(manifest: dict[str, Any], *, engine_id: str, port: int,
             "gpu_role": (manifest.get("resources") or {}).get("gpu_role", "none"),
             "ready_timeout": ready_timeout,
         }
+        if runtime.get("env"):
+            spec["env"] = dict(runtime["env"])
+        if synthetic_placeholder:
+            spec["synthetic_placeholder"] = True
+        return spec
     return {
         "type": "generic",
         "models": [(manifest.get("model") or {}).get("id")],

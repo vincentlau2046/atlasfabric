@@ -315,6 +315,17 @@ class StopTest(_DockerTestBase):
                              f"docker 命令越出自有容器名空间: {name}")
 
 
+class SwitchDockerTest(_DockerTestBase):
+    def test_switch_to_docker_target_completes(self):
+        # S4 收尾面：switch 返回字段按发射形态成形（容器形态带 container_id，
+        # 不读 out["pid"]——进程形态契约不变）
+        mgr, runner = self.make_mgr(self.docker_script(exists=False))
+        out = mgr.switch("e2", {"e1": docker_spec(28519, models=["m1"]),
+                                "e2": docker_spec(28520, models=["m2"])})
+        self.assertEqual(out["status"], "started", out)
+        self.assertEqual(out.get("container_id"), "abc123def4567890", out)
+
+
 class ReconcileTest(_DockerTestBase):
     def test_orphan_running_container_adopted(self):
         mgr, _ = self.make_mgr(self.docker_script(running=True, exists=True))

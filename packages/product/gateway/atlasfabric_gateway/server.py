@@ -12,6 +12,7 @@ import re
 import secrets
 import shutil
 import socket
+import stat
 import sys
 import threading
 import time
@@ -2165,7 +2166,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                           "stage": "preflight", "installed_at": None}
             packs_mod.write_state(root, state)
             threading.Thread(target=_packs_install_worker,
-                             args=(root, pid, manifest, override),
+                             args=(root, pid, manifest, override,
+                                   bool(entry.get("synthetic_placeholder"))),
                              daemon=True).start()
             self._json(202, {"pack_id": pid, "status": "preflight"})
 
@@ -5041,7 +5043,8 @@ def _host_platform_key() -> str:
 
 
 def _packs_install_worker(root, pid: str, manifest: dict,
-                          image_override: str | None = None) -> None:
+                          image_override: str | None = None,
+                          synthetic_placeholder: bool = False) -> None:
     # 后台线程推进 preflight → preparing_runtime → writing_config → installed
     # （记账先于响应：所有权已在受理时落 state；engines.json 写失败 → failed 自解释行）
     def set_stage(stage: str) -> None:
@@ -5053,9 +5056,12 @@ def _packs_install_worker(root, pid: str, manifest: dict,
         set_stage("preparing_runtime")
         port = _free_tcp_port()
         if (manifest.get("runtime") or {}).get("engine") == "docker":
-            # 块9 O3 S5：容器形态——镜像 override 优先（R-O3-2），catalog 永不回写
-            spec = packs_mod.build_engine_spec(manifest, engine_id=pid, port=port,
-                                               image_override=image_override)
+            # 块9 O3 S5：容器形态——镜像 override 优先（R-O3-2），catalog 永不
+            # 回写；S3b-3：占位旗标随桥落 spec（发射期 --pull=never 依据）
+            spec = packs_mod.build_engine_spec(
+                manifest, engine_id=pid, port=port,
+                image_override=image_override,
+                synthetic_placeholder=synthetic_placeholder)
         else:
             argv = [a.replace("{python}", sys.executable).replace("{port}", str(port))
                     for a in manifest["runtime"]["launch_argv"]]
@@ -5101,6 +5107,36 @@ def _packs_install_worker(root, pid: str, manifest: dict,
         _packs_fail(root, pid, packs_mod.read_state(root)["packs"].get(pid, {}),
                     reason="install_error", kind="unknown",
                     message=str(exc), action="检查日志后重试")
+
+
+# S3b-1（R-O3-7 v1 口径）：bind-mount 宿主路径 denylist——spec 写入者本就持有
+# launch.argv=宿主任意执行（可写挂载对其不构成提权），本门封的是「容器内工作
+# 负载（外部镜像，信任面不同）触达宿主密钥/容器运行时」：根路径、socket 文件、
+# docker/containerd/podman 运行时 socket 名。denylist 宁可误拒不可漏放；`..`
+# 不做字符串特判——统一 realpath 归一后过检查；完整 allowlist 重审窗口=收官审计。
+_RUNTIME_SOCKET_MARKS = ("docker", "containerd", "podman")
+
+
+def _bind_mount_host_issues(host: str) -> list[str]:
+    """docker volumes host 路径 v1 安全检查（S3b-1）；返回 issue 片段列表。"""
+    issues: list[str] = []
+    real = os.path.realpath(host)  # 归一（含 ..、symlink 解析；缺失路径按词法）
+    if real == os.sep:
+        issues.append("must not be the filesystem root（/）")
+    for p in dict.fromkeys((host, real)):
+        try:
+            if stat.S_ISSOCK(os.stat(p).st_mode):
+                issues.append(f"must not be a socket file（{p}）")
+                break
+        except OSError:
+            pass  # 不存在/不可 stat：交由发射期与 manifest 派生面处置
+    for p in dict.fromkeys((host, real)):
+        base = os.path.basename(p).lower()
+        if base.endswith(".sock") and any(m in base
+                                          for m in _RUNTIME_SOCKET_MARKS):
+            issues.append(f"must not reference a container runtime socket（{p}）")
+            break
+    return issues
 
 
 def _valid_health_request_target(hu: str) -> bool:
@@ -5180,6 +5216,11 @@ def _validate_engines(engines) -> list[str]:
                         elif not os.path.isabs(host):
                             issues.append(
                                 f"{eid}: volumes[{i}].host must be an absolute path")
+                        else:
+                            # S3b-1（R-O3-7）：根/socket/运行时 socket denylist
+                            #（realpath 归一后判定，含 symlink 解析）
+                            for issue in _bind_mount_host_issues(host):
+                                issues.append(f"{eid}: volumes[{i}].host {issue}")
                         if not isinstance(container, str) or not container:
                             issues.append(
                                 f"{eid}: volumes[{i}].container must be "
@@ -5187,10 +5228,23 @@ def _validate_engines(engines) -> list[str]:
                         if "ro" in vol and not isinstance(vol["ro"], bool):
                             issues.append(f"{eid}: volumes[{i}].ro must be a boolean")
             env = spec.get("env")
-            if env is not None and (not isinstance(env, dict) or not all(
-                    isinstance(k, str) and isinstance(v, str)
-                    for k, v in env.items())):
-                issues.append(f"{eid}: env must be an object of string to string")
+            if env is not None:
+                if not isinstance(env, dict) or not all(
+                        isinstance(k, str) and isinstance(v, str)
+                        for k, v in env.items()):
+                    issues.append(f"{eid}: env must be an object of string to string")
+                else:
+                    # S3b-2：容器 env 与 launch.env 同边界（A-ENG3 同规）——
+                    # 启动链路/加速设备可见性键不开放容器声明覆盖
+                    hits = sorted(k for k in env if _is_protected_env_key(k))
+                    if hits:
+                        issues.append(
+                            f"{eid}: env 保护键禁止覆盖: {', '.join(hits)}"
+                            "（IF config.py@8c9f490:776-782 同规；"
+                            "运行链路/设备可见性键不开放声明覆盖）")
+            sp = spec.get("synthetic_placeholder")  # S3b-3：发射期 --pull=never 依据
+            if sp is not None and not isinstance(sp, bool):
+                issues.append(f"{eid}: synthetic_placeholder must be a boolean")
         else:
             launch = spec.get("launch")
             if not isinstance(launch, dict) or not isinstance(launch.get("argv"), list) or \
