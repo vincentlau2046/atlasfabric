@@ -45,6 +45,12 @@ from . import upgrade
 CHAT_COMPLETIONS = "/v1/chat/completions"
 ANTHROPIC_MESSAGES = "/v1/messages"
 INFERENCE_PATHS = (CHAT_COMPLETIONS, ANTHROPIC_MESSAGES)
+# S4 入口 2（#92 §2.1.3）：模型池同端口路径前缀入口——/pool/<pool_name>/v1/
+# {chat/completions,messages,models}。<pool_name> 段非空且不含 '/'，派发处
+# 字面归一 fabric-<pool_name>（路由归一不是写——fabric- 前缀写禁仍指 admin
+# 写面，评审 I3 语义不变）。
+_POOL_ENTRY_RE = re.compile(
+    r"^/pool/([^/]+)/v1/(chat/completions|messages|models)$")
 
 # A-B1（块6 T9，bridge-packs D3-6）：云出站显式 User-Agent（IF
 # forwarder.py:33-36 同构——缺 UA 被云入口边缘 CDN 判客户端签名封禁
@@ -464,6 +470,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
         # ---------- 路由 ----------
         def do_GET(self):
             path = urlsplit(self.path).path
+            m_pool_entry = _POOL_ENTRY_RE.match(path)
             if path == "/healthz":
                 self._json(200, {"ok": True})
             elif path == "/":
@@ -652,6 +659,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self.wfile.write(body)
             elif path == "/v1/models":
                 self._handle_v1_models()
+            elif m_pool_entry is not None and m_pool_entry.group(2) == "models":
+                # S4 入口 2（#92 §2.1.3）：GET /pool/<name>/v1/models——池过滤
+                # 模型视图（四源合并投影；<name> 归一 fabric-<name>）
+                self._handle_pool_models(m_pool_entry.group(1))
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
@@ -680,8 +691,21 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if not self._guard_local():
                 return
             path = urlsplit(self.path).path
+            m_pool_entry = _POOL_ENTRY_RE.match(path)
             if path in INFERENCE_PATHS:
                 self._handle_inference(path)
+            elif m_pool_entry is not None and m_pool_entry.group(2) != "models":
+                # S4 入口 2（#92 §2.1.3）：POST /pool/<name>/v1/{chat/
+                # completions,messages}——池由路径锁定（字面归一 fabric-<name>），
+                # 请求体写死 model 名不参与路由；Origin/Host 守卫同面（上方
+                # _guard_local 已过），key 门禁在 _handle_inference 内与 /v1
+                # 面同锁同代。
+                self._handle_inference(
+                    CHAT_COMPLETIONS
+                    if m_pool_entry.group(2) == "chat/completions"
+                    else ANTHROPIC_MESSAGES,
+                    route=path,
+                    forced_pool=f"fabric-{m_pool_entry.group(1)}")
             elif path == "/admin/engines/switch":
                 self._handle_engines_switch(self._read_body())
             elif path == "/admin/ops/reconcile":
@@ -1631,14 +1655,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 }
             return states
 
-        def _handle_v1_models(self) -> None:
-            """块4 T6（R7/N5）：数据面模型发现——四源合并（engines 声明 +
-            profiles 有效视图 + cloud 启用模型 + 池名 fabric-*），每项暴露
-            可服务协议（openai/anthropic；桥语义计入：openai 形端点在场即
-            双协议可服务，与直路由 A1b/池 N1 同判）。池项协议=选择函数逐
-            协议判定（disabled/无可服务候选不列出）。无凭据/内部端点字段
-            （观测脱敏同级）；鉴权与数据面同契约（401 invalid_api_key）。
-            发现面不入请求账（可被客户端轮询，记账会淹没推理观测）。"""
+        def _guard_api_key(self, anomaly_model: str) -> bool:
+            """数据面发现面 key 门禁（/v1/models 契约抽离，S4 池模型视图
+            复用同一门禁）：Authorization Bearer 优先、缺席回落首个 x-api-key；
+            policy off 放行；缺失/停用/过期/非法 expires_at → 401
+            invalid_api_key（异常账发射后调用方直接返回）。"""
             auth = self.headers.get("Authorization")
             key = ""
             if auth is not None:
@@ -1652,24 +1673,34 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 kentries = config.read_keys(root).get("keys", [])
                 kmatch = next((e for e in kentries
                                if key and config.key_value(root, e) == key), None)
-            if sec_policy != "off":
-                reject = None
-                if kmatch is None:
-                    reject = "密钥缺失或不在授权清单（检查 agent 配置的 key）"
-                elif kmatch.get("enabled") is False:
-                    reject = "密钥已停用（enabled=false）"
-                else:
-                    exp = _parse_expires_at(kmatch.get("expires_at"))
-                    if exp is None and kmatch.get("expires_at") is not None:
-                        reject = "密钥过期时间非法（fail-closed）"
-                    elif exp is not None and exp <= datetime.now(timezone.utc):
-                        reject = "密钥已过期（expires_at）"
-                if reject is not None:
-                    self._emit("auth", "warning", "/v1/models", 401,
-                               "invalid_api_key 拒绝", reject)
-                    self._json(401, {"error": "invalid_api_key"})
-                    return
+            if sec_policy == "off":
+                return True
+            reject = None
+            if kmatch is None:
+                reject = "密钥缺失或不在授权清单（检查 agent 配置的 key）"
+            elif kmatch.get("enabled") is False:
+                reject = "密钥已停用（enabled=false）"
+            else:
+                exp = _parse_expires_at(kmatch.get("expires_at"))
+                if exp is None and kmatch.get("expires_at") is not None:
+                    reject = "密钥过期时间非法（fail-closed）"
+                elif exp is not None and exp <= datetime.now(timezone.utc):
+                    reject = "密钥已过期（expires_at）"
+            if reject is not None:
+                self._emit("auth", "warning", anomaly_model, 401,
+                           "invalid_api_key 拒绝", reject)
+                self._json(401, {"error": "invalid_api_key"})
+                return False
+            return True
 
+        def _merged_model_view(self, *, include_pools: bool = True) -> dict:
+            """既有 /v1/models 四源合并视图（块4 T6 R7/N5 同源抽离，S4 池过滤
+            投影复用）：engines 声明 + profiles 有效视图 + cloud 启用模型
+            （+ 池名 fabric-*）。键 = 模型 id，值 = {protocols: set,
+            sources: set}；每项暴露可服务协议（桥语义计入：openai 形端点
+            在场即双协议可服务，与直路由 A1b/池 N1 同判）。无凭据/内部端点
+            字段（观测脱敏同级）。include_pools=False 供池过滤投影复用
+            （池名项与物理模型投影无关，免逐池选择开销）。"""
             merged: dict[str, dict] = {}
 
             def add(mid: str, source: str, protocols) -> None:
@@ -1706,25 +1737,97 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     if isinstance(m, str) and m:
                         add(m, "cloud", protos)
             # 源 4：池名（选择函数逐协议判定——pool_disabled/无就绪候选不列）
+            if include_pools:
+                pools_map = config.read_pools(root)["pools"]
+                if pools_map:
+                    runtime = pools_mod.build_runtime_view(
+                        root, engine_states=self._engine_runtime_states(),
+                        cooling_fingerprints=_POOL_COOLDOWNS.cooling_fingerprints())
+                    cand_view = pools_mod.build_candidates_view(root, pools_map)
+                    for pname, pool_body in pools_map.items():
+                        if not isinstance(pool_body, dict):
+                            continue
+                        protos = []
+                        for proto in ("openai", "anthropic"):
+                            sel = pools_mod.select_pool(
+                                {**pool_body, "name": pname}, cand_view.get(pname, {}),
+                                pools_mod.RequestRequirements(proto), runtime)
+                            if sel.error is None:
+                                protos.append(proto)
+                        if protos:
+                            add(pname, "pool", protos)
+            return merged
+
+        def _handle_pool_models(self, pool_name_raw: str) -> None:
+            """S4 入口 2（#92 §2.1.3）：GET /pool/<name>/v1/models——该池当前
+            可服务模型视图 = 既有 /v1/models 四源合并的池过滤投影（条目同形
+            {id, object, protocols, sources}；protocols 取池选择函数逐协议
+            判定——「经本池当前可服务」口径；sources 沿四源合并原值；候选
+            模型不在合并视图的配置漂移窗口以 sources=["pool"] 诚实列出）。
+            错误语义对齐既有池面：未知池 → 400 unknown_pool；池不可用 →
+            既有池错误归位（A-PS1 信封 + 503 类 Retry-After；发现面无入站
+            协议上下文 → openai 形信封）。鉴权与 /v1 面同 key 门禁；发现面
+            不入请求账（与 /v1/models 同判）。"""
+            pool_name = f"fabric-{pool_name_raw}"
+            if not self._guard_api_key(f"/pool/{pool_name_raw}/v1/models"):
+                return
             pools_map = config.read_pools(root)["pools"]
-            if pools_map:
+            pool_body = pools_map.get(pool_name)
+            if not isinstance(pool_body, dict):
+                self._pool_error_json(CHAT_COMPLETIONS, 400, "unknown_pool",
+                                      pool_name,
+                                      message=f"Unknown logical model: {pool_name}")
+                return
+            with _ADMIN_WRITE_LOCK:
                 runtime = pools_mod.build_runtime_view(
                     root, engine_states=self._engine_runtime_states(),
                     cooling_fingerprints=_POOL_COOLDOWNS.cooling_fingerprints())
-                cand_view = pools_mod.build_candidates_view(root, pools_map)
-                for pname, pool_body in pools_map.items():
-                    if not isinstance(pool_body, dict):
-                        continue
-                    protos = []
-                    for proto in ("openai", "anthropic"):
-                        sel = pools_mod.select_pool(
-                            {**pool_body, "name": pname}, cand_view.get(pname, {}),
-                            pools_mod.RequestRequirements(proto), runtime)
-                        if sel.error is None:
-                            protos.append(proto)
-                    if protos:
-                        add(pname, "pool", protos)
+            cand_view = pools_mod.build_candidates_view(
+                root, {pool_name: pool_body}).get(pool_name, {})
+            sel_by_proto = {}
+            for proto in ("openai", "anthropic"):
+                sel_by_proto[proto] = pools_mod.select_pool(
+                    {**pool_body, "name": pool_name}, cand_view,
+                    pools_mod.RequestRequirements(proto), runtime)
+            if all(s.error is not None for s in sel_by_proto.values()):
+                # 双协议均无就绪目标 → 既有池错误归位（结构性 400 类优先呈报，
+                # 其余按 openai 位；A-PS1 状态归位同一契约表）
+                sel, err = sel_by_proto["openai"], sel_by_proto["openai"].error
+                for proto in ("anthropic", "openai"):
+                    if sel_by_proto[proto].error in ("pool_disabled",
+                                                     "no_compatible_target"):
+                        sel = sel_by_proto[proto]
+                        err = sel_by_proto[proto].error
+                        break
+                status = _POOL_ERROR_STATUS.get(err, 503)
+                self._pool_error_json(CHAT_COMPLETIONS, status, err, pool_name,
+                                      message=_pool_no_eligible_message(
+                                          pool_name, sel))
+                return
+            model_protos: dict[str, set] = {}
+            for proto, sel in sel_by_proto.items():
+                if sel.error is not None:
+                    continue
+                for c in sel.ordered:
+                    mid = c.get("model_name") or c.get("model_id")
+                    if isinstance(mid, str) and mid:
+                        model_protos.setdefault(mid, set()).add(proto)
+            merged = self._merged_model_view(include_pools=False)
+            data = [{"id": mid, "object": "model",
+                     "protocols": sorted(model_protos[mid]),
+                     "sources": sorted(merged[mid]["sources"])
+                     if mid in merged else ["pool"]}
+                    for mid in sorted(model_protos)]
+            self._json(200, {"object": "list", "data": data})
 
+        def _handle_v1_models(self) -> None:
+            """块4 T6（R7/N5）：数据面模型发现——四源合并视图全量投影
+            （_merged_model_view；S4 起池过滤投影共用同一构建）。鉴权与数据
+            面同契约（401 invalid_api_key）。发现面不入请求账（可被客户端
+            轮询，记账会淹没推理观测）。"""
+            if not self._guard_api_key("/v1/models"):
+                return
+            merged = self._merged_model_view()
             data = [{"id": mid, "object": "model",
                      "protocols": sorted(e["protocols"]),
                      "sources": sorted(e["sources"])}
@@ -1988,16 +2091,32 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                        "tokens_out": tokens_out, "sent": sent})
 
         def _handle_pool_inference(self, path: str, model: str, payload,
-                                   body: bytes, t0: float,
-                                   pools_snap: dict) -> None:
+                                   body: bytes, t0: float, pools_snap: dict, *,
+                                   route: str | None = None,
+                                   original_model: str | None = None,
+                                   acct_original_model: bool = False) -> None:
             """块4 T5（R5）：数据面池分支——fabric-* 已由派发最前分流至此。
             快照与 keys 同锁同代（在途不换目标）；出口 _record 一次 +
-            pool_summary v1（N7）。"""
+            pool_summary v1（N7）。
+            S4 入口 2（#92 §2.1.3）路径前缀形态可选参：route = 记账 route 列
+            （/pool 原始入站路径）；acct_original_model=True 时账目 model 列
+            恒记 original_model（客户端原请求 model 名——请求体 model 不参与
+            路由，原样保留记账；物理落点仍由 pool_summary.final_target /
+            upstream=pool:<候选> 承载，S3 形态不变）。缺省（入口 1）维持
+            A-PS3 物理落点形态。"""
+            acct_route = route or path
+
+            def _acct_model(physical):
+                """记账 model 列（A-PS3 / S4 入口 2）：入口 1 = 物理落点
+                （云=provider/model_id，by_model 聚合与冷却归因口径）；入口 2 =
+                客户端原请求 model 名（None=请求体未携带，原样入账）。"""
+                return original_model if acct_original_model else physical
+
             protocol = "anthropic" if path == ANTHROPIC_MESSAGES else "openai"
             pool_body = pools_snap.get(model)
             if not isinstance(pool_body, dict):
-                self._record(path, model, f"pool:{model}", 400, _ms(t0),
-                             len(body), 0, "unknown_pool")
+                self._record(acct_route, _acct_model(model), f"pool:{model}",
+                             400, _ms(t0), len(body), 0, "unknown_pool")
                 self._emit("routing", "warning", model, 400, "unknown_pool",
                            "fabric-* 请求未命中任何池（D5 唯一数据面行为变化）")
                 self._pool_error_json(path, 400, "unknown_pool", model,
@@ -2016,8 +2135,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # A-PS1/A-PS2：状态按契约归位（no_compatible_target=400）、
                 # 信封按入站协议成形、503 类附 Retry-After: 10
                 status = _POOL_ERROR_STATUS.get(sel.error, 503)
-                self._record(path, model, f"pool:{model}", status, _ms(t0),
-                             len(body), 0, sel.error)
+                self._record(acct_route, _acct_model(model), f"pool:{model}",
+                             status, _ms(t0), len(body), 0, sel.error)
                 self._emit("routing", "warning", model, status, sel.error,
                            "池选择无就绪目标（/admin/pools/dry-run 可诊断逐候选排除原因）")
                 self._pool_error_json(path, status, sel.error, model,
@@ -2089,7 +2208,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             summary = pools_mod.build_pool_summary(
                 out, pool_name=model, protocol=protocol,
                 config_revision=config.read_pools(root)["revision"],
-                requested_model=model, candidates=candidates)
+                requested_model=_acct_model(model), candidates=candidates)
             usage = out.usage or {}
             upstream = f"pool:{out.candidate_id}" if out.candidate_id else f"pool:{model}"
             # A-PS3（R-T9-2，IF 终审 #15 同构）：请求账 model 列记物理目标——
@@ -2099,11 +2218,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             #（与选择器 cloud_models 同形），local 候选记引擎 model_name；
             # 无 admitted 候选（pool_unavailable）回落逻辑池名（IF
             # _send_pool_error_* 同构，物理身份无从谈起）。
+            # S4 入口 2（_acct_model）：路径前缀入口账目 model 列恒记客户端
+            # 原请求 model 名——请求体 model 不参与路由，物理落点仍由
+            # pool_summary.final_target / upstream=pool:<候选> 承载。
             phys = out.physical_model or model
             if out.cloud_provider and out.physical_model:
                 phys = f"{out.cloud_provider}/{out.physical_model}"
             if out.ok:
-                self._record(path, phys, upstream, out.status or 200, _ms(t0),
+                self._record(acct_route, _acct_model(phys), upstream,
+                             out.status or 200, _ms(t0),
                              len(body), int(usage.get("sent", 0)), None,
                              ttft_ms=out.ttft_ms,
                              tokens_in=int(usage.get("tokens_in", 0)),
@@ -2113,7 +2236,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             if out.committed:
                 # §6.4：已提交（含流中断）——客户端已收字节，不再写错误信封
-                self._record(path, phys, upstream,
+                self._record(acct_route, _acct_model(phys), upstream,
                              out.status if out.status is not None else 200,
                              _ms(t0), len(body), int(usage.get("sent", 0)),
                              out.error or "committed_error", pool_summary=summary)
@@ -2123,13 +2246,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # 信封）；动作表终态（非回退类终止）固定文案 + 协议信封（IF
             # _finish_outcome_* 同构——上游错误体原文不回传客户端，C1）。
             if out.status is None:
-                self._record(path, model, upstream, 503, _ms(t0), len(body), 0,
+                self._record(acct_route, _acct_model(model), upstream, 503,
+                             _ms(t0), len(body), 0,
                              "pool_unavailable", pool_summary=summary)
                 self._pool_error_json(path, 503, "pool_unavailable", model,
                                       message=f"All targets failed for {model}")
                 return
             status = out.status
-            self._record(path, phys, upstream, status, _ms(t0), len(body), 0,
+            self._record(acct_route, _acct_model(phys), upstream, status,
+                         _ms(t0), len(body), 0,
                          None, pool_summary=summary)
             detail_msg = f"upstream returned HTTP {status}"
             if path == ANTHROPIC_MESSAGES:
@@ -2796,11 +2921,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                              "config_fingerprint": new_fp})
 
         # ---------- 双协议推理代理 ----------
-        def _handle_inference(self, path: str) -> None:
+        def _handle_inference(self, path: str, *, route: str | None = None,
+                              forced_pool: str | None = None) -> None:
+            """S4 入口 2（#92 §2.1.3）可选形态：route = 记账 route 列（/pool
+            原始入站路径，缺省 = path）；forced_pool = 路径入口锁定的池名
+            （归一 fabric-<name>）——请求体 model 名不参与路由。"""
             t0 = time.monotonic()
             # 终审 I-C：审计名逐请求重置——keep-alive 连接上前一请求的 key_name
             # 不得残留到无凭据的后继请求
             self._req_key_name = None
+            req_route = route or path
             body = self._read_body()
             try:
                 payload = json.loads(body, object_pairs_hook=_json_pairs_no_dupes)
@@ -2808,7 +2938,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             except json.JSONDecodeError:
                 # 记账先于响应：HTTP/1.1 + Content-Length 下客户端收到体即继续，
                 # 先 _json 后记账会让紧跟的 /api/requests、/api/anomalies 查询读到旧账
-                self._record(path, None, None, 400, _ms(t0), len(body), 0, "invalid_json")
+                self._record(req_route, None, None, 400, _ms(t0), len(body), 0,
+                             "invalid_json")
                 self._emit("config", "info", None, 400, "invalid_json",
                            "请求体不是合法 JSON（客户端序列化问题）")
                 self._json(400, {"error": "invalid_json"})
@@ -2818,7 +2949,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 自动评审 #3：重复成员名（object_pairs_hook raise；JSONDecodeError
                 # 先于本分支捕获，此处只剩 hook 的普通 ValueError）——与 invalid_json
                 # 同一记账形态，独立原因留审计痕。
-                self._record(path, None, None, 400, _ms(t0), len(body), 0,
+                self._record(req_route, None, None, 400, _ms(t0), len(body), 0,
                              "duplicate_json")
                 self._emit("config", "info", None, 400, "duplicate_json",
                            "请求体含重复 JSON 成员名（拒绝歧义模型选择子）")
@@ -2867,10 +2998,21 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     elif exp is not None and exp <= datetime.now(timezone.utc):
                         reject = "密钥已过期（expires_at）"
                 if reject is not None:
-                    self._record(path, model, None, 401, _ms(t0), len(body), 0, "invalid_api_key")
+                    self._record(req_route, model, None, 401, _ms(t0), len(body),
+                                 0, "invalid_api_key")
                     self._emit("auth", "warning", model, 401, "invalid_api_key 拒绝", reject)
                     self._json(401, {"error": "invalid_api_key"})
                     return
+
+            # S4 入口 2（#92 §2.1.3）：路径前缀入口——池由 URL 锁定，先于
+            # fabric- 前缀判定（请求体即便写 fabric-* 也不改道：路由唯一
+            # 事实源是路径；请求体 model 名原样保留记账）。
+            if forced_pool is not None:
+                return self._handle_pool_inference(
+                    path, forced_pool, payload, body, t0, pools_snap,
+                    route=req_route,
+                    original_model=model if isinstance(model, str) else None,
+                    acct_original_model=True)
 
             # 块4 T5（R5）：池名分支先于 engine/upstream/cloud 三级——fabric- 前缀
             # 判定最前（命名空间互斥由写校验保证，评审 I3）；快照与 keys 同锁同代。
