@@ -151,3 +151,13 @@
   read`（即时修）；**hash-pinned lock（--require-hashes 全闭包）转 0.1.20+ 依赖
   hardening 专项**（与 vitest5 升级同队列）——CI 测试 job 无密钥面、token 已收窄，
   风险有界
+- S3 ✅ @4aef7b2（官方 SDK 契约门禁：12 用例覆盖矩阵——正向桥 anthropic 客户端×
+  /v1/messages、反向桥 openai 客户端×/v1/chat/completions、/v1/responses 双形态+
+  有状态 400、官方异常族；dev pin openai==3.66.0/anthropic==2.19.0 不进产物；
+  无 SDK 环境整文件 skip 实测；CI test-build 增装 pin）
+- S4 ✅ @6844eb9（connect CLI：三目标 claude-code/codex/openai × 文本/--json 双形态；
+  只读铁律回归钉——HOME 递归快照不变+锁文件字节不变+凭据恒占位符；缺省派生
+  运行态 port/模型；0 写盘面）
+- CI 供应链处置（自动安全评审）：test-build/product-e2e 增 `permissions: contents:
+  read`；hash-pinned lock（--require-hashes 全闭包）转 0.1.20+ 依赖 hardening 专项
+  （与 vitest5 同队列）——CI 测试 job 无密钥面、token 已收窄，风险有界
