@@ -140,7 +140,12 @@
 3. **块 O2 `feat/protocol-full-bridge`**：`OpenAI → Anthropic` 反向桥 + Stateless `/v1/responses` + dev 官方 `openai`/`anthropic` SDK 契约测试集 + `atlasfabric connect` CLI；
 4. **块 O3 `feat/dual-hardware-workbench`**：`device.py`（`AppleSiliconAdapter` + `NvidiaCudaAdapter`）+ 修复 Mac `engine_domain=true` + 池 `healthy` 就绪联动 + `switch()` `OSError` 补漏 + 双平台 catalog 过滤与 `idle_timeout_s`（预约 L1/L2 与 Mac M1 真机签收）；
 5. **块 O4 `feat/oauth-and-provider-quota`**：`oauth.py`（合规公开 Codex OAuth 账号池 + 单飞刷新）+ `quota.py` 三层余量采集 + `requests.db` v6 Provider 账本；
-6. **块 O5 `feat/console-workbench-ux`**：`tokens.css` 双主题全壳贯通 + **5 大用户任务工作台**（模型池总控切换台、双硬件本地/云对等源页、云端余量看板、`pool_summary` 轨迹展开、免密试验台与高级折叠）+ Mac Playwright 四视口 × 双主题终验。
+6. **块 O5 `feat/console-workbench-ux`**：详见正式交互与前端设计稿 [o5-webui-workbench-design.md](./o5-webui-workbench-design.md)——`tokens.css` 双主题全壳贯通 + **6 大四字任务工作台**（网关总览含 7 天趋势、高密度模型池控切换台、专职本地推理参数与双平台能力包、云端接入左右分框 Master-Detail、用量观测三窗切换与池/模型双维独立统计、系统设置密钥合一与试验台）+ `deploy_wizard`/`packs_catalog` 平台感知补漏 + Mac Playwright 四视口 × 双主题终验；
+7. **块 O6 `feat/desktop-tray-companion`（独立轻块，不阻塞 O5）**：增加跨双端极简系统状态栏托盘伴侣（不引入 Electron/PyQt 重依赖，保持单包体积克制）：
+   - **CLI 入口**：新增 `atlasfabric open`（默认浏览器打开控制台）、`atlasfabric tray`（独立启动状态栏小图标）与 `atlasfabric start --tray`；
+   - **macOS (`darwin-arm64`)**：轻量原生 Swift `AppKit.NSStatusBar` 单文件助手（< 200KB，支持模板图标自适应深/浅菜单栏）；
+   - **Linux (`linux-x64`)**：走桌面标准 D-Bus `StatusNotifierItem` (SNI) / AppIndicator3 协议；在无图形界面或 SSH 终端（无 `DISPLAY`/`WAYLAND_DISPLAY`）环境下自动安全跳过，绝不阻塞网关启动；
+   - **托盘菜单能力**：实时状态指示（运行中 / 池降级 / 已停止，轮询 `/api/status` 与 `/admin/pools/status`）、一键打开 WebUI、复制 API 基址（`http://127.0.0.1:9200/v1`）、网关启动/停止/重启，以及「退出托盘（不杀网关）」。
 
 ---
 
