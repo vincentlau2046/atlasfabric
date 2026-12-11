@@ -76,6 +76,7 @@
 - **R-O3-4（idle 语义）**：到期走既有 stop（显存/内存全归还）；不做 sleep 半占位、不做自动重启（已停引擎由用户手动或池路由恢复——池域走云备用、直连 503 既有语义）；sleeping 单槽位手动语义不变。
 - **R-O3-5（F-7 措辞）**：B5-16 修正为「**进程发射路径行为零改动**」——S3 校验层按类型分派属解析面改动，不属发射行为。
 - **R-O3-6（F-6）**：deploy_wizard ENGINE_IDS 增容器形态（随 S5 落）。
+- **R-O3-7（bind-mount v1 口径）**：docker volumes 安全面 = 写路径校验 + 发射重检共用 denylist（root/socket/运行时 socket/系统目录，realpath 归一，宁可误拒）+ manifest 派生卷强制 ro；口径与延窗项（operator-owned allowlist、TOCTOU 真钉、目录型 socket 暴露、大小写绕过）详见「评审收编 v3」——重审窗口 = 收官审计。
 
 ## 评审收编（块5b F-1..F-7 @PR#90 评审帖 → 本次落点）
 
@@ -97,18 +98,33 @@
 - **F-B（建议，S9，采入）**：① reaper 在 stop 路径锁内**复查在途计数**，有增量即本轮放弃（best-effort；余量口径=与手动 stop 同族的竞态窗口）；② 零流量起点写死：**无 last_activity 时自 started_at 起算**（引擎启动后从未服务也会到期归还，与 idle_timeout 语义一致），进 RED。
 - **F-C（建议，S4，采入 RED）**：`docker run` 中途失败（镜像拉取失败/端口竞态/daemon 中途掉线）→ StartFailed 族收场 + docker stderr 摘要 + **账本不落 container_id**（不落半态）。
 - **F-D（记账）**：0.1.20 版本位三镜像 + 双 CHANGELOG 随 S10 落齐，合入前自查。
+- **F-A 勘误（S7b 记账顺手更正）**：F-A① 的 build_runtime_view 五调用点行号更正为 server.py **2517/2591/2667/2680/3054**（原 2498/2572/2648/2661/3035 系承 Mac 评审原文偏移，非代码漂移）。
+
+## 评审收编 v3（commit 安全评审处置，vince-pc 实施 session @块9 O3；2026-12-11）
+
+实施期间 commit 安全评审共八批（第二至九批编号承评审帖），全部折入块9 O3 分支；各批 SHA 与 RED 记录见对应 commit。账目：
+
+- **第二批（S3b，commit 6df6872，fix(server)）**：bind-mount v1 denylist（root/socket 文件/运行时 socket 名，realpath 归一）＋ env 保护键对齐（A-ENG3 同边界，桥通道经 worker 同一 _validate_engines 收口）＋ 合成镜像供应链面（占位条目全集 synthetic_placeholder + 发射 --pull=never）＋ 随片修 switch 容器目标返回字段。
+- **第三批（S3c，commit ea82999，fix(server,engines)）**：--mount 结构化语法（位置参数切分歧义消除）＋ 发射时重检（TOCTOU v1：缺省/不可解析即拒）＋ 系统目录 denylist ＋ env 键文法 ＋ --pull=never 命名空间派生。
+- **第四批（S3d，commit 5cb9a45，fix(engines,packs)）**：发射前两字段全量校验（旧 spec 也在发射面拒）＋ source 传 realpath（校验对象=挂载对象）＋ denylist 条目归一 ＋ 镜像引用归一（docker.io 系前缀+小写）＋ env 错误脱敏（不回显键串）。
+- **第五批（S9b，commits a985390 + 4cf5395，fix(engines,server)）**：直路在途释放 try/finally 兜底＋池路径先校验后占额＋draining 协议＋代际绑定计数＋reaper 协作式取消。第八批通知先于首 commit 到达但未及折入（实施时序偏差，如实记账）——第八批 4 项随后以 4cf5395 落盘，两 commit 均在本分支、终态树全套绿；未做历史改写。
+- **第六批（S7b，commit bd97786，fix(pools)）**：健康门 fail-open 闭合（须新鲜 healthy 观测——F-A 口径违背修复）＋ 观测代际/身份绑定 ＋ docker 探活目的地核验 ＋ 探活截止线纪律；配套 monitor 启动首轮扫描＋游标轮转。
+- **第七批（S3e，commit 见 git log，fix(engines)）**：mount 字段文法检查覆盖最终序列化值（realpath source/target）＋ no-pull 政策持久化（pull_policy 字段三重判据）＋ 引用归一补 registry-1.docker.io 与 @digest。
+- **第八批（折入 S9b 同 commit）**：reaper 原子转移（_inflight_lock 单临界区）＋ 准入代际匹配 ＋ 池面响应泄漏关闭 ＋ draining 拒绝 admitted=False 语义。
+- **R-O3-7（bind-mount v1 口径，新增 Ruling）**：spec 写入者本就持有 launch.argv=宿主任意执行（可写挂载对其不构成提权）；本门封「容器内工作负载（外部镜像，信任面不同）触达宿主密钥/运行时」——root/socket/运行时 socket/系统目录 denylist + manifest 派生卷强制 ro 覆盖 v1；完整 operator-owned 目录树 allowlist、TOCTOU 真钉（daemon 侧解析/O_PATH pin）、目录型 socket 暴露、大小写不敏感卷挂 denylist 绕过（Linux-only docker 形态无实际暴露面）= 同窗口重审（收官审计）。
+- **波次终态**：第九批起，安全评审新波若仅含延窗家族/纯硬化变体，不再派修——ledger 本节记「N 波终态 + 余项归并 R-O3-7」即收口（第八批通知已立此约）。
 
 ## 任务分解（TDD）
 
 - [x] S1 device.py 双硬件画像（RED：nvidia-smi/vm_stat 解析 + 缺失降级 unknown）——c39eef4
 - [x] S2 engine_domain 平台化（RED：darwin-arm64 零实例 true）——feda54d
-- [ ] S3 容器 spec 校验（RED：条件必填/互斥/volumes 约束四件）
-- [ ] S4 Docker 发射器（RED：--gpus 按角色/fail-visible/自有容器红线/classify 三态/run 中途失败收场不落半态 F-C）
-- [ ] S5 catalog 平台门禁+override+wizard（RED：平台不符拒装/占位无 override 拒装/override 不落 catalog）
-- [ ] S6 原地模型引用（RED：路径缺失拒装/卸载不动模型）
-- [ ] S7 池 healthy 联动（F-A 机制三条已入 ledger；待 Mac 定稿 ack 后开工）（RED：starting 不吸流/unhealthy 落云/health_url healthy 吸流）
+- [x] S3 容器 spec 校验（RED：条件必填/互斥/volumes 约束四件）——4f7f2cb
+- [x] S4 Docker 发射器（RED：--gpus 按角色/fail-visible/自有容器红线/classify 三态/run 中途失败收场不落半态 F-C）——6797a33
+- [x] S5 catalog 平台门禁+override+wizard（RED：平台不符拒装/占位无 override 拒装/override 不落 catalog）——3990256（F-4 重锚结论：admit 宿主平台传参已在 af6a495 实锚 = server.py install handler `platform=packs_mod.detect_platform()`，缺口仅条目层——本轮补条目层白名单/门禁/占位通道）
+- [x] S6 原地模型引用（RED：路径缺失拒装/卸载不动模型）——e9e7552
+- [x] S7 池 healthy 联动（F-A 机制三条已入 ledger；Mac 定稿 ack 后开工）（RED：starting 不吸流/unhealthy 落云/health_url healthy 吸流）——4656b24（S7b fail-open 闭合随第六批安全评审 bd97786）
 - [x] S8 switch OSError 回滚（RED：OSError → rolled 重启+StartFailed）——6e68105（含回滚重启同面放宽，评审轻确认）
-- [ ] S9 idle_timeout_s（F-B 采入：锁内复查在途计数 best-effort + 零流量自 started_at 起算）（RED：到期 stop 归还/在途不触发/失败幂等/零流量起点）
+- [x] S9 idle_timeout_s（F-B 采入：锁内复查在途计数 best-effort + 零流量自 started_at 起算）（RED：到期 stop 归还/在途不触发/失败幂等/零流量起点）——452bfba（S9b 记账语义五批收口随第五+八批 4cf5395）
 - [ ] S10 验收+版本 0.1.20（隔离 docker e2e + 双端同 sha + 双 CHANGELOG）
 
 ## 进入实现的最小记录（migration-review.md §2）
