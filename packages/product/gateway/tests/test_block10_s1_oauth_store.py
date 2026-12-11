@@ -291,22 +291,42 @@ class OAuthStoreDomainTest(unittest.TestCase):
         with self.assertRaises(oauth.OAuthError):
             oauth.refresh_if_needed(self.root, "acct-1")
 
-    # ---------- N-O4-3 备份面实锚（A2 动态入代覆盖 oauth 子目录） ----------
+    # ---------- N-O4-3 备份面（R-O4-7 裁决：secrets/oauth 不入整代备份） ----------
+    # （S1 原断言「sweeps oauth accounts」按块10 O4 评审收编 R-O4-7 调整：
+    #   两案权衡择「不入」——回退丢号可重授权、代价低、不扩大静态密面；
+    #   restore 侧按混代对账收敛，oauth 子目录随之整体不出现。）
 
-    def test_backup_sweeps_oauth_accounts_and_restore_is_generation_exact(self):
+    def test_backup_excludes_oauth_accounts_and_restore_converges(self):
+        # secrets 域须有在册成员（cloud_secrets.env）才触发 restore 的世代
+        # 对账（终审 I3 既有语义：未枚举过 secrets 域的旧代备份不清理现场）
+        from atlasfabric_gateway import cloud as cloud_mod
+        cloud_mod.secrets_set(self.root, "ATLASFABRIC_SYNTHETIC_KEY",
+                              "synthetic-x")
         self.save("acct-keep")
         backup = backup_data_root(self.root)
-        self.assertTrue(
+        # 断言排除：oauth 账号不入备份、manifest 无 oauth 成员
+        self.assertFalse(
             (backup / "secrets" / "oauth" / "acct-keep.json").is_file())
+        self.assertFalse(
+            any(rel.startswith("secrets/oauth/")
+                for rel in self._manifest_members(backup)))
         # 备份后新增账号 = 混代残留：restore 收敛到备份代（移除）
         self.save("acct-post-backup")
         restore_data_root(self.root, backup)
         self.assertIsNone(oauth.load_account(self.root, "acct-post-backup"))
-        kept = oauth.load_account(self.root, "acct-keep")
-        self.assertEqual(kept["access_token"], ACCESS)
-        self.assertEqual(
-            [s["account_id"] for s in oauth.list_account_statuses(self.root)],
-            ["acct-keep"])
+        self.assertIsNone(oauth.load_account(self.root, "acct-keep"))
+        # restore 后 oauth 目录不出现（回退丢号 → 重新 device 授权恢复）
+        self.assertFalse((self.root / "secrets" / "oauth").exists())
+        # 其余 secrets 域照常入备份/回填
+        self.assertTrue(
+            (self.root / "secrets" / "cloud_secrets.env").is_file())
+
+    @staticmethod
+    def _manifest_members(backup: Path) -> list[str]:
+        import json
+        return list(json.loads(
+            (backup / "manifest.json").read_text(encoding="utf-8"))
+            .get("members", {}))
 
 
 if __name__ == "__main__":

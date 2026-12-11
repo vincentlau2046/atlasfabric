@@ -137,6 +137,14 @@ def backup_data_root(root: Path) -> Path:
             for p in sorted(sec.rglob("*")):
                 if p.is_file():
                     rel = p.relative_to(root).as_posix()
+                    if rel.startswith("secrets/oauth/"):
+                        # R-O4-7（块10 O4，F-O4-4 两案权衡择「不入」）：
+                        # oauth 凭据域不入整代备份——回退丢号可重授权、代价
+                        # 低，且不扩大静态密面（备份文件不携带活 refresh_
+                        # token）；代价 = restore 后需重新 device 授权。
+                        # restore 侧按混代对账收敛（oauth 子目录随之整体
+                        # 不出现）。
+                        continue
                     dst = tmp / rel
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(p, dst)
@@ -243,6 +251,11 @@ def restore_data_root(root: Path, backup: Path) -> None:
         for p in sorted(sec.rglob("*")):
             if p.is_file() and p.relative_to(root).as_posix() not in backup_secrets:
                 p.unlink()
+        # R-O4-7：oauth 子域不入备份——restore 后整目录不出现（回退丢号，
+        # 重新 device 授权恢复）；空目录残留会让「该代无 oauth」事实失真。
+        oauth_sub = sec / "oauth"
+        if oauth_sub.is_dir() and not any(oauth_sub.iterdir()):
+            oauth_sub.rmdir()
     for rel in sorted(backup_secrets):
         src = backup / rel
         dst = root / rel

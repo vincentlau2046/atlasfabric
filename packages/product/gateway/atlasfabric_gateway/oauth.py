@@ -19,12 +19,12 @@
 # 待下次重试）；其余失败（端点终态拒绝/返回形态非法）→ 账号文件原子落
 # expired:true 标记（原凭据保留），后续读取见 expired，成功刷新清除标记。
 #
-# N-O4-3 备份面（实锚 upgrade.py）：MANAGED_STORES 静态清单不含 secrets 域，
-# 但 backup_data_root 对 <root>/secrets/ 整树 rglob 动态入代（upgrade.py:135-143），
-# restore 按 secrets/ 前缀 manifest 对账（upgrade.py:184-252；成员名经
-# config.secret_ref_valid 校验——`oauth/<id>.json` 两安全段天然放行）。
-# secrets/oauth 与 cloud_secrets.env 同策略：明文入整代备份（仅本地副本、
-# 备份目录 0700，upgrade.py:21 keys.json 先例），本域零额外备份代码。
+# N-O4-3 备份面（实锚 upgrade.py → R-O4-7 裁决，S6 落）：MANAGED_STORES
+# 静态清单不含 secrets 域；backup_data_root 对 <root>/secrets/ 整树 rglob
+# 动态入代时**排除 secrets/oauth/ 子树**（两案权衡择「不入」——回退丢号可
+# 重授权、代价低、备份文件不携带活 refresh_token 不扩大静态密面；代价 =
+# restore 后需重新 device 授权）。restore 按 secrets/ 前缀 manifest 对账时
+# oauth 账号作混代残留移除、空 oauth 目录收敛不出现。
 from __future__ import annotations
 
 import base64
@@ -353,7 +353,7 @@ def refresh_if_needed(
 # fixture 化隔离（A09）。脱敏纪律（R-O4-2）：异常面只含类型名与固定文案，
 # 不透传响应体/URL/凭据——OAuth 端点错误体可能回显提交值。
 
-def _endpoints_with(override: dict[str, str] | None) -> dict[str, str]:
+def endpoints_with(override: dict[str, str] | None) -> dict[str, str]:
     ep = dict(CODEX_OAUTH_ENDPOINTS)
     if override:
         unknown = set(override) - set(ep)
@@ -425,7 +425,7 @@ def start_device_flow(
     if provider != CODEX_PROVIDER:
         raise OAuthError(
             f"oauth provider 暂不支持：{provider!r}（首期仅 {CODEX_PROVIDER}）")
-    ep = _endpoints_with(endpoints)
+    ep = endpoints_with(endpoints)
     post = post_form or _http_post_form
     verifier = generate_code_verifier()
     challenge = code_challenge_s256(verifier)
@@ -507,7 +507,7 @@ def poll_device_flow(
         return _flow_masked(flow)  # 轮询间隔未到：不打端点
     flow["last_poll"] = now
     post = post_form or _http_post_form
-    ep = flow["endpoints"] if endpoints is None else _endpoints_with(endpoints)
+    ep = flow["endpoints"] if endpoints is None else endpoints_with(endpoints)
     status, body = post(ep["token"], {
         "grant_type": _DEVICE_GRANT,
         "device_code": flow["device_code"],
@@ -552,7 +552,7 @@ def codex_refresh_refresher(
     - 200 形态非法 → ValueError（经 refresh_if_needed 落 expired）。
     本 hook 只解析响应交还存储域——新 refresh/access 由 refresh_if_needed
     原子落盘后才返回调用方启用（写先于用，先用后写不可能发生）。"""
-    ep = _endpoints_with(endpoints)
+    ep = endpoints_with(endpoints)
     post = post_form or _http_post_form
 
     def refresher(record: dict[str, Any]) -> dict[str, Any]:
@@ -597,7 +597,7 @@ def revoke_account(
     """注销删档：撤销端点调用尽力而为（传输/HTTP 失败不阻断删档），随后
     原子移除账号文件。返回掩码回执（无 token）。"""
     validate_account_id(account_id)
-    ep = _endpoints_with(endpoints)
+    ep = endpoints_with(endpoints)
     post = post_form or _http_post_form
     record = load_account(root, account_id)
     if record is None:

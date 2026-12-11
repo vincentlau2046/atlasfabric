@@ -1106,7 +1106,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     error: str | None = None, *, ttft_ms: int | None = None,
                     tokens_in: int = 0, tokens_in_cached: int = 0,
                     tokens_out: int = 0,
-                    pool_summary: dict | None = None) -> None:
+                    pool_summary: dict | None = None,
+                    provider: str | None = None) -> None:
             log.record(route=route, model=_acct_safe_model(model),
                        upstream=_sanitize_acct_text(upstream), status=status,
                        duration_ms=duration_ms, request_bytes=request_bytes,
@@ -1114,7 +1115,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                        tokens_in=tokens_in, tokens_in_cached=tokens_in_cached,
                        tokens_out=tokens_out,
                        key_name=getattr(self, "_req_key_name", None),
-                       pool_summary=pool_summary)
+                       pool_summary=pool_summary,
+                       provider=provider)
 
         def _emit(self, category: str, severity: str, model, status_code,
                   message: str, possible_cause: str, detail: str | None = None) -> None:
@@ -1329,6 +1331,35 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 to_ts = config.now_iso()
                 stats = obs.aggregate_metrics(log.window_rows(from_ts), window, from_ts, to_ts)
                 self._json(200, stats)
+            elif path == "/api/metrics/providers":
+                # 块10 O4 S6：provider 归属聚合（v6 provider 记账列；窗口
+                # 24h|7d|30d，非法回退 24h——obs.resolve_window 同则）+
+                # cloud.json provider 级可选 budget_warning 越线标注（仅
+                # metrics 响应标注，不熔断）。口径：观测值 = 窗口 tokens_in
+                # + tokens_out（无价格数据——fixture 脱敏红线不虚构单价）。
+                q = parse_qs(urlsplit(self.path).query)
+                window = (q.get("window") or ["24h"])[0]
+                seconds = {"24h": 86400, "7d": 604800, "30d": 2592000}.get(window)
+                if seconds is None:
+                    window, seconds = "24h", 86400
+                from_ts = time.strftime("%Y-%m-%dT%H:%M:%S",
+                                        time.gmtime(time.time() - seconds)) + "Z"
+                rows = log.window_provider_stats(from_ts)
+                try:
+                    providers_cfg = cloud_mod.read_cloud(root)["providers"]
+                except Exception:  # noqa: BLE001 — cloud 域损坏按无配置
+                    providers_cfg = {}
+                for row in rows:
+                    bw = (providers_cfg.get(row["provider"]) or {}).get(
+                        "budget_warning")
+                    if (isinstance(bw, (int, float))
+                            and not isinstance(bw, bool) and bw > 0):
+                        observed = row["tokens_in"] + row["tokens_out"]
+                        if observed > bw:
+                            row["budget_warning"] = {"threshold": int(bw),
+                                                     "observed": observed}
+                self._json(200, {"window": window, "from_ts": from_ts,
+                                 "providers": rows})
             elif path == "/metrics":
                 # 抓取快路径（终审 Important）：SQL 直聚不物化全史行、不算不导出的分位数，
                 # 避免在写锁内长读阻塞记账；anomalies_total 用生命周期累计（counter 语义）
@@ -3306,14 +3337,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                              tokens_in=int(usage.get("tokens_in", 0)),
                              tokens_in_cached=int(usage.get("tokens_in_cached", 0)),
                              tokens_out=int(usage.get("tokens_out", 0)),
-                             pool_summary=summary)
+                             pool_summary=summary,
+                             provider=out.cloud_provider)
                 return
             if out.committed:
                 # §6.4：已提交（含流中断）——客户端已收字节，不再写错误信封
                 self._record(acct_route, _acct_model(phys), upstream,
                              out.status if out.status is not None else 200,
                              _ms(t0), len(body), int(usage.get("sent", 0)),
-                             out.error or "committed_error", pool_summary=summary)
+                             out.error or "committed_error", pool_summary=summary,
+                             provider=out.cloud_provider)
                 return
             # 未提交失败 → 结构化错误信封（客户端未收任何字节）。
             # A-PS1/A-PS2：pool_unavailable 走池契约（503 + Retry-After + 协议
@@ -3329,7 +3362,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             status = out.status
             self._record(acct_route, _acct_model(phys), upstream, status,
                          _ms(t0), len(body), 0,
-                         None, pool_summary=summary)
+                         None, pool_summary=summary,
+                         provider=out.cloud_provider)
             detail_msg = f"upstream returned HTTP {status}"
             if path == ANTHROPIC_MESSAGES:
                 self._json(status, {"type": "error", "error": {
@@ -4231,6 +4265,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # （OpenAI Chat 入站 × Anthropic 原生上游，响应转回 OpenAI 形）
             bridge = False
             cloud_route = False  # A-B1/A-B3：云分支旗标（显式 UA / 同目标重试）
+            req_provider = None  # 块10 O4 S6：provider 归属记账（云端转发）
             engines_cfg = config.read_engines(root)["engines"]
             cproviders = cloud_mod.read_cloud(root)["providers"]
             resolved = self._resolve_direct_target(
@@ -4365,6 +4400,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     crec = resolved[3]
                     target_id = f"cloud:{provider_name}"
                     cloud_route = True
+                    req_provider = provider_name  # S6：provider 归属记账
                     # 块10 O4 S3 注入点：OAuth 账号池选号替换静态 api_key
                     eng_key, oauth_account_id = self._cloud_credential(
                         provider_name, crec)
@@ -4391,7 +4427,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             base_url = crec.get("openai_base")
                             if not base_url:
                                 self._record(req_route, model, provider_name, 404, _ms(t0),
-                                             len(body), 0, "no_route")
+                                             len(body), 0, "no_route",
+                                             provider=req_provider)
                                 self._emit("routing", "warning", model, 404, "no_route",
                                            "云端 provider 未配置可服务 anthropic 的 base"
                                            "（检查 provider 编辑）",
@@ -4402,7 +4439,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             if upstream_body is None:
                                 # 畸形 /v1/messages → 400 Anthropic 信封，不 500（I18）
                                 self._record(req_route, model, target_id, 400, _ms(t0),
-                                             len(body), 0, "invalid_request")
+                                             len(body), 0, "invalid_request",
+                                             provider=req_provider)
                                 self._emit("routing", "warning", model, 400,
                                            "invalid_request",
                                            "/v1/messages 请求体形状非法（转换桥拒收）")
@@ -4420,7 +4458,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             if not anth_base:
                                 self._record(req_route, model, provider_name, 404,
                                              _ms(t0), len(body), 0,
-                                             "no_route")
+                                             "no_route", provider=req_provider)
                                 self._emit("routing", "warning", model, 404,
                                            "no_route",
                                            "云端 provider 未配置该协议的 base（检查 provider 编辑）",
@@ -4434,7 +4472,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                 # 畸形 /v1/chat/completions → 400 OpenAI 信封
                                 self._record(req_route, model, target_id, 400,
                                              _ms(t0), len(body), 0,
-                                             "invalid_request")
+                                             "invalid_request",
+                                             provider=req_provider)
                                 self._emit("routing", "warning", model, 400,
                                            "invalid_request",
                                            "/v1/chat/completions 请求体形状非法（反向桥拒收）")
@@ -4688,7 +4727,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
                 if unreachable is not None:
                     self._record(req_route, model, target_id, 502, _ms(t0), len(upstream_body), 0,
-                                 "upstream_unreachable")
+                                 "upstream_unreachable", provider=req_provider)
                     self._emit("model", "error", model, 502, "upstream_unreachable",
                                "上游引擎/服务不可达（检查进程与端口）", f"target={target_id}")
                     if bridge == "reverse":
@@ -4708,7 +4747,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     # 二轮 M4：客户端断连/截止线到期且无保留响应——记账 + 有界
                     # 网关错误（固定文案，不含上游内容），绝不泵已丢弃流
                     self._record(req_route, model, target_id, 502, _ms(t0),
-                                 len(upstream_body), 0, "upstream_retry_exhausted")
+                                 len(upstream_body), 0, "upstream_retry_exhausted",
+                                 provider=req_provider)
                     self._emit("model", "error", model, 502,
                                "upstream_retry_exhausted",
                                "直路云重试预算耗尽或客户端断连（无完整上游响应可交付）",
@@ -4856,7 +4896,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                else (bridge_err or scan_err or premature)))
                 self._record(req_route, model, target_id, rec_status, _ms(t0), len(upstream_body), sent,
                              error, ttft_ms=ttft, tokens_in=tokens_in,
-                             tokens_in_cached=tokens_cached, tokens_out=tokens_out)
+                             tokens_in_cached=tokens_cached, tokens_out=tokens_out,
+                             provider=req_provider)
             finally:
                 if eng_id is not None:
                     # S9b-1：恰一次释放（覆盖转发/写头/泵送全程与异常路径）；
