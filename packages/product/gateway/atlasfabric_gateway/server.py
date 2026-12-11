@@ -5350,6 +5350,9 @@ def _validate_engines(engines) -> list[str]:
             sp = spec.get("synthetic_placeholder")  # S3b-3：发射期 --pull=never 依据
             if sp is not None and not isinstance(sp, bool):
                 issues.append(f"{eid}: synthetic_placeholder must be a boolean")
+            pp = spec.get("pull_policy")  # S3e-2(a)：no-pull 持久字段
+            if pp is not None and pp != "never":
+                issues.append(f"{eid}: pull_policy 仅支持 \"never\"")
         else:
             launch = spec.get("launch")
             if not isinstance(launch, dict) or not isinstance(launch.get("argv"), list) or \

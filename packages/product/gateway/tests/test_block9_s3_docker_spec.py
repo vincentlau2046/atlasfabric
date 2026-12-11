@@ -346,6 +346,41 @@ class DenylistEntryNormalizationTest(unittest.TestCase):
             gw.cleanup()
 
 
+class PullPolicyFieldTest(unittest.TestCase):
+    """S3e-2(a)：spec 持久字段 pull_policy——仅接受 "never"（发射 no-pull
+    三重判据之一：旗标 OR 保留命名空间 OR 持久字段）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_pull_policy_never_writable(self):
+        code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",
+                         {"expected_revision": 0,
+                          "engines": {"e1": docker_spec(pull_policy="never")}})
+        self.assertEqual(code, 200, out)
+
+    def test_pull_policy_other_values_400(self):
+        for bad in ("always", "missing", True, 1):
+            code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",
+                             {"expected_revision": 0,
+                              "engines": {"e1": docker_spec(pull_policy=bad)}})
+            self.assertEqual(code, 400, f"{bad}: {out}")
+
+    def test_bridge_placeholder_spec_persists_pull_policy(self):
+        from atlasfabric_gateway import packs as packs_mod
+        entry = next(e for e in packs_mod.load_catalog()
+                     if e["pack_id"] == "llm.stub-docker")
+        spec = packs_mod.build_engine_spec(
+            entry["manifest"], engine_id="llm.stub-docker", port=9000,
+            image_override="af-synthetic/custom:1",
+            synthetic_placeholder=True)
+        self.assertEqual(spec.get("pull_policy"), "never")
+
+
 class DockerEnvBridgeBoundaryTest(unittest.TestCase):
     def test_bridge_env_channel_same_boundary(self):
         # manifest→spec 桥的 env 通道经 install worker 同一 _validate_engines

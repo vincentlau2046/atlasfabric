@@ -464,6 +464,71 @@ class S3dLaunchSafetyTest(_DockerTestBase):
                                  image)
 
 
+class S3eLaunchSafetyTest(_DockerTestBase):
+    """S3e：安全评审第七批——序列化值校验 + no-pull 政策持久化/归一收全。"""
+
+    def test_mount_field_issue_checked_on_serialized_values(self):
+        # S3e-1：mount_field_issue 对最终序列化的 source（realpath 结果）与
+        # target 各跑一遍——symlink 指向名字含 `,` 的目录即拒（校验对象=
+        # 最终序列化值，消除 realpath 引入的新差分）
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            weird = Path(td) / "weird,dir"
+            weird.mkdir()
+            link = Path(td) / "clean-link"
+            link.symlink_to(weird)
+            runner = FakeRunner(self.docker_script(exists=False))
+            mgr = _HealthyManager(self.root, runner=runner)
+            spec = docker_spec(28540, volumes=[{"host": str(link),
+                                                "container": "/models"}])
+            with self.assertRaises(StartFailed) as cm:
+                mgr.start("e1", spec)
+            self.assertIn(",", cm.exception.detail)
+            self.assertNotIn("e1", mgr.store.read()["engines"])
+
+    def test_pull_policy_persisted_field_triple(self):
+        # S3e-2(a)：发射 no-pull = 旗标 OR 保留命名空间 OR 持久字段三重——
+        # 旗标被剥离后持久字段仍生效
+        import tempfile
+        from atlasfabric_gateway import config as _config
+
+        def script(argv):
+            cmd = argv[1] if len(argv) > 1 else ""
+            if cmd == "version":
+                return (0, "24.0.0\n", "")
+            if cmd == "inspect":
+                return (1, "", "Error: No such object: x")
+            if cmd == "run":
+                return (0, "abc123def4567890\n", "")
+            return (0, "", "")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "afroot"
+            _config.load_root(root)
+            base = {"type": "docker",
+                    "image": "registry.example.com/eng:1",  # 非保留命名空间
+                    "models": ["m"], "port": 28730, "gpu_role": "none",
+                    "ready_timeout": 2}
+            runner = FakeRunner(script)
+            mgr = _HealthyManager(root, runner=runner)
+            mgr.start("e1", {**base, "pull_policy": "never"})  # 旗标已剥
+            run_argv = next(c for c in runner.calls if c[1] == "run")
+            self.assertIn("--pull=never", run_argv)
+
+    def test_image_ref_normalization_registry1_and_digest(self):
+        # S3e-2(b)：归一补 registry-1.docker.io/ 前缀与 @digest 形式
+        from atlasfabric_gateway.engines import normalize_image_ref
+        self.assertEqual(normalize_image_ref("registry-1.docker.io/AF-Synthetic/x"),
+                         "af-synthetic/x")
+        self.assertEqual(normalize_image_ref("af-synthetic/x@sha256:abc"),
+                         "af-synthetic/x")
+        self.assertEqual(
+            normalize_image_ref("registry-1.docker.io/af-synthetic/x@sha256:abc"),
+            "af-synthetic/x")
+        self.assertEqual(normalize_image_ref("registry.example.com/eng:1"),
+                         "registry.example.com/eng:1")
+
+
 class SwitchDockerTest(_DockerTestBase):
     def test_switch_to_docker_target_completes(self):
         # S4 收尾面：switch 返回字段按发射形态成形（容器形态带 container_id，

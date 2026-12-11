@@ -531,6 +531,8 @@ def build_engine_spec(manifest: dict[str, Any], *, engine_id: str, port: int,
             spec["volumes"] = volumes
         if synthetic_placeholder:
             spec["synthetic_placeholder"] = True
+            # S3e-2(a)：no-pull 政策持久化——旧 spec 缺旗标/镜像换名仍受保护
+            spec["pull_policy"] = "never"
         return spec
     return {
         "type": "generic",

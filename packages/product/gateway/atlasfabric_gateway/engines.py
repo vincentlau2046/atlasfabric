@@ -83,10 +83,12 @@ SYNTHETIC_IMAGE_PREFIX = "af-synthetic/"  # S3c-5：合成镜像保留命名空�
 
 
 def normalize_image_ref(image) -> str:
-    """S3d-4：Docker 引用归一——剥 docker.io/、index.docker.io/ registry
-    前缀并小写（repo 小写惯例；结果仅用于保留命名空间比较，发射仍用原文）。"""
+    """S3d-4 + S3e-2(b)：Docker 引用归一——剥 @digest（repo 段取 @ 前）、
+    registry-1.docker.io/、index.docker.io/、docker.io/ 前缀并小写（结果仅
+    用于保留命名空间比较，发射仍用原文）。"""
     ref = str(image or "").strip().lower()
-    for prefix in ("index.docker.io/", "docker.io/"):
+    ref = ref.split("@", 1)[0]  # digest 形式：repo 段取 @ 前
+    for prefix in ("registry-1.docker.io/", "index.docker.io/", "docker.io/"):
         if ref.startswith(prefix):
             ref = ref[len(prefix):]
             break
@@ -600,9 +602,17 @@ class EngineManager:
                     f"{'；'.join(issues)}")
         argv = ["docker", "run", "-d", "--name", name, "-p", f"{port}:{port}"]
         for vol in spec.get("volumes") or []:
-            # S3c-1 + S3d-2：结构化 --mount，source 传 realpath 结果——
-            # 校验对象=挂载对象（消除 symlink 差分）
-            mount = (f"type=bind,source={os.path.realpath(vol['host'])},"
+            # S3c-1 + S3d-2 + S3e-1：结构化 --mount，source 传 realpath 结果
+            # （校验对象=挂载对象）；mount_field_issue 对最终序列化的 source
+            # 与 target 各跑一遍（realpath 解析名含分隔符同样拒）
+            source = os.path.realpath(vol["host"])
+            for field, value in (("source", source),
+                                 ("target", vol["container"])):
+                field_issue = mount_field_issue(value)
+                if field_issue:
+                    raise StartFailed(
+                        f"bind-mount {field} {field_issue}")
+            mount = (f"type=bind,source={source},"
                      f"target={vol['container']}")
             if vol.get("ro"):
                 mount += ",readonly"
@@ -613,10 +623,12 @@ class EngineManager:
         if spec.get("gpu_role") in ("exclusive", "shared"):  # R-O3-1
             argv += ["--gpus", "all"]
         if spec.get("synthetic_placeholder") or \
+                spec.get("pull_policy") == "never" or \
                 normalize_image_ref(spec.get("image")).startswith(
                     SYNTHETIC_IMAGE_PREFIX):
-            # S3b-3 + S3c-5 + S3d-4（R-O3-2 供应链面收口）：占位旗标或归一后
-            # 落保留命名空间的镜像——缺镜像时绝不外拉公共 registry 同名镜像
+            # S3b-3 + S3c-5 + S3d-4 + S3e-2(a)（R-O3-2 供应链面收口）：
+            # no-pull = 占位旗标 OR 持久字段 OR 归一后落保留命名空间——缺
+            # 镜像时绝不外拉公共 registry 同名镜像
             argv += ["--pull=never"]
         argv.append(spec["image"])
         try:
