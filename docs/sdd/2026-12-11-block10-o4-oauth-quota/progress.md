@@ -71,11 +71,11 @@
 ## 任务分解（TDD）
 
 - [x] S1 oauth 存储域（RED：0600 落盘/掩码读/原子写/并发锁）——267f7de（+23 用例，全套 1255 绿；实锚：secrets 域已被 upgrade.py rglob 整树备份覆盖；真缺陷修复=mkdir 中间级 mode 侵蚀改逐级显式 0700）
-- [ ] S2 Codex OAuth 流 + 管理面（F-O4-1：刷新响应**先原子落盘再启用**（写先于用）+ crash 点注入 RED）（RED：FakeOAuthServer 全流/设备码轮询/刷新/注销）
-- [ ] S3 账号池选号器（F-O4-2：账号级冷却 TTL **独立取值**——Retry-After 原值或 5h 窗 18000s，**不复用 O1 parse_retry_after 的 3600 钳**，文档写明分立）（RED：余量降序/冷却跳过/429 切号一次/无号回退既有语义/注入点）
-- [ ] S4 第一层探针（RED：点号路径白名单/零 eval/TTL 缓存/Codex 窗口查询）
-- [ ] S5 第二层头捕获（F-O4-3：头名清单入本节 + 非数值容错丢弃）（RED：白名单头名/数值入账/原始值不落日志）
-- [ ] S6 v6 迁移 + Provider 聚合（RED：v5→v6 迁移/中途失败回滚/聚合窗口/警戒线标注）
+- [x] S2 Codex OAuth 流 + 管理面（F-O4-1 写先于用：刷新失败两型分立——OAuthTransportError（响应未达/5xx/429）不落 expired 凭据保留、OAuthRejectedError 落 expired；RED=FakeOAuthServer crash 点注入轮转后响应不达）——d2ca685（+15 用例，全套 1270 绿；管理面 POST/GET login、GET accounts、DELETE 注销+撤销尽力而为；出站 trust_env=False 同 proxy.py 先例）
+- [x] S3 账号池选号器（F-O4-2 冷却 TTL 分立：Retry-After 原值无 3600 钳或缺省 18000s；RED 钉 7200s 原值生效）——5c85a17（+17 用例，全套 1287 绿；注入点=server._cloud_credential 直路/池同面；直路 429→冷却+切号一次、无号回退静态 key 语义不变）
+- [x] S4 第一层探针（R-O4-3 零 eval：路径文法 [A-Za-z0-9_.] 白名单+dunder 拒绝；探针失败=无数据不误报 0）——8fa7701（+17 用例，全套 1304 绿；cloud_presets.json 未增预设条目——真实探针路径为实现期事实不虚构，声明面走 override 链；hints 只读缓存——转发热路径不同步构建探针）
+- [x] S5 第二层头捕获（F-O4-3 头名清单入账 + 非数值丢弃；R-O4-5 原始头值不落日志不存状态）——e61cd86（+13 用例，全套 1317 绿；挂点=直路最终响应接受处+池云候选转发处，白名单头名纯字典查询无重 IO；captures 实时并位不随视图 TTL 缓存）
+- [x] S6 v6 迁移 + Provider 聚合（R-O4-4 迁移原子化——DDL 显式事务包裹中途失败整体回滚，RED 钉重复列注入；R-O4-7 备份面择「不入」，S1 断言随裁决调整）——6011a97（+9 用例，全套 1326 绿；v6 provider 列 + /api/metrics/providers 24h|7d|30d + budget_warning 越线标注不熔断；记账写入点 = S3 注入点同面直路 7 处 + 池 outcome 3 处）
 - [ ] S7 验收+版本 0.1.21（离线 e2e 步 + 三镜像 + 双 CHANGELOG + 手工验收清单）
 
 ## 评审收编（Mac fabric-reviewer @b330953 方案评审，2026-12-11；PR#101 评论）
