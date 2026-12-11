@@ -54,6 +54,22 @@ class _FakeOAuthHandler(BaseHTTPRequestHandler):
             return
         self._json(404, {"error": "not_found"})
 
+    def do_GET(self):
+        fake = self.server.fake
+        path = urllib.parse.urlsplit(self.path).path
+        if path.endswith("/api/codex/quota_window"):
+            # S4：合成 5h/周配额窗口响应（无真实 provider 形态）
+            auth = self.headers.get("Authorization") or ""
+            fake.window_auths.append(auth)
+            token = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+            if fake.window_status != 200:
+                self._json(fake.window_status, {"error": "synthetic-error"})
+                return
+            self._json(200, fake.window_by_access.get(token,
+                                                      fake.window_payload))
+            return
+        self._json(404, {"error": "not_found"})
+
 
 class _FakeOAuthHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
@@ -90,6 +106,14 @@ class FakeOAuthServer:
         self.crash_on_refresh = False
         self.crash_done = False
         self.pkce_pairings: list[tuple[str, str]] = []  # (challenge, verifier)
+        # S4：合成配额窗口响应
+        self.window_payload: dict = {
+            "five_hour": {"used_percent": 20.0,
+                          "resets_at": "2026-12-11T20:00:00Z"},
+            "weekly": {"used_percent": 5.0}}
+        self.window_status = 200
+        self.window_auths: list[str] = []
+        self.window_by_access: dict[str, dict] = {}  # 按 access token 定制窗口
         self._httpd = _FakeOAuthHTTPServer(self)
         self._thread = None
         self.base = f"http://127.0.0.1:{self._httpd.server_address[1]}"
@@ -109,7 +133,8 @@ class FakeOAuthServer:
         return {"device_code": f"{self.base}/oauth/device/code",
                 "token": f"{self.base}/oauth/token",
                 "refresh": f"{self.base}/oauth/token",
-                "revoke": f"{self.base}/oauth/revoke"}
+                "revoke": f"{self.base}/oauth/revoke",
+                "quota_window": f"{self.base}/api/codex/quota_window"}
 
     def approve(self, code: str | None = None) -> None:
         """审批 device grant（按 device_code 或 user_code 匹配；None 全批）。"""

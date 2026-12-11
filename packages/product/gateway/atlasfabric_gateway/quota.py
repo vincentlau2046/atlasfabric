@@ -16,14 +16,16 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import threading
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from . import cloud as cloud_mod
 from . import oauth as oauth_mod
 
 # 账号级冷却缺省 TTL：Codex 5h 配额窗（18000s）。独立常量——刻意不复用
@@ -243,9 +245,11 @@ def parse_quota_probe(spec: Any) -> dict[str, Any]:
 
 
 def _http_get_json(url: str, headers: dict[str, str], *,
-                   timeout: float = 10.0) -> tuple[int, dict]:
-    """GET → (status, json_body)；传输失败 → OAuthTransportError（脱敏）。
-    trust_env=False（proxy.py 同则：不读代理环境，无隐式出口改道）。"""
+                   timeout: float = 10.0) -> tuple[int, Any]:
+    """GET → (status, json_body)；传输失败 → OAuthTransportError（脱敏）；
+    非 JSON 体 → body=None（调用方按源失败处理——200 + 非 JSON = 该源不
+    说预期协议，无数据而非全 None 映射）。trust_env=False（proxy.py 同则：
+    不读代理环境，无隐式出口改道）。"""
     import httpx
     try:
         with httpx.Client(trust_env=False, follow_redirects=False) as client:
@@ -256,9 +260,9 @@ def _http_get_json(url: str, headers: dict[str, str], *,
     try:
         body = resp.json()
         if not isinstance(body, dict):
-            body = {}
-    except Exception:  # noqa: BLE001 — 非 JSON 体按空体处理
-        body = {}
+            body = None
+    except Exception:  # noqa: BLE001 — 非 JSON 体
+        body = None
     return int(resp.status_code), body
 
 
@@ -280,7 +284,7 @@ def probe_provider_quota(spec: dict[str, Any], base_url: str,
         status, body = get(url, headers, timeout=timeout)
     except Exception:  # noqa: BLE001 — 探针失败 = 无数据
         return None
-    if status != 200:
+    if status != 200 or not isinstance(body, dict):
         return None
     out: dict[str, Any] = {}
     for field, fpath in spec["fields"].items():
@@ -387,12 +391,14 @@ class QuotaStore:
 
     def __init__(self, root: Path, *, ttl_s: float = 60.0,
                  clock: "Callable[[], float] | None" = None,
-                 ledger: AccountCooldownLedger | None = None):
+                 ledger: AccountCooldownLedger | None = None,
+                 endpoints: dict[str, str] | None = None):
         self.root = Path(root)
         self.ttl_s = float(ttl_s)
         self._clock = clock or time.time
         self.ledger = ledger if ledger is not None else AccountCooldownLedger()
-        self.headers: Any = None  # S5 QuotaHeaderStore（server 注入）
+        self._endpoints = endpoints  # None = oauth 端点常量（测试注入 fake）
+        self.headers = QuotaHeaderStore()  # S5 头捕获账（server 同锁视图）
         self._cache = QuotaCache(ttl_s=self.ttl_s, clock=self._clock)
         self._view_lock = threading.Lock()
 
@@ -405,6 +411,15 @@ class QuotaStore:
             out = self._build()
             self._cache.set("view", out)
             return out
+
+    def capture_headers(self, header_getter: "Callable[[str], Any]",
+                        provider: str, key: str) -> dict[str, float]:
+        """S5 挂点（转发主路径调用）：第二层头捕获一次轻量提取。任何故障
+        不上抛（捕获失败不影响转发）。"""
+        try:
+            return self.headers.capture(provider, key, header_getter)
+        except Exception:  # noqa: BLE001 — 捕获失败不影响转发
+            return {}
 
     def hints(self, provider: str) -> dict[str, float]:
         """选号器 quota_hint 供给（S3 quota_hints 数据面）：该 provider 的
@@ -469,7 +484,8 @@ class QuotaStore:
                 provider, {"preset_id": None, "probe": None, "accounts": []})
             window: dict[str, Any] | None = None
             if not s.get("expired") and provider == oauth_mod.CODEX_PROVIDER:
-                window = fetch_codex_window(self.root, s.get("account_id"))
+                window = fetch_codex_window(self.root, s.get("account_id"),
+                                            endpoints=self._endpoints)
             entry["accounts"].append({
                 "account_id": s.get("account_id"),
                 "expired": bool(s.get("expired")),
@@ -479,8 +495,106 @@ class QuotaStore:
             "generated_at": _now_iso(),
             "window_ttl_s": self.ttl_s,
             "providers": providers_out,
+            "captures": self.headers.view(),  # S5 第二层头捕获并位
         }
 
 
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z"
+
+
+# ---------------------------------------------------------------------------
+# 块10 O4 S5：第二层余量头捕获（proxy UpstreamResponse header 同面挂点）。
+# F-O4-3 头名清单（钉死入账，两族映射同一规范字段；同字段 anthropic 族优先）：
+#   anthropic-ratelimit-requests-{limit,remaining,reset}
+#   anthropic-ratelimit-tokens-{limit,remaining,reset}
+#   x-ratelimit-limit-requests / x-ratelimit-remaining-requests /
+#   x-ratelimit-reset-requests / x-ratelimit-limit-tokens /
+#   x-ratelimit-remaining-tokens / x-ratelimit-reset-tokens
+# 纪律：非数值头值丢弃不崩；原始头值不落日志/不存状态（R-O4-5）；
+# retry-after 仅作冷却输入，不入余量展示；热路径纪律——capture 只做白名单
+# 头名的纯字典查询（header_getter），无网络无重 IO。
+
+_RATE_LIMIT_HEADER_FIELDS: tuple[tuple[str, str], ...] = (
+    ("anthropic-ratelimit-requests-limit", "requests_limit"),
+    ("anthropic-ratelimit-requests-remaining", "requests_remaining"),
+    ("anthropic-ratelimit-requests-reset", "requests_reset"),
+    ("anthropic-ratelimit-tokens-limit", "tokens_limit"),
+    ("anthropic-ratelimit-tokens-remaining", "tokens_remaining"),
+    ("anthropic-ratelimit-tokens-reset", "tokens_reset"),
+    ("x-ratelimit-limit-requests", "requests_limit"),
+    ("x-ratelimit-remaining-requests", "requests_remaining"),
+    ("x-ratelimit-reset-requests", "requests_reset"),
+    ("x-ratelimit-limit-tokens", "tokens_limit"),
+    ("x-ratelimit-remaining-tokens", "tokens_remaining"),
+    ("x-ratelimit-reset-tokens", "tokens_reset"),
+)
+
+
+def _header_numeric(value: Any) -> float | None:
+    """头值数值化：int/float 形字符串（含小数）→ float；其余（RFC3339 时刻、
+    文本、inf/nan）→ None（丢弃不崩）。"""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        val = float(text)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
+
+
+class QuotaHeaderStore:
+    """上游响应头捕获账（内存 TTL、线程安全；键 (provider, key)——key =
+    account_id（OAuth 账号注入）或 endpoint（静态凭据））。同键再捕获覆盖
+    为最新；TTL 过期出视图。捕获零日志——状态只存数值（R-O4-5）。"""
+
+    def __init__(self, *, ttl_s: float = 300.0,
+                 clock: "Callable[[], float] | None" = None):
+        self._ttl = float(ttl_s)
+        self._clock = clock or time.time
+        self._data: dict[tuple[str, str], tuple[float, float, dict[str, float]]] = {}
+        self._lock = threading.Lock()
+
+    def capture(self, provider: str, key: str,
+                header_getter: "Callable[[str], Any]", *,
+                now: float | None = None) -> dict[str, float]:
+        """轻量提取（转发主路径每次调用一次）：只按白名单头名查询
+        header_getter；同字段先到先得（表序 = anthropic 族优先）。"""
+        now = self._clock() if now is None else now
+        fields: dict[str, float] = {}
+        for name, field in _RATE_LIMIT_HEADER_FIELDS:
+            if field in fields:
+                continue
+            try:
+                raw = header_getter(name)
+            except Exception:  # noqa: BLE001 — 头读取失败按缺头
+                raw = None
+            val = _header_numeric(raw)
+            if val is not None:
+                fields[field] = val
+        if fields:
+            with self._lock:
+                self._data[(provider, key)] = (now + self._ttl, now, fields)
+        return fields
+
+    def view(self, *, now: float | None = None) -> list[dict[str, Any]]:
+        now = self._clock() if now is None else now
+        with self._lock:
+            entries = [(k, v) for k, v in self._data.items() if v[0] > now]
+        out: list[dict[str, Any]] = []
+        for (provider, key), (_until, at, fields) in sorted(entries):
+            out.append({
+                "provider": provider,
+                "key": key,
+                "fields": dict(fields),
+                "captured_at": time.strftime(
+                    "%Y-%m-%dT%H:%M:%S", time.gmtime(at)) + "Z",
+            })
+        return out
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()

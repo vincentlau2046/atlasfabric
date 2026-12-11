@@ -883,6 +883,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     # 块10 O4 S3：账号级 429 冷却账本（进程内纯内存；R-O4-1 注入层内部账本
     # ——对 O1 池冷却透明；TTL 语义分立见 quota 模块头注释）
     _oauth_ledger = quota_mod.AccountCooldownLedger()
+    # 块10 O4 S4：余量视图聚合（第一层探针 + Codex 窗口 + S5 头捕获并位；
+    # 60s TTL 视图缓存——_gpu_capability 同族观测热路径纪律）
+    _quota_store = quota_mod.QuotaStore(root, ledger=_oauth_ledger)
 
     # 块1 T2/T4：实例标识与有效代令牌。实例标识每次 make_server 重生成——
     # 重启/回滚后客户端按「实例 + 版本」重取基线，不比较单调数字；令牌只含
@@ -1184,6 +1187,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 块10 O4 S2：OAuth 账号掩码清单（R-O4-2：绝不含 token 明文）
                 self._json(200, {"accounts": oauth_mod.list_account_statuses(root)},
                            headers={"Cache-Control": "no-store"})
+            elif path == "/admin/quota":
+                # 块10 O4 S4：全 provider/账号余量视图（60s TTL 缓存；探针
+                # 失败 = 该源无数据不误报 0；S5 头捕获数据并位）
+                self._json(200, _quota_store.view(),
+                           headers={"Cache-Control": "no-store"})
             elif path.startswith("/admin/oauth/login/"):
                 self._handle_oauth_login_status(
                     path[len("/admin/oauth/login/"):])
@@ -1418,6 +1426,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path == "/admin/oauth/login":
                 # 块10 O4 S2：发起 OAuth Device 授权流（掩码设备码面返回）
                 self._handle_oauth_login(self._read_body())
+            elif path == "/admin/quota/refresh":
+                # 块10 O4 S4：强制刷余量视图（绕过 60s TTL）
+                self._json(200, _quota_store.view(force=True),
+                           headers={"Cache-Control": "no-store"})
             elif path == "/admin/cloud/reload":
                 # 终审 I-E9：CloudReloadResponse = {status, providers: n, cloud_models: n}
                 _view = self._cloud_view()
@@ -3490,11 +3502,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
         def _cloud_oauth_pick(self, provider_name: str) -> dict | None:
             """S3 选号（注入层内部，R-O4-1）：该 provider 未冷却未过期账号
-            按余量降序取一；无候选 → None。oauth 域故障（账号文件损坏等）
+            按余量降序取一（quota_hints 由 S4 余量视图供给——Codex 窗口
+            remaining）；无候选 → None。oauth/quota 域故障（账号文件损坏等）
             fail-open 回静态 key——选号面不阻断云转发。"""
             try:
+                hints = _quota_store.hints(provider_name)
+            except Exception:  # noqa: BLE001 — hints 故障按无数据
+                hints = None
+            try:
                 return quota_mod.select_account(root, provider_name,
-                                                ledger=_oauth_ledger)
+                                                ledger=_oauth_ledger,
+                                                quota_hints=hints)
             except Exception:  # noqa: BLE001 — oauth 域故障不拦云转发
                 return None
 
