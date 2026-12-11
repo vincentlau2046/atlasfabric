@@ -155,6 +155,18 @@ export function StatusWorkbench() {
     ? Math.round((one.totals.tokens_in_cached / one.totals.tokens_in) * 100)
     : null;
   const successRate = one ? Math.round((1 - one.totals.error_rate) * 100) : null;
+  // TTFT p50：totals 无全局分位——按 by_model 行请求量加权聚合（凭据门内段；
+  // restricted → 如实标「需钥匙」，不伪造）
+  const ttftLabel = useMemo(() => {
+    const rows = one?.by_model;
+    if (!rows?.length) return "—（需钥匙）";
+    const totalReq = rows.reduce((acc, r) => acc + r.requests, 0);
+    const withTtft = rows.filter((r) => r.ttft_p50_ms != null);
+    if (!withTtft.length || !totalReq) return "—";
+    const weighted = withTtft.reduce((acc, r) => acc + (r.ttft_p50_ms as number) * r.requests, 0)
+      / withTtft.reduce((acc, r) => acc + r.requests, 0);
+    return `${Math.round(weighted)}ms（${withTtft.length} 模型加权）`;
+  }, [one]);
   const trendMax = Math.max(1, ...TREND_WINDOWS.map(({ window }) => trendQs[window].data?.totals.requests ?? 0));
 
   return (
@@ -222,6 +234,7 @@ export function StatusWorkbench() {
               <div><dt>请求</dt><dd className="af-num">{one.totals.requests}</dd></div>
               <div><dt>成功率</dt><dd className="af-num">{successRate}%</dd></div>
               <div><dt>Token 缓存命中率</dt><dd className="af-num">{cacheHit === null ? "—" : `${cacheHit}%`}</dd></div>
+              <div><dt>TTFT p50</dt><dd className="af-num">{ttftLabel}</dd></div>
               <div><dt>错误率</dt><dd className="af-num">{(one.totals.error_rate * 100).toFixed(1)}%</dd></div>
             </dl>
           ) : (

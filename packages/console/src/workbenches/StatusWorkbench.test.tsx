@@ -187,7 +187,12 @@ describe("S7-① 流量与趋势", () => {
     stubGateway({ host: DARWIN_HOST });
     renderBench();
     const one = await screen.findByTestId("traffic-1h");
-    expect(one.textContent).toContain("5");          // 近 1h 请求
+    await waitFor(() => {
+      expect(one.textContent).toContain("5");        // 近 1h 请求
+      expect(one.textContent).toContain("TTFT p50");
+      // METRICS 无 by_model（restricted）→ 如实「需钥匙」不伪造
+      expect(one.textContent).toContain("需钥匙");
+    });
     const trend = screen.getByTestId("trend-strip");
     expect(trend.textContent).toContain("300");      // 7d 总量
     expect(trend.textContent).toContain("9");        // 今日
