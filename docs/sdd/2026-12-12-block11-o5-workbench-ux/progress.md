@@ -133,3 +133,10 @@
 |---|---|---|---|
 | 1 | recent() 损坏摘要 `except ValueError: pass` 原样透出——存储原文（含潜在遗留键）经 /api/requests 外泄 | **S3f 类型化投影 fail-closed**：JSON 解析失败/顶层非 dict/v != 1 → 摘要位置置 null（不透传原始存储值）；v1 白名单投影保持；嵌套 attempts 非 dict 条目置 null（不透传原始标量）；诊断面=网关日志一条固定无内容计数（不携带原文）。RED：损坏行→null 非原文（含 HTTP 读面） | requestlog._pool_summary_read_shape + recent |
 | 2 | requested_model 历史暴露（「未验证历史行」） | **裁定不改码，归并收官审计延窗**：pool_summary 列 0.1.17（v5）起才有值，晚于记账脱敏落地（0.1.15-16）——历史暴露面实际不存在；与第七批 #3 落盘迁移同窗（收官审计统一裁决 requested_model 语义与存量迁移） | ledger 本行 |
+
+### 第九批（2026-12-12，vince-pc S7g 单 commit 收口——console connectSnippets）
+
+| # | 发现 | 处置 | 落点 |
+|---|---|---|---|
+| 1 | 接入片段插值（model/pool/URL）未按目标上下文序列化——双引号 shell 插值形态允许展开/命令替换（`$(…)`/反引号注入样例可穿越到用户粘贴执行的 shell 行） | **S7g-1 序列化按目标格式**：POSIX shell 单引号包裹（内部单引号 `'\'''` 转义，禁双引号插值形态）、TOML 基本字符串转义（\\ \" 控制符 \uXXXX）、Python repr 形态字面量；三格式各一个**往返 RED**（值含引号/反斜杠/换行/`;$(...)` 元字符 → 粘贴目标解析回原字面量、无逃逸）；凭据恒 `<your-gateway-key>` 占位不变 | console connectSnippets.ts（shQuote/tomlBasicString/pythonLiteral） |
+| 2 | `/pool/<segment>/v1` 段直接用池键原样拼接——fabric- 前缀两端重复（客户端带前缀 + 服务端 `forced_pool=f"fabric-{segment}"` 再补一层 → 池不可达） | **S7g-2 池段规范映射**：segment = 池键剥**恰好一层** `fabric-`（无前缀原样）再 encodeURIComponent；网关侧契约实核钉住（`_POOL_ENTRY_RE = ^/pool/([^/]+)/v1/(…)$` 段为 raw 路径段**无解码**，服务端补回一层前缀——两端「剥一层↔补一层」严格对齐）；RED：fabric-foo→/pool/foo/v1、foo→/pool/foo/v1、fabric-fabric-foo→/pool/fabric-foo/v1（剥一层）；需百分号编码的键在路径入口不可寻址（与 fabric-* 命名空间一致，测试注释如实钉住） | console connectSnippets.poolUrlSegment |

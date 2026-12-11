@@ -157,21 +157,21 @@ describe("S7-① 一键接入卡", () => {
     renderBench();
     const snippet = await screen.findByTestId("connect-snippet");
     // 统一 /v1 面（默认无池）
-    expect(snippet.textContent).toContain(`ANTHROPIC_BASE_URL="${window.location.origin}"`);
+    expect(snippet.textContent).toContain(`export ANTHROPIC_BASE_URL='${window.location.origin}'`);
     // 切目标池 + 勾选池前缀 → /pool/fabric-a 根（claude 自拼 /v1/messages）
     await waitFor(() =>
       expect(screen.getByTestId("connect-pool-select").textContent).toContain("fabric-a"));
     await user.selectOptions(screen.getByTestId("connect-pool-select"), "fabric-a");
     await user.click(screen.getByTestId("connect-pool-prefix"));
-    expect(snippet.textContent).toContain("/pool/fabric-a");
-    expect(snippet.textContent).toContain("ANTHROPIC_MODEL=\"lm-1\"");
-    // Codex 目标：池前缀形态为 /pool/fabric-a/v1
+    expect(snippet.textContent).toContain("/pool/a");  // S7g-2：池段剥一层 fabric-
+    expect(snippet.textContent).toContain("export ANTHROPIC_MODEL='lm-1'");
+    // Codex 目标：池前缀形态为 /pool/a/v1（S7g-2 池段剥一层）
     await user.click(screen.getByTestId("connect-target-codex"));
-    expect(screen.getByTestId("connect-snippet").textContent).toContain("/pool/fabric-a/v1");
+    expect(screen.getByTestId("connect-snippet").textContent).toContain("/pool/a/v1");
     // 复制（真实剪贴板调用）
     await user.click(screen.getByTestId("connect-copy"));
     await waitFor(() => expect(writes.length).toBe(1));
-    expect(writes[0]).toContain("/pool/fabric-a/v1");
+    expect(writes[0]).toContain("/pool/a/v1");
   });
 
   it("凭据占位脱敏：片段只含 <your-gateway-key> 占位（真实 key 永不出场）", async () => {

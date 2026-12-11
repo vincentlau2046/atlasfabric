@@ -167,7 +167,7 @@ describe("S7-② 编排抽屉", () => {
     await user.click(screen.getByTestId("sb-orchestrate-fabric-a"));
     const drawer = await screen.findByTestId("orch-drawer");
     expect(drawer.textContent).toContain("/v1");
-    expect(drawer.textContent).toContain("/pool/fabric-a/v1");
+    expect(drawer.textContent).toContain("/pool/a/v1");  // S7g-2 剥一层
     await user.click(screen.getByTestId("orch-preset-local-first"));
     await waitFor(() => expect(puts.length).toBe(1));
     const body = puts[0] as { pools: Record<string, { allow_cross_location: boolean; allowed_locations: string[] }> };
