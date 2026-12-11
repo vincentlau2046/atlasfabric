@@ -1,6 +1,6 @@
 # SDD ledger — plan: 块10 O4 OAuth 与 Provider 余量（0.1.21；接块9 O3 ledger）
 
-设计状态：**草案 v1（2026-12-11，vince-pc 执笔；待 Mac 方案评审定稿）**｜
+设计状态：**v2（2026-12-11；Mac 方案评审「方案成立无阻断」@PR#101 评论——R-O4-1..6 全采信，F-O4-1..4 收编入设计；S1 已落地 267f7de）**｜
 裁决依据：[gateway-pool-ux-optimization.md](../../architecture/gateway-pool-ux-optimization.md) **D2 + D6**（用户 2026-12-09 确认 D1–D7）｜
 范围：D2 双凭据（api_key + 合规公开 Codex OAuth 账号池）+ D6 三层余量采集（声明式探针/响应头捕获/Provider 账本 v6）｜
 非目标：五区 UI（O5）、私有客户端订阅接入（D2 克制红线永不在案）、非 Codex 的其它 OAuth provider（首期仅 Codex）、引擎域（O3 已收）｜
@@ -70,13 +70,23 @@
 
 ## 任务分解（TDD）
 
-- [ ] S1 oauth 存储域（RED：0600 落盘/掩码读/原子写/并发锁）
-- [ ] S2 Codex OAuth 流 + 管理面（RED：FakeOAuthServer 全流/设备码轮询/刷新/注销）
-- [ ] S3 账号池选号器（RED：余量降序/冷却跳过/429 切号一次/无号回退既有语义/注入点）
+- [x] S1 oauth 存储域（RED：0600 落盘/掩码读/原子写/并发锁）——267f7de（+23 用例，全套 1255 绿；实锚：secrets 域已被 upgrade.py rglob 整树备份覆盖；真缺陷修复=mkdir 中间级 mode 侵蚀改逐级显式 0700）
+- [ ] S2 Codex OAuth 流 + 管理面（F-O4-1：刷新响应**先原子落盘再启用**（写先于用）+ crash 点注入 RED）（RED：FakeOAuthServer 全流/设备码轮询/刷新/注销）
+- [ ] S3 账号池选号器（F-O4-2：账号级冷却 TTL **独立取值**——Retry-After 原值或 5h 窗 18000s，**不复用 O1 parse_retry_after 的 3600 钳**，文档写明分立）（RED：余量降序/冷却跳过/429 切号一次/无号回退既有语义/注入点）
 - [ ] S4 第一层探针（RED：点号路径白名单/零 eval/TTL 缓存/Codex 窗口查询）
-- [ ] S5 第二层头捕获（RED：白名单头名/数值入账/原始值不落日志）
+- [ ] S5 第二层头捕获（F-O4-3：头名清单入本节 + 非数值容错丢弃）（RED：白名单头名/数值入账/原始值不落日志）
 - [ ] S6 v6 迁移 + Provider 聚合（RED：v5→v6 迁移/中途失败回滚/聚合窗口/警戒线标注）
 - [ ] S7 验收+版本 0.1.21（离线 e2e 步 + 三镜像 + 双 CHANGELOG + 手工验收清单）
+
+## 评审收编（Mac fabric-reviewer @b330953 方案评审，2026-12-11；PR#101 评论）
+
+结论：**方案成立无阻断**；R-O4-1..6 全部采信；D2/D6 两条盯防与脱敏红线全守住。F-O4-1..4 处置：
+
+- **F-O4-1（Minor，S2）**：refresh_token 轮转「写先于用」——刷新响应到达后**先原子落盘新 refresh/access 再启用**；否则 crash 于「服务端已轮转、本地未落盘」窗口令账号永久 expired。S2 RED 含 FakeOAuthServer crash 点注入。
+- **F-O4-2（Minor，S3）**：账号级冷却 TTL 独立取值（Retry-After 原值或 5h 窗 18000s），**不复用 O1 parse_retry_after 的 3600 钳**——两套语义分立并文档讲清。
+- **F-O4-3（Minor，S5）**：头名清单钉死入账：`anthropic-ratelimit-requests-{limit,remaining,reset}`、`anthropic-ratelimit-tokens-{limit,remaining,reset}`、`x-ratelimit-limit-requests`、`x-ratelimit-remaining-requests`、`x-ratelimit-reset-requests`、`x-ratelimit-limit-tokens`、`x-ratelimit-remaining-tokens`、`x-ratelimit-reset-tokens`；非数值头值丢弃不崩；`retry-after` 仅作冷却输入不入余量展示。
+- **F-O4-4（S1 裁决输入）→ R-O4-7**：备份面两案权衡后择一——**不入**（采 Mac 倾向）：回退丢号可重授权、代价低、不扩大静态密面（备份文件不携带活 refresh_token）；代价=restore 后需重新 device 授权。实现=upgrade.py rglob 扫描排除 `secrets/oauth/` 子树 + S1 对应测试调整（原「sweeps oauth accounts」测试改为断言排除）。权衡两案已如 Mac 要求写明，非默认取用。
+- **S1 掩码面措辞对齐**：S1 已按实现落 `has_refresh`（掩码面）；`quota_hint` 属 S4 数据面非存储域，ledger 任务行措辞随本节对齐。
 
 ## 进入实现的最小记录（migration-review.md §2）
 
