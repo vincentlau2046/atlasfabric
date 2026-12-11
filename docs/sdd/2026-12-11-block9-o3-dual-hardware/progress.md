@@ -125,7 +125,26 @@
 - [x] S7 池 healthy 联动（F-A 机制三条已入 ledger；Mac 定稿 ack 后开工）（RED：starting 不吸流/unhealthy 落云/health_url healthy 吸流）——4656b24（S7b fail-open 闭合随第六批安全评审 bd97786）
 - [x] S8 switch OSError 回滚（RED：OSError → rolled 重启+StartFailed）——6e68105（含回滚重启同面放宽，评审轻确认）
 - [x] S9 idle_timeout_s（F-B 采入：锁内复查在途计数 best-effort + 零流量自 started_at 起算）（RED：到期 stop 归还/在途不触发/失败幂等/零流量起点）——452bfba（S9b 记账语义五批收口随第五+八批 4cf5395）
-- [ ] S10 验收+版本 0.1.20（隔离 docker e2e + 双端同 sha + 双 CHANGELOG）
+- [x] S10 验收+版本 0.1.20（隔离 docker e2e + 双端同 sha + 双 CHANGELOG）——见「S10 收口记账」节（vince-pc 端；双端同 sha 对账归发布链）
+
+## S10 收口记账（2026-12-11，vince-pc 端）
+
+- **版本位 0.1.20 三镜像**：`packages/product/package.json` + `gateway/pyproject.toml` + `gateway/atlasfabric_gateway/__init__.py` → 0.1.20（`test_version_mirror` 绿；@atlaswork/* 0.1.x patch 位纪律；全树无其他版本承载文件——余下 0.1.19 字样均为块注释历史标注）。
+- **双 CHANGELOG**：根 `[0.1.28]` + 产品 `[0.1.20]`（块9 O3 全范围、脱敏、面向用户）。顺带处置：产品 CHANGELOG 缺失 `[0.1.19]` 条目（5323f88「双 CHANGELOG」实际只落根侧）——按根 `[0.1.27]` 摘要回填、标（正式发布），留 Mac 终审复核。
+- **e2e**：候选制品 `atlaswork-atlasfabric-0.1.20.tgz`（vince-pc 构建，sha256 `a6bf75ee1884efd72bb0be09dcdc2ac145db35da1863f17b226d36f435f0158c`，含本节两处真机缺陷修复）；**步 34 隔离 docker 全链 PASS**（`PASS: 34 docker 容器引擎全链（安装 override→桥写 spec→start→数据面→stop→卸载；镜像本地合成不外拉，BASE=python:3.13-slim）`，本机 docker 29.1.3 实跑）；SKIP 四类如实标注（docker 不在场 / daemon 不可达 / 非 linux 宿主 / 本地无 python 基础镜像——离线约束不外拉；CI runner 无本地 python 基础镜像即干净跳过）；步 22 期望对齐 S5 目录语义 + 步 23 对齐 R-O3-6（见下）；全量 `PRODUCT-E2E PASS`（步 1–34，52 PASS 行）。
+- **e2e 步 22 期望对齐 S5 目录语义**：CI 首跑 `目录缺项（期望 [1 llm.stub-echo stub-pack-model] 实得 [4 llm.stub-echo stub-pack-model]）`定性 = 期望过时、**实现无过失**——S5 钉死的语义是列表面全集可见（`load_catalog` 无平台过滤，darwin 条目按 platforms 标注呈现）+ 门禁在安装面（409 platform_unsupported，`test_block9_s5_catalog` 已锚）。期望改按 pack_id 集合断言（宿主无关四条目）+ 首条 stub-echo。
+- **e2e 实证两处 docker 真机缺陷（S4 遗留，本轮修复 + 单测钉住）**：
+  1. `_docker_inspect_running` 「对象不存在」判据按旧版 stderr 大写 `No such object` 匹配——docker 29.x 起为小写 `error: no such object`，classify 误抛 docker_unavailable，全新容器引擎启动恒 502（单测 mock 复刻了旧大小写故未捕获）。修：小写归一匹配（`test_missing_container_docker29_stderr_form`，RED 取证）。
+  2. `docker stop -t 10` 与 `_docker()` CLI 子进程预算同值 10s——PID 1 未装 SIGTERM 处理的容器（python http.server 等一大类镜像）SIGTERM 被内核对 PID 1 的忽略语义吞掉，grace 恒吃满（实测 10.17s）→ 停止恒超时误报 docker_stop_failed 502（容器实际终被 SIGKILL，网关却报失败）。修：`_DOCKER_STOP_TIMEOUT_S=30` 专属预算（`test_stop_cli_timeout_exceeds_stop_grace`，RED 取证；FakeRunner 增 kwargs 记录）。
+- **测试基建硬化（pkill 同族）**：gateway `test_engine_manager.setUpModule` 孤儿清理补 `-m atlasfabric_gateway._stub_engine` 形态（包桥 launch_argv 形态漏杀曾致一次全套 4 个假失败；`StubOrphanCleanupTest` RED 取证）；e2e trap 同步补包引擎形态清理（按本次临时 home 作用域，不误伤宿主其他实例）并替换失配的死模式 `stub-engine.py`；console `test-isolation.probe.test.ts` 计时探针 `>=5` → `>0`（A10 探针毫秒粒度竞态，意图=「真实计时器未被伪造」证明不变，文件头注明勿回改）。
+- **全套回归（终态树）**：gateway pytest **1232 passed + 1 skipped + 19 subtests**（451.70s；较首轮 +2 = 本节两处真机缺陷的 RED 钉；首轮 1230+1+19@452.53s 为缺陷修复前基线）；console vitest 612 passed（68 文件）；候选制品 e2e 全量 PASS（步 1–34）。
+- **双端同 sha**：Mac 端对同 base 的构建同 sha 对账归发布链（本块未 tag/发布）。
+
+### 顺带观察
+
+- a) 池路径畸形 `/v1/messages` 以连接闭合代 400 信封——S9b 前后同面、既有行为，留 Mac 终审复核。
+- b) pkill 硬化已修（见上：setUpModule `-m` 形态补齐 + e2e trap 作用域化）。
+- c) docker 镜像端口契约：发射命令 `-p <spec.port>:<spec.port>` 且无 CMD 传参/动态端口 env 通道——容器内服务须自听 spec 指派端口；步 34 以「安装后、发射前按 spec 端口本地构建镜像」桥接。真镜像（固定内部端口，如 NInfer）接入需 env/配置通道或 spec 侧 container_port 表达——留终审 / R-O3-7 同窗重审。
 
 ## 进入实现的最小记录（migration-review.md §2）
 
