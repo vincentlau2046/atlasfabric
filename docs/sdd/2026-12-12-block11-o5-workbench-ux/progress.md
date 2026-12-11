@@ -75,6 +75,17 @@
 - [ ] S7 六工作台（每台一 commit）
 - [ ] S8 验收+版本 0.1.22（vitest/tsc/eslint/cssIntegrity + e2e 双端 + Mac Playwright 接力）
 
+## 评审收编（Mac fabric-reviewer @81f4fa7 方案评审，2026-12-12；PR#104 评论 7630920123）
+
+结论：**方案成立、分解无阻断**（六区/重定向/视觉/缺口/Rulings 与设计稿逐节核对全过）。收编：
+
+- **P-O5-1（Important，S3）→ R-O5-7**：`day|month` 为**自然窗**非滚动窗（S3 实现已按边界而非 WINDOW_SECONDS 落，方向正确）；时区锚钉死=**网关本地时区**（本地午夜/月首 → epoch → UTC ISO cutoff 与存储同轴；用户「今日/本月」直觉优先，单机本地网关产品语义）；单测钉跨日/跨月边界；总览台「今日活跃模型分布」复用同锚（S7 注记）。
+- **P-O5-3（Important-Minor，S3）→ R-O5-8**：by_pool 对存量 NULL pool_summary 行**排除 + 响应注明**（`by_pool_note` 字段说明口径）；不做 (direct) 组（避免直连/池路由混淆）；RED 钉差值可解释性。
+- **P-O5-2（Minor，S2）**：darwin 屏蔽面精确化——仅屏蔽「仅 Linux CUDA 的容器框架」（vllm/sglang CUDA 形），不误伤 darwin 上非 CUDA docker 形态；S2 已落实现按此口径修正。
+- **P-O5-4（Minor，S4/S7）**：argv 硬值与 params 双源并存时占位符替换不碰硬值；本地推理台对「argv 含对应硬值」给「需检查」标注（S7 实现细节）。
+- **P-O5-7（Minor，S8）**：Playwright 四视口具体尺寸与 Mac 在 S8 验收清单落定时钉死。
+- **S6c/第五批安全收口与延窗项**见处置节（no-store/脱敏同规则/共享观测授权策略；索引化重构延窗）。
+
 ## 进入实现的最小记录（migration-review.md §2）
 
 `设计状态：草案 v1（设计稿=Mac 定稿；待 Mac 对本分解评审）｜裁决日期与范围：设计稿@2026-12-11 用户逐项确认；本块=O5 全量+三缺口+O6 不在本块｜保留项：旧 islands 暂留、CAS/生命周期语义、声明≠运行值契约、单包克制（无新 runtime 依赖）｜必验平台与隔离方式：双端单测+e2e+Mac Playwright 四视口双主题（接力 ping）｜回退动作：patch 位回退（路由兼容层）｜负责端：vince-pc 实施；Mac 设计稿作者+Playwright 终验`
