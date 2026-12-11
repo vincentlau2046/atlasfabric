@@ -100,7 +100,7 @@ export function UsagePage() {
                 </tr>
               </thead>
               <tbody>
-                {data.by_model.map((m) => (
+                {(data.by_model ?? []).map((m) => (
                   <tr key={m.model} data-testid={`usage-model-row-${m.model}`}>
                     <td>{m.model}</td>
                     <td>{fmtInt(m.requests)}</td>

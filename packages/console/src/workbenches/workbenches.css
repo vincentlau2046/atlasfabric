@@ -1,0 +1,231 @@
+/* S7 六工作台共用布局（token 驱动；控件形态一律 .af-* ui-kit 类）。 */
+
+/* 双列卡栅（窄屏收单列）。 */
+.af-grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+@media (max-width: 900px) {
+  .af-grid2 { grid-template-columns: 1fr; }
+}
+
+/* 一键接入卡。 */
+.af-conn__targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  margin-bottom: var(--sp-2);
+}
+.af-conn__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  margin: var(--sp-1) 0;
+}
+.af-conn__check {
+  font-size: var(--fs-table);
+  color: var(--ink-2);
+}
+.af-conn__link {
+  color: var(--accent);
+  font-size: var(--fs-table);
+}
+.af-conn__gpu {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-0);
+  margin: var(--sp-1) 0;
+  font-size: var(--fs-table);
+}
+
+/* 柱状趋势条（四窗）。 */
+.af-trend {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-2);
+  height: 96px;
+  padding-top: var(--sp-1);
+}
+.af-trend__col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  height: 100%;
+}
+.af-trend__barbox {
+  flex: 1;
+  width: 100%;
+  max-width: 48px;
+  display: flex;
+  align-items: flex-end;
+  border-bottom: 1px solid var(--border);
+}
+.af-trend__bar {
+  width: 100%;
+  background: var(--accent);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  min-height: 4px;
+}
+.af-trend__n {
+  font-size: var(--fs-table);
+  color: var(--ink);
+}
+.af-trend__label {
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+/* Switchboard 高密度表（模型池控）。 */
+.af-sb {
+  display: grid;
+  gap: var(--sp-1);
+}
+.af-sb__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.af-sb__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) auto auto minmax(0, 1.6fr) auto;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+@media (max-width: 900px) {
+  .af-sb__row { grid-template-columns: 1fr; }
+}
+.af-sb__name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.af-sb__hint {
+  font-size: var(--fs-table);
+}
+
+/* Master-Detail（本地推理 / 云端接入共用）。 */
+.af-md {
+  display: grid;
+  grid-template-columns: minmax(200px, 280px) minmax(0, 1fr);
+  gap: var(--sp-2);
+  align-items: start;
+}
+@media (max-width: 900px) {
+  .af-md { grid-template-columns: 1fr; }
+}
+.af-md__list {
+  display: grid;
+  gap: var(--sp-1);
+}
+.af-md__item {
+  text-align: left;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: var(--radius-md);
+  padding: var(--sp-1);
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  display: grid;
+  gap: 2px;
+}
+.af-md__item:hover { border-color: var(--ink-3); }
+.af-md__item.is-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.af-md__item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.af-md__title {
+  font-weight: 600;
+  font-size: var(--fs-body);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-wrap: wrap;
+}
+.af-md__meta {
+  font-size: var(--fs-table);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 三窗分段控件（用量观测）。 */
+.af-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+.af-seg__btn {
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--fs-table);
+  padding: var(--sp-0) var(--sp-2);
+  cursor: pointer;
+}
+.af-seg__btn.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.af-seg__btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* 余量卡片矩阵（用量观测）。 */
+.af-quota__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--sp-1);
+}
+.af-quota__card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--sp-1);
+  display: grid;
+  gap: var(--sp-0);
+  background: var(--surface-2);
+  font-size: var(--fs-table);
+}
+.af-quota__title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* 折叠面板（本地推理高级 argv / 设置高级诊断）。 */
+.af-fold__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  background: transparent;
+  border: 0;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--fs-table);
+  cursor: pointer;
+  padding: var(--sp-0) 0;
+}
+.af-fold__toggle:hover { color: var(--ink); }
+.af-fold__toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.af-fold__body {
+  margin-top: var(--sp-1);
+  border-top: 1px solid var(--border);
+  padding-top: var(--sp-1);
+}
