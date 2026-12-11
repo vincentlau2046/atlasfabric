@@ -776,11 +776,14 @@ class GatewayServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
     health = None  # UpstreamHealthMonitor（make_server 注入并启动）
+    idle_reaper = None  # EngineIdleReaper（S9：make_server 注入并启动）
     http_client = None  # 进程级上游 httpx.Client（make_server 注入，块7 O1 S2）
 
     def server_close(self):
         if self.health is not None:
             self.health.stop()  # 探测线程随监听关闭（测试/进程退出不留悬线程）
+        if self.idle_reaper is not None:
+            self.idle_reaper.stop()  # S9：到期归还线程随监听关闭
         if self.http_client is not None:
             # 块7 O1 S2（#92 §2.1.1）：上游连接池随监听释放（空闲连接关闭、
             # 归还面收口——进程退出/测试停启不留悬 socket）
@@ -3151,20 +3154,39 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
             self._pool_client_write = False
 
+            def _pf_local_engine(cand):
+                c = cand.candidate
+                if isinstance(c, dict) and c.get("kind") == "local":
+                    model_name = c.get("model_name")
+                    return next((eid for eid, es in engines_cfg.items()
+                                 if isinstance(es, dict)
+                                 and model_name in (es.get("models") or [])),
+                                None)
+                return None
+
             def transport(cand, remaining):
+                # S9：池 local 候选在途/活动记账——try/finally 收口全部退出
+                # 路径（含腐坏防线 return 与异常）
+                _pf_eid = _pf_local_engine(cand)
+                if _pf_eid is not None:
+                    mgr.request_begin(_pf_eid)
                 try:
-                    return self._pool_forward_once(
-                        cand, path, model, payload, body, t0, cproviders,
-                        engines_cfg, upstreams_cfg, remaining,
-                        resp_mode=resp_mode)
-                except Exception:
-                    # 终审 I7 保守语义的腐坏防线：落笔后异常 → committed 形态
-                    # 收场（绝不写第二响应）；未落笔异常照常交动作表
-                    if getattr(self, "_pool_client_write", False):
-                        return pools_mod.AttemptResult(
-                            ok=False, committed=True, status=200,
-                            error="pool_transport_error")
-                    raise
+                    try:
+                        return self._pool_forward_once(
+                            cand, path, model, payload, body, t0, cproviders,
+                            engines_cfg, upstreams_cfg, remaining,
+                            resp_mode=resp_mode)
+                    except Exception:
+                        # 终审 I7 保守语义的腐坏防线：落笔后异常 → committed 形态
+                        # 收场（绝不写第二响应）；未落笔异常照常交动作表
+                        if getattr(self, "_pool_client_write", False):
+                            return pools_mod.AttemptResult(
+                                ok=False, committed=True, status=200,
+                                error="pool_transport_error")
+                        raise
+                finally:
+                    if _pf_eid is not None:
+                        mgr.request_end(_pf_eid)
 
             out = pools_mod.run_attempts(
                 {**pool_body, "name": model}, candidates, transport,
@@ -4393,6 +4415,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             attempts = (CLOUD_DIRECT_RETRIES + 1) if cloud_route else 1
             deadline = ((time.monotonic() + CLOUD_RETRY_WINDOW_S)
                         if cloud_route else None)
+            if eng_id is not None:
+                # S9：直路引擎在途/活动记账——到期归还不打断在途请求
+                #（F-B 锁内复查读同一计数）；结束点见下方三处收尾
+                mgr.request_begin(eng_id)
             for attempt in range(attempts):
                 if attempt > 0:
                     # 六波 6：recv(MSG_PEEK) 接收侧 EOF 不作取消信号——
@@ -4468,6 +4494,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if unreachable is not None:
                 self._record(req_route, model, target_id, 502, _ms(t0), len(upstream_body), 0,
                              "upstream_unreachable")
+                if eng_id is not None:
+                    mgr.request_end(eng_id)  # S9：在途收尾（记账点 1）
                 self._emit("model", "error", model, 502, "upstream_unreachable",
                            "上游引擎/服务不可达（检查进程与端口）", f"target={target_id}")
                 if bridge == "reverse":
@@ -4488,6 +4516,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 网关错误（固定文案，不含上游内容），绝不泵已丢弃流
                 self._record(req_route, model, target_id, 502, _ms(t0),
                              len(upstream_body), 0, "upstream_retry_exhausted")
+                if eng_id is not None:
+                    mgr.request_end(eng_id)  # S9：在途收尾（记账点 2）
                 self._emit("model", "error", model, 502,
                            "upstream_retry_exhausted",
                            "直路云重试预算耗尽或客户端断连（无完整上游响应可交付）",
@@ -4628,6 +4658,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             self._record(req_route, model, target_id, rec_status, _ms(t0), len(upstream_body), sent,
                          error, ttft_ms=ttft, tokens_in=tokens_in,
                          tokens_in_cached=tokens_cached, tokens_out=tokens_out)
+            if eng_id is not None:
+                mgr.request_end(eng_id)  # S9：在途收尾（记账点 3——交付完成）
 
         @staticmethod
         def _translate_messages_or_none(payload):
@@ -4855,6 +4887,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     srv = GatewayServer((host, port), Handler)
     srv.health = health_mon
     health_mon.start()
+    # 块9 O3 S9：idle_timeout_s 到期归还 reaper——随 GatewayServer 生命周期
+    # 启停（server_close 停止）；拍间不假设既有周期循环
+    idle_reaper = engine_mod.IdleReaper(mgr)
+    srv.idle_reaper = idle_reaper
+    idle_reaper.start()
     srv.mgr = mgr  # 测试/视图经 server.mgr 访问互斥态（switch_target 等）
     srv.anomalies = anomalies  # ③-3：异常缓冲（测试与诊断入口）
     # 块7 O1 S2（#92 §2.1.1）：进程级上游 httpx.Client——连接池
@@ -5279,6 +5316,10 @@ def _validate_engines(engines) -> list[str]:
         rt = spec.get("ready_timeout")  # M3：类型化——非数字会在账本写入后 ValueError 漏杀子进程
         if rt is not None and (isinstance(rt, bool) or not isinstance(rt, int) or rt < 1):
             issues.append(f"{eid}: ready_timeout must be a positive integer")
+        iot = spec.get("idle_timeout_s")  # S9：可选，正整数秒（缺省无到期归还）
+        if iot is not None and (isinstance(iot, bool) or not isinstance(iot, int)
+                                or iot < 1):
+            issues.append(f"{eid}: idle_timeout_s must be a positive integer")
         api_key = spec.get("api_key")
         if api_key is not None and not isinstance(api_key, str):
             issues.append(f"{eid}: api_key must be a string")

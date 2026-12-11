@@ -272,7 +272,7 @@ class _LifecycleMutex:
 
 
 class EngineManager:
-    def __init__(self, root: Path, *, runner=None):
+    def __init__(self, root: Path, *, runner=None, clock=None):
         self.root = Path(root)
         self.store = StateStore(root)
         self.lock = _LifecycleMutex()  # 生命周期互斥（R4/F4）；跨进程由 gateway.lock 保证
@@ -283,6 +283,41 @@ class EngineManager:
         # S4：docker CLI 子进程调用面（可注入；默认 subprocess.run）——仅容器
         # 发射路径使用，进程发射路径 subprocess.Popen 零改动（R-O3-5）
         self._runner = runner if runner is not None else subprocess.run
+        # S9：idle reaper 时基（epoch 秒，与账本 started_at 同一时间基）与
+        # 数据面在途/活动记账（内存态，重启归零=重新计时）
+        self._clock = clock if clock is not None else time.time
+        self._inflight_lock = threading.Lock()
+        self._inflight: dict[str, int] = {}
+        self._last_activity: dict[str, float] = {}
+
+    # ---- 数据面在途/活动记账（S9；mgr 由 server 数据面喂给） ----
+    def request_begin(self, engine_id: str) -> None:
+        with self._inflight_lock:
+            self._inflight[engine_id] = self._inflight.get(engine_id, 0) + 1
+            self._last_activity[engine_id] = self._clock()
+
+    def request_end(self, engine_id: str) -> None:
+        with self._inflight_lock:
+            self._inflight[engine_id] = max(0, self._inflight.get(engine_id, 0) - 1)
+            self._last_activity[engine_id] = self._clock()
+
+    def note_activity(self, engine_id: str) -> None:
+        with self._inflight_lock:
+            self._last_activity[engine_id] = self._clock()
+
+    def inflight_count(self, engine_id: str) -> int:
+        with self._inflight_lock:
+            return self._inflight.get(engine_id, 0)
+
+    def last_activity(self, engine_id: str) -> float | None:
+        with self._inflight_lock:
+            return self._last_activity.get(engine_id)
+
+    def _forget_runtime_counters(self, engine_id: str) -> None:
+        # 引擎停止即清零（重启后自 started_at 重新起算——F-B 零流量口径）
+        with self._inflight_lock:
+            self._inflight.pop(engine_id, None)
+            self._last_activity.pop(engine_id, None)
 
     # ---- 分类 ----
     def classify(self, engine_id: str, spec: dict) -> tuple[str, int | None]:
@@ -479,6 +514,7 @@ class EngineManager:
             self._docker(["docker", "rm", "-f", name])  # 尽力回滚（rm 失败不吞异常——
             # _docker 只对 CLI 缺失/超时抛；对象不存在按 no-op 返回）
             self.store.set_engine(engine_id, None)
+            self._forget_runtime_counters(engine_id)  # S9：计数清零
             raise
         return {"status": "started", "container_id": container_id,
                 "port": port, "health": self.probe_health(spec)}
@@ -553,6 +589,7 @@ class EngineManager:
             if not pid or not pid_alive(pid):
                 # 账本无在跑进程 → 已停（含声明被改后端口失配但进程已死的形态）
                 self.store.set_engine(engine_id, None)
+                self._forget_runtime_counters(engine_id)  # S9：计数清零
                 if self.store.get_sleeping() == engine_id:
                     self.store.set_sleeping(None)
                 return {"status": "already_stopped"}
@@ -561,6 +598,7 @@ class EngineManager:
             # 不得使运行进程失控——只清账本不杀进程会孤儿化引擎。
             self._kill_process_group(pid, grace=10)
             self.store.set_engine(engine_id, None)
+            self._forget_runtime_counters(engine_id)  # S9：计数清零
             if self.store.get_sleeping() == engine_id:
                 self.store.set_sleeping(None)
             note = None
@@ -581,6 +619,7 @@ class EngineManager:
         running = self._docker_inspect_running(name)
         if not running:
             self.store.set_engine(engine_id, None)
+            self._forget_runtime_counters(engine_id)  # S9：计数清零
             if self.store.get_sleeping() == engine_id:
                 self.store.set_sleeping(None)
             return {"status": "already_stopped"}
@@ -591,6 +630,7 @@ class EngineManager:
                                 code="docker_stop_failed", http=502)
         self._docker(["docker", "rm", name])
         self.store.set_engine(engine_id, None)
+        self._forget_runtime_counters(engine_id)  # S9：计数清零
         if self.store.get_sleeping() == engine_id:
             self.store.set_sleeping(None)
         return {"status": "stopped"}
@@ -870,6 +910,70 @@ class EngineManager:
             self.store.set_sleeping(None)
             return {"status": "reset", "stopped": stopped}
 
+    # ---- idle 到期归还（S9，D7②；F-B 采入） ----
+    def reap_idle_once(self, engines_cfg: dict, *, now=None) -> list[str]:
+        """扫描一轮 idle_timeout_s 到期的 owned 引擎并走既有 stop（显存/内存
+        全归还）。到期条件 = owned ∧ 无在途请求 ∧ 距 last_activity（F-B 零
+        流量口径：无记账自 started_at 起算）超时。F-B ①：stop 路径锁内复查
+        在途计数，有增量即本轮放弃（best-effort，与手动 stop 同族竞态窗口）；
+        生命周期互斥被持（switch 进行中）→ 本轮跳过不排队；到期 stop 失败
+        记账下轮重试幂等（stop 自身幂等：已停引擎 classify 非 owned）。"""
+        stopped: list[str] = []
+        now = self._clock() if now is None else now
+        for eid, spec in engines_cfg.items():
+            if not isinstance(spec, dict):
+                continue
+            timeout = spec.get("idle_timeout_s")
+            if not isinstance(timeout, int) or isinstance(timeout, bool) \
+                    or timeout < 1:
+                continue  # 未声明/非法 → 不参与到期归还
+            try:
+                kind, _ = self.classify(eid, spec)
+            except EngineOpError:
+                continue  # 不可观测（探针/docker 不可用）：本轮跳过
+            if kind != "owned":
+                continue
+            try:
+                with self.lock:  # 与手动 stop 同锁同路径；被占 → 409 异常 → 跳过
+                    # F-B ①：锁内复查在途计数——预检与持锁之间可能有请求进入
+                    if self._inflight.get(eid, 0) > 0:
+                        continue
+                    try:
+                        kind, _ = self.classify(eid, spec)
+                    except EngineOpError:
+                        continue
+                    if kind != "owned" or \
+                            not self._idle_elapsed_exceeds(eid, now, timeout):
+                        continue
+                    self.stop(eid, spec)  # RLock 同线程重入；既有 stop 全归还
+                    stopped.append(eid)
+            except EngineOpError:
+                continue  # 到期 stop 失败/互斥被持：记账下轮重试幂等
+            except Exception:  # noqa: BLE001 — reaper 面不外抛
+                continue
+        return stopped
+
+    def _idle_elapsed_exceeds(self, eid: str, now: float,
+                              timeout_s: int) -> bool:
+        last = self._last_activity.get(eid)
+        if last is None:
+            # F-B 零流量口径：无 last_activity 自账本 started_at 起算
+            started = self._started_epoch(eid)
+            if started is None:
+                return False  # 无起点证据：保守不归还（不猜）
+            last = started
+        return (now - last) >= timeout_s
+
+    def _started_epoch(self, eid: str) -> float | None:
+        entry = self.store.read()["engines"].get(eid)
+        raw = (entry or {}).get("started_at")
+        if not isinstance(raw, str):
+            return None
+        try:
+            return datetime.fromisoformat(raw).timestamp()
+        except ValueError:
+            return None
+
     # ---- 视图 ----
     def view(self, engines_cfg: dict) -> dict:
         engines = {}
@@ -948,6 +1052,49 @@ class EngineManager:
         if mode == "idle" and isinstance(used, int) and used > 1024:
             view["external_hint"] = True  # AF idle 但显存显著占用：外部进程可能占用
         return view
+
+
+IDLE_REAPER_INTERVAL_S = 30.0  # S9：到期扫描间隔常量（轻量定时线程）
+
+
+class IdleReaper:
+    """idle_timeout_s 到期归还 reaper（S9，D7②）。轻量定时线程——随
+    GatewayServer 生命周期启停（make_server 启动、server_close 停止）；拍间
+    不假设既有周期循环。扫描逻辑在 EngineManager.reap_idle_once（测试可直驱
+    + 注入时钟）；本类只负责节拍与异常收口（探测线程绝不带崩网关）。"""
+
+    def __init__(self, mgr: "EngineManager",
+                 interval_s: float = IDLE_REAPER_INTERVAL_S):
+        self.mgr = mgr
+        self.interval_s = interval_s
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name="engine-idle-reaper")
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval_s):
+            try:
+                self.tick()
+            except Exception:  # noqa: BLE001 — 扫描线程绝不带崩网关
+                pass
+
+    def tick(self) -> list[str]:
+        """手动驱动一拍（测试/诊断入口）：读 engines 配置快照后扫描。"""
+        return self.mgr.reap_idle_once(
+            config.read_engines(self.mgr.root)["engines"])
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+
+    def is_running(self) -> bool:
+        return bool(self._thread is not None and self._thread.is_alive())
 
 
 def read_nvidia_smi(timeout: float = 5.0) -> dict:
