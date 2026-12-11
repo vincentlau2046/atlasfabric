@@ -25,6 +25,7 @@ from . import __version__, config, proxy
 from .config import _fabric_namespace_conflicts
 from . import cloud as cloud_mod
 from . import device as device_mod
+from . import oauth as oauth_mod
 from . import pools as pools_mod
 from . import engines as engine_mod
 from . import observability as obs
@@ -1174,6 +1175,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "config_version": meta["config_version"]})
             elif path == "/admin/cloud/providers":
                 self._json(200, self._cloud_view())
+            elif path == "/admin/oauth/accounts":
+                # 块10 O4 S2：OAuth 账号掩码清单（R-O4-2：绝不含 token 明文）
+                self._json(200, {"accounts": oauth_mod.list_account_statuses(root)},
+                           headers={"Cache-Control": "no-store"})
+            elif path.startswith("/admin/oauth/login/"):
+                self._handle_oauth_login_status(
+                    path[len("/admin/oauth/login/"):])
             elif path == "/admin/cloud/presets":
                 presets = cloud_mod.load_presets(root)
                 self._json(200, {"presets": [dict(p, id=pid, model_count=len(p.get("models") or {}))
@@ -1402,6 +1410,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._handle_engine_action(path)
             elif path == "/admin/cloud/providers":
                 self._handle_cloud_add(self._read_body())
+            elif path == "/admin/oauth/login":
+                # 块10 O4 S2：发起 OAuth Device 授权流（掩码设备码面返回）
+                self._handle_oauth_login(self._read_body())
             elif path == "/admin/cloud/reload":
                 # 终审 I-E9：CloudReloadResponse = {status, providers: n, cloud_models: n}
                 _view = self._cloud_view()
@@ -1433,6 +1444,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             path = urlsplit(self.path).path
             if path == "/admin/cloud/providers":
                 self._handle_cloud_delete(self._read_body())
+            elif path.startswith("/admin/oauth/"):
+                # 块10 O4 S2：注销删档 + 撤销尽力而为
+                self._handle_oauth_delete(path[len("/admin/oauth/"):])
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
@@ -3463,6 +3477,51 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if not env_name:
                 return ""
             return cloud_mod.secrets_get(root, env_name) or os.environ.get(env_name) or ""
+
+        # ---------- 块10 O4 S2：OAuth 管理面 ----------
+
+        def _handle_oauth_login(self, body: bytes) -> None:
+            payload = self._cloud_parse(body) or {}
+            provider = payload.get("provider") or oauth_mod.CODEX_PROVIDER
+            if provider != oauth_mod.CODEX_PROVIDER:
+                # ledger 非目标：首期仅 Codex
+                self._json(400, {"error": "unsupported_provider",
+                                 "provider": provider})
+                return
+            scope = payload.get("scope")
+            try:
+                flow = oauth_mod.start_device_flow(
+                    root, provider=provider,
+                    scope=scope if isinstance(scope, str) and scope
+                    else oauth_mod.CODEX_DEFAULT_SCOPE)
+            except oauth_mod.OAuthError as exc:
+                # message 已脱敏（R-O4-2）；端点不可达按上游错误面出 502
+                self._json(502, {"error": "oauth_upstream_error",
+                                 "detail": str(exc)})
+                return
+            self._json(200, flow, headers={"Cache-Control": "no-store"})
+
+        def _handle_oauth_login_status(self, flow_id: str) -> None:
+            try:
+                state = oauth_mod.poll_device_flow(root, flow_id)
+            except oauth_mod.OAuthError:
+                self._json(404, {"error": "unknown_flow"})
+                return
+            except Exception:  # noqa: BLE001 — 端点异常不炸管理面（脱敏）
+                self._json(502, {"error": "oauth_upstream_error"})
+                return
+            self._json(200, state, headers={"Cache-Control": "no-store"})
+
+        def _handle_oauth_delete(self, account_id: str) -> None:
+            try:
+                out = oauth_mod.revoke_account(root, account_id)
+            except ValueError:
+                self._json(400, {"error": "invalid_account_id"})
+                return
+            except oauth_mod.OAuthError:
+                self._json(404, {"error": "unknown_account"})
+                return
+            self._json(200, out)
 
         @staticmethod
         def _cloud_parse(body: bytes) -> dict | None:

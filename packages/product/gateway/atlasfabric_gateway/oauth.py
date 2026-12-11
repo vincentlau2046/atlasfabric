@@ -13,7 +13,10 @@
 #
 # 单飞刷新（R-O4-6）：进程内锁 + 距过期 < skew_s（默认 120s）阈值 + 锁内
 # 二次检查（双检锁）——并发刷新永不发生（refresh_token 轮转竞态防护）。
-# 刷新调用点由 refresher hook 注入（S2 落真实现）；失败 → 账号文件原子落
+# 刷新调用点由 refresher hook 注入（S2 落真实现）；失败语义分两型（F-O4-1）：
+# 传输型失败（OAuthTransportError，响应未达/非终态——refresh_token 是否已被
+# 服务端轮转未知）→ 凭据原样保留、不落 expired（旧 access 可能仍有效，账号
+# 待下次重试）；其余失败（端点终态拒绝/返回形态非法）→ 账号文件原子落
 # expired:true 标记（原凭据保留），后续读取见 expired，成功刷新清除标记。
 #
 # N-O4-3 备份面（实锚 upgrade.py）：MANAGED_STORES 静态清单不含 secrets 域，
@@ -24,9 +27,12 @@
 # 备份目录 0700，upgrade.py:21 keys.json 先例），本域零额外备份代码。
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import re
+import secrets
 import tempfile
 import threading
 import time
@@ -34,6 +40,45 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .config import ConfigError, _read_json
+
+# ---------------------------------------------------------------------------
+# 块10 O4 S2：Codex OAuth 外部端点常量（集中模块顶部——ledger S2）。
+# 合成占位域名（.invalid 为保留 TLD，不会真实解析/出网）；真实值实现期以
+# 官方公开文档核对后替换。单测经 start_device_flow/codex_refresh_refresher/
+# revoke_account 的 endpoints 参数整组注入 FakeOAuthServer（fixture 化隔离，
+# A09：真实授权流不进 CI、不进公开仓）。
+CODEX_PROVIDER = "codex"  # 首期仅 Codex（ledger 非目标：非 Codex OAuth provider）
+CODEX_CLIENT_ID = "atlasfabric-gateway"  # 公开客户端标识（实现期以官方公开文档核对）
+CODEX_DEFAULT_SCOPE = "codex"
+CODEX_OAUTH_ENDPOINTS: dict[str, str] = {
+    "authorize": "https://auth.synthetic-codex.invalid/authorize",
+    "device_code": "https://auth.synthetic-codex.invalid/oauth/device/code",
+    "token": "https://auth.synthetic-codex.invalid/oauth/token",
+    # 刷新复用 token 端点（grant_type=refresh_token 区分）；键分立便于
+    # 测试按需分端点替换
+    "refresh": "https://auth.synthetic-codex.invalid/oauth/token",
+    "revoke": "https://auth.synthetic-codex.invalid/oauth/revoke",
+    # S4 原生 5h/周配额窗口查询端点
+    "quota_window": "https://api.synthetic-codex.invalid/api/codex/quota_window",
+}
+
+# RFC 7636 PKCE：code_verifier 文法（43..128 位 unreserved + -._~）
+_PKCE_CHARS = ("ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+               "abcdefghijklmnopqrstuvwxyz0123456789-._~")
+_DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+
+# Device 授权流进程内态（S2）：管理面发起 → 用户在 verification_uri 确认 →
+# 管理面轮询完成。流态只存内存（重启即失——用户重新发起即可，无可恢复价值）；
+# 上限 32 个流防无界增长（admin 触发面）。
+_FLOWS: dict[str, dict[str, Any]] = {}
+_FLOWS_LOCK = threading.Lock()
+_FLOWS_MAX = 32
+_FLOW_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+
+# 流掩码读面（R-O4-2 同则）：user_code/verification_uri 本就是给用户看的，
+# 非凭据；device_code 与 code_verifier 绝不出面。
+_FLOW_MASK_KEYS = ("flow_id", "provider", "account_id", "user_code",
+                   "verification_uri", "interval_s", "expires_at", "status")
 
 # account_id 文法：1–64 位 [A-Za-z0-9_-]。单安全段、无点无斜杠——防路径穿越
 #（../ 与 .. 均被字符集拒绝）；点号排除同时保证 <account_id>.json 文件名与
@@ -49,6 +94,19 @@ _oauth_lock = threading.Lock()
 
 class OAuthError(Exception):
     """oauth 存储域调用方契约错误（账号不存在 / refresher 缺位）。"""
+
+
+class OAuthTransportError(OAuthError):
+    """传输型失败（连接失败/中断/超时，或 5xx/429 非终态响应）。
+
+    F-O4-1：刷新路径此形态**不落 expired**——响应未达（或非终态）时
+    refresh_token 是否已被服务端轮转未知，旧凭据可能仍有效；账号原样保留
+    待下次重试。message 已脱敏（不含端点原文/凭据）。"""
+
+
+class OAuthRejectedError(OAuthError):
+    """端点终态拒绝（invalid_grant/invalid_client 等 4xx OAuth error）——
+    刷新路径此形态落 expired（S1 语义：账号确定不可用）。message 已脱敏。"""
 
 
 class OAuthRefreshError(OAuthError):
@@ -237,10 +295,15 @@ def refresh_if_needed(
 ) -> dict[str, Any]:
     """距过期 < skew_s 秒则单飞刷新（R-O4-6 双检锁），返回刷新后完整凭据。
 
-    refresher(record) -> dict：注入 hook（S1 为 fake 验证；S2 落 Codex 真实现），
-    入参为当前完整记录，返回须含 access_token 与 expires_at 的更新字段
-    （其余字段增量合并、expired 标记清除）。失败（refresher 抛错或返回非法）：
-    账号原子落 expired:true 后抛 OAuthRefreshError（message 已脱敏）。"""
+    refresher(record) -> dict：注入 hook（S2 落 Codex 真实现
+    codex_refresh_refresher），入参为当前完整记录，返回须含 access_token 与
+    expires_at 的更新字段（其余字段增量合并、expired 标记清除）。
+    失败语义（F-O4-1 写先于用两型分立）：
+    - refresher 抛 OAuthTransportError（传输型：响应未达/非终态，refresh_token
+      轮转状态未知）→ 凭据原样保留、不落 expired，包装 OAuthTransportError
+      上抛（message 已脱敏）；
+    - 其余失败（端点终态拒绝或返回非法）：账号原子落 expired:true 后抛
+      OAuthRefreshError（message 已脱敏）。"""
     record = load_account(root, account_id)
     if record is None:
         raise OAuthError(f"oauth 账号不存在：{account_id}")
@@ -264,6 +327,12 @@ def refresh_if_needed(
                     or isinstance(updated.get("expires_at"), bool)):
                 raise ValueError(
                     "refresher 返回形态非法（须含 access_token 与 expires_at）")
+        except OAuthTransportError as exc:
+            # F-O4-1：响应未达/非终态——refresh_token 轮转状态未知，旧凭据
+            # 可能仍有效；不落 expired，凭据原样保留待下次重试。
+            raise OAuthTransportError(
+                f"oauth 账号 {account_id} 刷新传输失败（{type(exc).__name__}），"
+                "凭据保留待重试") from exc
         except Exception as exc:
             record["expired"] = True
             _write_account(root, account_id, record)
@@ -275,3 +344,272 @@ def refresh_if_needed(
         merged["account_id"] = account_id
         _write_account(root, account_id, merged)
         return merged
+
+
+# ---------------------------------------------------------------------------
+# 块10 O4 S2：Codex OAuth 流（PKCE + Device 授权 + 刷新 + 注销撤销）。
+# HTTP 形态统一走 _post_form（vendored httpx，零新依赖——A01）；端点经
+# endpoints 参数注入（缺省 CODEX_OAUTH_ENDPOINTS 常量），单测 FakeOAuthServer
+# fixture 化隔离（A09）。脱敏纪律（R-O4-2）：异常面只含类型名与固定文案，
+# 不透传响应体/URL/凭据——OAuth 端点错误体可能回显提交值。
+
+def _endpoints_with(override: dict[str, str] | None) -> dict[str, str]:
+    ep = dict(CODEX_OAUTH_ENDPOINTS)
+    if override:
+        unknown = set(override) - set(ep)
+        if unknown:
+            raise OAuthError(f"oauth 端点键非法：{sorted(unknown)}")
+        ep.update(override)
+    return ep
+
+
+def _http_post_form(url: str, data: dict[str, str],
+                    *, timeout: float = 10.0) -> tuple[int, dict]:
+    """POST x-www-form-urlencoded → (status, json_body)。
+
+    传输失败（连接/中断/超时）→ OAuthTransportError（message 只含异常类型
+    名——httpx 异常文本可能带 URL/网络细节，不透传）；非 JSON 体 → (status, {})。
+    """
+    import httpx  # vendored 依赖（proxy.py 同源），零新增
+    try:
+        # trust_env=False（proxy.py build_upstream_client 同则）：不读代理
+        # 环境/netrc，无隐式出口改道——OAuth 端点直连
+        with httpx.Client(trust_env=False, follow_redirects=False) as client:
+            resp = client.post(url, data=data, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 — 分类收口为 OAuthTransportError
+        raise OAuthTransportError(
+            f"oauth 端点传输失败（{type(exc).__name__}）") from exc
+    try:
+        body = resp.json()
+        if not isinstance(body, dict):
+            body = {}
+    except Exception:  # noqa: BLE001 — 非 JSON 体按空体处理（调用方判 status）
+        body = {}
+    return int(resp.status_code), body
+
+
+def generate_code_verifier(length: int = 64) -> str:
+    """RFC 7636 code_verifier：43..128 位 [A-Za-z0-9-._~]（secrets 加随机）。"""
+    if not isinstance(length, int) or isinstance(length, bool) \
+            or not 43 <= length <= 128:
+        raise ValueError("code_verifier 长度须 43..128（RFC 7636）")
+    return "".join(secrets.choice(_PKCE_CHARS) for _ in range(length))
+
+
+def code_challenge_s256(verifier: str) -> str:
+    """RFC 7636 S256 challenge：BASE64URL(SHA256(ASCII(verifier))) 去 padding。"""
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def _flow_masked(flow: dict[str, Any]) -> dict[str, Any]:
+    return {k: flow[k] for k in _FLOW_MASK_KEYS}
+
+
+def start_device_flow(
+    root: Path,
+    *,
+    provider: str = CODEX_PROVIDER,
+    scope: str = CODEX_DEFAULT_SCOPE,
+    client_id: str = CODEX_CLIENT_ID,
+    endpoints: dict[str, str] | None = None,
+    post_form: Callable[[str, dict], tuple[int, dict]] | None = None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """发起 Device 授权流（RFC 8628 + PKCE S256）：向 device_code 端点登记
+    challenge，返回掩码流视图（含 user_code/verification_uri 供用户确认）。
+
+    流态入进程内 _FLOWS（device_code/code_verifier 绝不出掩码面，R-O4-2）；
+    provider 首期仅 CODEX_PROVIDER（ledger 非目标）。端点拒绝/响应非法 →
+    OAuthRejectedError（脱敏 message）。"""
+    if provider != CODEX_PROVIDER:
+        raise OAuthError(
+            f"oauth provider 暂不支持：{provider!r}（首期仅 {CODEX_PROVIDER}）")
+    ep = _endpoints_with(endpoints)
+    post = post_form or _http_post_form
+    verifier = generate_code_verifier()
+    challenge = code_challenge_s256(verifier)
+    status, body = post(ep["device_code"], {
+        "client_id": client_id,
+        "scope": scope,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    })
+    device_code = body.get("device_code")
+    if status != 200 or not isinstance(device_code, str) or not device_code:
+        raise OAuthRejectedError(f"device 授权端点拒绝（HTTP {status}）")
+    user_code = body.get("user_code")
+    verification_uri = body.get("verification_uri")
+    if not isinstance(user_code, str) or not user_code \
+            or not isinstance(verification_uri, str) \
+            or not verification_uri.startswith(("http://", "https://")):
+        raise OAuthRejectedError("device 授权响应缺 user_code/verification_uri")
+
+    def _num(key: str, default: float) -> float:
+        v = body.get(key)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+            return float(v)
+        return default
+
+    now = time.time() if now is None else now
+    flow: dict[str, Any] = {
+        "flow_id": "oafl-" + secrets.token_hex(8),
+        "provider": provider,
+        "account_id": f"{provider}-{secrets.token_hex(4)}",
+        "user_code": user_code,
+        "verification_uri": verification_uri,
+        "device_code": device_code,
+        "verifier": verifier,
+        "endpoints": ep,
+        "client_id": client_id,
+        "interval_s": _num("interval", 5.0),
+        "expires_at": now + _num("expires_in", 600.0),
+        "status": "pending",
+        "last_poll": 0.0,
+    }
+    with _FLOWS_LOCK:
+        if len(_FLOWS) >= _FLOWS_MAX:  # 容量上限：先逐最早过期流（admin 触发面）
+            for k in sorted(_FLOWS, key=lambda k: _FLOWS[k]["expires_at"])[
+                    :len(_FLOWS) - _FLOWS_MAX + 1]:
+                _FLOWS.pop(k, None)
+        _FLOWS[flow["flow_id"]] = flow
+    return _flow_masked(flow)
+
+
+def poll_device_flow(
+    root: Path,
+    flow_id: str,
+    *,
+    endpoints: dict[str, str] | None = None,
+    post_form: Callable[[str, dict], tuple[int, dict]] | None = None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """轮询登录流至下一态（管理面 GET 每次调用至多打一次 token 端点）：
+
+    - interval 未到 / authorization_pending / slow_down → pending；
+    - expired_token / access_denied / 流自身到期 → expired（终态）；
+    - 成功 → save_account 落档 + done（终态；重复轮询幂等返回 done）。
+    其余 HTTP 形态保守 pending（可重试；流 expires_at 兜底过期）。
+    """
+    if not isinstance(flow_id, str) or not _FLOW_ID_RE.fullmatch(flow_id):
+        raise OAuthError(f"oauth flow_id 非法：{flow_id!r}")
+    with _FLOWS_LOCK:
+        flow = _FLOWS.get(flow_id)
+        if flow is None:
+            raise OAuthError(f"oauth 登录流不存在：{flow_id}")
+    now = time.time() if now is None else now
+    if flow["status"] == "done":
+        return _flow_masked(flow)  # 幂等
+    if now >= flow["expires_at"]:
+        flow["status"] = "expired"
+        return _flow_masked(flow)
+    if now - flow["last_poll"] < flow["interval_s"]:
+        return _flow_masked(flow)  # 轮询间隔未到：不打端点
+    flow["last_poll"] = now
+    post = post_form or _http_post_form
+    ep = flow["endpoints"] if endpoints is None else _endpoints_with(endpoints)
+    status, body = post(ep["token"], {
+        "grant_type": _DEVICE_GRANT,
+        "device_code": flow["device_code"],
+        "client_id": flow["client_id"],
+        "code_verifier": flow["verifier"],
+    })
+    if status == 200 and isinstance(body.get("access_token"), str) \
+            and body["access_token"]:
+        expires_in = body.get("expires_in")
+        if not isinstance(expires_in, (int, float)) \
+                or isinstance(expires_in, bool) or expires_in <= 0:
+            return _flow_masked(flow)  # 形态非法保守 pending（可重试）
+        save_account(root, flow["account_id"], provider=flow["provider"],
+                     access_token=body["access_token"],
+                     refresh_token=body.get("refresh_token")
+                     if isinstance(body.get("refresh_token"), str) else "",
+                     expires_at=now + float(expires_in),
+                     scope=body.get("scope")
+                     if isinstance(body.get("scope"), str) else "")
+        flow["status"] = "done"
+        return _flow_masked(flow)
+    err = body.get("error")
+    if err in ("authorization_pending", "slow_down"):
+        return _flow_masked(flow)
+    if err in ("expired_token", "access_denied"):
+        flow["status"] = "expired"
+    return _flow_masked(flow)
+
+
+def codex_refresh_refresher(
+    *,
+    endpoints: dict[str, str] | None = None,
+    post_form: Callable[[str, dict], tuple[int, dict]] | None = None,
+    client_id: str = CODEX_CLIENT_ID,
+) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """S1 refresher hook 的 Codex 真实现（refresh_token grant）。
+
+    失败两型（F-O4-1，与 refresh_if_needed 分立语义配套）：
+    - 传输失败/5xx/429 → OAuthTransportError（不落 expired——响应未达或非
+      终态，轮转状态未知）；
+    - 4xx 终态拒绝 / 无 refresh_token → OAuthRejectedError（落 expired）；
+    - 200 形态非法 → ValueError（经 refresh_if_needed 落 expired）。
+    本 hook 只解析响应交还存储域——新 refresh/access 由 refresh_if_needed
+    原子落盘后才返回调用方启用（写先于用，先用后写不可能发生）。"""
+    ep = _endpoints_with(endpoints)
+    post = post_form or _http_post_form
+
+    def refresher(record: dict[str, Any]) -> dict[str, Any]:
+        refresh_token = record.get("refresh_token")
+        if not isinstance(refresh_token, str) or not refresh_token:
+            raise OAuthRejectedError("oauth 账号无 refresh_token（不可刷新）")
+        status, body = post(ep["refresh"], {
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": client_id,
+        })
+        if status == 200:
+            access = body.get("access_token")
+            expires_in = body.get("expires_in")
+            if not isinstance(access, str) or not access \
+                    or not isinstance(expires_in, (int, float)) \
+                    or isinstance(expires_in, bool) or expires_in <= 0:
+                raise ValueError("刷新响应形态非法（缺 access_token/expires_in）")
+            out: dict[str, Any] = {"access_token": access,
+                                   "expires_at": time.time() + float(expires_in)}
+            if isinstance(body.get("refresh_token"), str) \
+                    and body["refresh_token"]:
+                out["refresh_token"] = body["refresh_token"]
+            if isinstance(body.get("scope"), str) and body["scope"]:
+                out["scope"] = body["scope"]
+            return out
+        if status == 429 or status >= 500:
+            raise OAuthTransportError(f"刷新端点暂不可用（HTTP {status}）")
+        raise OAuthRejectedError(f"刷新被拒绝（HTTP {status}）")
+
+    return refresher
+
+
+def revoke_account(
+    root: Path,
+    account_id: str,
+    *,
+    endpoints: dict[str, str] | None = None,
+    post_form: Callable[[str, dict], tuple[int, dict]] | None = None,
+    client_id: str = CODEX_CLIENT_ID,
+) -> dict[str, Any]:
+    """注销删档：撤销端点调用尽力而为（传输/HTTP 失败不阻断删档），随后
+    原子移除账号文件。返回掩码回执（无 token）。"""
+    validate_account_id(account_id)
+    ep = _endpoints_with(endpoints)
+    post = post_form or _http_post_form
+    record = load_account(root, account_id)
+    if record is None:
+        raise OAuthError(f"oauth 账号不存在：{account_id}")
+    token = record.get("refresh_token") or record.get("access_token") or ""
+    if isinstance(token, str) and token:
+        try:
+            post(ep["revoke"], {"token": token, "client_id": client_id})
+        except OAuthError:
+            pass  # 尽力而为：撤销失败不阻断删档（错误文本不透传，R-O4-2）
+    with _oauth_lock:
+        account_path(root, account_id).unlink(missing_ok=True)
+    return {"account_id": account_id,
+            "provider": record.get("provider"),
+            "status": "deleted"}
