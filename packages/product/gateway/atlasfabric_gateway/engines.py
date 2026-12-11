@@ -289,6 +289,9 @@ class EngineManager:
         self._inflight_lock = threading.Lock()
         self._inflight: dict[str, int] = {}
         self._last_activity: dict[str, float] = {}
+        # S7：引擎健康快照缓存（EngineHealthMonitor 独立节拍写入；数据面/
+        # 池就绪门快照读，不在此现做探活）
+        self._health_cache: dict[str, str] = {}
 
     # ---- 数据面在途/活动记账（S9；mgr 由 server 数据面喂给） ----
     def request_begin(self, engine_id: str) -> None:
@@ -318,6 +321,17 @@ class EngineManager:
         with self._inflight_lock:
             self._inflight.pop(engine_id, None)
             self._last_activity.pop(engine_id, None)
+        self._health_cache.pop(engine_id, None)  # S7：停止即出健康账
+
+    # ---- 引擎健康快照（S7；EngineHealthMonitor 独立节拍写入） ----
+    def note_health(self, engine_id: str, state: str) -> None:
+        """健康采集节拍写入快照（healthy/starting/unhealthy）；调用方 =
+        EngineHealthMonitor 节拍与 start 就绪门播种——绝不逐请求探活。"""
+        self._health_cache[engine_id] = state
+
+    def cached_health(self, engine_id: str) -> str | None:
+        """快照读：None = 未观测（不参与池就绪判定，S5b #2 语义保持）。"""
+        return self._health_cache.get(engine_id)
 
     # ---- 分类 ----
     def classify(self, engine_id: str, spec: dict) -> tuple[str, int | None]:
@@ -426,8 +440,10 @@ class EngineManager:
                 self._kill_process_group(proc.pid, grace=3)
                 self.store.set_engine(engine_id, None)
                 raise
+            health = self.probe_health(spec)
+            self.note_health(engine_id, health)  # S7：启动即播种健康快照
             return {"status": "started", "pid": proc.pid, "port": spec["port"],
-                    "health": self.probe_health(spec)}
+                    "health": health}
 
     def _wait_ready(self, engine_id: str, spec: dict,
                     proc: subprocess.Popen | None = None) -> None:
@@ -516,8 +532,10 @@ class EngineManager:
             self.store.set_engine(engine_id, None)
             self._forget_runtime_counters(engine_id)  # S9：计数清零
             raise
+        health = self.probe_health(spec)
+        self.note_health(engine_id, health)  # S7：启动即播种健康快照
         return {"status": "started", "container_id": container_id,
-                "port": port, "health": self.probe_health(spec)}
+                "port": port, "health": health}
 
     def _log_tail_block(self, engine_id: str, lines: int = 20,
                         max_chars: int = 2000) -> str:
@@ -1095,6 +1113,83 @@ class IdleReaper:
 
     def is_running(self) -> bool:
         return bool(self._thread is not None and self._thread.is_alive())
+
+
+class EngineHealthMonitor:
+    """引擎健康周期采集（S7，F-A 定稿三条）：独立节拍线程——绝不在数据面/
+    build_runtime_view 调用点现做探活（I13 同纪律：热路径不得逐请求同步支付；
+    本类 tick/probe_once 为节拍面，测试可手动驱动）。只探 owned 引擎（非自有
+    端口上的外来服务不进健康账）；probe 复用既有 budget 语义（单拍总预算
+    分摊到逐引擎剩余窗）；探活不可达/超时/异常 → unhealthy（F-A②，fail-safe
+    不吸流）。engine_states.health 为快照读（mgr 缓存）——路由决策容忍一个
+    采集节拍的时滞（F-A③）。prober 可注入（测试）。"""
+
+    def __init__(self, mgr: "EngineManager", *, interval_s: float = 30.0,
+                 budget_s: float = 5.0, prober=None):
+        self.mgr = mgr
+        self.interval_s = interval_s
+        self.budget_s = budget_s
+        self._prober = prober if prober is not None else self._probe_engine
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name="engine-health")
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval_s):
+            try:
+                self.tick()
+            except Exception:  # noqa: BLE001 — 采集线程绝不带崩网关
+                pass
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+
+    def is_running(self) -> bool:
+        return bool(self._thread is not None and self._thread.is_alive())
+
+    def tick(self) -> dict[str, str]:
+        """采集一拍（配置读取 + 扫描；测试/诊断可手动驱动）。"""
+        return self.probe_once(config.read_engines(self.mgr.root)["engines"])
+
+    def probe_once(self, engines_cfg: dict) -> dict[str, str]:
+        """单拍扫描：逐引擎 classify → owned 才探（budget=单拍剩余窗）。
+        返回本拍记入的健康态（不读 mgr 内部缓存——FakeMgr 亦可用）。"""
+        noted: dict[str, str] = {}
+        deadline = time.monotonic() + self.budget_s
+        for eid, spec in engines_cfg.items():
+            if not isinstance(spec, dict):
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break  # 单拍预算耗尽：余下引擎下拍再采（绝不拖穿节拍）
+            try:
+                kind, _ = self.mgr.classify(eid, spec)
+            except EngineOpError:
+                # 不可观测（探针/docker 不可用）→ 不吸流（F-A② fail-safe）
+                self.mgr.note_health(eid, "unhealthy")
+                noted[eid] = "unhealthy"
+                continue
+            if kind != "owned":
+                continue
+            try:
+                state = self._prober(eid, spec, remaining)
+            except Exception:  # noqa: BLE001 — 探活异常按非就绪收口
+                state = "unhealthy"
+            if state not in ("healthy", "starting"):
+                state = "unhealthy"  # unreachable/未知形 → 统一非就绪词汇
+            self.mgr.note_health(eid, state)
+            noted[eid] = state
+        return noted
+
+    def _probe_engine(self, eid: str, spec: dict, budget: float) -> str:
+        return self.mgr.probe_health(spec, budget=budget)
 
 
 def read_nvidia_smi(timeout: float = 5.0) -> dict:

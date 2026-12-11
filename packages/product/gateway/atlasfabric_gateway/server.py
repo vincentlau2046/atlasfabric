@@ -777,6 +777,7 @@ class GatewayServer(ThreadingHTTPServer):
     daemon_threads = True
     health = None  # UpstreamHealthMonitor（make_server 注入并启动）
     idle_reaper = None  # EngineIdleReaper（S9：make_server 注入并启动）
+    engine_health_monitor = None  # EngineHealthMonitor（S7：make_server 注入并启动）
     http_client = None  # 进程级上游 httpx.Client（make_server 注入，块7 O1 S2）
 
     def server_close(self):
@@ -784,6 +785,8 @@ class GatewayServer(ThreadingHTTPServer):
             self.health.stop()  # 探测线程随监听关闭（测试/进程退出不留悬线程）
         if self.idle_reaper is not None:
             self.idle_reaper.stop()  # S9：到期归还线程随监听关闭
+        if self.engine_health_monitor is not None:
+            self.engine_health_monitor.stop()  # S7：健康采集线程随监听关闭
         if self.http_client is not None:
             # 块7 O1 S2（#92 §2.1.1）：上游连接池随监听释放（空闲连接关闭、
             # 归还面收口——进程退出/测试停启不留悬 socket）
@@ -2347,6 +2350,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     "sleeping": mgr.store.get_sleeping() == eid,
                     "switching": mgr.switch_target == eid,
                     "removing": eid in removing,
+                    # 块9 O3 S7：健康快照读（独立节拍采集缓存；None=未观测，
+                    # 不参与池就绪判定）——本函数是快照组装点，绝不在此探活
+                    "health": mgr.cached_health(eid),
                 }
             return states
 
@@ -4892,6 +4898,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     idle_reaper = engine_mod.IdleReaper(mgr)
     srv.idle_reaper = idle_reaper
     idle_reaper.start()
+    # 块9 O3 S7：引擎健康周期采集（独立节拍；间隔取 config/health.json 与
+    # 上游探活同一运维面）——随 GatewayServer 生命周期启停
+    engine_health = engine_mod.EngineHealthMonitor(
+        mgr, interval_s=config.read_health_config(root)["interval_s"])
+    srv.engine_health_monitor = engine_health
+    engine_health.start()
     srv.mgr = mgr  # 测试/视图经 server.mgr 访问互斥态（switch_target 等）
     srv.anomalies = anomalies  # ③-3：异常缓冲（测试与诊断入口）
     # 块7 O1 S2（#92 §2.1.1）：进程级上游 httpx.Client——连接池
