@@ -503,9 +503,21 @@ class QuotaStore:
             entry = providers_out.setdefault(
                 provider, {"preset_id": None, "probe": None, "accounts": []})
             window: dict[str, Any] | None = None
-            if not s.get("expired") and provider == oauth_mod.CODEX_PROVIDER:
+            # S7 实锚（e2e 步 35f）：过期但可刷新（has_refresh）账号的视图
+            # 构建即复活路径——fetch_codex_window 先单飞刷新（成功清 expired
+            # 落档）再取窗口；刷新终态拒绝则维持 expired、窗口 None（不误
+            # 报）。视图/刷新面付这一次刷新往返（60s TTL + admin 频度），
+            # 热路径选号器零网络纪律不变（选号仍跳过 expired——复活由本面
+            # 完成后下一轮选号自然恢复候选）。
+            if provider == oauth_mod.CODEX_PROVIDER \
+                    and (not s.get("expired") or s.get("has_refresh")):
                 window = fetch_codex_window(self.root, s.get("account_id"),
                                             endpoints=self._endpoints)
+                if s.get("expired"):
+                    fresh = oauth_mod.account_status(
+                        self.root, s.get("account_id") or "")
+                    if fresh is not None:
+                        s = fresh  # 复活/失败后的最新掩码态，不回显旧快照
             entry["accounts"].append({
                 "account_id": s.get("account_id"),
                 "expired": bool(s.get("expired")),

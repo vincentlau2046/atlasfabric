@@ -320,6 +320,43 @@ class QuotaViewHttpTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIsNone(out["providers"]["synthetic-quota-prov"]["probe"])
 
+    def test_admin_quota_view_revives_expired_refreshable_account(self):
+        """S7 实锚（e2e 步 35f）：过期但可刷新（has_refresh）账号的视图构建
+        即复活路径——先单飞刷新（成功清 expired 落档）再取窗口；视图掩码态
+        如实反映复活后状态，不回显构建前快照。热路径选号器零网络纪律不变
+        （选号仍跳过 expired——复活由视图/刷新面完成）。"""
+        oauth.save_account(self.gw.root, "acct-stale", provider="codex",
+                           access_token="synthetic-access-stale",
+                           refresh_token="synthetic-refresh-seeded",
+                           expires_at=int(time.time()) - 10)  # 已过期
+        self.fake.valid_refresh.add("synthetic-refresh-seeded")
+        code, out = _call(self.gw.base_url, "GET", "/admin/quota")
+        self.assertEqual(code, 200)
+        accts = out["providers"]["codex"]["accounts"]
+        self.assertEqual(len(accts), 1)
+        self.assertEqual(accts[0]["account_id"], "acct-stale")
+        self.assertFalse(accts[0]["expired"])
+        self.assertEqual(accts[0]["window"]["five_hour"]["used_percent"], 20.0)
+        # 复活落档：expired 标记清除 + 凭据已按桩严格轮转（下一代）
+        rec = oauth.load_account(self.gw.root, "acct-stale")
+        self.assertIsNotNone(rec)
+        self.assertFalse(rec.get("expired"))
+        self.assertEqual(rec["refresh_token"], "synthetic-refresh-1")
+
+    def test_admin_quota_view_expired_unrefreshable_stays_expired(self):
+        """终态拒绝（refresh 无效）账号：视图尝试刷新失败 → expired 维持、
+        窗口 None（不误报）——与复活路径同一门，失败语义如实。"""
+        oauth.save_account(self.gw.root, "acct-dead", provider="codex",
+                           access_token="synthetic-access-dead",
+                           refresh_token="synthetic-refresh-dead",
+                           expires_at=int(time.time()) - 10)
+        code, out = _call(self.gw.base_url, "GET", "/admin/quota")
+        self.assertEqual(code, 200)
+        accts = out["providers"]["codex"]["accounts"]
+        self.assertEqual(len(accts), 1)
+        self.assertTrue(accts[0]["expired"])
+        self.assertIsNone(accts[0]["window"])
+
     def test_admin_quota_refresh_forces_reprobe(self):
         code, out = _call(self.gw.base_url, "GET", "/admin/quota")
         self.assertEqual(code, 200)
