@@ -27,6 +27,40 @@ def _sql_cutoff(from_ts: str | None) -> str | None:
 # 观测实测负载）。
 POOL_ROWS_MAX = 20000
 
+# pool_summary v1 形白名单（S3e-3，安全评审六批 #4）：读取沿收口——写入面
+# record() 不过滤（json.dumps 透传 writer 给定形态），手改 DB / writer 版本
+# 漂移的遗留键不得经 /api/requests 响应外泄。三层：顶层 / 目标身份 / 逐
+# attempt 记录（build_pool_summary v1 全字段）。
+_POOL_SUMMARY_V1_KEYS = frozenset({
+    "v", "pool", "protocol", "config_revision", "requested_model",
+    "first_attempted", "final_target", "attempt_count", "retry_count",
+    "fallback_count", "outcome", "attempts"})
+_POOL_SUMMARY_TARGET_KEYS = frozenset({
+    "candidate_id", "provider", "requested_model_id", "actual_model_id"})
+_POOL_SUMMARY_ATTEMPT_KEYS = frozenset({
+    "ordinal", "candidate_id", "route", "status", "error", "committed",
+    "ok", "admitted", "duration_ms", "stream", "ttft_ms", "tokens_in",
+    "tokens_out", "usage_known"})
+
+
+def _pool_summary_read_shape(summary):
+    """读取沿 v1 形白名单：非 dict 原样返回（recent 外层再跳过）；已知键
+    逐层保留、未知键剥离（遗留 caller-supplied 字段不外泄）。"""
+    if not isinstance(summary, dict):
+        return summary
+    out = {k: v for k, v in summary.items() if k in _POOL_SUMMARY_V1_KEYS}
+    for key in ("first_attempted", "final_target"):
+        target = out.get(key)
+        if isinstance(target, dict):
+            out[key] = {k: v for k, v in target.items()
+                        if k in _POOL_SUMMARY_TARGET_KEYS}
+    attempts = out.get("attempts")
+    if isinstance(attempts, list):
+        out["attempts"] = [
+            {k: v for k, v in a.items() if k in _POOL_SUMMARY_ATTEMPT_KEYS}
+            if isinstance(a, dict) else a for a in attempts]
+    return out
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -169,7 +203,10 @@ class RequestLog:
                 d = dict(zip(cols, row))
                 if d.get("pool_summary"):
                     try:
-                        d["pool_summary"] = json.loads(d["pool_summary"])
+                        # S3e-3（安全评审六批 #4）：读取沿 v1 形白名单——
+                        # 遗留/漂移键在响应沿剥离（落盘迁移延窗记账）
+                        d["pool_summary"] = _pool_summary_read_shape(
+                            json.loads(d["pool_summary"]))
                     except ValueError:
                         pass  # 损坏摘要原样透出（诊断面不炸）
                 rows.append(d)

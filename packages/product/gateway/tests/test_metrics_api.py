@@ -584,12 +584,14 @@ class Block11S3cObservabilityAuthTest(unittest.TestCase):
         self.assertIn("# restricted", prom)                # 降级说明在场
         code, _h, out = self._get("/api/requests?limit=5", key=None)
         self.assertEqual(code, 200)
-        self.assertEqual(out["restricted_sections"], ["requests.pool_summary"])
+        # S3e-2：受限行显式白名单——身份字段全部留在 detail 门内
+        self.assertEqual(out["restricted_sections"], ["requests.detail"])
         for row in out["requests"]:
-            self.assertNotIn("pool_summary", row)   # 原始 summary 剔除
+            for field in ("pool_summary", "model", "upstream", "provider",
+                          "key_name"):
+                self.assertNotIn(field, row, field)
             self.assertIn("ts", row)                # 行骨架保留
             self.assertIn("status", row)
-            self.assertIn("model", row)             # 身份列保留（console 常规路径）
 
     def test_enforced_with_credential_full_detail(self):
         code, _h, out = self._get("/api/requests?limit=5", key=KEY)
@@ -599,8 +601,9 @@ class Block11S3cObservabilityAuthTest(unittest.TestCase):
         self.assertIn("atlasfabric_requests_by_model_total", prom)
 
     def test_console_normal_path_not_locked_out(self):
-        # 按核实机制模拟 console：同源、无凭据 fetch——三条路由均 200 且
-        # console 消费的核心形状在场（totals/行骨架/身份列），不 401 不锁死。
+        # 按核实机制模拟 console：同源、无凭据 fetch——路由均 200、页面核心
+        # 形状在场（totals/行骨架），不 401 不锁死；身份明细按 S3e-2 白名单
+        # 留在 detail 门内（console 明细为降级态，接钥匙面=S7 事项）。
         # 先落一行请求账（404 no_route 也入账）供行形状断言。
         req = urllib.request.Request(
             f"{self.gw.base_url}/v1/chat/completions",
@@ -616,8 +619,8 @@ class Block11S3cObservabilityAuthTest(unittest.TestCase):
             code, _h, out = self._get(path, key=None)
             self.assertEqual(code, 200, path)
         code, _h, out = self._get("/api/requests?limit=5", key=None)
-        self.assertIn("model", out["requests"][0])
         self.assertIn("route", out["requests"][0])
+        self.assertIn("status", out["requests"][0])
         code, _h, out = self._get("/api/metrics?window=24h", key=None)
         self.assertIn("totals", out)
         self.assertIn("by_status", out)
@@ -683,6 +686,99 @@ class Block11S3cPoolSummaryScrubTest(unittest.TestCase):
         self.assertEqual(code, 200, out)
         summary = self._latest_pool_summary()
         self.assertEqual(summary["requested_model"], "[redacted]")  # RED：原样落库
+
+
+class Block11S3eTests(unittest.TestCase):
+    """S3e（安全评审六批）：
+    - S3e-1（#1）：/metrics scrape 面两态 no-store（Bearer 与 x-api-key
+      认证形态同验——差异化响应不可被缓存旁路）。
+    - S3e-2（#2）：请求行受限面改**显式白名单**——身份字段（model/upstream/
+      provider/key_name）与原始 pool_summary 一律留在 detail 门内；行骨架
+      （ts/route/status/耗时/字节/tokens 计数面）保留。
+    - S3e-3（#4）：recent() 读时对 pool_summary 做 v1 形白名单——writer
+      漂移/手改 DB 的遗留键不外泄（落盘迁移延窗：涉存量数据迁移面，收官
+      审计裁决）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        config.write_keys(self.gw.root, [{"id": "k1", "key": KEY}], 0)
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _get(self, path, key=KEY, xkey=False):
+        headers = {}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        if xkey:
+            headers = {"x-api-key": key or KEY}
+        req = urllib.request.Request(f"{self.gw.base_url}{path}",
+                                     headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, dict(r.headers), json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), json.loads(e.read())
+
+    def _get_text(self, path, headers):
+        req = urllib.request.Request(f"{self.gw.base_url}{path}",
+                                     headers=headers)
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, dict(r.headers), r.read().decode()
+
+    def _seed_row(self):
+        req = urllib.request.Request(
+            f"{self.gw.base_url}/v1/chat/completions",
+            data=json.dumps({"model": "never-declared", "messages": []}).encode(),
+            method="POST",
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {KEY}"})
+        try:
+            urllib.request.urlopen(req, timeout=5)
+        except urllib.error.HTTPError:
+            pass  # 404 no_route 行照记
+
+    def test_scrape_no_store_both_states_and_auth_forms(self):
+        for headers in ({"Authorization": f"Bearer {KEY}"},
+                        {"x-api-key": KEY},
+                        {}):
+            with self.subTest(form=sorted(headers) or "anonymous"):
+                _s, hdrs, _body = self._get_text("/metrics", headers)
+                self.assertEqual(hdrs.get("Cache-Control"), "no-store")
+
+    def test_scrape_x_api_key_form_gets_full_detail(self):
+        _s, _h, body = self._get_text("/metrics", {"x-api-key": KEY})
+        self.assertIn("atlasfabric_requests_by_model_total", body)
+
+    def test_requests_restricted_explicit_whitelist(self):
+        self._seed_row()
+        _s, _h, out = self._get("/api/requests?limit=5", key=None)
+        row = out["requests"][0]
+        for field in ("model", "upstream", "provider", "key_name",
+                      "pool_summary"):
+            self.assertNotIn(field, row, field)   # RED：身份列现状透出
+        for field in ("ts", "route", "status", "duration_ms",
+                      "tokens_in", "tokens_out"):
+            self.assertIn(field, row, field)      # 行骨架保留
+        self.assertEqual(out["restricted_sections"], ["requests.detail"])
+
+    def test_recent_strips_legacy_pool_summary_fields(self):
+        # S3e-3：recent(limit) 路径读时 v1 形白名单（record 写入面不过滤——
+        # 手改 DB/writer 漂移形态在读取沿收口）
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        log = RequestLog(Path(td.name) / "requests.db")
+        summary = {"v": 1, "pool": "fabric-a", "outcome": "ok",
+                   "attempt_count": 1, "retry_count": 0, "fallback_count": 0,
+                   "legacy_field": "caller-supplied-legacy"}
+        log.record(route="/v1/chat/completions", model="m", upstream="u",
+                   status=200, duration_ms=5, request_bytes=1,
+                   response_bytes=1, pool_summary=summary)
+        row = log.recent(1)[0]
+        self.assertNotIn("legacy_field", row["pool_summary"])  # RED：原样透出
+        self.assertEqual(row["pool_summary"]["pool"], "fabric-a")  # v1 键保留
+        self.assertEqual(row["pool_summary"]["outcome"], "ok")
 
 
 class RenderPrometheusTest(unittest.TestCase):

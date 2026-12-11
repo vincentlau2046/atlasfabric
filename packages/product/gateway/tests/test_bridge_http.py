@@ -154,8 +154,9 @@ class BridgeHttpTest(unittest.TestCase):
         # 满载下读取可能抢先于 commit——有界重试等待行出现，行真缺失仍会失败。
         deadline = time.time() + 2.0
         while True:
-            with urllib.request.urlopen(
-                    f"{self.gw.base_url}/api/requests?limit=1", timeout=5) as r:
+            with urllib.request.urlopen(urllib.request.Request(
+             f"{self.gw.base_url}/api/requests?limit=1",
+             headers={"Authorization": f"Bearer {KEY}"}), timeout=5) as r:
                 rows = json.loads(r.read())["requests"]
             if rows:
                 return rows[0]
@@ -465,8 +466,9 @@ class BridgeFixPassTest(unittest.TestCase):
         # 同 BridgeHttpTest：响应 flush 后落库存在时序余量，轮询等行。
         deadline = time.time() + 2.0
         while True:
-            with urllib.request.urlopen(
-                    f"{self.gw.base_url}/api/requests?limit=1", timeout=5) as r:
+            with urllib.request.urlopen(urllib.request.Request(
+             f"{self.gw.base_url}/api/requests?limit=1",
+             headers={"Authorization": f"Bearer {KEY}"}), timeout=5) as r:
                 rows = json.loads(r.read())["requests"]
             if rows:
                 return rows[0]
@@ -704,8 +706,9 @@ class XApiKeyBridgeTest(unittest.TestCase):
         # 评审 Important：成功路径响应可先于审计落库可见——轮询等行，禁裸读 [0]
         deadline = time.monotonic() + 5
         while True:
-            with urllib.request.urlopen(
-                    f"{self.gw.base_url}/api/requests?limit=1", timeout=5) as r:
+            with urllib.request.urlopen(urllib.request.Request(
+             f"{self.gw.base_url}/api/requests?limit=1",
+             headers={"Authorization": f"Bearer {KEY}"}), timeout=5) as r:
                 rows = json.loads(r.read())["requests"]
             if rows:
                 return rows[0]

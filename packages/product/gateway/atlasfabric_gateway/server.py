@@ -57,6 +57,15 @@ INFERENCE_PATHS = (CHAT_COMPLETIONS, ANTHROPIC_MESSAGES, RESPONSES)
 _POOL_ENTRY_RE = re.compile(
     r"^/pool/([^/]+)/v1/(chat/completions|messages|models)$")
 
+# S3e-2（安全评审六批 #2）：/api/requests 受限行显式白名单——身份字段
+# （model/upstream/provider/key_name）与原始 pool_summary 留在 detail 门内；
+# 保留面 = 行骨架计数（ts/route/status/耗时/字节/TTFT/tokens；error 为
+# C1 固定码面，不含身份标签）。
+_REQUESTS_ROW_SAFE_FIELDS = frozenset({
+    "ts", "route", "status", "duration_ms", "request_bytes",
+    "response_bytes", "error", "ttft_ms", "tokens_in",
+    "tokens_in_cached", "tokens_out"})
+
 # A-B1（块6 T9，bridge-packs D3-6）：云出站显式 User-Agent（IF
 # forwarder.py:33-36 同构——缺 UA 被云入口边缘 CDN 判客户端签名封禁
 # 403/1010，urllib/http.client 缺省不发 UA 或发解释器签名）。仅云分支携带
@@ -1424,6 +1433,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 body = text.encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+                # S3e-1（安全评审六批 #1）：抓取面两态 no-store——认证形态
+                # （Bearer/x-api-key 经 _telemetry_detail_allowed 判定）与
+                # restricted 同加，差异化响应不可被缓存旁路。
+                self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -3611,16 +3624,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 limit = 50
             limit = max(1, min(limit, 500))
             rows = log.recent(limit)
-            # S3c-3（安全评审五批 #1，共享观测授权策略）：受限面仅剔除原始
-            # pool_summary 逐跳轨迹（候选身份/provider/逐跳明细）——model/
-            # upstream 身份列为 console 常规路径无凭据渲染的既有消费面
-            #（事实链核实），保留不锁死；行骨架（ts/route/status/耗时/字节/
-            # tokens）保留。model 值本身已经 _acct_safe_model 脱敏。
+            # S3e-2（安全评审六批 #2，收窄 S3c-3 初版）：受限行改**显式白
+            # 名单**——身份字段（model/upstream/provider/key_name）与原始
+            # pool_summary 一律留在 detail 门内（含 console：无凭据明细为
+            # 降级态，接钥匙面=S7 事项）；行骨架（ts/route/status/耗时/
+            # 字节/tokens 计数面）保留。
             if not self._telemetry_detail_allowed():
                 rows = [{k: v for k, v in row.items()
-                         if k != "pool_summary"} for row in rows]
+                         if k in _REQUESTS_ROW_SAFE_FIELDS} for row in rows]
                 self._json(200, {"requests": rows,
-                                 "restricted_sections": ["requests.pool_summary"]},
+                                 "restricted_sections": ["requests.detail"]},
                            headers={"Cache-Control": "no-store"})
                 return
             # S3c-1 同理据：本路由自 S3c-3 起为凭据差异化响应——两态同加

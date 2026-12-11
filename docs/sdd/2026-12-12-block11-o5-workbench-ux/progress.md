@@ -117,3 +117,12 @@
 | P-O5-1 | day/month 自然窗时区锚二选一 | **裁决=本地锚（R-O5-7）**：_boundary_epoch 改 localtime/mktime（本地午夜/月首 → epoch → UTC ISO cutoff 与存储同轴，_sql_cutoff 归一比较）；DST tm_isdst=-1 交本机规则；推翻 S3 初版 UTC 锚并如实改注；测试 TZ 注入钉死（UTC 退化形 + Asia/Shanghai 本地 00:30 归当日 + 本地跨月首） | observability._boundary_epoch |
 | P-O5-3 | by_pool 存量 NULL pool_summary 行口径 | **R-O5-8**：NULL 行排除（window_pool_rows 既有 WHERE 门，聚合测试已钉）+ 响应增 `by_pool_note` 固定说明字段；不做 (direct) 组（避免直连/池路由混淆） | observability.BY_POOL_NOTE；handler |
 | P-O5-2 | darwin 屏蔽面精确化 | **修正**：屏蔽面收窄为「仅 Linux CUDA 的容器框架」——vllm/sglang（CUDA 形）屏蔽，docker 形态不限 CUDA 不误伤（recommended[ docker]=True）；platform_note 文案随口径收窄；S2 断言调整 | deploy_wizard.deploy_options darwin 分支 |
+
+### 第七批（2026-12-12，vince-pc S3e 单 commit 收口）
+
+| # | 发现 | 处置 | 落点 |
+|---|---|---|---|
+| 1 | Prometheus /metrics 抓取面无 Cache-Control（两态差异化响应可被缓存旁路） | **no-store**：/metrics 两态同加（认证形态 Bearer/x-api-key 经共享策略判定，RED 含 x-api-key 形） | server /metrics |
+| 2 | /api/requests 受限面仅剥 pool_summary，身份列（model/upstream/provider/key_name）仍无凭据透出 | **显式白名单**（收窄 S3c-3 初版）：受限行只留行骨架计数（ts/route/status/耗时/字节/TTFT/tokens；error 为 C1 固定码面），身份字段一律留在 detail 门内（`_REQUESTS_ROW_SAFE_FIELDS`）；restricted_sections 标注改 requests.detail。console 无凭据明细为降级态——接钥匙面=S7 事项（与前批记账一致） | server._handle_requests_list |
+| 3 | recent(limit) 读路径遗留 caller-supplied 字段（事实核实：recent 为固定列清单，自由面=pool_summary JSON blob——record 写入透传 json.dumps、读回 verbatim，writer 漂移/手改 DB 的遗留键经 /api/requests 外泄） | **读取沿 v1 形白名单**：_pool_summary_read_shape 三层（顶层/目标身份/逐 attempt）剥遗留键；**落盘迁移（v7 或原地清洗）延窗**——涉存量数据迁移面，收官审计裁决 | requestlog._pool_summary_read_shape |
+| 4 | 路径选池请求 requested_model 持久化 | **裁定不改码**：O1 D5 既定语义（保留原请求模型名经脱敏展示，S3c-2 已对齐密文集脱敏）；再收窄损客户端误配诊断价值。重审窗口=收官审计 | ledger 本行 |
