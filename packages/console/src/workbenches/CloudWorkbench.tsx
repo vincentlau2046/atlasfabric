@@ -50,7 +50,6 @@ function fmtExpires(ts?: number | null): string {
 }
 
 export function CloudWorkbench() {
-  const qc = useQueryClient();
   const providersQ = useQuery({ queryKey: ["af-cloud-providers"], queryFn: fetchCloudProviders });
   const oauthQ = useQuery({ queryKey: ["af-oauth-accounts"], queryFn: async () => {
     const { data } = await apiGet<{ accounts: OAuthAccount[] }>("/admin/oauth/accounts");
@@ -144,25 +143,37 @@ export function CloudWorkbench() {
       <AddSourceDrawer open={addOpen} onClose={() => setAddOpen(false)} />
     </div>
   );
-
+}
 
 function AddSourceDrawer(props: { open: boolean; onClose: () => void }) {
+  const qc = useQueryClient();
   const presetsQ = useQuery({ queryKey: ["af-cloud-presets"], queryFn: fetchCloudPresets, enabled: props.open });
-  const [presetKey, setPresetKey] = useState("");
+  // S7i-2（安全评审十批 #2）：凭据独立态 = per-preset 键控输入——单一共享
+  // 输入会被串用到别的预设（跨预设凭据串用）；切换目标即天然隔离，提交
+  // 成功清空对应输入；在途防并发重复提交。
+  const [presetKeys, setPresetKeys] = useState<Record<string, string>>({});
+  const [inFlight, setInFlight] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [manual, setManual] = useState({ name: "", openai: "", anthropic: "", key: "" });
   if (!props.open) return null;
 
   const addPreset = async (presetId: string) => {
+    if (inFlight) return;   // 防并发重复提交
+    setInFlight(presetId);
     try {
-      await addCloudProviderPreset(presetId, presetKey);
+      await addCloudProviderPreset(presetId, presetKeys[presetId] ?? "");
       setNote(`${presetId} 已添加。`);
+      setPresetKeys((prev) => ({ ...prev, [presetId]: "" }));   // 成功清空对应凭据
       await qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
     } catch (e) {
       setNote(`添加失败：${apiErrorMessage(e)}`);
+    } finally {
+      setInFlight(null);
     }
   };
   const addManual = async () => {
+    if (inFlight) return;
+    setInFlight("manual");
     try {
       await addCloudProviderManual({
         name: manual.name, api_key: manual.key,
@@ -173,31 +184,34 @@ function AddSourceDrawer(props: { open: boolean; onClose: () => void }) {
       await qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
     } catch (e) {
       setNote(`添加失败：${apiErrorMessage(e)}`);
+    } finally {
+      setInFlight(null);
     }
   };
 
   return (
     <Drawer open onClose={props.onClose} title="添加接入源" ariaLabel="添加接入源">
       <div data-testid="cloud-add-drawer">
-        <h4 className="af-md__title">预设快添</h4>
+        <h4 className="af-md__title">预设快添（每预设独立凭据输入）</h4>
         {(presetsQ.data ?? []).map((p) => (
           <div key={p.id} className="af-sb__row">
             <div>
               <div className="af-sb__name">{p.display_name || p.id}</div>
               <div className="af-sb__hint af-product__muted">{p.id} · {p.model_count ?? "—"} 模型</div>
+              <input className="af-input" type="password" style={{ width: 220 }}
+                data-testid={`cloud-add-preset-key-${p.id}`}
+                placeholder="api_key（只经请求体透传）"
+                value={presetKeys[p.id] ?? ""}
+                onChange={(e) => setPresetKeys((prev) => ({ ...prev, [p.id]: e.target.value }))} />
             </div>
-            <button type="button" className="af-btn" onClick={() => void addPreset(p.id)}>添加</button>
+            <button type="button" className="af-btn af-btn--primary"
+              data-testid={`cloud-add-preset-apply-${p.id}`}
+              disabled={inFlight !== null}
+              onClick={() => void addPreset(p.id)}>
+              {inFlight === p.id ? "添加中…" : "添加"}
+            </button>
           </div>
         ))}
-        <label className="af-product__form">
-          预设凭据（api_key；只经请求体透传，本控制台不落任何存储）
-          <input className="af-input" type="password" data-testid="cloud-add-preset-key"
-            value={presetKey} onChange={(e) => setPresetKey(e.target.value)} />
-        </label>
-        <button type="button" className="af-btn" data-testid="cloud-add-preset-apply"
-          onClick={() => { const first = presetsQ.data?.[0]?.id; if (first) void addPreset(first); }}>
-          应用首项预设
-        </button>
         <h4 className="af-md__title">手填接入</h4>
         <div className="af-product__form">
           <label>名称<input className="af-input" data-testid="cloud-add-manual-name" value={manual.name}
@@ -209,6 +223,7 @@ function AddSourceDrawer(props: { open: boolean; onClose: () => void }) {
           <label>API Key<input className="af-input" type="password" data-testid="cloud-add-manual-key" value={manual.key}
             onChange={(e) => setManual((m) => ({ ...m, key: e.target.value }))} /></label>
           <button type="button" className="af-btn af-btn--primary" data-testid="cloud-add-manual-apply"
+            disabled={inFlight !== null}
             onClick={() => void addManual()}>添加</button>
         </div>
         {note && <p className="af-sb__hint af-product__muted">{note}</p>}
@@ -216,37 +231,59 @@ function AddSourceDrawer(props: { open: boolean; onClose: () => void }) {
     </Drawer>
   );
 }
-}
 
-/** 厂商编辑区（api_key 凭据形态）。 */
+/** 厂商编辑区（api_key 凭据形态）。
+ * S7i-3（十批 #3）：草稿 CAS——选定（挂载）即捕获 config_fingerprint；
+ * 提交体只带**显式编辑过的字段**（enabled/URL/key 各自 dirty 追踪）；
+ * 409 冲突 → 保留编辑 + 提示重载合并；enable 开关失败回滚服务端确认态。
+ * S7i-1（#2）：key 替换 payload 带 key_action:"replace"；网关对外部托管
+ * key 的报错如实浮出且不清输入；仅服务端确认成功后显示「已保存」并清空。
+ * S7i-4（#4）：探测结果绑定探测时 fingerprint，渲染前比对当前版本——
+ * 不匹配即丢弃（配置推进/凭据变更后既有结果失效）。
+ * S7i-5（#5，核出语义）：floor_models = enabled_models ∪ model_specs 键
+ * （cloud.py 实核）——声明面模型（model_specs 键）恒可路由，disable 对其
+ * 无效 → 锁定呈现「可路由（声明面）」不给无效控件；仅 user-added（非
+ * spec）模型提供有效 enable/disable。 */
 function ProviderDetail({ provider, quota }: {
   provider: CloudProvider;
   quota: QuotaView | undefined;
 }) {
   const qc = useQueryClient();
-  const [enabled, setEnabled] = useState(provider.enabled !== false);
-  const [openaiBase, setOpenaiBase] = useState(provider.openai_base ?? "");
-  const [anthropicBase, setAnthropicBase] = useState(provider.anthropic_base ?? "");
-  const [apiKey, setApiKey] = useState("");
-  const [probe, setProbe] = useState<string | null>(null);
+  // S7i-3：草稿期锚定（挂载即捕获，key={name} 切换重挂重锚）
+  const [draftFp] = useState(provider.config_fingerprint ?? "");
+  const serverEnabled = provider.enabled !== false;
+  const [draft, setDraft] = useState({
+    enabled: serverEnabled,
+    openaiBase: provider.openai_base ?? "",
+    anthropicBase: provider.anthropic_base ?? "",
+    apiKey: "",
+  });
+  const [probe, setProbe] = useState<{ text: string; fp: string } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [modelInput, setModelInput] = useState("");
   const name = provider.name;
   const models = useMemo(() => unionCloudModelIds(provider, []), [provider]);
+  const specBacked = useMemo(() => new Set((provider.model_specs ?? [])
+    .map((sp) => typeof sp === "string" ? sp : sp.id)), [provider]);
 
   const refresh = () => void qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
 
-  const update = async (changes: Record<string, unknown>) => {
-    const v = await postProviderUpdate(name, provider.config_fingerprint ?? "", changes);
+  const update = async (changes: Record<string, unknown>, opts?: { revertEnabled?: boolean }) => {
+    const v = await postProviderUpdate(name, draftFp, changes);
     if (v.kind === "ok") {
+      // S7i-1：仅服务端确认成功 → 已保存 + 清 key 输入
       setNote("已保存。");
-      setApiKey("");
+      setDraft((d) => ({ ...d, apiKey: "" }));
       await refresh();
     } else if (v.kind === "conflict") {
-      setNote("配置冲突：他端已更新——已刷新视图，请重做。");
+      // S7i-3：保留编辑 + 提示重载合并；enable 失败回滚服务端确认态
+      setNote("配置冲突：他端已更新——编辑已保留，请重载合并后重试。");
+      if (opts?.revertEnabled) setDraft((d) => ({ ...d, enabled: serverEnabled }));
       await refresh();
     } else {
+      // S7i-1：探测族/托管 key 错误如实浮出，key 输入保留
       setNote(`失败：${v.message}`);
+      if (opts?.revertEnabled) setDraft((d) => ({ ...d, enabled: serverEnabled }));
     }
   };
 
@@ -264,64 +301,88 @@ function ProviderDetail({ provider, quota }: {
   };
 
   const doProbe = async () => {
-    setProbe("探测中…");
+    // S7i-4：结果绑定探测时的 fingerprint
+    setProbe({ text: "探测中…", fp: draftFp });
     const res = await providerTest(name);
     const s = summarizeProviderTest(res);
-    setProbe(s.pass ? (s.msg || "连通正常") : (s.msg || "探测失败"));
+    setProbe({ text: s.pass ? (s.msg || "连通正常") : (s.msg || "探测失败"), fp: draftFp });
   };
 
   const probeQuota = quota?.providers?.[name]?.probe;
+  // S7i-4：渲染前比对——fingerprint 不匹配即丢弃旧结果
+  const probeVisible = probe !== null && probe.fp === (provider.config_fingerprint ?? draftFp);
 
   return (
     <div data-testid={`cloud-detail-${name}`}>
       <div className="af-sb__toolbar">
         <label className="af-switch" aria-label={`启用 ${name}`}>
           <input type="checkbox" data-testid={`cloud-enabled-${name}`}
-            checked={enabled}
-            onChange={(e) => { setEnabled(e.target.checked); void update({ enabled: e.target.checked }); }} />
+            checked={draft.enabled}
+            onChange={(e) => {
+              const next = e.target.checked;
+              setDraft((d) => ({ ...d, enabled: next }));
+              void update({ enabled: next }, { revertEnabled: true });
+            }} />
           <span className="af-switch__track"><span className="af-switch__thumb" /></span>
         </label>
         <strong>{provider.display_name || name}</strong>
         <button type="button" className="af-btn" data-testid={`cloud-probe-${name}`} onClick={() => void doProbe()}>探测连通性</button>
-        {probe !== null && (
-          <span className="af-sb__hint" data-testid={`cloud-probe-result-${name}`}>{probe}</span>
+        {probeVisible && (
+          <span className="af-sb__hint" data-testid={`cloud-probe-result-${name}`}>{probe.text}</span>
         )}
       </div>
       <div className="af-product__form">
         <label>OpenAI Base URL
-          <input className="af-input" data-testid={`cloud-openai-base-${name}`} value={openaiBase}
-            onChange={(e) => setOpenaiBase(e.target.value)} />
+          <input className="af-input" data-testid={`cloud-openai-base-${name}`} value={draft.openaiBase}
+            onChange={(e) => setDraft((d) => ({ ...d, openaiBase: e.target.value }))} />
         </label>
         <label>Anthropic Base URL
-          <input className="af-input" data-testid={`cloud-anthropic-base-${name}`} value={anthropicBase}
-            onChange={(e) => setAnthropicBase(e.target.value)} />
+          <input className="af-input" data-testid={`cloud-anthropic-base-${name}`} value={draft.anthropicBase}
+            onChange={(e) => setDraft((d) => ({ ...d, anthropicBase: e.target.value }))} />
         </label>
         <label>API Key（write-only：留空保持现值，GET 永不回显）
-          <input className="af-input" type="password" data-testid={`cloud-api-key-${name}`} value={apiKey}
+          <input className="af-input" type="password" data-testid={`cloud-api-key-${name}`} value={draft.apiKey}
             placeholder={provider.key_env_set ? "已由 env 配置" : "sk-…"}
-            onChange={(e) => setApiKey(e.target.value)} />
+            onChange={(e) => setDraft((d) => ({ ...d, apiKey: e.target.value }))} />
         </label>
         <div className="af-conn__row">
           <button type="button" className="af-btn af-btn--primary" data-testid={`cloud-save-${name}`}
             onClick={() => void update({
-              openai_base: openaiBase,
-              ...(anthropicBase ? { anthropic_base: anthropicBase } : {}),
-              ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
-              enabled,
+              // S7i-3：仅 dirty 字段入提交体
+              ...(draft.openaiBase !== (provider.openai_base ?? "")
+                ? { openai_base: draft.openaiBase } : {}),
+              ...(draft.anthropicBase !== (provider.anthropic_base ?? "") && draft.anthropicBase
+                ? { anthropic_base: draft.anthropicBase } : {}),
+              ...(draft.apiKey.trim()
+                // S7i-1：非空替换键 → key_action:"replace"
+                ? { api_key: draft.apiKey.trim(), key_action: "replace" } : {}),
+              ...(draft.enabled !== serverEnabled ? { enabled: draft.enabled } : {}),
             })}>
             保存接入配置
           </button>
-          {note && <span className="af-sb__hint af-product__muted">{note}</span>}
+          <span className="af-sb__hint af-product__muted" data-testid={`cloud-save-note-${name}`}>{note ?? ""}</span>
         </div>
         {probeQuota != null && (
           <p className="af-sb__hint af-product__muted">余量探针：{JSON.stringify(probeQuota)}</p>
         )}
       </div>
-      <h4 className="af-md__title">可路由模型（勾选即开放给 /v1/models 与池候选）</h4>
+      <h4 className="af-md__title">可路由模型（声明面锁定；user-added 模型勾选有效）</h4>
       <div className="af-quota__grid" data-testid={`cloud-models-${name}`}>
         {models.map((m) => {
-          const checked = (provider.enabled_models ?? []).includes(m);
           const alias = aliasOf(provider, m);
+          if (specBacked.has(m)) {
+            // S7i-5：声明面恒可路由——锁定呈现，不给无效控件
+            return (
+              <div key={m} className="af-quota__card" data-testid={`cloud-model-locked-${name}-${m}`}>
+                <span className="af-conn__row">
+                  <span>{m}</span>
+                  <Badge tone="info">可路由（声明面）</Badge>
+                  {alias && <Badge tone="neutral">别名 {alias}</Badge>}
+                </span>
+              </div>
+            );
+          }
+          const checked = (provider.enabled_models ?? []).includes(m);
           return (
             <label key={m} className="af-quota__card">
               <span className="af-conn__row">

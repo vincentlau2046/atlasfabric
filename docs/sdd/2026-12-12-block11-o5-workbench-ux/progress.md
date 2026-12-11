@@ -149,3 +149,13 @@
 | 2 | 草稿 CAS 失纪律：保存用**保存时**视图 revision——后台被他端推进后提交会静默覆盖 | **S7h-2**：草稿创建时捕获 engineId + revision，提交体恒用草稿创建时 expected_revision；409 → 保留未保存编辑 + 冲突提示（核对合并重试），绝不静默覆盖。RED：两轮 GET 间 revision 4→9 → 提交体 expected_revision=4 且 409 后输入值保留 | console LocalWorkbench draft/save |
 | 3 | argv/env 编辑 join("\n")/split+trim 往返破坏含换行/首尾空白/引号的参数元素 | **S7h-3**：高级区改 JSON 形态（argv 字符串数组 + env 对象的结构化真值文本框），保存时 parse 校验——非法 JSON 阻断保存并标注；RED：含换行+首尾空白+引号元素往返无损、`[not json` 阻断不发 PUT | console LocalWorkbench 高级折叠 |
 | 4 | 引擎 ID 动作 URL 段拼接未规范化 | **S7h-4（核后钉住）**：engineAction 已严格一次 encodeURIComponent（`/` → %2F、字面 `%` → %25，RED 双形态断言）；网关侧契约实核：`_handle_engine_action` 对 `urlsplit(self.path).path` 做 `path.split("/")` raw 段逐字匹配**无解码**（与 pool 入口同契约）——保留字符 id 在动作路由不可寻址，与引擎命名空间一致，测试注释钉住 | console api/af/engines.engineAction |
+
+### 第十一批（2026-12-12，vince-pc S7i 单 commit 收口——console CloudWorkbench）
+
+| # | 发现 | 处置 | 落点 |
+|---|---|---|---|
+| 1 | 凭据轮转虚报：key 替换无意图标注、外部托管 key 报错被吞、失败也显示成功 | **S7i-1**：非空替换键 payload 带 `key_action:"replace"`；网关对外部托管 key 的报错（external_key_managed 等 probe 族）如实浮出且**不清输入**；仅服务端确认成功后显示「已保存」并清空。RED：stub 回托管错误 → 错误显示+输入保留；成功回执 → 才清；无 key 编辑 → 不带 key_action | console CloudWorkbench.update |
+| 2 | 跨预设凭据串用：单一共享 presetKey 被所有预设 Add 按钮共用——A 的凭据可被串提交到 B | **S7i-2**：per-preset 键控凭据输入态（切目标天然隔离）；在途防并发重复提交；成功添加清空对应输入。RED：A 输入 key → B 输入为空；A 提交后 A 清空 | console AddSourceDrawer |
+| 3 | 草稿 CAS 失纪律：提交用渲染时指纹且全字段覆盖——他端推进后被静默覆盖 | **S7i-3**：对齐 S7h-2——挂载即捕获 config_fingerprint；提交体只带**显式编辑过的字段**（enabled/URL/key 各自 dirty 追踪）；409 → 保留编辑 + 提示重载合并；enable 开关失败回滚服务端确认态。RED：两轮间 fingerprint fp-1→fp-9 → 提交体带 fp-1 且仅 dirty 字段；409 后开关回滚 | console ProviderDetail |
+| 4 | 探测结果过期：连通性结果不绑定探测时配置版本——改配置后旧「通过」沿用 | **S7i-4**：doProbe 结果绑定探测时 fingerprint，渲染前与当前版本比对——不匹配即丢弃不显示；凭据变更（保存成功推进指纹）后既有结果自动失效。RED：探测后配置推进 → 旧结果不显示 | console ProviderDetail.doProbe |
+| 5 | spec 模型开关无效面 | **S7i-5（核出语义，如实钉住）**：cloud.py `floor_models = enabled_models ∪ model_specs 键`——声明面模型（model_specs 键）**恒可路由**，disable 对其无实效 → 渲染为「可路由（声明面）」锁定徽标、不给无效勾选控件；仅 user-added（非 spec）模型提供有效 enable/disable 勾选。RED：声明面三模型锁定无 checkbox；user-added 勾掉发 disable | console ProviderDetail 模型网格 |
