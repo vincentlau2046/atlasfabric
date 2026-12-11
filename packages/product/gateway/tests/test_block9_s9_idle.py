@@ -191,6 +191,48 @@ class ReaperTest(_IdleTestBase):
             release.set()
             t.join(timeout=5)
 
+    def test_reaper_draining_protocol_ordering(self):
+        # S9b-3：reaper 锁内置 draining 后、stop 完成前——新请求被拒
+        mgr, runner = self.make_mgr(_idle_docker_script())
+        spec = self.seed_owned(mgr)
+        observed = {}
+        real_stop = mgr.stop
+
+        def spy_stop(eid, s):
+            observed["begin_refused"] = mgr.request_begin(eid) is None
+            return real_stop(eid, s)
+
+        mgr.stop = spy_stop
+        try:
+            stopped = mgr.reap_idle_once({"e1": spec})
+        finally:
+            mgr.stop = real_stop
+        self.assertEqual(stopped, ["e1"])
+        self.assertTrue(observed["begin_refused"], observed)
+
+    def test_generation_token_stale_end_noop(self):
+        # S9b-4：request_begin 返回代际令牌；换代后旧请求 end 自动 no-op
+        mgr, _ = self.make_mgr(_idle_docker_script())
+        t1 = mgr.request_begin("e1")
+        self.assertIsNotNone(t1)
+        mgr._forget_runtime_counters("e1")  # 换代（stop→start 等价面）
+        t2 = mgr.request_begin("e1")
+        mgr.request_end("e1", t1)  # 旧代：no-op
+        self.assertEqual(mgr.inflight_count("e1"), 1)
+        mgr.request_end("e1", t2)
+        self.assertEqual(mgr.inflight_count("e1"), 0)
+
+    def test_reap_cooperative_cancel(self):
+        # S9b-5：取消事件置位后，扫描中的 reaper 不再发起引擎 stop
+        mgr, runner = self.make_mgr(_idle_docker_script())
+        spec = self.seed_owned(mgr)
+        cancel = threading.Event()
+        cancel.set()
+        stopped = mgr.reap_idle_once({"e1": spec}, cancelled=cancel)
+        self.assertEqual(stopped, [])
+        self.assertTrue(all(c[1] != "stop" for c in runner.calls))
+        self.assertIn("e1", mgr.store.read()["engines"])
+
 
 class ReaperWiringTest(unittest.TestCase):
     """reaper 随 GatewayServer 生命周期启停；间隔常量驱动。"""
@@ -282,11 +324,11 @@ class DataPlaneAccountingTest(unittest.TestCase):
 
         def begin(eid):
             recorded["begin"].append(eid)
-            orig_begin(eid)
+            return orig_begin(eid)
 
-        def end(eid):
-            recorded["end"].append(eid)
-            orig_end(eid)
+        def end(*a):
+            recorded["end"].append(a[0])
+            return orig_end(*a)
 
         self.mgr.request_begin, self.mgr.request_end = begin, end
         return recorded
@@ -337,3 +379,67 @@ class DataPlaneAccountingTest(unittest.TestCase):
         self._wait_inflight_zero("e1")
         self.assertIn("e1", recorded["end"])
         self.assertIsNotNone(self.mgr.last_activity("e1"))
+
+    # ---- S9b（第五批安全评审）：记账语义收口 ----
+
+    def test_direct_exception_releases_inflight(self):
+        # S9b-1：分支中途异常 → 计数归零（try/finally 恰一次释放）
+        from atlasfabric_gateway import proxy as proxy_mod
+        self._start_stub()
+        self._spy_inflight()
+        orig = proxy_mod.forward
+
+        def boom(*a, **kw):
+            raise RuntimeError("injected-forward-failure")
+
+        proxy_mod.forward = boom
+        try:
+            try:
+                call(f"{self.base}{CHAT}", "POST",
+                     {"model": "stub-model", "messages": [{"role": "user",
+                                                           "content": "hi"}]},
+                     headers=AUTH, timeout=10)
+            except Exception:
+                pass  # 异常收场面（连接被服务端中止）
+        finally:
+            proxy_mod.forward = orig
+        self._wait_inflight_zero("e1", timeout=10)
+
+    def test_pool_rejected_attempt_no_accounting(self):
+        # S9b-2：候选校验拒绝（畸形 /v1/messages → invalid_request）不触碰
+        # 计数/last_activity（被拒请求不刷新 idle 计时）。注：池路径畸形体的
+        # 信封形态（连接闭合而非 400 信封）系既有行为（S9b 前同面，与本记账
+        # 语义无关）——本用例断言记账面。
+        self._start_stub()
+        code, out = call(f"{self.base}/admin/pools", "PUT",
+                         {"expected_revision": 0,
+                          "pools": {"fabric-bad": {
+                              "enabled": True,
+                              "strategy": "priority_failover",
+                              "allowed_locations": ["local"],
+                              "allow_cross_location": False,
+                              "max_attempts": 3,
+                              "deadline_ms": 60000,
+                              "candidates": [{"id": "l1", "priority": 1,
+                                              "kind": "local",
+                                              "model_name": "stub-model"}]}}})
+        self.assertEqual(code, 200, out)
+        try:
+            code, out = call(f"{self.base}/v1/messages", "POST",
+                             {"model": "fabric-bad", "messages": 123},
+                             headers=AUTH, timeout=10)
+        except Exception:
+            pass  # 信封形态随响应路径而定——记账面断言如下
+        self.assertIsNone(self.mgr.last_activity("e1"))
+        self.assertEqual(self.mgr.inflight_count("e1"), 0)
+
+    def test_draining_blocks_new_requests(self):
+        # S9b-3：reaper 判停（draining 标记）→ request_begin 拒 → 池面按
+        # 未就绪改道（local_not_ready）
+        self._start_stub()
+        self.mgr._draining.add("e1")
+        code, out = call(f"{self.base}{CHAT}", "POST",
+                         {"model": "stub-model", "messages": []},
+                         headers=AUTH)
+        self.assertEqual(code, 503, out)
+        self.assertEqual(out.get("error"), "local_not_ready", out)

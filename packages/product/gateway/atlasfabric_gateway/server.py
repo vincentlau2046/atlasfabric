@@ -2766,7 +2766,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                body: bytes, t0: float, cproviders: dict,
                                engines_cfg: dict, upstreams_cfg: dict,
                                remaining: float,
-                               resp_mode: bool = False
+                               resp_mode: bool = False,
+                               local_engine_id: str | None = None
                                ) -> "pools_mod.AttemptResult":
             """块4 T5（修订 A）：池候选单次传输——非 200 缓冲不落笔（交动作表）、
             200 落笔即 committed、连接失败不写客户端；直路由转发段零改动。
@@ -2854,9 +2855,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # OpenAI 形（判定序 3 同款桥）。选择层已保证引擎就绪；
                 # 配置在途变更（候选消失）→ local_not_ready 交动作表。
                 model_name = c.get("model_name")
-                eng_id = next((eid for eid, es in (engines_cfg or {}).items()
-                               if isinstance(es, dict)
-                               and model_name in (es.get("models") or [])), None)
+                eng_id = local_engine_id
+                if eng_id is None:  # 兼容内部解析（直调形态）
+                    eng_id = next((eid for eid, es in (engines_cfg or {}).items()
+                                   if isinstance(es, dict)
+                                   and model_name in (es.get("models") or [])), None)
                 if eng_id is None:
                     return pools_mod.AttemptResult(status=None,
                                                    error="local_not_ready")
@@ -2936,110 +2939,123 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 恒带显式 UA，suppress 池模式同一组装）——缺 UA 同样暴露于
                 # 云入口边缘 CDN 客户端签名封禁
                 headers["User-Agent"] = CLOUD_USER_AGENT
+            _pf_token = None
+            if c.get("kind") == "local" and eng_id is not None:
+                # S9b-2：候选校验通过、即将实发才占额（被拒请求不占额
+                # 不刷 idle 计时）；S9b-3：draining → 按未就绪交动作表
+                _pf_token = mgr.request_begin(eng_id)
+                if _pf_token is None:
+                    return pools_mod.AttemptResult(status=None,
+                                                   error="local_not_ready")
             try:
-                # A-B2（块6 T9）：池路径剩余预算传导——pre-commit（connect/
-                # headers）超时 = 剩余预算（IF 终审 #7 同构，排队堆积防线；
-                # 块7 O1 S2：请求级 read 取 min(remaining,120)，connect/write
-                # 四段钳制见 proxy.forward）；committed 后独立 idle =
-                # max(remaining, LOCAL_STREAM_IDLE_TIMEOUT=300)（IF
-                # forwarder.py:184-239 #41/#42 同构），长推理静默不截断已提交流
-                resp = proxy.forward(
-                    base_url, upstream_path, upstream_body, headers,
-                    timeout=remaining,
-                    post_commit_idle=proxy.effective_post_commit_idle(remaining),
-                    client=self.server.http_client)
-            except proxy.UpstreamUnreachable as up:
-                # S3：phase 透传（R-O1-3）——connect 类供熔断 streak 计数
-                return pools_mod.AttemptResult(status=None, error="unreachable",
-                                               phase=up.phase)
-            if resp.status != 200:
-                # 动作表候选失败：捕获 Retry-After 后不落笔（iter_chunks finally 收口）
-                # A-B4（块6 T9）：双形解析（延迟秒数 + HTTP-date）+ 0..3600 钳制
-                retry_after = pools_mod.parse_retry_after(resp.header("Retry-After"))
-                # A-B5（块6 T9）：400 体 error.code ∈ 能力不匹配集 → incompatible
-                # 信号（动作表切下一候选不冷却，池 SDD R4）；排空收口同前，
-                # 失败候选体不采 usage，仅在 64KB 上限内采样供码提取
-                err_body = bytearray()
-                for chunk in resp.iter_chunks():
-                    if len(err_body) < 65536:
-                        err_body += chunk
-                incompatible = (
-                    resp.status == 400
-                    and pools_mod.upstream_error_code(bytes(err_body))
-                    in pools_mod.INCOMPATIBLE_UPSTREAM_CODES)
-                return pools_mod.AttemptResult(status=resp.status,
-                                               retry_after=retry_after,
-                                               incompatible=incompatible)
-            is_sse = "event-stream" in (resp.content_type or "").lower()
-            scanner = obs.SseUsageScanner(t0)
-            acc = bytearray()
-            self.close_connection = True
-            bridge_err = None  # 普通路径不经桥分支（直路由同形初始化）
-            rec_status = 200
-            # 落笔旗标：泵阶段一旦开始写客户端，后续异常一律按 committed 收场
-            #（防线：传输异常后绝不在同一连接写第二响应——协议腐坏防线）
-            self._pool_client_write = True
-            if bridge == "reverse" and is_sse:
-                # 反向桥：Anthropic SSE → chat.completion.chunk（0.1.19 S1）；
-                # responses 入站（S2）再链 ChatSseToResponses 出站两级链
-                machine = anthropic_reverse.AnthropicSseToChat(
-                    model=target_model)
-                if resp_mode:
-                    machine = ResponsesSseChain(machine, model=target_model)
-                sent, client_broken, upstream_broken, bridge_err = \
-                    self._bridge_sse_pump(resp, scanner, machine)
+                try:
+                    # A-B2（块6 T9）：池路径剩余预算传导——pre-commit（connect/
+                    # headers）超时 = 剩余预算（IF 终审 #7 同构，排队堆积防线；
+                    # 块7 O1 S2：请求级 read 取 min(remaining,120)，connect/write
+                    # 四段钳制见 proxy.forward）；committed 后独立 idle =
+                    # max(remaining, LOCAL_STREAM_IDLE_TIMEOUT=300)（IF
+                    # forwarder.py:184-239 #41/#42 同构），长推理静默不截断已提交流
+                    resp = proxy.forward(
+                        base_url, upstream_path, upstream_body, headers,
+                        timeout=remaining,
+                        post_commit_idle=proxy.effective_post_commit_idle(remaining),
+                        client=self.server.http_client)
+                except proxy.UpstreamUnreachable as up:
+                    # S3：phase 透传（R-O1-3）——connect 类供熔断 streak 计数
+                    return pools_mod.AttemptResult(status=None, error="unreachable",
+                                                   phase=up.phase)
+                if resp.status != 200:
+                    # 动作表候选失败：捕获 Retry-After 后不落笔（iter_chunks finally 收口）
+                    # A-B4（块6 T9）：双形解析（延迟秒数 + HTTP-date）+ 0..3600 钳制
+                    retry_after = pools_mod.parse_retry_after(resp.header("Retry-After"))
+                    # A-B5（块6 T9）：400 体 error.code ∈ 能力不匹配集 → incompatible
+                    # 信号（动作表切下一候选不冷却，池 SDD R4）；排空收口同前，
+                    # 失败候选体不采 usage，仅在 64KB 上限内采样供码提取
+                    err_body = bytearray()
+                    for chunk in resp.iter_chunks():
+                        if len(err_body) < 65536:
+                            err_body += chunk
+                    incompatible = (
+                        resp.status == 400
+                        and pools_mod.upstream_error_code(bytes(err_body))
+                        in pools_mod.INCOMPATIBLE_UPSTREAM_CODES)
+                    return pools_mod.AttemptResult(status=resp.status,
+                                                   retry_after=retry_after,
+                                                   incompatible=incompatible)
+                is_sse = "event-stream" in (resp.content_type or "").lower()
+                scanner = obs.SseUsageScanner(t0)
+                acc = bytearray()
+                self.close_connection = True
+                bridge_err = None  # 普通路径不经桥分支（直路由同形初始化）
                 rec_status = 200
-            elif bridge == "reverse":
-                sent, client_broken, upstream_broken, rec_status = \
-                    self._bridge_json_response(
-                        resp, scanner, target_model, acc,
-                        direction=("responses_rev" if resp_mode else "chat"))
-            elif resp_mode and is_sse:
-                # S2 responses 入站 × openai 上游候选：chunk 流 → Responses
-                # 事件流（记账仍吃上游原始行）
-                sent, client_broken, upstream_broken, bridge_err = \
-                    self._bridge_sse_pump(
-                        resp, scanner, ChatSseToResponses(model=target_model))
-                rec_status = 200
-            elif resp_mode:
-                # S2 responses 入站 × openai 上游候选非流式（含非 200 终态）
-                sent, client_broken, upstream_broken, rec_status = \
-                    self._bridge_json_response(resp, scanner, target_model,
-                                               acc, direction="responses")
-            elif bridge and is_sse:
-                sent, client_broken, upstream_broken, bridge_err = \
-                    self._bridge_sse_pump(
-                        resp, scanner, translate_mod.SseToAnthropic(model=target_model))
-                rec_status = 200
-            elif bridge:
-                sent, client_broken, upstream_broken, rec_status = \
-                    self._bridge_json_response(resp, scanner, target_model, acc)
-            else:
-                sent, client_broken, upstream_broken = self._passthrough_pump(
-                    resp, scanner, acc, is_sse)
-                rec_status = 200
-            if is_sse:
-                tokens_in, tokens_cached, tokens_out = scanner.result
-            else:
-                tokens_in, tokens_cached, tokens_out = obs.parse_usage(
-                    bytes(acc), resp.content_type or "")
-            scan_err = None
-            if scanner.error_seen:
-                scan_err = "inband_error"
-            elif scanner.overflow_seen:
-                scan_err = "sse_line_overflow"
-            premature = ("premature_eof"
-                         if is_sse and not scanner.completed and not bridge else None)
-            error = ("client_write_failed" if client_broken
-                     else ("upstream_disconnected" if upstream_broken
-                           else (bridge_err or scan_err or premature)))
-            ok = rec_status == 200 and error is None and not client_broken
-            committed = sent > 0
-            return pools_mod.AttemptResult(
-                ok=ok, committed=committed, status=rec_status, error=error,
-                ttft_ms=scanner.ttft_ms,
-                usage={"tokens_in": tokens_in, "tokens_in_cached": tokens_cached,
-                       "tokens_out": tokens_out, "sent": sent})
+                # 落笔旗标：泵阶段一旦开始写客户端，后续异常一律按 committed 收场
+                #（防线：传输异常后绝不在同一连接写第二响应——协议腐坏防线）
+                self._pool_client_write = True
+                if bridge == "reverse" and is_sse:
+                    # 反向桥：Anthropic SSE → chat.completion.chunk（0.1.19 S1）；
+                    # responses 入站（S2）再链 ChatSseToResponses 出站两级链
+                    machine = anthropic_reverse.AnthropicSseToChat(
+                        model=target_model)
+                    if resp_mode:
+                        machine = ResponsesSseChain(machine, model=target_model)
+                    sent, client_broken, upstream_broken, bridge_err = \
+                        self._bridge_sse_pump(resp, scanner, machine)
+                    rec_status = 200
+                elif bridge == "reverse":
+                    sent, client_broken, upstream_broken, rec_status = \
+                        self._bridge_json_response(
+                            resp, scanner, target_model, acc,
+                            direction=("responses_rev" if resp_mode else "chat"))
+                elif resp_mode and is_sse:
+                    # S2 responses 入站 × openai 上游候选：chunk 流 → Responses
+                    # 事件流（记账仍吃上游原始行）
+                    sent, client_broken, upstream_broken, bridge_err = \
+                        self._bridge_sse_pump(
+                            resp, scanner, ChatSseToResponses(model=target_model))
+                    rec_status = 200
+                elif resp_mode:
+                    # S2 responses 入站 × openai 上游候选非流式（含非 200 终态）
+                    sent, client_broken, upstream_broken, rec_status = \
+                        self._bridge_json_response(resp, scanner, target_model,
+                                                   acc, direction="responses")
+                elif bridge and is_sse:
+                    sent, client_broken, upstream_broken, bridge_err = \
+                        self._bridge_sse_pump(
+                            resp, scanner, translate_mod.SseToAnthropic(model=target_model))
+                    rec_status = 200
+                elif bridge:
+                    sent, client_broken, upstream_broken, rec_status = \
+                        self._bridge_json_response(resp, scanner, target_model, acc)
+                else:
+                    sent, client_broken, upstream_broken = self._passthrough_pump(
+                        resp, scanner, acc, is_sse)
+                    rec_status = 200
+                if is_sse:
+                    tokens_in, tokens_cached, tokens_out = scanner.result
+                else:
+                    tokens_in, tokens_cached, tokens_out = obs.parse_usage(
+                        bytes(acc), resp.content_type or "")
+                scan_err = None
+                if scanner.error_seen:
+                    scan_err = "inband_error"
+                elif scanner.overflow_seen:
+                    scan_err = "sse_line_overflow"
+                premature = ("premature_eof"
+                             if is_sse and not scanner.completed and not bridge else None)
+                error = ("client_write_failed" if client_broken
+                         else ("upstream_disconnected" if upstream_broken
+                               else (bridge_err or scan_err or premature)))
+                ok = rec_status == 200 and error is None and not client_broken
+                committed = sent > 0
+                return pools_mod.AttemptResult(
+                    ok=ok, committed=committed, status=rec_status, error=error,
+                    ttft_ms=scanner.ttft_ms,
+                    usage={"tokens_in": tokens_in, "tokens_in_cached": tokens_cached,
+                           "tokens_out": tokens_out, "sent": sent})
+            finally:
+                if _pf_token is not None:
+                    # S9b-2：finally 恰一次释放，只覆盖已受理尝试
+                    mgr.request_end(eng_id, _pf_token)
 
         def _handle_pool_inference(self, path: str, model: str, payload,
                                    body: bytes, t0: float, *,
@@ -3171,28 +3187,23 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return None
 
             def transport(cand, remaining):
-                # S9：池 local 候选在途/活动记账——try/finally 收口全部退出
-                # 路径（含腐坏防线 return 与异常）
-                _pf_eid = _pf_local_engine(cand)
-                if _pf_eid is not None:
-                    mgr.request_begin(_pf_eid)
+                # S9/S9b-2：池 local 候选在途/活动记账——占额移入
+                # _pool_forward_once 的候选受理点（校验通过、即将实发才
+                # begin；被拒请求不占额不刷 idle 计时）；腐坏防线原样
                 try:
-                    try:
-                        return self._pool_forward_once(
-                            cand, path, model, payload, body, t0, cproviders,
-                            engines_cfg, upstreams_cfg, remaining,
-                            resp_mode=resp_mode)
-                    except Exception:
-                        # 终审 I7 保守语义的腐坏防线：落笔后异常 → committed 形态
-                        # 收场（绝不写第二响应）；未落笔异常照常交动作表
-                        if getattr(self, "_pool_client_write", False):
-                            return pools_mod.AttemptResult(
-                                ok=False, committed=True, status=200,
-                                error="pool_transport_error")
-                        raise
-                finally:
-                    if _pf_eid is not None:
-                        mgr.request_end(_pf_eid)
+                    return self._pool_forward_once(
+                        cand, path, model, payload, body, t0, cproviders,
+                        engines_cfg, upstreams_cfg, remaining,
+                        resp_mode=resp_mode,
+                        local_engine_id=_pf_local_engine(cand))
+                except Exception:
+                    # 终审 I7 保守语义的腐坏防线：落笔后异常 → committed 形态
+                    # 收场（绝不写第二响应）；未落笔异常照常交动作表
+                    if getattr(self, "_pool_client_write", False):
+                        return pools_mod.AttemptResult(
+                            ok=False, committed=True, status=200,
+                            error="pool_transport_error")
+                    raise
 
             out = pools_mod.run_attempts(
                 {**pool_body, "name": model}, candidates, transport,
@@ -4421,251 +4432,265 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             attempts = (CLOUD_DIRECT_RETRIES + 1) if cloud_route else 1
             deadline = ((time.monotonic() + CLOUD_RETRY_WINDOW_S)
                         if cloud_route else None)
+            _af_token = None
             if eng_id is not None:
-                # S9：直路引擎在途/活动记账——到期归还不打断在途请求
-                #（F-B 锁内复查读同一计数）；结束点见下方三处收尾
-                mgr.request_begin(eng_id)
-            for attempt in range(attempts):
-                if attempt > 0:
-                    # 六波 6：recv(MSG_PEEK) 接收侧 EOF 不作取消信号——
-                    # 取消只由截止线/传输层证据驱动；未决重试照常，
-                    # 终态限流响应（含 Retry-After）照常交付
-                    if deadline - time.monotonic() <= 0:
-                        break  # 截止窗耗尽：不早打（二轮 M4 收场）
-                try:
-                    if cloud_route:
-                        # 二轮 M3：pre-response I/O 全程 enforce 同一绝对截止线
-                        #（forward 内 per-op 钳制 + 看门狗关连，迟到处期响应头
-                        # 在切 idle 前拒绝）；流式独立 idle 仅在最终响应接受后
-                        # 启用（循环不传 post_commit_idle）。块7 O1 S2：请求级
-                        # read=120（直路常量），四段超时钳制见 proxy.forward
-                        resp = proxy.forward(
-                            base_url, upstream_path, upstream_body, headers,
-                            timeout=_DIRECT_PRE_COMMIT_TIMEOUT_S,
-                            deadline=deadline,
-                            client=self.server.http_client)
-                    else:
-                        resp = proxy.forward(base_url, upstream_path,
-                                             upstream_body, headers,
-                                             client=self.server.http_client)
-                    unreachable = None
-                    resp_discarded = False
-                except proxy.UpstreamUnreachable as exc:
-                    unreachable, resp = exc, None
-                if unreachable is not None:
-                    if attempt < attempts - 1 and unreachable.retryable:
-                        self._emit("model", "warning", model, None,
-                                   "cloud_retry",
-                                   "直路云同目标重试（连接阶段失败）",
-                                   f"attempt={attempt + 1}/{attempts}"
-                                   f" phase={unreachable.phase}"
-                                   f" target={target_id}")
-                        delay = _cloud_backoff(attempt)
-                        # 二轮 M3：退避 sleep 前再查时间——装不下即止不越线
-                        if (deadline is not None
-                                and time.monotonic() + delay > deadline):
+                # S9/S9b：直路引擎在途/活动记账——占额返回代际令牌；
+                # draining（S9b-3）→ 未就绪 503 改道；try/finally 恰一次释放
+                _af_token = mgr.request_begin(eng_id)
+                if _af_token is None:
+                    self._record(req_route, model, eng_id, 503, _ms(t0),
+                                 len(body), 0, "local_not_ready")
+                    self._err_json(503, {"error": "local_not_ready",
+                                         "engine": eng_id,
+                                         "detail": "引擎空闲归还在途（稍后重试）"})
+                    return
+            try:
+                for attempt in range(attempts):
+                    if attempt > 0:
+                        # 六波 6：recv(MSG_PEEK) 接收侧 EOF 不作取消信号——
+                        # 取消只由截止线/传输层证据驱动；未决重试照常，
+                        # 终态限流响应（含 Retry-After）照常交付
+                        if deadline - time.monotonic() <= 0:
+                            break  # 截止窗耗尽：不早打（二轮 M4 收场）
+                    try:
+                        if cloud_route:
+                            # 二轮 M3：pre-response I/O 全程 enforce 同一绝对截止线
+                            #（forward 内 per-op 钳制 + 看门狗关连，迟到处期响应头
+                            # 在切 idle 前拒绝）；流式独立 idle 仅在最终响应接受后
+                            # 启用（循环不传 post_commit_idle）。块7 O1 S2：请求级
+                            # read=120（直路常量），四段超时钳制见 proxy.forward
+                            resp = proxy.forward(
+                                base_url, upstream_path, upstream_body, headers,
+                                timeout=_DIRECT_PRE_COMMIT_TIMEOUT_S,
+                                deadline=deadline,
+                                client=self.server.http_client)
+                        else:
+                            resp = proxy.forward(base_url, upstream_path,
+                                                 upstream_body, headers,
+                                                 client=self.server.http_client)
+                        unreachable = None
+                        resp_discarded = False
+                    except proxy.UpstreamUnreachable as exc:
+                        unreachable, resp = exc, None
+                    if unreachable is not None:
+                        if attempt < attempts - 1 and unreachable.retryable:
+                            self._emit("model", "warning", model, None,
+                                       "cloud_retry",
+                                       "直路云同目标重试（连接阶段失败）",
+                                       f"attempt={attempt + 1}/{attempts}"
+                                       f" phase={unreachable.phase}"
+                                       f" target={target_id}")
+                            delay = _cloud_backoff(attempt)
+                            # 二轮 M3：退避 sleep 前再查时间——装不下即止不越线
+                            if (deadline is not None
+                                    and time.monotonic() + delay > deadline):
+                                break
+                            time.sleep(delay)
+                            continue
+                        break
+                    if attempt < attempts - 1 and _cloud_retryable_status(resp.status):
+                        wait = _cloud_backoff(attempt)
+                        retry_canonical = None
+                        if resp.status == 429:
+                            # 六波 3/4：差分解析——规范形 + 实际冷却秒数；畸形 →
+                            # None（走退避），有效但超上限 → 内部不重试、客户端
+                            # 仍保留规范值
+                            retry_canonical = _retry_after_canonical(
+                                resp.header("Retry-After"))
+                            if retry_canonical is not None:
+                                wait = retry_canonical[1]
+                        # M1：等待两条线（单次上限 + 截止窗）——装不下 = 不睡
+                        # 不早打，限流/错误响应原样透传（规范 Retry-After 随行，
+                        # 见下方泵段）
+                        if (wait > pools_mod.MAX_RETRY_WAIT_S
+                                or time.monotonic() + wait > deadline):
                             break
-                        time.sleep(delay)
+                        self._emit("model", "warning", model, resp.status,
+                                   "cloud_retry",
+                                   "直路云同目标重试（上游可重试状态）",
+                                   f"attempt={attempt + 1}/{attempts}"
+                                   f" target={target_id}")
+                        resp.close()  # M2：不读 body 直接关（排空无墙钟）
+                        resp = None       # 二轮 M4：弃置响应立即清引用
+                        resp_discarded = True
+                        time.sleep(wait)
                         continue
                     break
-                if attempt < attempts - 1 and _cloud_retryable_status(resp.status):
-                    wait = _cloud_backoff(attempt)
-                    retry_canonical = None
-                    if resp.status == 429:
-                        # 六波 3/4：差分解析——规范形 + 实际冷却秒数；畸形 →
-                        # None（走退避），有效但超上限 → 内部不重试、客户端
-                        # 仍保留规范值
-                        retry_canonical = _retry_after_canonical(
-                            resp.header("Retry-After"))
-                        if retry_canonical is not None:
-                            wait = retry_canonical[1]
-                    # M1：等待两条线（单次上限 + 截止窗）——装不下 = 不睡
-                    # 不早打，限流/错误响应原样透传（规范 Retry-After 随行，
-                    # 见下方泵段）
-                    if (wait > pools_mod.MAX_RETRY_WAIT_S
-                            or time.monotonic() + wait > deadline):
-                        break
-                    self._emit("model", "warning", model, resp.status,
-                               "cloud_retry",
-                               "直路云同目标重试（上游可重试状态）",
-                               f"attempt={attempt + 1}/{attempts}"
-                               f" target={target_id}")
-                    resp.close()  # M2：不读 body 直接关（排空无墙钟）
-                    resp = None       # 二轮 M4：弃置响应立即清引用
-                    resp_discarded = True
-                    time.sleep(wait)
-                    continue
-                break
 
-            if unreachable is not None:
-                self._record(req_route, model, target_id, 502, _ms(t0), len(upstream_body), 0,
-                             "upstream_unreachable")
+                if unreachable is not None:
+                    self._record(req_route, model, target_id, 502, _ms(t0), len(upstream_body), 0,
+                                 "upstream_unreachable")
+                    self._emit("model", "error", model, 502, "upstream_unreachable",
+                               "上游引擎/服务不可达（检查进程与端口）", f"target={target_id}")
+                    if bridge == "reverse":
+                        # OpenAI 客户端 → OpenAI error 信封
+                        self._json(502, anthropic_reverse.map_upstream_error_to_chat(
+                            502, f"upstream unreachable: {unreachable}".encode())[1])
+                        return
+                    if bridge:
+                        # Anthropic 客户端 → error 信封（不裸 {"error": …}）
+                        self._json(502, translate_mod.map_upstream_error(
+                            502, f"upstream unreachable: {unreachable}".encode())[1])
+                        return
+                    self._err_json(502, {"error": "upstream_unreachable",
+                                         "detail": str(unreachable)})
+                    return
+                if resp is None or resp_discarded:
+                    # 二轮 M4：客户端断连/截止线到期且无保留响应——记账 + 有界
+                    # 网关错误（固定文案，不含上游内容），绝不泵已丢弃流
+                    self._record(req_route, model, target_id, 502, _ms(t0),
+                                 len(upstream_body), 0, "upstream_retry_exhausted")
+                    self._emit("model", "error", model, 502,
+                               "upstream_retry_exhausted",
+                               "直路云重试预算耗尽或客户端断连（无完整上游响应可交付）",
+                               f"target={target_id}")
+                    if bridge == "reverse":
+                        self._json(502, anthropic_reverse.map_upstream_error_to_chat(
+                            502, b"upstream retry budget exhausted")[1])
+                        return
+                    if bridge:
+                        self._json(502, translate_mod.map_upstream_error(
+                            502, b"upstream retry budget exhausted")[1])
+                        return
+                    self._err_json(502, {"error": "upstream_retry_exhausted",
+                                         "detail": "cloud retry budget exhausted"
+                                                   "（无完整上游响应可交付）"})
+                    return
+
+                # 二轮 M3 + 六波 5：流式独立 idle 超时仅在最终「成功」响应接受后
+                # 启用（终态错误体的采集不换流式 idle——pre-commit socket 超时
+                # 与桥接层墙钟限照常约束）
+                if cloud_route and resp.status == 200:
+                    proxy.apply_post_commit_idle(
+                        resp, proxy.effective_post_commit_idle(
+                            _DIRECT_PRE_COMMIT_TIMEOUT_S))
+                # 二轮 M5 + 六波 3/4：终态 429 透传保留「规范形」Retry-After——
+                # 解析重排（ASCII 十进制/HTTP-date），保留 provider 实际冷却；
+                # 脏值（控制字符/折叠残留/畸形）不透传、客户端响应不带该头
+                retry_after_out = None
+                if resp.status == 429:
+                    canonical = _retry_after_canonical(resp.header("Retry-After"))
+                    if canonical is not None:
+                        retry_after_out = canonical[0]
+
+                # 统一 close-delimited 透传：Content-Type 原样、逐块写回、字节序保真；
+                # 桥接请求（bridge=True）在写回前做 OpenAI→Anthropic 转换
+                # 七波 5：元数据快照——有界错误路径关上游/清引用后仍可用于记账
+                resp_status = resp.status
+                resp_content_type = resp.content_type
+                is_sse = "event-stream" in (resp_content_type or "").lower()
+                scanner = obs.SseUsageScanner(t0)  # TTFT 起点 = 请求受理时刻
+                acc = bytearray()  # 非 SSE 响应体累积（上限内）供 usage 解析；超限即停采不扰透传
+                _USAGE_CAP = 1 << 20
+                self.close_connection = True
+                sent = 0
+                client_broken = False
+                upstream_broken = False
+                rec_status = resp_status
+                bridge_err = None  # 块3 T2：桥接路径错误分类（inband_error/stream_truncated）
+                if bridge == "reverse" and is_sse and resp_status == 200:
+                    # 状态先行（I13）：非 200 的 SSE 体走错误映射，不按 200 泵给客户端
+                    # 原始 chunk 喂 scanner（记账不丢），转换事件写客户端
+                    # 反向桥：Anthropic SSE → chat.completion.chunk（0.1.19 S1）；
+                    # responses 入站（S2）再链 ChatSseToResponses 出站两级链
+                    machine = anthropic_reverse.AnthropicSseToChat(model=model)
+                    if self._resp_mode:
+                        machine = ResponsesSseChain(machine, model=model)
+                    sent, client_broken, upstream_broken, bridge_err = \
+                        self._bridge_sse_pump(resp, scanner, machine)
+                elif bridge == "reverse":
+                    sent, client_broken, upstream_broken, rec_status = \
+                        self._bridge_json_response(resp, scanner, model, acc,
+                                                   extra_headers=(
+                                                       {"Retry-After": retry_after_out}
+                                                       if retry_after_out else None),
+                                                   direction=("responses_rev"
+                                                              if self._resp_mode
+                                                              else "chat"))
+                elif self._resp_mode and is_sse and resp_status == 200:
+                    # S2 responses 入站 × openai 上游：chat.completion.chunk 流
+                    # → Responses 标准 SSE 事件流（记账仍吃上游原始行）
+                    sent, client_broken, upstream_broken, bridge_err = \
+                        self._bridge_sse_pump(resp, scanner,
+                                              ChatSseToResponses(model=model))
+                elif self._resp_mode:
+                    # S2 responses 入站 × openai 上游非流式（含非 200 终态错误
+                    # 体）——有界读全 → response 对象 / responses 错误信封
+                    sent, client_broken, upstream_broken, rec_status = \
+                        self._bridge_json_response(resp, scanner, model, acc,
+                                                   extra_headers=(
+                                                       {"Retry-After": retry_after_out}
+                                                       if retry_after_out else None),
+                                                   direction="responses")
+                elif bridge and is_sse and resp_status == 200:
+                    sent, client_broken, upstream_broken, bridge_err = self._bridge_sse_pump(
+                        resp, scanner, translate_mod.SseToAnthropic(model=model))
+                elif bridge:
+                    sent, client_broken, upstream_broken, rec_status = \
+                        self._bridge_json_response(resp, scanner, model, acc,
+                                                   extra_headers=(
+                                                       {"Retry-After": retry_after_out}
+                                                       if retry_after_out else None))
+                else:
+                    self.send_response(resp_status)
+                    self.send_header("Content-Type", resp_content_type or "application/json")
+                    if retry_after_out:
+                        # 二轮 M5：终态 429 的对外冷却指引原样透传
+                        self.send_header("Retry-After", retry_after_out)
+                    self.end_headers()
+                    try:
+                        for chunk in resp.iter_chunks():
+                            if is_sse:
+                                scanner.feed(chunk)
+                            elif len(acc) < _USAGE_CAP:
+                                acc += chunk
+                            try:
+                                self.wfile.write(chunk)
+                                self.wfile.flush()
+                            except OSError:
+                                # 客户端断写不得记成功（终审 Important）：上游 status/usage 保留，
+                                # error 明确；上游连接由 iter_chunks 的 finally 收口
+                                client_broken = True
+                                break
+                            sent += len(chunk)
+                    except OSError:
+                        upstream_broken = True  # 上游中断：已透传部分有效，中断计入错误
+                if is_sse:
+                    tokens_in, tokens_cached, tokens_out = scanner.result
+                else:
+                    tokens_in, tokens_cached, tokens_out = obs.parse_usage(bytes(acc), resp_content_type or "")
+                ttft = scanner.ttft_ms
+                # 块3 T2（§1.1 流内失败记账一条）：优先级 客户端断写 > 上游断流 >
+                # 带内错误帧（透传扫描/桥接馈入）> 桥接截断；保留已发状态与已观测
+                # 用量（_record 一次调用即一条失败记录）。
+                # 安全评审：超限未完成行无法按文法解析 → 显式降级记账态（非子串猜测）
+                scan_err = None
+                if scanner.error_seen:
+                    scan_err = "inband_error"
+                elif scanner.overflow_seen:
+                    scan_err = "sse_line_overflow"
+                premature = None
+                if is_sse and not scanner.completed and not bridge:
+                    # 透传 SSE 无协议终态收尾（[DONE]/message_stop）——客户端同样
+                    # 没见到终态，账本如实记提前 EOF（桥接路径由 machine 判截断）。
+                    premature = "premature_eof"
+                error = ("client_write_failed" if client_broken
+                         else ("upstream_disconnected" if upstream_broken
+                               else (bridge_err or scan_err or premature)))
+                self._record(req_route, model, target_id, rec_status, _ms(t0), len(upstream_body), sent,
+                             error, ttft_ms=ttft, tokens_in=tokens_in,
+                             tokens_in_cached=tokens_cached, tokens_out=tokens_out)
+            finally:
                 if eng_id is not None:
-                    mgr.request_end(eng_id)  # S9：在途收尾（记账点 1）
-                self._emit("model", "error", model, 502, "upstream_unreachable",
-                           "上游引擎/服务不可达（检查进程与端口）", f"target={target_id}")
-                if bridge == "reverse":
-                    # OpenAI 客户端 → OpenAI error 信封
-                    self._json(502, anthropic_reverse.map_upstream_error_to_chat(
-                        502, f"upstream unreachable: {unreachable}".encode())[1])
-                    return
-                if bridge:
-                    # Anthropic 客户端 → error 信封（不裸 {"error": …}）
-                    self._json(502, translate_mod.map_upstream_error(
-                        502, f"upstream unreachable: {unreachable}".encode())[1])
-                    return
-                self._err_json(502, {"error": "upstream_unreachable",
-                                     "detail": str(unreachable)})
-                return
-            if resp is None or resp_discarded:
-                # 二轮 M4：客户端断连/截止线到期且无保留响应——记账 + 有界
-                # 网关错误（固定文案，不含上游内容），绝不泵已丢弃流
-                self._record(req_route, model, target_id, 502, _ms(t0),
-                             len(upstream_body), 0, "upstream_retry_exhausted")
-                if eng_id is not None:
-                    mgr.request_end(eng_id)  # S9：在途收尾（记账点 2）
-                self._emit("model", "error", model, 502,
-                           "upstream_retry_exhausted",
-                           "直路云重试预算耗尽或客户端断连（无完整上游响应可交付）",
-                           f"target={target_id}")
-                if bridge == "reverse":
-                    self._json(502, anthropic_reverse.map_upstream_error_to_chat(
-                        502, b"upstream retry budget exhausted")[1])
-                    return
-                if bridge:
-                    self._json(502, translate_mod.map_upstream_error(
-                        502, b"upstream retry budget exhausted")[1])
-                    return
-                self._err_json(502, {"error": "upstream_retry_exhausted",
-                                     "detail": "cloud retry budget exhausted"
-                                               "（无完整上游响应可交付）"})
-                return
-
-            # 二轮 M3 + 六波 5：流式独立 idle 超时仅在最终「成功」响应接受后
-            # 启用（终态错误体的采集不换流式 idle——pre-commit socket 超时
-            # 与桥接层墙钟限照常约束）
-            if cloud_route and resp.status == 200:
-                proxy.apply_post_commit_idle(
-                    resp, proxy.effective_post_commit_idle(
-                        _DIRECT_PRE_COMMIT_TIMEOUT_S))
-            # 二轮 M5 + 六波 3/4：终态 429 透传保留「规范形」Retry-After——
-            # 解析重排（ASCII 十进制/HTTP-date），保留 provider 实际冷却；
-            # 脏值（控制字符/折叠残留/畸形）不透传、客户端响应不带该头
-            retry_after_out = None
-            if resp.status == 429:
-                canonical = _retry_after_canonical(resp.header("Retry-After"))
-                if canonical is not None:
-                    retry_after_out = canonical[0]
-
-            # 统一 close-delimited 透传：Content-Type 原样、逐块写回、字节序保真；
-            # 桥接请求（bridge=True）在写回前做 OpenAI→Anthropic 转换
-            # 七波 5：元数据快照——有界错误路径关上游/清引用后仍可用于记账
-            resp_status = resp.status
-            resp_content_type = resp.content_type
-            is_sse = "event-stream" in (resp_content_type or "").lower()
-            scanner = obs.SseUsageScanner(t0)  # TTFT 起点 = 请求受理时刻
-            acc = bytearray()  # 非 SSE 响应体累积（上限内）供 usage 解析；超限即停采不扰透传
-            _USAGE_CAP = 1 << 20
-            self.close_connection = True
-            sent = 0
-            client_broken = False
-            upstream_broken = False
-            rec_status = resp_status
-            bridge_err = None  # 块3 T2：桥接路径错误分类（inband_error/stream_truncated）
-            if bridge == "reverse" and is_sse and resp_status == 200:
-                # 状态先行（I13）：非 200 的 SSE 体走错误映射，不按 200 泵给客户端
-                # 原始 chunk 喂 scanner（记账不丢），转换事件写客户端
-                # 反向桥：Anthropic SSE → chat.completion.chunk（0.1.19 S1）；
-                # responses 入站（S2）再链 ChatSseToResponses 出站两级链
-                machine = anthropic_reverse.AnthropicSseToChat(model=model)
-                if self._resp_mode:
-                    machine = ResponsesSseChain(machine, model=model)
-                sent, client_broken, upstream_broken, bridge_err = \
-                    self._bridge_sse_pump(resp, scanner, machine)
-            elif bridge == "reverse":
-                sent, client_broken, upstream_broken, rec_status = \
-                    self._bridge_json_response(resp, scanner, model, acc,
-                                               extra_headers=(
-                                                   {"Retry-After": retry_after_out}
-                                                   if retry_after_out else None),
-                                               direction=("responses_rev"
-                                                          if self._resp_mode
-                                                          else "chat"))
-            elif self._resp_mode and is_sse and resp_status == 200:
-                # S2 responses 入站 × openai 上游：chat.completion.chunk 流
-                # → Responses 标准 SSE 事件流（记账仍吃上游原始行）
-                sent, client_broken, upstream_broken, bridge_err = \
-                    self._bridge_sse_pump(resp, scanner,
-                                          ChatSseToResponses(model=model))
-            elif self._resp_mode:
-                # S2 responses 入站 × openai 上游非流式（含非 200 终态错误
-                # 体）——有界读全 → response 对象 / responses 错误信封
-                sent, client_broken, upstream_broken, rec_status = \
-                    self._bridge_json_response(resp, scanner, model, acc,
-                                               extra_headers=(
-                                                   {"Retry-After": retry_after_out}
-                                                   if retry_after_out else None),
-                                               direction="responses")
-            elif bridge and is_sse and resp_status == 200:
-                sent, client_broken, upstream_broken, bridge_err = self._bridge_sse_pump(
-                    resp, scanner, translate_mod.SseToAnthropic(model=model))
-            elif bridge:
-                sent, client_broken, upstream_broken, rec_status = \
-                    self._bridge_json_response(resp, scanner, model, acc,
-                                               extra_headers=(
-                                                   {"Retry-After": retry_after_out}
-                                                   if retry_after_out else None))
-            else:
-                self.send_response(resp_status)
-                self.send_header("Content-Type", resp_content_type or "application/json")
-                if retry_after_out:
-                    # 二轮 M5：终态 429 的对外冷却指引原样透传
-                    self.send_header("Retry-After", retry_after_out)
-                self.end_headers()
-                try:
-                    for chunk in resp.iter_chunks():
-                        if is_sse:
-                            scanner.feed(chunk)
-                        elif len(acc) < _USAGE_CAP:
-                            acc += chunk
-                        try:
-                            self.wfile.write(chunk)
-                            self.wfile.flush()
-                        except OSError:
-                            # 客户端断写不得记成功（终审 Important）：上游 status/usage 保留，
-                            # error 明确；上游连接由 iter_chunks 的 finally 收口
-                            client_broken = True
-                            break
-                        sent += len(chunk)
-                except OSError:
-                    upstream_broken = True  # 上游中断：已透传部分有效，中断计入错误
-            if is_sse:
-                tokens_in, tokens_cached, tokens_out = scanner.result
-            else:
-                tokens_in, tokens_cached, tokens_out = obs.parse_usage(bytes(acc), resp_content_type or "")
-            ttft = scanner.ttft_ms
-            # 块3 T2（§1.1 流内失败记账一条）：优先级 客户端断写 > 上游断流 >
-            # 带内错误帧（透传扫描/桥接馈入）> 桥接截断；保留已发状态与已观测
-            # 用量（_record 一次调用即一条失败记录）。
-            # 安全评审：超限未完成行无法按文法解析 → 显式降级记账态（非子串猜测）
-            scan_err = None
-            if scanner.error_seen:
-                scan_err = "inband_error"
-            elif scanner.overflow_seen:
-                scan_err = "sse_line_overflow"
-            premature = None
-            if is_sse and not scanner.completed and not bridge:
-                # 透传 SSE 无协议终态收尾（[DONE]/message_stop）——客户端同样
-                # 没见到终态，账本如实记提前 EOF（桥接路径由 machine 判截断）。
-                premature = "premature_eof"
-            error = ("client_write_failed" if client_broken
-                     else ("upstream_disconnected" if upstream_broken
-                           else (bridge_err or scan_err or premature)))
-            self._record(req_route, model, target_id, rec_status, _ms(t0), len(upstream_body), sent,
-                         error, ttft_ms=ttft, tokens_in=tokens_in,
-                         tokens_in_cached=tokens_cached, tokens_out=tokens_out)
-            if eng_id is not None:
-                mgr.request_end(eng_id)  # S9：在途收尾（记账点 3——交付完成）
+                    # S9b-1：恰一次释放（覆盖转发/写头/泵送全程与异常路径）；
+                    # 异常退出同时关掉未泵送（或泵送中途）的上游响应
+                    mgr.request_end(eng_id, _af_token)
+                if sys.exc_info()[0] is not None:
+                    try:
+                        if resp is not None:
+                            resp.close()
+                    except Exception:  # noqa: BLE001 — 关闭失败不遮蔽原异常
+                        pass
 
         @staticmethod
         def _translate_messages_or_none(payload):

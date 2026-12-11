@@ -302,18 +302,33 @@ class EngineManager:
         self._inflight_lock = threading.Lock()
         self._inflight: dict[str, int] = {}
         self._last_activity: dict[str, float] = {}
+        # S9b-4：代际绑定——换代（停止/ forget）+1，旧请求 end 自动 no-op；
+        # S9b-3：draining 标记（reaper 判停后、stop 完成前新请求按未就绪改道）
+        self._generation: dict[str, int] = {}
+        self._draining: set[str] = set()
         # S7：引擎健康快照缓存（EngineHealthMonitor 独立节拍写入；数据面/
         # 池就绪门快照读，不在此现做探活）
         self._health_cache: dict[str, str] = {}
 
     # ---- 数据面在途/活动记账（S9；mgr 由 server 数据面喂给） ----
-    def request_begin(self, engine_id: str) -> None:
+    def request_begin(self, engine_id: str) -> int | None:
+        """占额并返回代际令牌（S9b-4）；draining 中（S9b-3：idle 归还判停
+        与 stop 完成之间）→ None——调用方按未就绪处置（池面换候选/直连
+        local_not_ready），被拒请求不占额不刷 idle 计时（S9b-2 同口径）。"""
         with self._inflight_lock:
+            if engine_id in self._draining:
+                return None
+            gen = self._generation.setdefault(engine_id, 1)
             self._inflight[engine_id] = self._inflight.get(engine_id, 0) + 1
             self._last_activity[engine_id] = self._clock()
+            return gen
 
-    def request_end(self, engine_id: str) -> None:
+    def request_end(self, engine_id: str, token: int | None = None) -> None:
+        """释放一次在途；token 与当前代不匹配（S9b-4：引擎换代后旧请求的
+        end）→ no-op。token=None 为兼容形态（无条件递减）。"""
         with self._inflight_lock:
+            if token is not None and token != self._generation.get(engine_id):
+                return  # 旧代请求：计数已随换代清零，不得递减新代
             self._inflight[engine_id] = max(0, self._inflight.get(engine_id, 0) - 1)
             self._last_activity[engine_id] = self._clock()
 
@@ -330,10 +345,13 @@ class EngineManager:
             return self._last_activity.get(engine_id)
 
     def _forget_runtime_counters(self, engine_id: str) -> None:
-        # 引擎停止即清零（重启后自 started_at 重新起算——F-B 零流量口径）
+        # 引擎停止即清零（重启后自 started_at 重新起算——F-B 零流量口径）；
+        # S9b-4：换代 +1——旧代在途请求的 end 自动 no-op
         with self._inflight_lock:
             self._inflight.pop(engine_id, None)
             self._last_activity.pop(engine_id, None)
+            self._generation[engine_id] = self._generation.get(engine_id, 1) + 1
+            self._draining.discard(engine_id)  # S9b-3：账目已清，解除改道
         self._health_cache.pop(engine_id, None)  # S7：停止即出健康账
 
     # ---- 引擎健康快照（S7；EngineHealthMonitor 独立节拍写入） ----
@@ -955,16 +973,21 @@ class EngineManager:
             return {"status": "reset", "stopped": stopped}
 
     # ---- idle 到期归还（S9，D7②；F-B 采入） ----
-    def reap_idle_once(self, engines_cfg: dict, *, now=None) -> list[str]:
+    def reap_idle_once(self, engines_cfg: dict, *, now=None,
+                       cancelled=None) -> list[str]:
         """扫描一轮 idle_timeout_s 到期的 owned 引擎并走既有 stop（显存/内存
         全归还）。到期条件 = owned ∧ 无在途请求 ∧ 距 last_activity（F-B 零
         流量口径：无记账自 started_at 起算）超时。F-B ①：stop 路径锁内复查
         在途计数，有增量即本轮放弃（best-effort，与手动 stop 同族竞态窗口）；
-        生命周期互斥被持（switch 进行中）→ 本轮跳过不排队；到期 stop 失败
-        记账下轮重试幂等（stop 自身幂等：已停引擎 classify 非 owned）。"""
+        S9b-3：判停在锁内置 draining——stop 宽限期内新请求按未就绪改道，不
+        发生「进入后被停中断」；stop 失败清标记下轮重试幂等。S9b-5：
+        cancelled（Event）置位后扫描即收手，不再发起破坏性 stop。生命周期
+        互斥被持（switch 进行中）→ 本轮跳过不排队。"""
         stopped: list[str] = []
         now = self._clock() if now is None else now
         for eid, spec in engines_cfg.items():
+            if cancelled is not None and cancelled.is_set():
+                break  # S9b-5：协作式取消
             if not isinstance(spec, dict):
                 continue
             timeout = spec.get("idle_timeout_s")
@@ -989,10 +1012,22 @@ class EngineManager:
                     if kind != "owned" or \
                             not self._idle_elapsed_exceeds(eid, now, timeout):
                         continue
-                    self.stop(eid, spec)  # RLock 同线程重入；既有 stop 全归还
+                    if cancelled is not None and cancelled.is_set():
+                        break  # S9b-5：破坏性动作（stop）前最后一查
+                    # S9b-3：锁内置 draining——stop 宽限期内新请求改道
+                    self._draining.add(eid)
+                    try:
+                        self.stop(eid, spec)  # RLock 同线程重入；既有 stop 全归还
+                    except EngineOpError:
+                        self._draining.discard(eid)  # 失败：清标记下轮重试幂等
+                        continue
+                    except Exception:  # noqa: BLE001 — reaper 面不外抛
+                        self._draining.discard(eid)
+                        continue
+                    # stop 成功：_forget_runtime_counters 已清账并解除 draining
                     stopped.append(eid)
             except EngineOpError:
-                continue  # 到期 stop 失败/互斥被持：记账下轮重试幂等
+                continue  # 互斥被持等：本轮跳过（下轮重试）
             except Exception:  # noqa: BLE001 — reaper 面不外抛
                 continue
         return stopped
@@ -1130,7 +1165,8 @@ class IdleReaper:
     def tick(self) -> list[str]:
         """手动驱动一拍（测试/诊断入口）：读 engines 配置快照后扫描。"""
         return self.mgr.reap_idle_once(
-            config.read_engines(self.mgr.root)["engines"])
+            config.read_engines(self.mgr.root)["engines"],
+            cancelled=self._stop)  # S9b-5：协作式取消贯穿扫描
 
     def stop(self) -> None:
         self._stop.set()
