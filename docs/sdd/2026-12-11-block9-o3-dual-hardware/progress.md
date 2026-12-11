@@ -149,3 +149,12 @@
 ## 进入实现的最小记录（migration-review.md §2）
 
 `设计状态：草案 v1（待 Mac 评审定稿）｜裁决日期与范围：D7@2026-12-09 + 5b 并入@2026-12-10；本块=O3 全量+5b 收编｜保留项：进程发射行为零改动、池冷却语义、classify 红线、upgrade.py 链、单 tarball 禁原生扩展｜必验平台与隔离方式：双端单测（darwin 画像降级 mock）+ Linux 隔离 docker e2e + 真机 L1/M1 另约 runbook 授权｜回退动作：patch 位回退 + upgrade.py 整代｜负责端：vince-pc 实施；Mac fabric-reviewer 评审 + darwin 侧验收`
+
+## 发版收口（2026-12-11，vince-pc 发版主责端）
+
+- **合入**：PR #99 merge → main `f5d9a8d`（CI 四检查全绿 @394c1ac：af-mainline / impl-line-gate / product-e2e 1m33s / test-build 9m16s；产品 CHANGELOG [0.1.19] 回填条目经 Mac 终审核实在案）。
+- **tag/Release**：`v0.1.20`（annotated）落在已验收构建提交 `394c1ac`（v0.1.19 同款先例）；Release 资产 = 验收原件 tgz + sidecar .sha256（a6bf75ee…f0158c）。
+- **publish**：run 48716863472（workflow_dispatch tag+expected_sha256）——SHA256 门禁过；`npm publish --provenance` 步**成功确凿**（`+ @atlaswork/atlasfabric@0.1.20`、provenance sigstore logIndex=4341491478、tarball shasum=67e866ba…）；其后 registry 复核步 8 轮 585s 全 404 判红——0.1.19 同族传播延迟，按工作流自带指引「勿直接重发（409 碰撞）」执行。
+- **传播窗实测**：发布受理 ~04:56Z → registry 可见 ~05:26Z（约 30 分钟；0.1.19 约 8 分钟）——同族第二例窗漂移；publish.yml 复核步窗（585s）不足，建议加长复核窗或复核失败退出码专门化，归门禁基建专项（不阻塞本版、不改已发布事实）。
+- **三验（发版端 vince-pc 独自完成——release-verification-split 纪律）**：①registry `dist.integrity`=`sha512-Q5jof7pIgJdka…` 与验收原件 sha512 逐字符 MATCH；②attestations SLSA v1（predicateType slsa.dev/provenance/v1）在案；③`dist-tags.latest=0.1.20`；④registry tarball 下载对账 = 验收原件**逐字节同**（a6bf75ee…f0158c）。四项全过，0.1.20 发布完整闭环。
+- **Mac 侧记录**：终审通过（评论 7608949282，四项点名重点全核）+ artifact-accept 逐字节同；独立 integrity 复核邀请已发（registry 稳定后）。

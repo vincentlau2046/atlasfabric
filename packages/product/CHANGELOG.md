@@ -2,7 +2,7 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## [0.1.20] — 2026-12-11（块9 O3 双硬件工作台）
+## [0.1.20] — 2026-12-11（块9 O3 双硬件工作台）（正式发布）
 
 ### 双硬件画像（D7①）
 - `/api/gpu` 并入宿主平台画像：Linux→NVIDIA（`nvidia-smi` 型号/显存/利用率）、darwin-arm64→Apple Silicon（芯片型号 + 统一内存压力推算推理可用预算）；工具缺失/解析失败降级 `unknown` 不抛（只读采集零写状态）。
