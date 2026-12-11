@@ -298,6 +298,19 @@ def serialize_providers(
 _PASS_STATUSES = ("ok", "ok_no_listing", "rate_limited")
 
 
+def probe_target_reject_reason(url: str) -> str | None:
+    """探针出站守卫（S6b-1 提取复用：cloud.probe 既有守卫同一口径）——
+    管理面连通性探针与余量探针（quota.probe_provider_quota）共用：拒绝云
+    元数据地址 169.254.169.254。返回拒绝原因，None = 放行。"""
+    base = (url or "").rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        return "URL 必须以 http(s):// 开头"
+    host = base.split("//", 1)[1].split("/", 1)[0].split(":")[0]
+    if host == "169.254.169.254":
+        return "拒绝探测云元数据地址"
+    return None
+
+
 def probe(url: str, api_key: str, protocol: str, probe_model: str | None = "gpt-4o-mini",
           timeout: float = 30.0) -> dict[str, Any]:
     """对 base 探测：列模型 + 1-token 补全。pass = ok|ok_no_listing|rate_limited（IF 词族）。
@@ -306,11 +319,9 @@ def probe(url: str, api_key: str, protocol: str, probe_model: str | None = "gpt-
     import urllib.request as _ur
 
     base = (url or "").rstrip("/")
-    if not base.startswith(("http://", "https://")):
-        return {"status": "error", "pass": False, "message": "URL 必须以 http(s):// 开头"}
-    host = base.split("//", 1)[1].split("/", 1)[0].split(":")[0]
-    if host == "169.254.169.254":
-        return {"status": "error", "pass": False, "message": "拒绝探测云元数据地址"}
+    reason = probe_target_reject_reason(base)
+    if reason is not None:
+        return {"status": "error", "pass": False, "message": reason}
     headers = {"Content-Type": "application/json"}
     if api_key:
         if protocol == "anthropic":

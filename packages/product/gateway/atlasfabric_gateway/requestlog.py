@@ -39,6 +39,10 @@ _MIGRATION_COLUMNS: list[tuple[int, str, str]] = [
     # v5（块4 T5/N7）：pool_summary v1（JSON：动作表计数/目标身份/固定码，
     # C1 纪律无上游原文）——池请求一行一摘要
     (5, "pool_summary", "TEXT"),
+    # v6（块10 O4 S6）：provider 归属列——云端转发的 provider 记账（直路
+    # cloud 分支与池云候选 outcome 同面写入，S3 注入点同面顺手落）。存量行
+    # NULL → 聚合面归 (unknown) 组（/api/metrics/providers）。
+    (6, "provider", "TEXT"),
 ]
 
 # v3：窗口查询时间索引（终审 Important——/metrics 抓取在写锁内，全表 SCAN 实测
@@ -49,7 +53,7 @@ _MIGRATION_INDEXES: list[tuple[int, str]] = [
 
 
 class RequestLog:
-    SCHEMA_VERSION = 5
+    SCHEMA_VERSION = 6
 
     def __init__(self, db_path: Path):
         # mode 0700：RequestLog 早于根布局初始化构造时父目录仍受控（正常流 data/ 已由
@@ -70,12 +74,23 @@ class RequestLog:
         if version >= self.SCHEMA_VERSION:
             return
         existing = {r[1] for r in self._conn.execute("PRAGMA table_info(requests)").fetchall()}
-        for target, column, decltype in _MIGRATION_COLUMNS:
-            if column not in existing:
-                self._conn.execute(f"ALTER TABLE requests ADD COLUMN {column} {decltype}")
-        for target, stmt in _MIGRATION_INDEXES:
-            self._conn.execute(stmt)
-        self._conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
+        # R-O4-4（块10 O4 S6）：迁移原子化——DDL 显式事务包裹，中途失败
+        # 整体回滚（库不被半写：旧行/列/user_version 原样保留，fail-closed
+        # 重开即收敛重迁移）。sqlite3 legacy 模式下 DDL 走 autocommit，
+        # 逐条 ALTER 半途失败会留下已提交的半列——显式 BEGIN IMMEDIATE
+        # 消除该窗口；PRAGMA user_version 同事务推进（库头写事务性回滚）。
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            for target, column, decltype in _MIGRATION_COLUMNS:
+                if column not in existing:
+                    self._conn.execute(f"ALTER TABLE requests ADD COLUMN {column} {decltype}")
+            for target, stmt in _MIGRATION_INDEXES:
+                self._conn.execute(stmt)
+            self._conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
+        except BaseException:
+            self._conn.rollback()
+            raise
+        self._conn.commit()
 
     @staticmethod
     def _clamp_token(value) -> int:
@@ -95,19 +110,21 @@ class RequestLog:
                ttft_ms: int | None = None, tokens_in: int = 0,
                tokens_in_cached: int = 0, tokens_out: int = 0,
                key_name: str | None = None,
-               pool_summary: dict | None = None) -> None:
+               pool_summary: dict | None = None,
+               provider: str | None = None) -> None:
         with self._write_lock:
             self._conn.execute(
                 "INSERT INTO requests (ts, route, model, upstream, status, duration_ms, request_bytes, response_bytes, error,"
-                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary, provider) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (now_iso(), route, model, upstream, int(status), int(duration_ms),
                  int(request_bytes), int(response_bytes), error,
                  None if ttft_ms is None else self._clamp_token(ttft_ms),
                  self._clamp_token(tokens_in), self._clamp_token(tokens_in_cached),
                  self._clamp_token(tokens_out), key_name,
                  json.dumps(pool_summary, ensure_ascii=False)
-                 if pool_summary is not None else None),
+                 if pool_summary is not None else None,
+                 provider),
             )
             self._conn.commit()
 
@@ -123,12 +140,12 @@ class RequestLog:
         with self._write_lock:
             cur = self._conn.execute(
                 "SELECT ts, route, model, upstream, status, duration_ms, request_bytes, response_bytes, error,"
-                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary "
+                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary, provider "
                 "FROM requests ORDER BY rowid DESC LIMIT ?",
                 (int(limit),),
             )
             cols = ["ts", "route", "model", "upstream", "status", "duration_ms", "request_bytes", "response_bytes", "error",
-                    "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out", "key_name", "pool_summary"]
+                    "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out", "key_name", "pool_summary", "provider"]
             rows = []
             for row in cur.fetchall():
                 d = dict(zip(cols, row))
@@ -192,3 +209,21 @@ class RequestLog:
                 "by_model": by_model,
                 "by_status": by_status,
             }
+
+    def window_provider_stats(self, from_ts: str | None) -> list[dict]:
+        """provider 归属聚合（块10 O4 S6）：/api/metrics/providers 窗口直聚
+        （SQL 直聚不物化全史行——window_stats 同纪律）。provider 列 v6 起
+        记账；存量行 NULL → (unknown) 组。429 计数单列（rate_limited）。"""
+        with self._write_lock:
+            where = "" if from_ts is None else "WHERE ts >= ?"
+            params = () if from_ts is None else (from_ts,)
+            cur = self._conn.execute(
+                "SELECT COALESCE(provider, '(unknown)'), COUNT(*),"
+                " COALESCE(SUM(CASE WHEN status = 429 THEN 1 ELSE 0 END), 0),"
+                " COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_in_cached), 0),"
+                " COALESCE(SUM(tokens_out), 0)"
+                f" FROM requests {where} GROUP BY provider"
+                " ORDER BY COUNT(*) DESC, 1 ASC", params)
+            cols = ["provider", "requests", "rate_limited", "tokens_in",
+                    "tokens_in_cached", "tokens_out"]
+            return [dict(zip(cols, row)) for row in cur.fetchall()]

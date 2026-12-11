@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.29] - 2026-12-12
+
+- 产品包 0.1.21（块10 O4 OAuth 与 Provider 余量）：OAuth 账号池（合规公开 Codex 协议——PKCE/Device 授权、单飞刷新写先于用、传输型失败保留凭据待重试、端点终态拒绝落 expired 可重授权恢复；`secrets/oauth` 0600 目录/0600 文件锁内原子落盘；`/admin/oauth*` 掩码管理面绝无 token 明文）+ 账号级余量选号与 429 冷却切号（按余量降序、冷却 TTL 取 Retry-After 原值或缺省 5h 窗——与既有池冷却语义分立不变；无号可用回退静态 api_key）+ 余量三层可见（声明式探针零 eval 点号路径白名单 + Codex 原生 5h/周窗口查询 + 上游限流响应头白名单捕获，原始头值不落日志）+ requests.db v6 增 provider 归属列（启动前整代备份迁移、失败 fail-closed，备份面排除 oauth 凭据域）+ `/admin/quota*`、`/api/metrics/providers` 窗口聚合与 provider 级预算警戒线越线标注（仅标注不熔断）+ e2e 步 35（离线合成 OAuth 端点/限流响应头/聚合断言，CI 必跑非 SKIP）。
+
 ## [0.1.28] - 2026-12-11（正式发布）
 
 - 产品包 0.1.20（块9 O3 双硬件工作台）：/api/gpu 双硬件画像并入（NVIDIA/Apple Silicon，工具缺失降级 unknown 不抛）+ engine_domain 平台化（darwin-arm64 零实例不再折叠引擎域）+ Docker 容器引擎形态（type:"docker" spec 校验/发射/classify/停止/清理/孤儿收敛，只处置 af-* 自有容器，docker 缺失 fail-visible）+ catalog 条目层平台门禁（platforms 不符拒装、synthetic_placeholder 占位镜像须 image_override、no-pull 政策持久化）+ 原地模型引用（宿主权重只读挂载不复制）+ 模型池 healthy 就绪联动（未就绪/不健康不吸池流量自动落云备用，非默认 health_url 支持）+ switch 裸 OSError 回滚补漏 + 引擎 idle_timeout_s 空闲自动归还 + 八批 commit 安全评审收口（bind-mount denylist/记账语义/健康门 fail-open 闭合等）。

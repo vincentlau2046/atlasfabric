@@ -137,6 +137,14 @@ def backup_data_root(root: Path) -> Path:
             for p in sorted(sec.rglob("*")):
                 if p.is_file():
                     rel = p.relative_to(root).as_posix()
+                    if rel.startswith("secrets/oauth/"):
+                        # R-O4-7（块10 O4，F-O4-4 两案权衡择「不入」）：
+                        # oauth 凭据域不入整代备份——回退丢号可重授权、代价
+                        # 低，且不扩大静态密面（备份文件不携带活 refresh_
+                        # token）；代价 = restore 后需重新 device 授权。
+                        # restore 侧按混代对账收敛（oauth 子目录随之整体
+                        # 不出现）。
+                        continue
                     dst = tmp / rel
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(p, dst)
@@ -164,6 +172,23 @@ def _drop_sidecars(dst: Path) -> None:
     """摘除目标 sqlite sidecar：旧库配陈旧 wal/shm = 腐蚀（终审 C1）。"""
     for suffix in ("-wal", "-shm"):
         Path(str(dst) + suffix).unlink(missing_ok=True)
+
+
+def _mkdirs_0700(path: Path) -> None:
+    """restore 重建目录树逐级显式 0700（S6b-4，S1 存储域同款修法）——
+    Path.mkdir(parents=True) 的 mode 只落末级、中间级被 umask 侵蚀；
+    布局骨架全 0700（config._ensure_layout），restore 重建同则。
+    既有目录不收紧（exist_ok 不 chmod，0.1.8 语义一致）。"""
+    missing: list[Path] = []
+    cur = Path(path)
+    while not cur.exists():
+        missing.append(cur)
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    for d in reversed(missing):
+        d.mkdir(mode=0o700, exist_ok=True)
 
 
 def restore_data_root(root: Path, backup: Path) -> None:
@@ -220,7 +245,7 @@ def restore_data_root(root: Path, backup: Path) -> None:
             src = backup / rel
             if not src.is_file():
                 raise FileNotFoundError(f"备份缺在册成员: {rel}")
-            dst.parent.mkdir(parents=True, exist_ok=True)
+            _mkdirs_0700(dst.parent)
             tmp = dst.with_name(f"{dst.name}.restore-{os.getpid()}")
             try:
                 shutil.copy2(src, tmp)
@@ -243,10 +268,16 @@ def restore_data_root(root: Path, backup: Path) -> None:
         for p in sorted(sec.rglob("*")):
             if p.is_file() and p.relative_to(root).as_posix() not in backup_secrets:
                 p.unlink()
+        # R-O4-7：oauth 子域不入备份——restore 后整目录不出现（回退丢号，
+        # 重新 device 授权恢复）；空目录残留会让「该代无 oauth」事实失真。
+        oauth_sub = sec / "oauth"
+        if oauth_sub.is_dir() and not any(oauth_sub.iterdir()):
+            oauth_sub.rmdir()
     for rel in sorted(backup_secrets):
         src = backup / rel
         dst = root / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
+        # S6b-4：secrets 子树重建逐级 0700（含 oauth/ 旧代成员回填形态）
+        _mkdirs_0700(dst.parent)
         rtmp = dst.with_name(f"{dst.name}.restore-{os.getpid()}")
         shutil.copy2(src, rtmp)
         os.replace(rtmp, dst)

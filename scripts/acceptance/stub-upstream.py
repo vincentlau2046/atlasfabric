@@ -15,7 +15,23 @@ REQUEST_COUNT = {"n": 0}
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    mode = "healthy"  # healthy | always-429 | always-400
+    mode = "healthy"  # healthy | always-429 | always-400 | ratelimit
+
+    # 块10 O4 S7 步 35（ratelimit 模式）：合成限流响应头（全部合成值）。
+    # 两族并存验优先级与丢弃纪律：anthropic 族数值入账；x-ratelimit 同规范
+    # 字段被 anthropic 族遮蔽；reset 形 anthropic 非数值丢弃、x 族数值兜底。
+    RATELIMIT_HEADERS = {
+        "anthropic-ratelimit-requests-limit": "50",
+        "anthropic-ratelimit-requests-remaining": "49",
+        "anthropic-ratelimit-requests-reset": "2026-12-11T00:00:00Z",
+        "anthropic-ratelimit-tokens-limit": "30000",
+        "anthropic-ratelimit-tokens-remaining": "29500",
+        "x-ratelimit-limit-requests": "100",
+        "x-ratelimit-remaining-requests": "98",
+        "x-ratelimit-reset-requests": "60",
+        "x-ratelimit-limit-tokens": "40000",
+        "x-ratelimit-remaining-tokens": "39500",
+    }
 
     def log_message(self, *args):
         pass
@@ -89,7 +105,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"id": "chatcmpl-e2e-1",
                              "choices": [{"message": {"role": "assistant", "content": "atlasfabric-e2e-ok"}}],
                              "usage": {"prompt_tokens": 11, "completion_tokens": 7,
-                                       "prompt_tokens_details": {"cached_tokens": 3}}})
+                                       "prompt_tokens_details": {"cached_tokens": 3}}},
+                     extra_headers=(self.RATELIMIT_HEADERS
+                                    if self.mode == "ratelimit" else None))
 
     def _json(self, code, obj, extra_headers=None):
         b = json.dumps(obj).encode()
@@ -105,7 +123,8 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, required=True)
-    ap.add_argument("--mode", choices=["healthy", "always-429", "always-400"],
+    ap.add_argument("--mode", choices=["healthy", "always-429", "always-400",
+                                       "ratelimit"],
                     default="healthy")
     args = ap.parse_args()
     Handler.mode = args.mode
