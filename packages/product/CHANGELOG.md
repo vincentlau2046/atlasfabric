@@ -2,6 +2,35 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.21] — 2026-12-12（块10 O4 OAuth 与 Provider 余量）
+
+### OAuth 账号池（D2）
+- 合规公开 Codex 协议接入：PKCE（RFC 7636 S256）+ Device 授权流（RFC 8628）；账号凭据落 `secrets/oauth/<account_id>.json`（目录 0700、文件 0600，锁内临时件 + 原子 rename，写前 fsync 文件、写后 fsync 目录）。
+- 单飞刷新：进程内双检锁 + 距过期 120s 阈值——刷新响应先原子落盘新凭据再启用（写先于用，crash 于轮转窗口不至账号永久失效）；传输型失败（响应未达/5xx/429）凭据原样保留待重试，端点终态拒绝原子落 expired 标记（重新授权即恢复）；异常面已脱敏（只含账号 ID 与异常类型名，不透传上游错误文本）。
+- 管理面：`POST /admin/oauth/login`（返回设备码与确认 URL）、`GET /admin/oauth/login/<flow_id>`（轮询授权态，流态收进单飞锁——并发轮询同流恰一次 token 请求）、`GET /admin/oauth/accounts`（掩码清单，绝无 token 明文）、`DELETE /admin/oauth/<account_id>`（注销删档 + 撤销尽力而为）。
+- `ATLASFABRIC_OAUTH_ENDPOINTS` 环境变量可整体注入端点组（JSON 对象，端点键 → URL；离线验收/自托管注入点；不设 = 内置常量原样；非法配置 fail-closed 不静默回退）。
+
+### 账号级余量选号与 429 冷却
+- 注入层按余量降序选号（余量未知排后、字典序稳定），仅未冷却未过期账号入候选；无号可用回退既有静态 api_key 语义（不制造新错误码；fail-open 回退发射可观测异常账，detail 仅异常类型名）。
+- 429 → 账号级冷却账本：TTL 取 Retry-After 原值（无 3600 钳——5h 配额窗语义下超 1h 合法）或缺省 5h 窗，冷却后切号重试一次。既有池冷却语义（端点级双指纹/阶梯熔断）不变，两套冷却各服务各的决策面。
+
+### 余量三层可见（D6）
+- 第一层·声明式探针：`cloud_presets.json` 可选 `quota_probe`（请求路径 + 点号字段路径映射 total/used/remaining/currency，`[A-Za-z0-9_.]` 白名单文法禁 dunder/空段——纯字典下钻零 eval 零动态执行）；探针目标出站守卫与既有管理面探针同口径（云元数据地址直接拒绝，零出站尝试）。
+- 第一层·Codex 原生窗口：OAuth 账号 5h/周配额窗口查询（经单飞刷新取有效凭据；失败 = 该账号无数据，不误报 0）。
+- 第二层·响应头捕获：上游限流响应头白名单入账（`anthropic-ratelimit-*` / `x-ratelimit-*` 两族映射同规范字段、anthropic 族优先；非数值头值丢弃不崩；原始头值不落日志不存状态）。
+- 第三层·Provider 用量账本：requests.db v6 增 provider 归属列——启动前 migration_pending → 整代备份 → 顺序迁移，失败 fail-closed 整体回滚（DDL 显式事务）；既有列/读面零破坏（只增列）；备份面排除 `secrets/oauth/`（回退后重新 device 授权即可，备份文件不携带活凭据）。
+- 视图：`GET /admin/quota`（60s TTL，探针/窗口/头捕获并位；任一源失败 = 该源无数据）+ `POST /admin/quota/refresh`（强制刷）。
+
+### Provider 用量聚合与预算警戒线
+- `GET /api/metrics/providers?window=24h|7d|30d`：按 provider 聚合请求数/Token 三桶/429 计数（SQL 直聚；存量行归 `(unknown)` 组；非法窗口回退 24h）。
+- cloud.json provider 级可选 `budget_warning`：窗口 token 观测值越线仅在 metrics 响应标注 `{threshold, observed}`——只标注不熔断。
+
+### 安全收口（S6b 自察四项）
+- quota 探针出站守卫（元数据地址拒绝，零出站尝试）；Device 授权流轮询收进单飞锁；选号 fail-open 回退发射既有异常账；upgrade restore 目录树重建逐级显式 0700（中间级不再被 umask 侵蚀）。
+
+### 验收
+- e2e 步 35（CI 必跑非 SKIP）：离线合成 OAuth 端点桩（随机端口 device flow/refresh/quota-window）+ 合成限流响应头 + `/admin/quota` 视图与 `/api/metrics/providers` 聚合断言，全程回环不外连；步 28/28b 迁移门禁随 v6 追平。真实 Codex OAuth 登录、真实 provider 探针、预算警戒线实测为手工验收清单（ledger 在案；不入 CI、不入仓、凭据永不落盘仓内）。
+
 ## [0.1.20] — 2026-12-11（块9 O3 双硬件工作台）（正式发布）
 
 ### 双硬件画像（D7①）

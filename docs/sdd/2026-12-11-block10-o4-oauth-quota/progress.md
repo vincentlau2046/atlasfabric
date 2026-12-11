@@ -39,6 +39,7 @@
 - **N-O4-1**：O1 冷却键 `cloud:<provider>`（pools.py:146）为 endpoint 级——账号池换号对池透明（选号器在注入层），账号级冷却独立小账本，不动 O1 语义（→R-O4-1）。
 - **N-O4-2**：proxy.py:371 `UpstreamResponse.headers.get(name)` 为第二层捕获天然挂点；响应体透传零改动。
 - **N-O4-3**：MANAGED_STORES 当前清单未含 secrets 域（upgrade.py:28 待 S1 首步精读定备份面——secrets 是否入整代备份涉「备份含密」取舍，S1 给裁决）。
+- **N-O4-4**（S7 实锚）：安装包形态（product-e2e）的 OAuth 端点 fixture 化无注入点——单测经参数注入，装包后网关进程只认 `CODEX_OAUTH_ENDPOINTS` 常量。落法 = `ATLASFABRIC_OAUTH_ENDPOINTS` 环境变量（JSON 对象端点键 → URL）经 `endpoints_with` 单点合并覆盖缺省；不设 = 常量原样（生产零影响）；非法配置 fail-closed（绝不静默回退真端点外连）；显式参数注入仍优先（单测面不变）。a61c122。
 
 ### 停止条件核查
 不触 IF 仓；不改宿主外部文件；不破坏 CAS/upgrade 链；真实凭据永不入仓/入 CI/入日志；OAuth 外部端点 fixture 化隔离。**无阻塞。**
@@ -76,7 +77,7 @@
 - [x] S4 第一层探针（R-O4-3 零 eval：路径文法 [A-Za-z0-9_.] 白名单+dunder 拒绝；探针失败=无数据不误报 0）——8fa7701（+17 用例，全套 1304 绿；cloud_presets.json 未增预设条目——真实探针路径为实现期事实不虚构，声明面走 override 链；hints 只读缓存——转发热路径不同步构建探针）
 - [x] S5 第二层头捕获（F-O4-3 头名清单入账 + 非数值丢弃；R-O4-5 原始头值不落日志不存状态）——e61cd86（+13 用例，全套 1317 绿；挂点=直路最终响应接受处+池云候选转发处，白名单头名纯字典查询无重 IO；captures 实时并位不随视图 TTL 缓存）
 - [x] S6 v6 迁移 + Provider 聚合（R-O4-4 迁移原子化——DDL 显式事务包裹中途失败整体回滚，RED 钉重复列注入；R-O4-7 备份面择「不入」，S1 断言随裁决调整）——6011a97（+9 用例，全套 1326 绿；v6 provider 列 + /api/metrics/providers 24h|7d|30d + budget_warning 越线标注不熔断；记账写入点 = S3 注入点同面直路 7 处 + 池 outcome 3 处）
-- [ ] S7 验收+版本 0.1.21（离线 e2e 步 + 三镜像 + 双 CHANGELOG + 手工验收清单）
+- [x] S7 验收+版本 0.1.21（离线 e2e 步 35 + 三镜像 + 双 CHANGELOG + 手工验收清单）——a61c122（端点组环境变量注入点 ATLASFABRIC_OAUTH_ENDPOINTS，+8 用例）→ 3c3bd3f（e2e 步 35 离线合成链 + stub-oauth 桩 + ratelimit 头模式）→ 003b6cb（步 28/28b v6 门禁追平，S6 字面量滞留实锚）→ 6318308（S7 实锚视图复活路径，+2 用例）→ 收口 commit（0.1.21 三镜像 + 双 CHANGELOG + 手工验收清单 + 本节勾账；全套 1340 passed + 1 skipped + 19 subtests 绿）
 
 ## 评审收编（Mac fabric-reviewer @b330953 方案评审，2026-12-11；PR#101 评论）
 
@@ -104,6 +105,56 @@
   侵蚀——S1 存储域同款修法；旧代备份含 oauth 成员回填形态覆盖）。
 - **记账（#4）**：`_oauth_ledger`/`_FLOWS` 纯进程内为 R-O4-1 既有口径——
   多进程部署不在 0.1.x 范围（重审窗口 = 多进程需求落地时）。
+
+## S7 收口（2026-12-12，vince-pc 实施）
+
+**证据行**：
+- **版本承载文件清单**：`grep -rn '"0.1.20"'` 全仓实况恰三处，全 bump 0.1.21——
+  `packages/product/package.json`、`packages/product/gateway/pyproject.toml`、
+  `packages/product/gateway/atlasfabric_gateway/__init__.py`
+  （tests/test_version_mirror.py 钉三镜像同值，bump 后单跑绿）。实况另见
+  `af-synthetic/stub-engine:0.1.20`——合成 docker 镜像 tag（步 34/catalog
+  占位命名，随 0.1.20 引入、不随版本位滚动，**非版本承载，未动**）。
+- **双 CHANGELOG**：根 [0.1.29]（上一条 [0.1.28]）+ packages/product
+  [0.1.21]（上一条 [0.1.20]）；按先例 bump 时**不标**（正式发布），随发布
+  收口翻（394c1ac → 0c8b21c 同序）。
+- **e2e 步号**：步 35（既有 1-34 续编；docker 无关、**无 SKIP**——CI 必跑）；
+  全量复跑同时暴露并追平步 28/28b requests.db 迁移门禁 v5→v6（S6 门禁只跑
+  pytest 的字面量滞留，实得 `[1 6 1]`，003b6cb）。
+- **手工验收清单**：本文件下节 M1-M3（空表待填；不入 CI、不入仓、凭据永不
+  落盘仓内）。
+- **全套**：`cd packages/product/gateway && python3 -m pytest tests -q` =
+  **1340 passed, 1 skipped, 19 subtests passed in 495.54s**（版本 bump +
+  复活路径修复同树；上一轮 run 出现 1 例 test_lifecycle 推理路由超时 flake，
+  单文件复跑 12/12 绿，本轮全量复现未再现）。
+
+**S7 实锚（e2e 暴露组合缺陷，6318308）**：`QuotaStore._build` 原判
+`not expired` 才取 Codex 窗口——access 到期（或标记 expired）账号永远无窗
+口，而热路径选号器（零网络纪律）同样跳过 expired → 组合成「账号过期即死」
+（S3/S4 单测各自独立、均用未过期账号，组合缝无人钉；e2e 步 35f 以合成
+access 寿命 1s 钉中）。修复：视图构建对 `has_refresh` 账号走
+`fetch_codex_window`——先单飞刷新（成功清 expired 落档）再取窗口，终态拒绝
+维持 expired、窗口 None 不误报；视图掩码态刷后重读不回显构建前快照。
++2 用例。选号器零网络纪律不变（复活由视图/刷新面完成后下一轮选号自然恢复
+候选）；失败语义与 R-O4-6/F-O4-1 一致。
+
+## S7 手工验收清单（真实凭据面——不入 CI、不入公开仓）
+
+红线：三项均涉真实账号与真实凭据——**永不入 CI、永不入公开仓、凭据
+（access/refresh token、账号文件内容、真实端点请求/响应）永不落盘仓内**；
+回执只记执行人/时间/结果与结论性描述（不含任何凭据材料）。e2e 步 35 已用
+离线合成桩覆盖同构机制面（device flow/单飞刷新/窗口/掩码面/聚合），本清单
+验「真端点真账号」最后一公里。
+
+| # | 验收项 | 步骤要点 | 执行人 | 时间 | 结果 |
+|---|---|---|---|---|---|
+| M1 | 真实 Codex OAuth 登录（用户自持账号） | 端点常量以官方公开文档核对后替换（oauth.py `CODEX_OAUTH_ENDPOINTS`，仓内保持 .invalid 合成占位）→ `POST /admin/oauth/login` 发起 → 用户在 verification_uri 真机确认 → 轮询 done → `GET /admin/oauth/accounts` 见掩码账号（expired=false）→ 数据面经该账号真实出请求 → `DELETE /admin/oauth/<id>` 注销撤销 | （待填） | （待填） | （待填） |
+| M2 | 真实 provider 探针 | cloud_presets override 声明真实 provider `quota_probe`（官方公开用量端点与字段路径）→ `GET /admin/quota` 见 probe 数据（非 null、字段映射与真端点形一致）→ 断源形态如实（探针失败 = 无数据不误报 0） | （待填） | （待填） | （待填） |
+| M3 | 预算警戒线实测 | cloud.json provider 级 `budget_warning` 设低阈值 → 真实流量越线 → `/api/metrics/providers` 行出现 `budget_warning {threshold, observed}` 标注且请求不熔断 | （待填） | （待填） | （待填） |
+
+三项不阻塞 0.1.21 发布（机制面已由 CI 内单测 + e2e 步 35 覆盖）；M1 端点
+常量替换属实现期收尾（脱敏红线：真实端点 URL 不入公开仓——经
+`ATLASFABRIC_OAUTH_ENDPOINTS` 本机注入即可验收，常量替换随发布裁决）。
 
 ## 进入实现的最小记录（migration-review.md §2）
 
