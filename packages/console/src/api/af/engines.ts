@@ -15,6 +15,15 @@ export interface EngineSpec {
   ready_timeout?: number;
   sleep?: { enabled: boolean };
   api_key?: string;
+  /** S4（R-O5-3）：结构化推理参数——两键齐备、正 int；docker 形态不消费
+   * （惰性字段，工作台编辑禁用）。 */
+  params?: { ctx_size?: number; batch_size?: number };
+  /** O3（D7②）：空闲自动释放秒数（owned 引擎 reaper 扫描）。 */
+  idle_timeout_s?: number;
+  /** anthropic /v1/messages verbatim 直通开关。 */
+  anthropic_native?: boolean;
+  /** docker 形态镜像（af-synthetic/ 前缀 = 合成保留命名空间）。 */
+  image?: string;
 }
 
 export interface EnginesConfigView {
