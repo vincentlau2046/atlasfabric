@@ -66,13 +66,13 @@
 
 ## 任务分解（TDD）
 
-- [ ] S1 缺口1 catalog darwin 原生条目（RED：条目校验/平台门禁扩展）
-- [ ] S2 缺口2 deploy_wizard 宿主感知（RED：双平台参数化）
-- [ ] S3 缺口3 metrics 分窗+by_pool/by_model（RED：窗口/聚合/双表独立）
-- [ ] S4 缺口4 engines params 透传（RED：校验/透传/兼容三件）
-- [ ] S5 视觉系统贯通（验收：cssIntegrity+组件测试）
-- [ ] S6 骨架+路由重定向（RED：重定向表逐条）
-- [ ] S7 六工作台（每台一 commit）
+- [x] S1 缺口1 catalog darwin 原生条目（RED：条目校验/平台门禁扩展）——458d603
+- [x] S2 缺口2 deploy_wizard 宿主感知（RED：双平台参数化）——7166e2d
+- [x] S3 缺口3 metrics 分窗+by_pool/by_model（RED：窗口/聚合/双表独立）——4a202e3
+- [x] S4 缺口4 engines params 透传（RED：校验/透传/兼容三件）——5446a3d
+- [x] S5 视觉系统贯通（RED：主题切换/持久化/机械门 7 断言）——fbaa105
+- [x] S6 骨架+路由重定向（RED：六区/深链/7 条重定向 10 断言）——2acd725
+- [x] S7 六工作台（每台一 commit）：①d937c65 ②fc747f2 ③8f064fa ④92a18da ⑤e752e27 ⑥本 commit；插单收口：S3f ed76ebb、并办 7e4f0ee、S7g 23738de、S7h 032e791、S7i 14844af、S7j 447881f
 - [ ] S8 验收+版本 0.1.22（vitest/tsc/eslint/cssIntegrity + e2e 双端 + Mac Playwright 接力）
 
 ## 评审收编（Mac fabric-reviewer @81f4fa7 方案评审，2026-12-12；PR#104 评论 7630920123）
@@ -85,6 +85,25 @@
 - **P-O5-4（Minor，S4/S7）**：argv 硬值与 params 双源并存时占位符替换不碰硬值；本地推理台对「argv 含对应硬值」给「需检查」标注（S7 实现细节）。
 - **P-O5-7（Minor，S8）**：Playwright 四视口具体尺寸与 Mac 在 S8 验收清单落定时钉死。
 - **S6c/第五批安全收口与延窗项**见处置节（no-store/脱敏同规则/共享观测授权策略；索引化重构延窗）。
+
+## S7-⑦ 钥匙面事实链结论（2026-12-12，vince-pc 实核定稿）
+
+- **console 现有凭据存取机制（0.1.7 安全域核实）**：keys 域 = 脱敏读
+  （GET /admin/keys 只出 id/ref + 安全元数据，服务端剥 key/digest）+
+  write-only 意图端点（/admin/security/* 签发一次性回显、按 id 吊销）；
+  明文不进浏览器数据层、不从列表反取。console **不持久持有**任何凭据。
+- **网关受限明细判定机制（S3c/S3e 实核）**：`_telemetry_detail_allowed`
+  ——policy off 恒放行；非 off 按数据面同一钥匙库校验 `Authorization:
+  Bearer` / `x-api-key`（enabled + expires_at 同规），无有效凭据 → 差异化
+  降级（restricted_sections 标注，非 401）：/api/metrics（by_pool/by_model
+  双表段）、/api/requests（pool_summary 轨迹 + 身份列）、/metrics（模型
+  标签序列）、/api/anomalies（自由文本面，S7 同批纳入）、/api/metrics/
+  providers（provider 身份聚合，S7 同批纳入）。
+- **钥匙面实现（S7-⑦）**：telemetryKey.ts 模块级**内存会话**（不进
+  localStorage/sessionStorage——明文不落浏览器持久层，续 0.1.7 纪律）；
+  持钥匙时观测面 fetch（metrics/requests/anomalies）携带 Bearer 头；
+  未持钥匙保持降级引导（restricted_sections 驱动 UI）；settings 签发一键
+  填入试验台与观测会话（同源内存）。
 
 ## 进入实现的最小记录（migration-review.md §2）
 
@@ -170,3 +189,11 @@
 | 4 | enable 开关 pinned 到草稿期 fp——立即动作被陈旧基版本阻塞，且可能与未保存编辑混提交 | **S7j-4**：enable 开关脱离 pinned draft——走最新确认态 fp（独立 CAS 路径），提交体只含 enabled 不夹带草稿编辑；pending 禁用防并发；成功/冲突后对账显示，未保存端点/凭据编辑保留不静默 rebase。RED：草稿 URL 编辑在场切开关 → 提交体 fp-9（最新确认）+ 仅 enabled + URL 编辑保留 | console ProviderDetail 开关 |
 
 **终态声明（第十二批）**：CloudWorkbench.tsx 自本批起进入终态——后续安全评审对同面（凭据/指纹/开关/模型网格）发现只 ledger 记账不派修，收官审计统一复核。
+
+### 第十三批（2026-12-12，安全评审 CloudWorkbench 同面再报——按终态令全部只记账不派修）
+
+| # | 发现 | 处置 | 落点 |
+|---|---|---|---|
+| 1 | provider 安全态 lost update（HIGH）：enabled 双写口（草稿保存路径与立即开关路径）与 reanchor/freshFp 交织——并发窗口下 enabled 态可能被另一路径以重锚后 fp 覆盖 | **记账（终态令）**：终审可见项——两写口的 CAS 基收敛语义需收官审计统一复核 | console ProviderDetail（enabled 双写口） |
+| 2 | 凭据轮转不覆盖 fp（MEDIUM）：fp 只反映配置形状，不含凭据秘密本身——轮转同形不同密不推进代际 | **记账 + 跨层设计项**：需网关暴露 opaque credential generation 并与配置版本原子提交——**跨层设计项（网关新字段），非 UI 可修** | console + gateway（新字段设计） |
+| 3 | 移除端点被网关凭据确认门拒绝（MEDIUM）：S7j-1 显式 null 与网关探测门冲突——removal-only 更新在外部托管 key 下被 probe 门拒绝，无法持久化 | **记账 + 已知功能限制**：外部托管 key 的移除路径暂不可持久化——UI 已诚实提交（显式 null）但网关拒绝；**Mac 终审必须知悉此项**（终审请求点名） | console S7j-1 ↔ server provider-update 探测门 |
