@@ -26,6 +26,7 @@ from .config import _fabric_namespace_conflicts
 from . import cloud as cloud_mod
 from . import device as device_mod
 from . import oauth as oauth_mod
+from . import quota as quota_mod
 from . import pools as pools_mod
 from . import engines as engine_mod
 from . import observability as obs
@@ -878,6 +879,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     # 云端块（0.1.5 P1）进程内态：发现候选与最近发现时刻（重启即失，按需重发现）
     _cloud_candidates: dict[str, list] = {}
     _cloud_last_discovery: list = [None]
+
+    # 块10 O4 S3：账号级 429 冷却账本（进程内纯内存；R-O4-1 注入层内部账本
+    # ——对 O1 池冷却透明；TTL 语义分立见 quota 模块头注释）
+    _oauth_ledger = quota_mod.AccountCooldownLedger()
 
     # 块1 T2/T4：实例标识与有效代令牌。实例标识每次 make_server 重生成——
     # 重启/回滚后客户端按「实例 + 版本」重取基线，不比较单调数字；令牌只含
@@ -2796,7 +2801,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if c.get("kind") == "cloud":
                 crec = cproviders.get(c.get("provider")) or {}
                 target_model = c.get("model_id")
-                eng_key = self._cloud_key(crec)
+                # 块10 O4 S3 注入点（池路径同面）：OAuth 账号替换静态 api_key
+                #（R-O4-1 对池透明——账号冷却不进池动作表，仅注入层记账）
+                eng_key, _pf_oauth_acct = self._cloud_credential(
+                    c.get("provider"), crec)
                 if path == ANTHROPIC_MESSAGES:
                     anth_base = crec.get("anthropic_base")
                     if anth_base:
@@ -3477,6 +3485,43 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if not env_name:
                 return ""
             return cloud_mod.secrets_get(root, env_name) or os.environ.get(env_name) or ""
+
+        # ---------- 块10 O4 S3：账号池选号注入 ----------
+
+        def _cloud_oauth_pick(self, provider_name: str) -> dict | None:
+            """S3 选号（注入层内部，R-O4-1）：该 provider 未冷却未过期账号
+            按余量降序取一；无候选 → None。oauth 域故障（账号文件损坏等）
+            fail-open 回静态 key——选号面不阻断云转发。"""
+            try:
+                return quota_mod.select_account(root, provider_name,
+                                                ledger=_oauth_ledger)
+            except Exception:  # noqa: BLE001 — oauth 域故障不拦云转发
+                return None
+
+        def _cloud_credential(self, provider_name: str,
+                              rec: dict) -> tuple[str, str | None]:
+            """S3 注入点（cloud 转发凭据唯一入口，直路/池路径同面调用）：
+            OAuth 账号池有可用账号时其 access_token **替换**静态 api_key 注入
+            （D2 双凭据）；无号 → 静态 key 既有语义不变（不制造新错误码）。
+            返回 (credential, oauth_account_id|None)。"""
+            picked = self._cloud_oauth_pick(provider_name)
+            if picked is not None:
+                return picked["access_token"], picked["account_id"]
+            return self._cloud_key(rec), None
+
+        @staticmethod
+        def _set_auth_header(headers: dict, bridge, path: str,
+                             credential: str) -> None:
+            """S3 切号：按转发形态改写凭据头（与直路 4392-4417 组装同判定）。
+            bridge=False 且 anthropic 入站 → x-api-key；reverse → x-api-key；
+            其余（正向桥/openai 直通）→ Authorization Bearer。"""
+            headers.pop("Authorization", None)
+            headers.pop("x-api-key", None)
+            if bridge == "reverse" or (bridge is False
+                                       and path == ANTHROPIC_MESSAGES):
+                headers["x-api-key"] = credential
+            else:
+                headers["Authorization"] = f"Bearer {credential}"
 
         # ---------- 块10 O4 S2：OAuth 管理面 ----------
 
@@ -4296,7 +4341,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     crec = resolved[3]
                     target_id = f"cloud:{provider_name}"
                     cloud_route = True
-                    eng_key = self._cloud_key(crec)
+                    # 块10 O4 S3 注入点：OAuth 账号池选号替换静态 api_key
+                    eng_key, oauth_account_id = self._cloud_credential(
+                        provider_name, crec)
                     aliased = target_model != model
                     if aliased:
                         payload["model"] = target_model  # 别名/短名 → 转发全名（记账用原名）
@@ -4507,6 +4554,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             deadline = ((time.monotonic() + CLOUD_RETRY_WINDOW_S)
                         if cloud_route else None)
             _af_token = None
+            # 块10 O4 S3：直路 OAuth 账号切号态（429 → 冷却 + 切号重试一次）
+            _oauth_switch = {"account_id":
+                             oauth_account_id if cloud_route else None,
+                             "switched": False}
             if eng_id is not None:
                 # S9/S9b：直路引擎在途/活动记账——占额返回代际令牌；
                 # draining（S9b-3）→ 未就绪 503 改道；try/finally 恰一次释放
@@ -4563,6 +4614,25 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             time.sleep(delay)
                             continue
                         break
+                    if (cloud_route and resp.status == 429
+                            and _oauth_switch["account_id"] is not None
+                            and not _oauth_switch["switched"]):
+                        # 块10 O4 S3（F-O4-2）：429 → 账号级冷却（TTL =
+                        # Retry-After 原值或 Codex 5h 窗，独立于 O1 3600 钳）
+                        # + 切号重试一次（新选号不含被冷账号）；无号可用 →
+                        # 落入下方既有 429 语义（退避/透传，不制造新错误码）。
+                        _oauth_ledger.note_429(_oauth_switch["account_id"],
+                                               resp.header("Retry-After"))
+                        _oauth_switch["switched"] = True
+                        nxt = self._cloud_oauth_pick(provider_name)
+                        if nxt is not None:
+                            self._set_auth_header(headers, bridge, path,
+                                                  nxt["access_token"])
+                            _oauth_switch["account_id"] = nxt["account_id"]
+                            resp.close()  # M2：弃置响应不读 body 直接关
+                            resp = None
+                            resp_discarded = True
+                            continue  # 立即切号重试（不退避；截止线仍受上方预算约束）
                     if attempt < attempts - 1 and _cloud_retryable_status(resp.status):
                         wait = _cloud_backoff(attempt)
                         retry_canonical = None
