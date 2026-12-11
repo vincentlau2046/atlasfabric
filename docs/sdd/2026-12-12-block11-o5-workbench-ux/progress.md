@@ -100,3 +100,12 @@
 | 2 | /api/metrics 鉴权面核实：现状全模式未门控（0.1.x 安全模型=回环绑定即边界，`__main__` 拒非回环绑定"admin API 未鉴权"；policy 只门数据面；console 同源 fetch 不带凭据） | **新增双表段凭据门**：by_pool/by_model 段 policy 非 off 时按数据面同一钥匙库校验（Bearer/x-api-key、enabled、expires_at 同规），无有效凭据 → 段降级不返回（`restricted_sections` 标注，非 401，既有 totals/by_status 面零破坏）；off 模式恒放行。**遗留候选**：全 admin/观测面 Host 头加固——随前端接钥匙面（S7 用量观测）另行裁决 | server._metrics_sections_allowed |
 | 3 | 选择失败（池命中但无就绪目标）只记请求行、无 pool_summary → by_pool 可用性虚高 | **入账**：sel.error 分支写最小 v1 摘要（零 attempts/retries/fallbacks + outcome=pool_unavailable，first/final 明确 null）——计入可用性、不计上游活动；C1 固定码纪律不变（sel.error 细节仍走异常账） | server._handle_pool_inference |
 | 4 | 存储 ts（now_iso=+00:00 形）与窗口 cutoff（Z 形）同秒字典序错位——恰在边界秒的行被排除（day/month 边界窗放大既有瑕疵） | **同轴归一**：SQL cutoff 统一经 `_sql_cutoff` 归一为 +00:00 形再比较（四个查询面 window_rows/window_stats/window_pool_rows/window_provider_stats 同批收敛）；展示时间戳（from_ts 响应字段）保持 Z 形——展示与 SQL cutoff 分离 | requestlog._sql_cutoff |
+
+### 第五批（2026-12-12，vince-pc S3c 单 commit 收口）
+
+| # | 发现 | 处置 | 落点 |
+|---|---|---|---|
+| 1 | 共享观测授权策略：/api 读面 0.1.x 本就不门控（事实链核实：回环绑定即边界；`_guard_local` Origin/Host 守卫仅覆盖写面；console 同源 fetch 无凭据且常规路径渲染 /api/requests 的 model/upstream 列） | **路由清单 + 共享策略** `_telemetry_detail_allowed`（S3b-4 门共享化）：/api/metrics（by_pool/by_model 双表段）、/api/requests（**仅剔除原始 pool_summary** 逐跳轨迹——身份列为 console 无凭据渲染的既有消费面，保留不锁死）、/metrics scrape（模型标签序列剔除，核心无标签序列保留 + 固定注释说明）。policy off 全放行；非 off 无凭据 → 兼容面保留 + `restricted_sections` 标注。/api/anomalies 与 /api/metrics/providers 列为**候选**（异常文案为自由文本需单独评审；随 S7 钥匙面同批） | server._telemetry_detail_allowed；_handle_requests_list；/metrics |
+| 2 | pool_summary 落库模型名字段绕过已知密文集（顶层 model 列走 _acct_safe_model，JSON blob 不走——客户端可控 requested_model 可携带非 sk- 形已知密钥原样落库） | **同规则收口**：_record 单一 choke point 增 `_scrub_pool_summary_models`——requested_model + first/final_target 的 requested_model_id/actual_model_id 同走 _acct_safe_model；选择失败（sel_summary）与正常尝试（build_pool_summary）同规 | server._scrub_pool_summary_models |
+| 3 | 凭据判定的差异化响应可被缓存旁路（/api/metrics privileged 与 restricted 两态无 Cache-Control） | **no-store**：/api/metrics 两态同加 `Cache-Control: no-store`；/api/requests 自本批起同为差异化响应，两态同加（同据由） | server /api/metrics、_handle_requests_list |
+| 4 | 索引化/独立读连接/查询 deadline 重构（读面成本界） | **延窗记账**：与第四批 #1 同窗（O5 用量观测实测负载后裁决）；POOL_ROWS_MAX+truncated 已缓解 | ledger 本行 |

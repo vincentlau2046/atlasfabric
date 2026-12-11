@@ -4,6 +4,7 @@ import http.client
 import json
 import tempfile
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -19,9 +20,9 @@ from atlasfabric_gateway.requestlog import RequestLog
 
 from tests._harness import GatewayFixture, seed_upstreams
 from tests._stub import StubUpstream
-from tests.test_bridge_http import CHAT, call as gw_call
+from tests.test_bridge_http import CHAT, BodyStub, call as gw_call
 from tests.test_pools_config import _pool
-from tests.test_pools_dataplane import _cloud
+from tests.test_pools_dataplane import _UPSTREAM_OK, _cloud
 
 KEY = "sk-e2e-local-0000000000000000"
 BRIDGE_KEY = "gw-test-key"  # tests.test_bridge_http.call 附带的 Bearer
@@ -453,6 +454,180 @@ class Block11S3bMetricsSectionsAuthTest(unittest.TestCase):
         out = self._get(gw, key="sk-wrong-key")
         self.assertNotIn("by_model", out)
         self.assertEqual(out["restricted_sections"], ["by_pool", "by_model"])
+
+
+class Block11S3cObservabilityAuthTest(unittest.TestCase):
+    """S3c（安全评审五批）：
+    - S3c-1（#3）：/api/metrics 响应 no-store（privileged 与 restricted 两态
+      同加——凭据判定的差异化响应不可被缓存旁路）。
+    - S3c-3（#1，事实核实后）：共享观测授权策略——事实链：/api 读面 0.1.x
+      本就不门控（回环绑定即边界，_guard_local 仅守写面 Origin/Host），
+      console 同源 fetch 无凭据且渲染 /api/requests 的 model/upstream 列。
+      路由清单与受限面：/api/metrics（by_pool/by_model 双表段，S3b 延续）、
+      /api/requests（仅剔除原始 pool_summary——身份列保留，console 常规路径
+      不锁死）、/metrics scrape（模型标签序列剔除，核心序列保留）。
+      off 模式全放行。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        config.write_keys(self.gw.root, [{"id": "k1", "key": KEY}], 0)
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _get(self, path, key=KEY):
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        req = urllib.request.Request(f"{self.gw.base_url}{path}",
+                                     headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, dict(r.headers), json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), json.loads(e.read())
+
+    def _get_text(self, path, key=KEY):
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        req = urllib.request.Request(f"{self.gw.base_url}{path}",
+                                     headers=headers)
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.read().decode()
+
+    # ---- S3c-1：no-store 两态 ----
+
+    def test_metrics_no_store_both_states(self):
+        for key in (KEY, None):
+            with self.subTest(state="privileged" if key else "restricted"):
+                _code, headers, _out = self._get("/api/metrics?window=24h",
+                                                 key=key)
+                self.assertEqual(headers.get("Cache-Control"), "no-store")
+
+    # ---- S3c-3：路由清单共享策略 ----
+
+    def test_off_mode_all_faces_open(self):
+        config.write_security(self.gw.root, {"policy": "off"}, 0)
+        code, _h, out = self._get("/api/metrics?window=24h", key=None)
+        self.assertEqual(code, 200)
+        self.assertIn("by_model", out)
+        self.assertIn("by_pool", out)
+        prom = self._get_text("/metrics", key=None)
+        self.assertIn("atlasfabric_requests_by_model_total", prom)
+        code, _h, out = self._get("/api/requests?limit=5", key=None)
+        self.assertEqual(code, 200)
+        self.assertIn("requests", out)
+        self.assertNotIn("restricted_sections", out)
+
+    def test_enforced_without_credential_strips_protected_detail(self):
+        code, _h, out = self._get("/api/metrics?window=24h", key=None)
+        self.assertEqual(code, 200)
+        self.assertNotIn("by_pool", out)
+        self.assertNotIn("by_model", out)
+        prom = self._get_text("/metrics", key=None)
+        self.assertNotIn("atlasfabric_requests_by_model_total", prom)
+        self.assertNotIn("atlasfabric_request_errors_by_model_total", prom)
+        self.assertIn("atlasfabric_requests_total", prom)  # 核心序列保留
+        self.assertIn("# restricted", prom)                # 降级说明在场
+        code, _h, out = self._get("/api/requests?limit=5", key=None)
+        self.assertEqual(code, 200)
+        self.assertEqual(out["restricted_sections"], ["requests.pool_summary"])
+        for row in out["requests"]:
+            self.assertNotIn("pool_summary", row)   # 原始 summary 剔除
+            self.assertIn("ts", row)                # 行骨架保留
+            self.assertIn("status", row)
+            self.assertIn("model", row)             # 身份列保留（console 常规路径）
+
+    def test_enforced_with_credential_full_detail(self):
+        code, _h, out = self._get("/api/requests?limit=5", key=KEY)
+        self.assertEqual(code, 200)
+        self.assertNotIn("restricted_sections", out)
+        prom = self._get_text("/metrics", key=KEY)
+        self.assertIn("atlasfabric_requests_by_model_total", prom)
+
+    def test_console_normal_path_not_locked_out(self):
+        # 按核实机制模拟 console：同源、无凭据 fetch——三条路由均 200 且
+        # console 消费的核心形状在场（totals/行骨架/身份列），不 401 不锁死。
+        # 先落一行请求账（404 no_route 也入账）供行形状断言。
+        req = urllib.request.Request(
+            f"{self.gw.base_url}/v1/chat/completions",
+            data=json.dumps({"model": "never-declared", "messages": []}).encode(),
+            method="POST",
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {KEY}"})
+        try:
+            urllib.request.urlopen(req, timeout=5)
+        except urllib.error.HTTPError:
+            pass
+        for path in ("/api/metrics?window=24h", "/api/requests?limit=5"):
+            code, _h, out = self._get(path, key=None)
+            self.assertEqual(code, 200, path)
+        code, _h, out = self._get("/api/requests?limit=5", key=None)
+        self.assertIn("model", out["requests"][0])
+        self.assertIn("route", out["requests"][0])
+        code, _h, out = self._get("/api/metrics?window=24h", key=None)
+        self.assertIn("totals", out)
+        self.assertIn("by_status", out)
+
+
+class Block11S3cPoolSummaryScrubTest(unittest.TestCase):
+    """S3c-2（安全评审五批 #2）：pool_summary 落库模型名字段与顶层 model 列
+    同一脱敏规则（_acct_safe_model：已知凭据精确匹配 + 形态净化）——客户端
+    可控 requested_model 不得绕过已知密文集；选择失败（sel_summary）与正常
+    尝试（build_pool_summary）同规。fixture：无凭据形态的合成密钥值。"""
+
+    SECRET = "raw-secret-value-42"   # 合成值：非 sk- 形（形态规则不覆盖）
+    POOL = "fabric-scrub"
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        self.stub = BodyStub({CHAT: ("json", (200, _UPSTREAM_OK))})
+        self.stub.start()
+        code, _ = gw_call(f"{self.gw.base_url}/admin/keys", "PUT",
+                          {"expected_revision": 0,
+                           "keys": [{"id": "t", "key": BRIDGE_KEY}]})
+        self.assertEqual(code, 200)
+        # profile 候选面（test_d4 同形）：凭据进 _known_secrets（profiles 源）
+        seed_upstreams(self.gw.root, {
+            "prof-scrub": {"base_url": self.stub.base_url,
+                           "api_key": self.SECRET,
+                           "models": ["cloud-model"]}})
+
+    def tearDown(self):
+        self.stub.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _put_pool(self, model_id):
+        cand = {"id": "p1", "priority": 1, "kind": "profile",
+                "profile": "prof-scrub", "model": model_id}
+        code, out = gw_call(f"{self.gw.base_url}/admin/pools", "PUT",
+                            {"expected_revision": 0,
+                             "pools": {self.POOL: _pool(candidates=[cand])}})
+        self.assertEqual(code, 200, out)
+
+    def _latest_pool_summary(self):
+        code, out = gw_call(f"{self.gw.base_url}/api/requests?limit=1", "GET")
+        self.assertEqual(code, 200, out)
+        row = out["requests"][0]
+        self.assertIsNotNone(row.get("pool_summary"), row)
+        return row["pool_summary"]
+
+    def test_selection_failure_summary_scrubbed(self):
+        self._put_pool(model_id="ghost")   # 不在 profile 声明内 → no_ready_target
+        code, out = gw_call(
+            f"{self.gw.base_url}/pool/{self.POOL.removeprefix('fabric-')}/v1/chat/completions", "POST",
+            {"model": self.SECRET, "messages": []})
+        self.assertEqual(code, 503, out)
+        summary = self._latest_pool_summary()
+        self.assertEqual(summary["requested_model"], "[redacted]")  # RED：原样落库
+
+    def test_normal_attempt_summary_scrubbed(self):
+        self._put_pool(model_id="cloud-model")
+        code, out = gw_call(
+            f"{self.gw.base_url}/pool/{self.POOL.removeprefix('fabric-')}/v1/chat/completions", "POST",
+            {"model": self.SECRET, "messages": []})
+        self.assertEqual(code, 200, out)
+        summary = self._latest_pool_summary()
+        self.assertEqual(summary["requested_model"], "[redacted]")  # RED：原样落库
 
 
 class RenderPrometheusTest(unittest.TestCase):

@@ -993,6 +993,30 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
         """telemetry 入账统一口：先既有已知凭据精确脱敏，再有界净化。"""
         return _sanitize_acct_text(_scrub_model(model))
 
+    def _scrub_pool_summary_models(summary):
+        """S3c-2（安全评审五批 #2）：pool_summary 落库模型名字段与顶层
+        model 列同一脱敏规则（_acct_safe_model = 已知凭据精确匹配 +
+        形态净化）——客户端可控 requested_model（/pool 入口 2 原请求名）
+        不得绕过已知密文集；选择失败（sel_summary）与正常尝试
+        （build_pool_summary）经 _record 单一收口同规。字段面：
+        requested_model + first/final_target 的 requested_model_id/
+        actual_model_id（v1 形态全部模型名字段）。"""
+        if not isinstance(summary, dict):
+            return summary
+        scrubbed = dict(summary)
+        if "requested_model" in scrubbed:
+            scrubbed["requested_model"] = _acct_safe_model(
+                scrubbed["requested_model"])
+        for key in ("first_attempted", "final_target"):
+            target = scrubbed.get(key)
+            if isinstance(target, dict):
+                target = dict(target)
+                for field in ("requested_model_id", "actual_model_id"):
+                    if field in target:
+                        target[field] = _acct_safe_model(target[field])
+                scrubbed[key] = target
+        return scrubbed
+
     # 观测面 GPU 能力缓存（终审 I13）：/api/status 是 launcher 启动探测与 UI
     # 5s 轮询的热路径，nvidia-smi 子进程（正常数十 ms，驱动挂死可拖满超时）
     # 不得逐请求同步支付——TTL 5s；能力探测用短预算（launcher fetchOk 1s 窗口
@@ -1115,7 +1139,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                        tokens_in=tokens_in, tokens_in_cached=tokens_in_cached,
                        tokens_out=tokens_out,
                        key_name=getattr(self, "_req_key_name", None),
-                       pool_summary=pool_summary,
+                       pool_summary=(None if pool_summary is None
+                                     else _scrub_pool_summary_models(pool_summary)),
                        provider=provider)
 
         def _emit(self, category: str, severity: str, model, status_code,
@@ -1335,17 +1360,21 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 严禁合并视图，同一请求数据两表数字可不同）。
                 # S3b-3（安全评审四批 #1）：window_pool_rows 行上限，超限
                 # truncated 诚实降级标志。
-                # S3b-4（安全评审四批 #2）：双表段凭据门——policy 非 off 且
-                # 无有效凭据 → 段降级不返回（restricted_sections 标注，非
-                # 401，既有 totals/by_status 消费面零破坏）。
-                if self._metrics_sections_allowed():
+                # S3b-4/S3c-3（安全评审四批 #2 → 五批 #1 共享化）：双表段凭据
+                # 门——policy 非 off 且无有效凭据 → 段降级不返回
+                #（restricted_sections 标注，非 401，既有 totals/by_status
+                # 消费面零破坏）。
+                # S3c-1（安全评审五批 #3）：响应 no-store——凭据判定的差异化
+                # 响应不可被缓存旁路（privileged 与 restricted 两态同加）。
+                if self._telemetry_detail_allowed():
                     pool_rows, pool_truncated = log.window_pool_rows(from_ts)
                     stats["by_pool"] = obs.aggregate_by_pool(pool_rows)
                     stats["by_pool_truncated"] = pool_truncated
                 else:
                     stats.pop("by_model", None)
                     stats["restricted_sections"] = ["by_pool", "by_model"]
-                self._json(200, stats)
+                self._json(200, stats,
+                           headers={"Cache-Control": "no-store"})
             elif path == "/api/metrics/providers":
                 # 块10 O4 S6：provider 归属聚合（v6 provider 记账列；窗口
                 # 24h|7d|30d，非法回退 24h——obs.resolve_window 同则）+
@@ -1382,8 +1411,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 engines_cfg = config.read_engines(root)["engines"]
                 owned = sum(1 for e in mgr.view(engines_cfg)["engines"].values()
                             if e.get("ownership") == "owned")
+                # S3c-3（安全评审五批 #1，共享观测授权策略）：scrape 受限面
+                # 剔除模型标签序列（by_model 计数/错误族），核心无标签序列
+                # 保留（totals/时长/token/anomalies/build_info）——scrape 面
+                # 无 console 消费者，纯收敛。
                 text = obs.render_prometheus(stats, anomalies.count(), anomalies.totals_by(),
-                                             owned, __version__)
+                                             owned, __version__,
+                                             include_model_series=self._telemetry_detail_allowed())
                 body = text.encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
@@ -2576,14 +2610,20 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return False
             return True
 
-        def _metrics_sections_allowed(self) -> bool:
-            """S3b-4（安全评审四批 #2）：/api/metrics 双表段（by_pool/by_model）
-            凭据门。现状核实（如实）：/api/metrics 全模式未门控——0.1.x 安全
-            模型 = 回环绑定即边界（__main__ 拒非回环绑定："admin API 未鉴权"），
-            policy 只门数据面。块11 新增双表段在 policy 非 off 时按数据面同一
-            钥匙库校验（Bearer/x-api-key、enabled、expires_at 同规——与
-            _guard_api_key 同判据，但不发 401/异常账：调用方降级为段不返回，
-            既有 totals/by_status 消费面零破坏）。off 模式恒放行。"""
+        def _telemetry_detail_allowed(self) -> bool:
+            """S3c-3（安全评审五批 #1）：暴露池/模型遥测明细读面的**共享授权
+            策略**。事实链（已核实）：/api 读面 0.1.x 本就不门控——回环绑定即
+            边界（__main__ 拒非回环绑定："admin API 未鉴权"），_guard_local 的
+            Origin/Host 回环守卫仅覆盖写面；console 同源 fetch 不带凭据，且
+            常规路径渲染 /api/requests 的 model/upstream 身份列。路由清单：
+            /api/metrics（by_pool/by_model 双表段）、/api/requests（原始
+            pool_summary 逐跳轨迹）、/metrics scrape（模型标签序列）。
+
+            判定：policy off 恒放行；非 off 按数据面同一钥匙库校验
+            （Bearer/x-api-key、enabled、expires_at 同规——与 _guard_api_key
+            同判据，但不发 401/异常账：调用方降级为受限面——兼容面保留
+            （totals/行骨架/核心序列 + 身份列），受保护明细（双表/原始
+            summary/模型标签序列）剔除；console 常规路径不锁死。"""
             auth = self.headers.get("Authorization")
             key = ""
             if auth is not None:
@@ -3567,7 +3607,23 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             except ValueError:
                 limit = 50
             limit = max(1, min(limit, 500))
-            self._json(200, {"requests": log.recent(limit)})
+            rows = log.recent(limit)
+            # S3c-3（安全评审五批 #1，共享观测授权策略）：受限面仅剔除原始
+            # pool_summary 逐跳轨迹（候选身份/provider/逐跳明细）——model/
+            # upstream 身份列为 console 常规路径无凭据渲染的既有消费面
+            #（事实链核实），保留不锁死；行骨架（ts/route/status/耗时/字节/
+            # tokens）保留。model 值本身已经 _acct_safe_model 脱敏。
+            if not self._telemetry_detail_allowed():
+                rows = [{k: v for k, v in row.items()
+                         if k != "pool_summary"} for row in rows]
+                self._json(200, {"requests": rows,
+                                 "restricted_sections": ["requests.pool_summary"]},
+                           headers={"Cache-Control": "no-store"})
+                return
+            # S3c-1 同理据：本路由自 S3c-3 起为凭据差异化响应——两态同加
+            # no-store（privileged 响应可缓存即旁路面）。
+            self._json(200, {"requests": rows},
+                       headers={"Cache-Control": "no-store"})
 
         # ---------- 云端块（0.1.5 P1）：/admin/cloud IF 契约原样 ----------
         def _cloud_body(self) -> dict:

@@ -173,22 +173,31 @@ def _escape_label(value: str) -> str:
 
 
 def render_prometheus(stats: dict, anomalies_count: int, anomalies_by: dict[str, int],
-                      engines_owned: int, version: str) -> str:
-    """Prometheus 文本 0.0.4 导出（指标族见测试）。"""
+                      engines_owned: int, version: str, *,
+                      include_model_series: bool = True) -> str:
+    """Prometheus 文本 0.0.4 导出（指标族见测试）。
+
+    S3c-3（安全评审五批 #1）：include_model_series=False → 模型标签序列
+    （by_model 计数/错误族）剔除，核心无标签序列保留（scrape 兼容面）——
+    受限面由调用方按共享观测授权策略判定；剔除时附固定注释行说明。"""
     lines: list[str] = []
     totals = stats["totals"]
 
     lines.append("# TYPE atlasfabric_requests_total counter")
     lines.append(f"atlasfabric_requests_total {totals['requests']}")
-    lines.append("# TYPE atlasfabric_requests_by_model_total counter")
-    for m in stats["by_model"]:
-        esc = _escape_label(str(m["model"]))
-        lines.append(f'atlasfabric_requests_by_model_total{{model="{esc}"}} {m["requests"]}')
-    lines.append("# TYPE atlasfabric_request_errors_by_model_total counter")
-    for m in stats["by_model"]:
-        if m["errors"]:
+    if include_model_series:
+        lines.append("# TYPE atlasfabric_requests_by_model_total counter")
+        for m in stats["by_model"]:
             esc = _escape_label(str(m["model"]))
-            lines.append(f'atlasfabric_request_errors_by_model_total{{model="{esc}"}} {m["errors"]}')
+            lines.append(f'atlasfabric_requests_by_model_total{{model="{esc}"}} {m["requests"]}')
+        lines.append("# TYPE atlasfabric_request_errors_by_model_total counter")
+        for m in stats["by_model"]:
+            if m["errors"]:
+                esc = _escape_label(str(m["model"]))
+                lines.append(f'atlasfabric_request_errors_by_model_total{{model="{esc}"}} {m["errors"]}')
+    else:
+        lines.append("# restricted: model-labeled series omitted "
+                     "(no valid credential)")
     lines.append("# TYPE atlasfabric_request_duration_ms summary")
     dur_sum = sum(m.get("duration_sum_ms", 0) for m in stats["by_model"])
     lines.append(f"atlasfabric_request_duration_ms_sum {dur_sum}")
