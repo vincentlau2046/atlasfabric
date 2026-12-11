@@ -5478,6 +5478,24 @@ def _validate_engines(engines) -> list[str]:
             ports[port] = eid
         if spec.get("gpu_role") not in _VALID_GPU_ROLES:
             issues.append(f"{eid}: gpu_role must be one of exclusive/shared/none")
+        # 块11 O5 缺口4（S4，R-O5-3）：可选结构化 params——ctx_size/batch_size
+        # 两键齐备、各为正 int（bool 拒），未知键拒；params 缺省校验面零改动
+        #（无 params 行为逐字节不变，既有全量回归守护）。启动器消费见
+        # engines.resolve_launch_argv（docker 形态本版本不消费 params——
+        # 容器发射参数由 image/volumes/env 表达）。
+        params = spec.get("params")
+        if params is not None:
+            if not isinstance(params, dict):
+                issues.append(f"{eid}: params must be an object")
+            else:
+                unknown = sorted(set(params) - {"ctx_size", "batch_size"})
+                if unknown:
+                    issues.append(f"{eid}: params has unknown keys {unknown} "
+                                  "(allowed: ctx_size, batch_size)")
+                for key in ("ctx_size", "batch_size"):
+                    v = params.get(key)
+                    if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+                        issues.append(f"{eid}: params.{key} must be an integer > 0")
         # 块9 O3 S3（5b T1 + F-1/F-2 收编）：按类型条件必填——type:"docker" 走
         # 容器字段校验（image 必填、launch 互斥、volumes host 绝对路径）；进程
         # 形态校验行为零改动（R-O3-5：解析面按类型分派）。port/models 校验在
