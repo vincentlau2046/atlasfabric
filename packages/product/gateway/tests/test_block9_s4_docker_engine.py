@@ -25,14 +25,17 @@ def docker_spec(port, **over):
 
 
 class FakeRunner:
-    """docker CLI 桩：script(argv) → (rc, stdout, stderr) 或抛异常；记录全部调用。"""
+    """docker CLI 桩：script(argv) → (rc, stdout, stderr) 或抛异常；记录全部调用
+    （argv 与 kwargs——timeout 预算契约断言用）。"""
 
     def __init__(self, script):
         self.script = script
         self.calls = []
+        self.call_kwargs = []
 
     def __call__(self, argv, **kw):
         self.calls.append(list(argv))
+        self.call_kwargs.append(dict(kw))
         out = self.script(argv)
         if isinstance(out, Exception):
             raise out
@@ -289,6 +292,23 @@ class ClassifyTest(_DockerTestBase):
             kind, who = mgr.classify("e1", docker_spec(28508))
         self.assertEqual((kind, who), ("foreign", 4242))
 
+    def test_missing_container_docker29_stderr_form(self):
+        # S10 e2e 实证（docker 29.1.3）：inspect 无对象 stderr 为小写
+        # 「error: no such object: …」（旧版「Error: No such object: …」）——
+        # 三态判定须跨大小写漂移成立，不得误判 docker_unavailable。
+        def script(argv):
+            if argv[1] == "version":
+                return rc_ok("29.1.3\n")
+            if argv[1] == "inspect":
+                return (1, "", f"error: no such object: {argv[-1]}")
+            return rc_ok("")
+
+        mgr, _ = self.make_mgr(script)
+        with mock.patch("atlasfabric_gateway.engines.port_owner",
+                        return_value=None):
+            kind, who = mgr.classify("e1", docker_spec(28509))
+        self.assertEqual((kind, who), ("stopped", None))
+
 
 class RunFailureTest(_DockerTestBase):
     """F-C：docker run 中途失败 → StartFailed 族 + stderr 摘要 + 账本不落
@@ -344,6 +364,21 @@ class StopTest(_DockerTestBase):
         self.assertTrue(any(c == ["docker", "rm", "af-e1"]
                             for c in runner.calls))
         self.assertNotIn("e1", mgr.store.read()["engines"])
+
+    def test_stop_cli_timeout_exceeds_stop_grace(self):
+        # S10 隔离 docker e2e 实证（docker 29.1.3）：PID 1 未装 SIGTERM 处理
+        # 的容器（python http.server 等）忽略 SIGTERM → docker stop 恒吃满
+        # -t 10 grace（实测 10.17s）——CLI 子进程预算必须留出 grace 余量，
+        # 否则停止恒以 docker_stop_failed 502 收场（容器实际终被 SIGKILL，
+        # 网关却报失败）。
+        mgr, runner = self.make_mgr(self.docker_script())
+        mgr.start("e1", docker_spec(28512))
+        mgr.stop("e1", docker_spec(28512))
+        idx = next(i for i, c in enumerate(runner.calls) if c[1] == "stop")
+        stop_timeout = runner.call_kwargs[idx].get("timeout")
+        self.assertIsNotNone(stop_timeout)
+        self.assertGreater(stop_timeout, 10,
+                           "stop CLI 预算须 > -t 10 grace（grace 吃满 + 守护进程开销）")
 
     def test_stop_container_not_running_already_stopped(self):
         mgr, runner = self.make_mgr(self.docker_script(running=False,

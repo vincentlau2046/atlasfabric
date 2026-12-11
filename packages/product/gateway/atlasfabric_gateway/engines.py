@@ -78,7 +78,12 @@ class DockerUnavailable(EngineOpError):
 
 
 _DOCKER_NAME_PREFIX = "af-"  # 自有容器名空间红线：AF 只处置 af-<engine_id>
-_DOCKER_CMD_TIMEOUT_S = 10   # inspect/version/stop/rm 有界；run 不限时（拉取镜像合法耗时）
+_DOCKER_CMD_TIMEOUT_S = 10   # inspect/version/rm 有界；run 不限时（拉取镜像合法耗时）
+# docker stop 专属预算：grace -t 10 吃满（PID 1 未装 SIGTERM 处理的容器——
+# python http.server 等——SIGTERM 被内核对 PID 1 的默认忽略语义吞掉，实测
+# 10.17s 才收场）+ 守护进程开销余量；预算 ≤ grace 时停止恒超时误报
+# docker_stop_failed（S10 隔离 docker e2e @docker 29.1.3 实证）
+_DOCKER_STOP_TIMEOUT_S = 30
 SYNTHETIC_IMAGE_PREFIX = "af-synthetic/"  # S3c-5：合成镜像保留命名空间（永不外拉）
 
 
@@ -474,7 +479,10 @@ class EngineManager:
         r = self._docker(["docker", "inspect", "--format",
                           "{{json .State}}", name])
         if getattr(r, "returncode", 1) != 0:
-            if "No such object" in (r.stderr or ""):
+            # 「对象不存在」按小写匹配：旧版 stderr「Error: No such object: …」、
+            # docker 29.x 起「error: no such object: …」——大小写漂移不得误判
+            # docker_unavailable（S10 隔离 docker e2e @docker 29.1.3 实证）
+            if "no such object" in (r.stderr or "").lower():
                 return None
             raise DockerUnavailable(f"docker inspect 失败（exit={r.returncode}）："
                                     f"{(r.stderr or '').strip()[:300]}")
@@ -758,7 +766,8 @@ class EngineManager:
             if self.store.get_sleeping() == engine_id:
                 self.store.set_sleeping(None)
             return {"status": "already_stopped"}
-        r = self._docker(["docker", "stop", "-t", "10", name])
+        r = self._docker(["docker", "stop", "-t", "10", name],
+                         timeout=_DOCKER_STOP_TIMEOUT_S)
         if r.returncode != 0:
             raise EngineOpError(f"docker stop 失败（exit={r.returncode}）："
                                 f"{(r.stderr or '').strip()[:300]}",
