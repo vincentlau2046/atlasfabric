@@ -4,7 +4,7 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
-## [0.1.28] - 2026-12-11
+## [0.1.28] - 2026-12-11（正式发布）
 
 - 产品包 0.1.20（块9 O3 双硬件工作台）：/api/gpu 双硬件画像并入（NVIDIA/Apple Silicon，工具缺失降级 unknown 不抛）+ engine_domain 平台化（darwin-arm64 零实例不再折叠引擎域）+ Docker 容器引擎形态（type:"docker" spec 校验/发射/classify/停止/清理/孤儿收敛，只处置 af-* 自有容器，docker 缺失 fail-visible）+ catalog 条目层平台门禁（platforms 不符拒装、synthetic_placeholder 占位镜像须 image_override、no-pull 政策持久化）+ 原地模型引用（宿主权重只读挂载不复制）+ 模型池 healthy 就绪联动（未就绪/不健康不吸池流量自动落云备用，非默认 health_url 支持）+ switch 裸 OSError 回滚补漏 + 引擎 idle_timeout_s 空闲自动归还 + 八批 commit 安全评审收口（bind-mount denylist/记账语义/健康门 fail-open 闭合等）。
 
