@@ -129,3 +129,30 @@ export async function dryRunPool(pool: string, protocol: PoolProtocol) {
     json: { pool, protocol },
   });
 }
+
+/* ── S7-②：全池双协议决策表（/admin/pools/status，行内切主琥珀提示数据源）── */
+
+export interface PoolSelectionDecision {
+  candidate_id: string;
+  included: boolean;
+  reason: string;
+}
+
+/** 与 dry-run 同形（同一选择函数零副作用面）。 */
+export interface PoolSelection {
+  pool: string;
+  decisions: PoolSelectionDecision[];
+  chosen: { id: string } | null;
+  error: string | null;
+  ordered: { id: string }[];
+  compatible_count: number;
+}
+
+export interface PoolsStatusView {
+  pools: Record<string, { openai: PoolSelection; anthropic: PoolSelection }>;
+}
+
+export async function fetchPoolsStatus(): Promise<PoolsStatusView> {
+  const { data } = await apiFetch<PoolsStatusView>("/admin/pools/status");
+  return data;
+}
