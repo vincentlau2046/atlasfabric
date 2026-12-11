@@ -90,9 +90,12 @@ class HostAwareOptionsTest(unittest.TestCase):
         # id 恒列不变（既有 schema 枚举面）
         self.assertEqual([e["id"] for e in o["engines"]],
                          ["llama_cpp", "vllm", "sglang", "docker"])
+        # P-O5-3（R-O5-8）：屏蔽面收窄为「仅 Linux CUDA 的容器框架」——
+        # vllm/sglang（CUDA 形）屏蔽；docker 形态不限 CUDA，不误伤
+        #（darwin 上用户自装非 CUDA docker 引擎仍可推荐/标注）。
         rec = {e["id"]: e["recommended"] for e in o["engines"]}
         self.assertEqual(rec, {"llama_cpp": True, "vllm": False,
-                               "sglang": False, "docker": False})
+                               "sglang": False, "docker": True})
         # darwin 原生 catalog 条目（进程形态）入推荐；docker 占位条目不在列
         self.assertIn("llm.mlx-synth", o["native_packs"])
         self.assertIn("llm.llama-cpp-metal-synth", o["native_packs"])

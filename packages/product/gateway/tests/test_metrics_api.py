@@ -2,7 +2,9 @@
 import calendar
 import http.client
 import json
+import os
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -76,35 +78,68 @@ class AggregateMetricsTest(unittest.TestCase):
 
 
 class Block11S3WindowBoundaryTest(unittest.TestCase):
-    """块11 O5 缺口3（S3）：day/month 边界窗——from_ts 取「日/月边界」而非
-    now-秒。时区口径与既有 ts 写入一致（requestlog.record → config.now_iso()
-    = UTC），日/月边界按 UTC 计算（如实结论：写入侧无本地时区成分，取本地
-    时区反而与 ts 列字典序比较面错位）。"""
+    """块11 O5 缺口3（S3）+ R-O5-7（P-O5-1 收编，推翻 S3 初版 UTC 锚）：
+    day/month 为自然边界窗——from_ts 取「日/月边界」而非 now-秒；时区锚=
+    网关本地时区（本地午夜/月首 → epoch → UTC ISO cutoff，与存储同轴经
+    _sql_cutoff 归一）。理由：用户「今日/本月」直觉（单机本地网关产品语义）。
+    测试经 TZ 注入钉死（POSIX tzset；用毕恢复，不污染同进程其他用例）。"""
 
-    def test_day_window_boundary(self):
+    def _tz(self, name):
+        self._old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = name
+        time.tzset()
+        self.addCleanup(self._restore_tz)
+
+    def _restore_tz(self):
+        if self._old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = self._old_tz
+        time.tzset()
+
+    def test_day_month_boundary_utc_tz_pinned(self):
+        # TZ=UTC 钉：本地锚退化为 UTC 锚（原 S3 边界用例语义保留）
+        self._tz("Etc/UTC")
         now = calendar.timegm((2026, 12, 12, 15, 30, 45))
         self.assertEqual(resolve_window("day", now=now),
                          ("day", "2026-12-12T00:00:00Z"))
-
-    def test_month_window_boundary(self):
-        now = calendar.timegm((2026, 12, 12, 15, 30, 45))
         self.assertEqual(resolve_window("month", now=now),
                          ("month", "2026-12-01T00:00:00Z"))
 
-    def test_day_boundary_crosses_midnight(self):
-        # 跨零点：零点后 1 秒起算当日零点
-        now = calendar.timegm((2026, 12, 12, 0, 0, 1))
+    def test_day_boundary_crosses_local_midnight(self):
+        # 本地时区 UTC+8：本地 12-12 00:00:01（= UTC 12-11 16:00:01）→ 当日零点
+        self._tz("Asia/Shanghai")
+        now = calendar.timegm((2026, 12, 11, 16, 0, 1))
         self.assertEqual(resolve_window("day", now=now)[1],
-                         "2026-12-12T00:00:00Z")
+                         "2026-12-11T16:00:00Z")
 
-    def test_month_boundary_crosses_month_start(self):
-        # 跨月初：月初 30 秒起算当月一日零点
-        now = calendar.timegm((2026, 12, 1, 0, 0, 30))
+    def test_local_half_hour_past_midnight_belongs_to_local_day(self):
+        # R-O5-7 主语义钉：本地 00:30 请求归「当日」（UTC 锚会误归前一日）；
+        # 该时刻写入的行计入当日窗（cutoff UTC 形与存储同轴）。
+        self._tz("Asia/Shanghai")
+        now = calendar.timegm((2026, 12, 11, 16, 30, 0))  # 本地 12-12 00:30
+        self.assertEqual(resolve_window("day", now=now),
+                         ("day", "2026-12-11T16:00:00Z"))
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        log = RequestLog(Path(td.name) / "requests.db")
+        with mock.patch.object(rl_mod, "now_iso",
+                               return_value="2026-12-11T16:30:00+00:00"):
+            log.record(route="/v1/chat/completions", model="m", upstream="u",
+                       status=200, duration_ms=5, request_bytes=1,
+                       response_bytes=1)
+        self.assertEqual(len(log.window_rows("2026-12-11T16:00:00Z")), 1)
+
+    def test_month_boundary_crosses_local_month_start(self):
+        # 本地 3-1 00:00:30（UTC+8 = UTC 2-28 16:00:30）→ 本地月首
+        self._tz("Asia/Shanghai")
+        now = calendar.timegm((2026, 2, 28, 16, 0, 30))
         self.assertEqual(resolve_window("month", now=now)[1],
-                         "2026-12-01T00:00:00Z")
+                         "2026-02-28T16:00:00Z")
 
     def test_existing_windows_unregressed(self):
-        # 兼容窗形状不变：1h|24h|7d 仍 now-秒、all 仍 None、非法仍回退 24h
+        # 兼容窗形状不变：1h|24h|7d 仍 now-秒（TZ 无关）、all 仍 None、非法
+        # 仍回退 24h
         now = calendar.timegm((2026, 12, 12, 15, 30, 45))
         self.assertEqual(resolve_window("1h", now=now),
                          ("1h", "2026-12-12T14:30:45Z"))
@@ -232,14 +267,16 @@ class Block11S3MetricsHttpTest(unittest.TestCase):
             return json.loads(r.read())
 
     def test_day_month_windows_and_by_pool_key(self):
+        # from_ts 与 resolve_window 同算（R-O5-7 后边界锚=网关本地时区——
+        # 断言对齐实现锚，TZ 无关；边界值本身由 WindowBoundary 测试 TZ 钉死）
+        from atlasfabric_gateway.observability import resolve_window
         for window in ("day", "month"):
             out = self._get(window)
             self.assertEqual(out["window"], window)
-            self.assertTrue(out["from_ts"].endswith("T00:00:00Z"), window)
-            if window == "month":
-                self.assertEqual(out["from_ts"][8:10], "01")
+            self.assertEqual(out["from_ts"], resolve_window(window)[1], window)
             self.assertEqual(out["by_pool"], [])  # 无池请求 → 空表（形状在场）
             self.assertIs(out["by_pool_truncated"], False)
+            self.assertIn("by_pool_note", out)
 
     def test_legacy_windows_still_served(self):
         for window in ("1h", "24h", "7d", "all"):
@@ -247,6 +284,24 @@ class Block11S3MetricsHttpTest(unittest.TestCase):
             self.assertEqual(out["window"], window)
             self.assertIn("by_model", out)
             self.assertIn("by_pool", out)  # 增量键并存
+
+    def test_by_pool_note_present_and_null_rows_excluded(self):
+        # R-O5-8（P-O5-3 收编）：存量 NULL pool_summary 行（直连请求）不计入
+        # by_pool 口径；响应带 by_pool_note 固定说明字段。
+        req = urllib.request.Request(
+            f"{self.gw.base_url}/v1/chat/completions",
+            data=json.dumps({"model": "never-declared", "messages": []}).encode(),
+            method="POST",
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {KEY}"})
+        try:
+            urllib.request.urlopen(req, timeout=5)
+        except urllib.error.HTTPError:
+            pass  # 404 no_route 行照记（pool_summary = NULL）
+        out = self._get("24h")
+        self.assertEqual(out["by_pool"], [])   # NULL 摘要行不入口径
+        self.assertIn("by_pool_note", out)     # 固定说明在场（RED：缺席）
+        self.assertIn("NULL", out["by_pool_note"])
 
 
 class Block11S3bSelectionFailureAccountingTest(unittest.TestCase):

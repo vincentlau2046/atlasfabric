@@ -1370,6 +1370,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     pool_rows, pool_truncated = log.window_pool_rows(from_ts)
                     stats["by_pool"] = obs.aggregate_by_pool(pool_rows)
                     stats["by_pool_truncated"] = pool_truncated
+                    # R-O5-8（P-O5-3 收编）：口径固定说明（存量 NULL 摘要行
+                    # 不计入；不做 (direct) 组）
+                    stats["by_pool_note"] = obs.BY_POOL_NOTE
                 else:
                     stats.pop("by_model", None)
                     stats["restricted_sections"] = ["by_pool", "by_model"]

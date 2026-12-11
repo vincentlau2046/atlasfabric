@@ -109,3 +109,11 @@
 | 2 | pool_summary 落库模型名字段绕过已知密文集（顶层 model 列走 _acct_safe_model，JSON blob 不走——客户端可控 requested_model 可携带非 sk- 形已知密钥原样落库） | **同规则收口**：_record 单一 choke point 增 `_scrub_pool_summary_models`——requested_model + first/final_target 的 requested_model_id/actual_model_id 同走 _acct_safe_model；选择失败（sel_summary）与正常尝试（build_pool_summary）同规 | server._scrub_pool_summary_models |
 | 3 | 凭据判定的差异化响应可被缓存旁路（/api/metrics privileged 与 restricted 两态无 Cache-Control） | **no-store**：/api/metrics 两态同加 `Cache-Control: no-store`；/api/requests 自本批起同为差异化响应，两态同加（同据由） | server /api/metrics、_handle_requests_list |
 | 4 | 索引化/独立读连接/查询 deadline 重构（读面成本界） | **延窗记账**：与第四批 #1 同窗（O5 用量观测实测负载后裁决）；POOL_ROWS_MAX+truncated 已缓解 | ledger 本行 |
+
+### 第六批（Mac O5 方案评审收编，2026-12-12，vince-pc S3d 单 commit）
+
+| # | 评审项 | 处置 | 落点 |
+|---|---|---|---|
+| P-O5-1 | day/month 自然窗时区锚二选一 | **裁决=本地锚（R-O5-7）**：_boundary_epoch 改 localtime/mktime（本地午夜/月首 → epoch → UTC ISO cutoff 与存储同轴，_sql_cutoff 归一比较）；DST tm_isdst=-1 交本机规则；推翻 S3 初版 UTC 锚并如实改注；测试 TZ 注入钉死（UTC 退化形 + Asia/Shanghai 本地 00:30 归当日 + 本地跨月首） | observability._boundary_epoch |
+| P-O5-3 | by_pool 存量 NULL pool_summary 行口径 | **R-O5-8**：NULL 行排除（window_pool_rows 既有 WHERE 门，聚合测试已钉）+ 响应增 `by_pool_note` 固定说明字段；不做 (direct) 组（避免直连/池路由混淆） | observability.BY_POOL_NOTE；handler |
+| P-O5-2 | darwin 屏蔽面精确化 | **修正**：屏蔽面收窄为「仅 Linux CUDA 的容器框架」——vllm/sglang（CUDA 形）屏蔽，docker 形态不限 CUDA 不误伤（recommended[ docker]=True）；platform_note 文案随口径收窄；S2 断言调整 | deploy_wizard.deploy_options darwin 分支 |

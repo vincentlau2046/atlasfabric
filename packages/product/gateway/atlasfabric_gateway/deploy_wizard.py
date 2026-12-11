@@ -92,14 +92,19 @@ def deploy_options(engines: dict, *, has_nvidia: bool | None = None,
     profile = host_profile if isinstance(host_profile, dict) else {}
     extra: dict = {}
     if os_name == "darwin":
-        recommended = {eid: eid == "llama_cpp" for eid in ENGINE_IDS}
+        # P-O5-2（R-O5-8 同批收编）：屏蔽面收窄为「仅 Linux CUDA 的容器框架」
+        # ——vllm/sglang（CUDA 形）屏蔽；docker 形态不限 CUDA，不误伤
+        # （darwin 上用户自装非 CUDA docker 引擎仍可推荐/标注）。
+        recommended = {"llama_cpp": True, "vllm": False,
+                       "sglang": False, "docker": True}
         native = _darwin_native_pack_ids()
         note = ("darwin 宿主：推荐 llama.cpp（Metal）原生进程与 darwin 原生"
                 "能力包")
         if native:
             note += "（" + "、".join(native) + "）"
-        note += ("；vLLM/SGLang/Docker 为 Linux CUDA 容器框架，"
-                 "已从推荐屏蔽")
+        note += ("；vLLM/SGLang 为 Linux CUDA 容器框架（CUDA 形），"
+                 "已从推荐屏蔽；Docker 形态不限 CUDA（自装非 CUDA 引擎"
+                 "可自行评估）")
         if profile.get("state") == "ok" and \
                 isinstance(profile.get("inference_budget_bytes"), int):
             note += ("；统一内存可用推理预算 "

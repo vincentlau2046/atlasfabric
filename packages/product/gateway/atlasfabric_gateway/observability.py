@@ -12,30 +12,30 @@ from dataclasses import dataclass
 from itertools import count as _counter
 
 # 窗口表（块11 O5 S3）：1h|24h|7d 为 now-秒窗，all 为全历史（None）；
-# day|month 为「边界窗」——from_ts 取 UTC 日界/月界而非 now-秒，值以
-# "boundary" 标记（计算分支见 resolve_window/_boundary_epoch）。
+# day|month 为「自然边界窗」——from_ts 取本地日界/月界而非 now-秒（时区锚
+# =网关本地时区，R-O5-7），值以 "boundary" 标记（计算分支见
+# resolve_window/_boundary_epoch）。
 WINDOW_SECONDS = {"1h": 3600, "24h": 86400, "7d": 604800, "all": None,
                   "day": "boundary", "month": "boundary"}
 
 
 def _boundary_epoch(name: str, now: float) -> float:
-    """边界窗 from_epoch：day=当日零点、month=当月一日起。
-
-    时区口径（如实结论，块11 O5 S3）：requestlog ts 写入用 config.now_iso()
-    = datetime.now(timezone.utc)（UTC，含 +00:00 偏移），resolve_window 既有
-    from_ts 格式化走 time.gmtime（UTC，Z 后缀）——窗口过滤是 ts 列字典序
-    比较，两侧必须同历同轴。故日/月边界按 **UTC** 计算（当日零点 = UTC
-    零点），不取宿主本地时区；与「既有 ts 写入口径一致」的硬约束一致。
-    """
-    gm = time.gmtime(now)
+    """边界窗 from_epoch（R-O5-7，P-O5-1 收编——本裁决推翻 S3 初版 UTC 锚）：
+    day=本地当日零点、month=本地当月一日起。时区锚=网关本地时区（用户
+    「今日/本月」直觉，单机本地网关产品语义）。本地边界 → epoch → 由
+    resolve_window 既有 gmtime 路径格式化为 UTC ISO cutoff（与存储同字节轴，
+    _sql_cutoff 再归一 +00:00 形比较）。DST：mktime tm_isdst=-1 交由本机
+    时区规则解析（不存在/重复的本地零点取近拟值——单机产品可接受）。"""
+    lt = time.localtime(now)
     if name == "day":
-        return calendar.timegm((gm.tm_year, gm.tm_mon, gm.tm_mday, 0, 0, 0))
-    return calendar.timegm((gm.tm_year, gm.tm_mon, 1, 0, 0, 0))
+        return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday,
+                            0, 0, 0, 0, 0, -1))
+    return time.mktime((lt.tm_year, lt.tm_mon, 1, 0, 0, 0, 0, 0, -1))
 
 
 def resolve_window(window: str | None, now: float | None = None) -> tuple[str, str | None]:
     """窗口名 → (规范名, from_iso)；非法值回退 24h；all → None（全历史）；
-    day|month → UTC 日界/月界（边界窗，块11 O5 S3）。"""
+    day|month → 本地日界/月界（自然边界窗，R-O5-7），cutoff 以 UTC ISO 呈现。"""
     now = time.time() if now is None else now
     seconds = WINDOW_SECONDS.get(window or "", WINDOW_SECONDS["24h"])
     name = window if window in WINDOW_SECONDS else "24h"
@@ -166,6 +166,13 @@ def aggregate_by_pool(rows: list[dict]) -> list[dict]:
         })
     out.sort(key=lambda p: (-p["requests"], p["pool"]))
     return out
+
+
+# R-O5-8（P-O5-3 收编）：by_pool 口径固定说明——存量 NULL pool_summary 行
+# （选择失败入账前的直连/存量行）不计入；不做 (direct) 组（避免直连/池路由
+# 混淆）。响应以 by_pool_note 固定字段呈现。
+BY_POOL_NOTE = ("by_pool 仅统计 pool_summary 在场的池路由请求；存量 NULL "
+                "pool_summary 行不计入口径（不做 (direct) 组，R-O5-8）。")
 
 
 def _escape_label(value: str) -> str:
