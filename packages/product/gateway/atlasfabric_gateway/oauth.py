@@ -353,8 +353,43 @@ def refresh_if_needed(
 # fixture 化隔离（A09）。脱敏纪律（R-O4-2）：异常面只含类型名与固定文案，
 # 不透传响应体/URL/凭据——OAuth 端点错误体可能回显提交值。
 
+# S7 e2e/自托管注入点（ledger S7；A09 fixture 化在安装包形态的对应物）：
+# 端点组环境变量——JSON 对象（端点键 → URL 字符串）。设置时逐键覆盖常量缺省
+#（键须为 CODEX_OAUTH_ENDPOINTS 既有关、值须为非空字符串）；不设 = 常量原样
+#（生产零影响）。非法配置 fail-closed（OAuthError——login 面出 502
+# oauth_upstream_error、窗口查询按无数据，绝不静默回退真端点外连）。
+# 合并单点 = endpoints_with：start_device_flow（流内 endpoints 随发起捕获）、
+# codex_refresh_refresher、revoke_account、fetch_codex_window 全经此函数，
+# 注入一处生效；显式参数注入仍优先于环境变量（单测 fixture 面不变）。
+OAUTH_ENDPOINTS_ENV = "ATLASFABRIC_OAUTH_ENDPOINTS"
+
+
+def _env_endpoint_override() -> dict[str, str] | None:
+    raw = os.environ.get(OAUTH_ENDPOINTS_ENV)
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError as exc:
+        raise OAuthError(
+            f"{OAUTH_ENDPOINTS_ENV} 非法"
+            "（须 JSON 对象：端点键 → URL 字符串）") from exc
+    if not isinstance(parsed, dict):
+        raise OAuthError(
+            f"{OAUTH_ENDPOINTS_ENV} 非法（须 JSON 对象：端点键 → URL 字符串）")
+    for key, val in parsed.items():
+        if not isinstance(key, str) or key not in CODEX_OAUTH_ENDPOINTS:
+            raise OAuthError(f"oauth 端点键非法：{key!r}")
+        if not isinstance(val, str) or not val:
+            raise OAuthError(f"oauth 端点值非法：{key!r}")
+    return parsed
+
+
 def endpoints_with(override: dict[str, str] | None) -> dict[str, str]:
     ep = dict(CODEX_OAUTH_ENDPOINTS)
+    env = _env_endpoint_override()
+    if env:
+        ep.update(env)
     if override:
         unknown = set(override) - set(ep)
         if unknown:
