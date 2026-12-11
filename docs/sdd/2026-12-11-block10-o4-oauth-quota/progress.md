@@ -172,3 +172,14 @@ access 寿命 1s 钉中）。修复：视图构建对 `has_refresh` 账号走
 ## 进入实现的最小记录（migration-review.md §2）
 
 `设计状态：草案 v1（待 Mac 评审定稿）｜裁决日期与范围：D2+D6@2026-12-09；本块=O4 全量｜保留项：cloud_secrets.env 语义、O1 冷却语义、requestlog 既有列、presets override 链、secrets 脱敏红线｜必验平台与隔离方式：双端单测（FakeOAuthServer fixture）+ 离线 e2e + 真实 OAuth/探针用户手工验收（不入 CI）｜回退动作：patch 位回退 + requests.db 整代恢复 + secrets/oauth 目录整体移除｜负责端：vince-pc 实施；Mac fabric-reviewer 评审 + darwin 侧验收`
+
+## 发版收口（2026-12-12，vince-pc 发版主责端）
+
+- **合入**：PR #101 merge → main `72e597f`（CI 四检查全绿 @ef3090a：af-mainline / impl-line-gate / product-e2e 1m23s / test-build 10m24s；主线同步 93b6286 已并入分支）。
+- **tag/Release**：`v0.1.21`（annotated）落在已验收构建提交 `ef3090a`；Release 资产 = 验收原件 tgz + sidecar .sha256（7b77a09e…37d3f746，60,132,312 B）。
+- **publish**：run 48841713946（workflow_dispatch tag+expected_sha256）——SHA256 门禁过、发布本体成功（registry 在册实证）；复核步再现 0.1.20 同族传播超窗判红（8 轮 585s），「勿直接重发（409）」纪律执行，两连例固化。
+- **传播窗**：publish 受理 ~17:5xZ → registry 可见（本轮三验时已在册，窗 ≤ 复核超时+巡检间隔，较 0.1.20 的 ~30 分钟未见恶化；publish.yml 复核步加长建议维持门禁基建专项挂账）。
+- **三验（发版端 vince-pc 独自完成——release-verification-split 纪律）**：①`dist.integrity` 与验收原件 sha512 逐字符 MATCH；②attestations SLSA v1 在案；③`dist-tags.latest=0.1.21`；④registry tarball 下载对账 = 验收原件**逐字节同**（7b77a09e…）。四项全过，0.1.21 发布完整闭环。
+- **Mac 侧记录**：终审通过（PR#101 终审评论——四重点逐验 + S1-S7/S6b/S6c 全 diff 读 + darwin 独立构建对账 + 本机全套复跑 1339 绿/5 例 darwin 环境预存差异经 main 同跑复现归零）+ artifact-accept 逐字节同；独立 integrity 复核邀请已发。
+- **手工验收清单 M1-M3**（真实 Codex OAuth 登录/真实 provider 探针/预算警戒线）：ledger 空表待用户执行记账，不阻塞发布、不入 CI/仓，凭据永不落盘仓内。
+- **Minor 记账（Mac 终审）**：池路径 429 账号冷却联动 → O5 总控台窗口（R-O4-1 同窗）；revoke 窄窗口 → 尽力而为语义可接受已记录。
