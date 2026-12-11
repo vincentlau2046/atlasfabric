@@ -381,6 +381,89 @@ class StopTest(_DockerTestBase):
                              f"docker 命令越出自有容器名空间: {name}")
 
 
+class S3dLaunchSafetyTest(_DockerTestBase):
+    """S3d：发射面安全第四批——两字段全量重检、canonical source、镜像归一。"""
+
+    def test_launch_rejects_separator_fields_in_persisted_spec(self):
+        # S3d-1：升级前旧 spec（绕过写侧校验的持久化形态）含分隔符/相对
+        # container——发射面两字段全量校验拒（StartFailed 族）
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            host_dir = Path(td) / "data"
+            host_dir.mkdir()
+            runner = FakeRunner(self.docker_script(exists=False))
+            mgr = _HealthyManager(self.root, runner=runner)
+            bad_spec = docker_spec(28530, volumes=[
+                {"host": str(host_dir), "container": "/mo:dels"}])
+            with self.assertRaises(StartFailed):
+                mgr.start("e1", bad_spec)
+            self.assertNotIn("e1", mgr.store.read()["engines"])
+            runner2 = FakeRunner(self.docker_script(exists=False))
+            mgr2 = _HealthyManager(self.root, runner=runner2)
+            rel_spec = docker_spec(28531, volumes=[
+                {"host": str(host_dir), "container": "models"}])
+            with self.assertRaises(StartFailed):
+                mgr2.start("e1", rel_spec)
+
+    def test_mount_source_canonicalized(self):
+        # S3d-2：--mount source= 传 realpath 结果（校验对象=挂载对象，
+        # 消除 symlink 差分）
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            real = Path(td) / "real"
+            real.mkdir()
+            link = Path(td) / "link"
+            link.symlink_to(real)
+            runner = FakeRunner(self.docker_script(exists=False))
+            mgr = _HealthyManager(self.root, runner=runner)
+            mgr.start("e1", docker_spec(28532, volumes=[
+                {"host": str(link), "container": "/models"}]))
+            run_argv = next(c for c in runner.calls if c[1] == "run")
+            mount = run_argv[run_argv.index("--mount") + 1]
+            self.assertIn(f"source={Path(td) / 'real'}", mount, mount)
+            self.assertNotIn(str(link), mount, mount)
+
+    def test_pull_never_registry_prefix_normalization(self):
+        # S3d-4：镜像引用归一（剥 docker.io/ index.docker.io/、小写）后再查
+        # 保留命名空间；正常镜像带 registry 前缀不受影响
+        import tempfile
+        from atlasfabric_gateway import config as _config
+        from atlasfabric_gateway.engines import normalize_image_ref
+
+        self.assertEqual(normalize_image_ref("docker.io/AF-Synthetic/x"),
+                         "af-synthetic/x")
+        self.assertEqual(normalize_image_ref("index.docker.io/af-synthetic/x"),
+                         "af-synthetic/x")
+        self.assertEqual(normalize_image_ref("registry.example.com/eng:1"),
+                         "registry.example.com/eng:1")
+
+        def script(argv):
+            cmd = argv[1] if len(argv) > 1 else ""
+            if cmd == "version":
+                return (0, "24.0.0\n", "")
+            if cmd == "inspect":
+                return (1, "", "Error: No such object: x")
+            if cmd == "run":
+                return (0, "abc123def4567890\n", "")
+            return (0, "", "")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "afroot"
+            _config.load_root(root)
+            base = {"type": "docker", "models": ["m"], "port": 28720,
+                    "gpu_role": "none", "ready_timeout": 2}
+            for image, expect_pull in (
+                    ("docker.io/af-synthetic/x", True),
+                    ("index.docker.io/af-synthetic/x", True),
+                    ("docker.io/library/alpine:3", False)):
+                runner = FakeRunner(script)
+                mgr = _HealthyManager(root, runner=runner)
+                mgr.start("e1", {**base, "image": image})
+                run_argv = next(c for c in runner.calls if c[1] == "run")
+                self.assertEqual("--pull=never" in run_argv, expect_pull,
+                                 image)
+
+
 class SwitchDockerTest(_DockerTestBase):
     def test_switch_to_docker_target_completes(self):
         # S4 收尾面：switch 返回字段按发射形态成形（容器形态带 container_id，

@@ -81,6 +81,17 @@ _DOCKER_NAME_PREFIX = "af-"  # 自有容器名空间红线：AF 只处置 af-<en
 _DOCKER_CMD_TIMEOUT_S = 10   # inspect/version/stop/rm 有界；run 不限时（拉取镜像合法耗时）
 SYNTHETIC_IMAGE_PREFIX = "af-synthetic/"  # S3c-5：合成镜像保留命名空间（永不外拉）
 
+
+def normalize_image_ref(image) -> str:
+    """S3d-4：Docker 引用归一——剥 docker.io/、index.docker.io/ registry
+    前缀并小写（repo 小写惯例；结果仅用于保留命名空间比较，发射仍用原文）。"""
+    ref = str(image or "").strip().lower()
+    for prefix in ("index.docker.io/", "docker.io/"):
+        if ref.startswith(prefix):
+            ref = ref[len(prefix):]
+            break
+    return ref
+
 # S3b-1/S3c-3（R-O3-7 v1 口径）：bind-mount 宿主路径 denylist——spec 写入者
 # 本就持有 launch.argv=宿主任意执行（可写挂载对其不构成提权），本门封的是
 # 「容器内工作负载（外部镜像，信任面不同）触达宿主密钥/容器运行时」：根路径、
@@ -106,15 +117,17 @@ def mount_field_issue(value: str) -> str | None:
 
 
 def bind_mount_host_issues(host: str) -> list[str]:
-    """docker volumes host 路径 v1 安全检查（S3b-1/S3c-3；写路径校验与发射
-    重检共用同一实现）；返回 issue 片段列表。"""
+    """docker volumes host 路径 v1 安全检查（S3b-1/S3c-3/S3d-3；写路径校验
+    与发射重检共用同一实现）；返回 issue 片段列表。denylist 条目比较前各自
+    realpath（平台无谓——macOS 别名 /var/run→/private/var/run 同族）。"""
     issues: list[str] = []
     real = os.path.realpath(host)  # 归一（含 ..、symlink 解析；缺失路径按词法）
     if real == os.sep:
         issues.append("must not be the filesystem root（/）")
     for d in _SYSTEM_DIR_DENYLIST:
-        if real == d or real.startswith(d + os.sep):
-            issues.append(f"must not bind a system directory（{d}/ 之下）")
+        d_real = os.path.realpath(d)  # S3d-3：条目亦归一
+        if real == d_real or real.startswith(d_real + os.sep):
+            issues.append(f"must not bind a system directory（{d_real}/ 之下）")
             break
     for p in dict.fromkeys((host, real)):
         try:
@@ -485,6 +498,19 @@ class EngineManager:
         port = spec["port"]
         name = _container_name(engine_id)
         for vol in spec.get("volumes") or []:
+            # S3d-1：发射前两字段全量校验（分隔符/空白 + container 绝对路径）
+            # ——持久化 spec（升级前旧形态）绕过写侧校验也在发射面被拒
+            for field in ("host", "container"):
+                value = vol.get(field)
+                if not isinstance(value, str) or not value \
+                        or not os.path.isabs(value):
+                    raise StartFailed(
+                        f"bind-mount {field} 必须是非空绝对路径"
+                        f"（{value!r}）")
+                field_issue = mount_field_issue(value)
+                if field_issue:
+                    raise StartFailed(
+                        f"bind-mount {field} {field_issue}")
             # S3c-2（TOCTOU）：发射时重跑同一 bind-mount denylist（写路径
             # 校验与发射之间路径可被替换）；缺省/不可解析即拒（StartFailed
             # 族收场，账本不落半态）
@@ -495,9 +521,9 @@ class EngineManager:
                     f"{'；'.join(issues)}")
         argv = ["docker", "run", "-d", "--name", name, "-p", f"{port}:{port}"]
         for vol in spec.get("volumes") or []:
-            # S3c-1：结构化 --mount——校验的字段=Docker 消费的字段（位置参数
-            # -v 的 host:container 切分歧义已在校验层拒绝）
-            mount = (f"type=bind,source={vol['host']},"
+            # S3c-1 + S3d-2：结构化 --mount，source 传 realpath 结果——
+            # 校验对象=挂载对象（消除 symlink 差分）
+            mount = (f"type=bind,source={os.path.realpath(vol['host'])},"
                      f"target={vol['container']}")
             if vol.get("ro"):
                 mount += ",readonly"
@@ -508,10 +534,10 @@ class EngineManager:
         if spec.get("gpu_role") in ("exclusive", "shared"):  # R-O3-1
             argv += ["--gpus", "all"]
         if spec.get("synthetic_placeholder") or \
-                str(spec.get("image") or "").startswith(SYNTHETIC_IMAGE_PREFIX):
-            # S3b-3 + S3c-5（R-O3-2 供应链面收口）：占位旗标或保留命名空间
-            # 镜像——缺镜像时绝不外拉公共 registry 同名镜像（旧安装 spec
-            # 缺旗标也受命名空间派生保护）
+                normalize_image_ref(spec.get("image")).startswith(
+                    SYNTHETIC_IMAGE_PREFIX):
+            # S3b-3 + S3c-5 + S3d-4（R-O3-2 供应链面收口）：占位旗标或归一后
+            # 落保留命名空间的镜像——缺镜像时绝不外拉公共 registry 同名镜像
             argv += ["--pull=never"]
         argv.append(spec["image"])
         try:

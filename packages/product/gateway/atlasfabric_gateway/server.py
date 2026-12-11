@@ -5286,13 +5286,14 @@ def _validate_engines(engines) -> list[str]:
                         for k, v in env.items()):
                     issues.append(f"{eid}: env must be an object of string to string")
                 else:
-                    # S3c-4：env 键文法（严格标识符）先于保护键检查
-                    bad_keys = sorted(k for k in env
-                                      if not packs_mod.env_key_valid(k))
-                    if bad_keys:
+                    # S3c-4 + S3d-5：env 键文法（严格标识符）先于保护键检查；
+                    # 不回显原始键串（日志注入/泄漏面）——只报计数 + 期望文法
+                    bad_key_count = sum(1 for k in env
+                                        if not packs_mod.env_key_valid(k))
+                    if bad_key_count:
                         issues.append(
-                            f"{eid}: env 键须匹配 [A-Za-z_][A-Za-z0-9_]*: "
-                            f"{', '.join(bad_keys)}")
+                            f"{eid}: env 有 {bad_key_count} 个键不符合 "
+                            f"[A-Za-z_][A-Za-z0-9_]* 文法（键内容不予回显）")
                     # S3b-2：容器 env 与 launch.env 同边界（A-ENG3 同规）——
                     # 启动链路/加速设备可见性键不开放容器声明覆盖
                     hits = sorted(k for k in env if _is_protected_env_key(k))

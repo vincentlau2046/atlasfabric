@@ -202,11 +202,13 @@ def validate_manifest(m: dict[str, Any]) -> None:
                     isinstance(k, str) and isinstance(v, str)
                     for k, v in env.items()):
                 raise ManifestError("runtime.env", "必须是字符串到字符串的对象")
-            bad_keys = sorted(k for k in env if not env_key_valid(k))
-            if bad_keys:  # S3c-4：键文法
+            bad_keys = [k for k in env if not env_key_valid(k)]
+            if bad_keys:  # S3c-4 + S3d-5：键文法——不回显原始键串（日志
+                # 注入/泄漏面），只报字段名 + 坏键计数 + 期望文法
                 raise ManifestError(
                     "runtime.env",
-                    f"键须匹配 [A-Za-z_][A-Za-z0-9_]*: {bad_keys}")
+                    f"{len(bad_keys)} 个键不符合 [A-Za-z_][A-Za-z0-9_]* "
+                    f"文法（键内容不予回显）")
     else:
         argv = runtime.get("launch_argv")
         if (not isinstance(argv, list) or not argv

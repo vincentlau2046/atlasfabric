@@ -307,6 +307,45 @@ class SyntheticPlaceholderSupplyChainTest(unittest.TestCase):
         self.assertEqual(code, 200, out)
 
 
+class DenylistEntryNormalizationTest(unittest.TestCase):
+    """S3d-3：denylist 条目比较前各自 realpath（平台无谓——macOS 别名
+    /var/run→/private/var/run 同族）。"""
+
+    def test_denylist_entry_resolved_before_compare(self):
+        import tempfile
+        from unittest import mock
+        from atlasfabric_gateway import engines as engines_mod
+        with tempfile.TemporaryDirectory() as td:
+            real = Path(td) / "secrets"
+            real.mkdir()
+            alias = Path(td) / "alias"
+            alias.symlink_to(real)
+            # 条目给别名（symlink 形），host 给真实目录——条目归一后才命中
+            with mock.patch.object(engines_mod, "_SYSTEM_DIR_DENYLIST",
+                                   (str(alias),)):
+                issues = engines_mod.bind_mount_host_issues(str(real))
+            self.assertTrue(any("system directory" in i for i in issues),
+                            issues)
+
+    def test_env_error_no_key_echo(self):
+        # S3d-5：env 错误不回显原始键串（日志注入/泄漏面）——只报字段名
+        # + 坏键计数 + 期望文法
+        gw = GatewayFixture()
+        base = gw.base_url
+        try:
+            code, out = call(f"{base}/admin/engines", "PUT",
+                             {"expected_revision": 0,
+                              "engines": {"e1": docker_spec(
+                                  env={"BAD\nKEY": "x"})}})
+            self.assertEqual(code, 400, out)
+            blob = repr(out)
+            self.assertNotIn("BAD", blob, out)
+            self.assertNotIn("\\n", blob.replace("\\\\n", ""), out)
+        finally:
+            gw.stop()
+            gw.cleanup()
+
+
 class DockerEnvBridgeBoundaryTest(unittest.TestCase):
     def test_bridge_env_channel_same_boundary(self):
         # manifest→spec 桥的 env 通道经 install worker 同一 _validate_engines
