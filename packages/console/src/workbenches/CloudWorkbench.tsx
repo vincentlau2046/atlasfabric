@@ -249,8 +249,12 @@ function ProviderDetail({ provider, quota }: {
   quota: QuotaView | undefined;
 }) {
   const qc = useQueryClient();
-  // S7i-3：草稿期锚定（挂载即捕获，key={name} 切换重挂重锚）
-  const [draftFp] = useState(provider.config_fingerprint ?? "");
+  // S7i-3：草稿期锚定（挂载即捕获，key={name} 切换重挂重锚）。
+  // S7j-2：fp 即凭据代际（网关轮转 = 配置写 → fp 变更，以 fp 代代际）——
+  // 冲突/成功后显式重锚（重试以新代际），编辑不因重锚丢弃。
+  const [draftFp, setDraftFp] = useState(provider.config_fingerprint ?? "");
+  // S7j-4：最新确认态指纹（查询数据）——enable 开关等立即动作独立于草稿。
+  const latestFp = provider.config_fingerprint ?? draftFp;
   const serverEnabled = provider.enabled !== false;
   const [draft, setDraft] = useState({
     enabled: serverEnabled,
@@ -260,6 +264,7 @@ function ProviderDetail({ provider, quota }: {
   });
   const [probe, setProbe] = useState<{ text: string; fp: string } | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
   const [modelInput, setModelInput] = useState("");
   const name = provider.name;
   const models = useMemo(() => unionCloudModelIds(provider, []), [provider]);
@@ -268,23 +273,45 @@ function ProviderDetail({ provider, quota }: {
 
   const refresh = () => void qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
 
-  const update = async (changes: Record<string, unknown>, opts?: { revertEnabled?: boolean }) => {
-    const v = await postProviderUpdate(name, draftFp, changes);
+  const update = async (changes: Record<string, unknown>,
+                        opts?: { cas?: "draft" | "latest"; revertEnabled?: boolean }) => {
+    // S7j-4：cas="latest"（立即动作，如 enable 开关）用最新确认态指纹；
+    // 缺省 cas="draft"（保存按钮）用草稿期锚定指纹（S7i-3）。
+    const fp = opts?.cas === "latest" ? latestFp : draftFp;
+    setPending(true);
+    let v;
+    try {
+      v = await postProviderUpdate(name, fp, changes);
+    } finally {
+      setPending(false);
+    }
     if (v.kind === "ok") {
       // S7i-1：仅服务端确认成功 → 已保存 + 清 key 输入
       setNote("已保存。");
       setDraft((d) => ({ ...d, apiKey: "" }));
-      await refresh();
+      // S7j-2：成功 = 配置写 = 代际推进 → 草稿基重锚到新代际（编辑保留；
+      // await 重取完成后再读缓存，避免重锚到旧代际）
+      await qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
+      reanchor();
     } else if (v.kind === "conflict") {
-      // S7i-3：保留编辑 + 提示重载合并；enable 失败回滚服务端确认态
-      setNote("配置冲突：他端已更新——编辑已保留，请重载合并后重试。");
+      // S7i-3/S7j-2：保留编辑 + 提示重载合并；重锚到刷新后的新代际（显式
+      // 合并语义——重试不再恒 409）；enable 失败回滚服务端确认态
+      setNote("配置冲突：他端已更新——编辑已保留，请核对合并后重试。");
       if (opts?.revertEnabled) setDraft((d) => ({ ...d, enabled: serverEnabled }));
-      await refresh();
+      await qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
+      reanchor();
     } else {
       // S7i-1：探测族/托管 key 错误如实浮出，key 输入保留
       setNote(`失败：${v.message}`);
       if (opts?.revertEnabled) setDraft((d) => ({ ...d, enabled: serverEnabled }));
     }
+  };
+
+  /** S7j-2：从已重取的查询缓存读最新确认指纹并显式重锚草稿基。 */
+  const reanchor = () => {
+    const fresh = qc.getQueryData<{ providers?: CloudProvider[] }>(["af-cloud-providers"]);
+    const freshFp = fresh?.providers?.find((p) => p.name === name)?.config_fingerprint;
+    if (freshFp) setDraftFp(freshFp);
   };
 
   const toggleModel = async (model: string, enable: boolean) => {
@@ -318,10 +345,13 @@ function ProviderDetail({ provider, quota }: {
         <label className="af-switch" aria-label={`启用 ${name}`}>
           <input type="checkbox" data-testid={`cloud-enabled-${name}`}
             checked={draft.enabled}
+            disabled={pending}
             onChange={(e) => {
               const next = e.target.checked;
               setDraft((d) => ({ ...d, enabled: next }));
-              void update({ enabled: next }, { revertEnabled: true });
+              // S7j-4：立即动作走最新确认态（独立于草稿 fp）；不夹带草稿的
+              // 端点/凭据编辑（提交体只含 enabled）；pending 禁用防并发。
+              void update({ enabled: next }, { cas: "latest", revertEnabled: true });
             }} />
           <span className="af-switch__track"><span className="af-switch__thumb" /></span>
         </label>
@@ -350,9 +380,12 @@ function ProviderDetail({ provider, quota }: {
             onClick={() => void update({
               // S7i-3：仅 dirty 字段入提交体
               ...(draft.openaiBase !== (provider.openai_base ?? "")
-                ? { openai_base: draft.openaiBase } : {}),
-              ...(draft.anthropicBase !== (provider.anthropic_base ?? "") && draft.anthropicBase
-                ? { anthropic_base: draft.anthropicBase } : {}),
+                ? { openai_base: draft.openaiBase || null } : {}),
+              // S7j-1：显式清除（置空）≠ 未触碰——提交体带显式 null（网关侧
+              // 契约：收 null 即摘除端点，最终端点集在探测/使用前重算，
+              // 被移除端点零请求零凭据替换）
+              ...(draft.anthropicBase !== (provider.anthropic_base ?? "")
+                ? { anthropic_base: draft.anthropicBase || null } : {}),
               ...(draft.apiKey.trim()
                 // S7i-1：非空替换键 → key_action:"replace"
                 ? { api_key: draft.apiKey.trim(), key_action: "replace" } : {}),

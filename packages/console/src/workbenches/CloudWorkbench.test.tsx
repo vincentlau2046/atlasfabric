@@ -397,3 +397,169 @@ describe("S7i-5 spec 模型开关无效面（核出语义）", () => {
       && (p.body as Record<string, unknown>).model === "m-user")).toBe(true));
   });
 });
+
+/* ── S7j（安全评审十一批，终态批）：凭据代际与开关态收口 ── */
+
+describe("S7j-1 失效端点显式清除", () => {
+  it("清空 anthropic_base 保存 → 提交体带显式 null（网关侧契约：被移除端点零请求零凭据替换）", async () => {
+    const posts: { path: string; body: unknown }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      const method = init?.method ?? "GET";
+      if (method === "POST") posts.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (path === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
+      if (path === "/admin/cloud/providers") return jsonResponse(PROVIDERS);
+      if (path === "/admin/profiles") return jsonResponse(PROFILES);
+      if (path === "/admin/bindings") return jsonResponse({ revision: 1, bindings: {} });
+      if (path === "/admin/oauth/accounts") return jsonResponse(OAUTH_ACCOUNTS);
+      if (path === "/admin/quota") return jsonResponse(QUOTA);
+      if (path === "/admin/cloud/provider-update") return jsonResponse({ ok: true });
+      return jsonResponse({}, 404);
+    }));
+    const user = userEvent.setup();
+    renderBench();
+    await waitFor(() => expect(screen.getByTestId("cloud-item-prov-a")).toBeInTheDocument());
+    await user.click(screen.getByTestId("cloud-item-prov-a"));
+    await screen.findByTestId("cloud-detail-prov-a");
+    // 第一步：清空 anthropic_base（服务端原值 https://a.example/anthropic）→ 保存
+    fireEvent.change(screen.getByTestId("cloud-anthropic-base-prov-a"), { target: { value: "" } });
+    await user.click(screen.getByTestId("cloud-save-prov-a"));
+    await waitFor(() => expect(posts.length).toBe(1));
+    // RED：现状把「显式清除」当「未触碰」处理（不带键）
+    const body = posts[0].body as Record<string, unknown>;
+    expect(body).toHaveProperty("anthropic_base", null);   // 显式 null（非缺省）
+    expect(body).not.toHaveProperty("openai_base");        // 未触碰字段仍缺省
+    // 网关侧契约（测试注释钉住）：provider-update 收到显式 null 即摘除该端点，
+    // 最终端点集在探测/使用前重算——被移除端点零请求、零凭据替换（server 侧
+    // _handle_cloud_provider_update 语义；console 线契约 = 显式 null 形）。
+  });
+});
+
+describe("S7j-2 凭据轮转代际 CAS（以 fp 代代际）", () => {
+  it("并发轮转 409 → 编辑保留 + 重锚后重试以新 fp 成功", async () => {
+    // 代际事实链：网关无独立凭据 generation 字段——轮转即配置写 →
+    // config_fingerprint 变更，fp 已覆盖代际（ledger 注明「以 fp 代代际」）。
+    let gets = 0;
+    const posts: { path: string; body: unknown }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      const method = init?.method ?? "GET";
+      const fp = gets === 0 ? "fp-1" : "fp-9";
+      if (method === "POST") posts.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (path === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
+      if (path === "/admin/cloud/providers") {
+        gets += 1;
+        return jsonResponse({ ...PROVIDERS, providers: [{ ...PROVIDERS.providers[0], config_fingerprint: fp }] });
+      }
+      if (path === "/admin/profiles") return jsonResponse(PROFILES);
+      if (path === "/admin/bindings") return jsonResponse({ revision: 1, bindings: {} });
+      if (path === "/admin/oauth/accounts") return jsonResponse(OAUTH_ACCOUNTS);
+      if (path === "/admin/quota") return jsonResponse(QUOTA);
+      if (path === "/admin/cloud/provider-update") {
+        const body = JSON.parse(String(init?.body)) as { expected_config_fingerprint?: string };
+        return jsonResponse(body.expected_config_fingerprint === "fp-1"
+          ? { error: "config_conflict" }
+          : { ok: true });
+      }
+      return jsonResponse({}, 404);
+    }));
+    const user = userEvent.setup();
+    renderBench();
+    await waitFor(() => expect(screen.getByTestId("cloud-item-prov-a")).toBeInTheDocument());
+    await user.click(screen.getByTestId("cloud-item-prov-a"));
+    await screen.findByTestId("cloud-detail-prov-a");
+    // 编辑 → 首次提交（草稿期 fp-1）→ 409（并发轮转到 fp-9）
+    fireEvent.change(screen.getByTestId("cloud-openai-base-prov-a"), { target: { value: "https://a.example/v2" } });
+    await user.click(screen.getByTestId("cloud-save-prov-a"));
+    await waitFor(() => expect(posts.filter((p) => p.path === "/admin/cloud/provider-update").length).toBe(1));
+    expect(screen.getByTestId("cloud-save-note-prov-a").textContent).toContain("冲突");
+    // 重试（合并后重锚）→ 新 fp → 200
+    await user.click(screen.getByTestId("cloud-save-prov-a"));
+    await waitFor(() => expect(posts.filter((p) => p.path === "/admin/cloud/provider-update").length).toBe(2));
+    const second = posts.filter((p) => p.path === "/admin/cloud/provider-update")[1].body as Record<string, unknown>;
+    expect(second.expected_config_fingerprint).toBe("fp-9");   // RED：重锚后新代际
+    await waitFor(() => expect(screen.getByTestId("cloud-save-note-prov-a").textContent).toContain("已保存"));
+    // 编辑跨 409 保留（未静默丢弃）
+    expect((screen.getByTestId("cloud-openai-base-prov-a") as HTMLInputElement).value).toBe("https://a.example/v2");
+  });
+});
+
+describe("S7j-3 探测结果代际回传", () => {
+  it("探测后凭据/配置轮转成功 → 既有结果失效不显示", async () => {
+    let gets = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      const fp = gets === 0 ? "fp-1" : "fp-2";
+      if (path === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
+      if (path === "/admin/cloud/providers") {
+        gets += 1;
+        return jsonResponse({ ...PROVIDERS, providers: [{ ...PROVIDERS.providers[0], config_fingerprint: fp }] });
+      }
+      if (path === "/admin/profiles") return jsonResponse(PROFILES);
+      if (path === "/admin/bindings") return jsonResponse({ revision: 1, bindings: {} });
+      if (path === "/admin/oauth/accounts") return jsonResponse(OAUTH_ACCOUNTS);
+      if (path === "/admin/quota") return jsonResponse(QUOTA);
+      if (path === "/admin/cloud/provider-test") return jsonResponse({ ok: true, key_set: true, results: [{ status: "ok", pass: true, message: "连通正常" }] });
+      if (path === "/admin/cloud/provider-update") return jsonResponse({ ok: true });   // 轮转成功
+      return jsonResponse({}, 404);
+    }));
+    const user = userEvent.setup();
+    renderBench();
+    await waitFor(() => expect(screen.getByTestId("cloud-item-prov-a")).toBeInTheDocument());
+    await user.click(screen.getByTestId("cloud-item-prov-a"));
+    await screen.findByTestId("cloud-detail-prov-a");
+    await user.click(screen.getByTestId("cloud-probe-prov-a"));
+    expect(await screen.findByTestId("cloud-probe-result-prov-a")).toHaveTextContent("连通正常");
+    // 轮转成功（fp 推进 fp-1→fp-2）→ 旧结果失效
+    fireEvent.change(screen.getByTestId("cloud-api-key-prov-a"), { target: { value: "sk-new" } });
+    await user.click(screen.getByTestId("cloud-save-prov-a"));
+    await waitFor(() => expect(screen.queryByTestId("cloud-probe-result-prov-a")).toBeNull());  // RED：旧结果残留
+  });
+});
+
+describe("S7j-4 enable 开关脱离 pinned draft", () => {
+  it("未保存 URL 编辑在场时切开关 → 提交用最新确认 fp，URL 编辑保留不丢", async () => {
+    let gets = 0;
+    const posts: { path: string; body: unknown }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      const method = init?.method ?? "GET";
+      const fp = gets === 0 ? "fp-1" : "fp-9";
+      if (method === "POST") posts.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (path === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
+      if (path === "/admin/cloud/providers") {
+        gets += 1;
+        return jsonResponse({ ...PROVIDERS, providers: [{ ...PROVIDERS.providers[0], config_fingerprint: fp }] });
+      }
+      if (path === "/admin/profiles") return jsonResponse(PROFILES);
+      if (path === "/admin/bindings") return jsonResponse({ revision: 1, bindings: {} });
+      if (path === "/admin/oauth/accounts") return jsonResponse(OAUTH_ACCOUNTS);
+      if (path === "/admin/quota") return jsonResponse(QUOTA);
+      if (path === "/admin/cloud/provider-update") return jsonResponse({ ok: true });
+      return jsonResponse({}, 404);
+    }));
+    const user = userEvent.setup();
+    renderBench();
+    await waitFor(() => expect(screen.getByTestId("cloud-item-prov-a")).toBeInTheDocument());
+    await user.click(screen.getByTestId("cloud-item-prov-a"));
+    await screen.findByTestId("cloud-detail-prov-a");
+    // 草稿未保存 URL 编辑
+    fireEvent.change(screen.getByTestId("cloud-openai-base-prov-a"), { target: { value: "https://a.example/v9" } });
+    // 服务端状态被他端推进（fp-1→fp-9）；本端刷新视图（草稿编辑保留）
+    await user.click(screen.getByTestId("cloud-model-discover-prov-a"));
+    await waitFor(() => expect(posts.length).toBe(0));  // 刷新为 GET（无 POST）
+    // 切开关（立即动作）→ 提交体用最新确认态 fp-9（独立于草稿 fp-1）
+    await user.click(screen.getByTestId("cloud-enabled-prov-a"));
+    await waitFor(() => expect(posts.filter((p) => p.path === "/admin/cloud/provider-update").length).toBe(1));
+    const body = posts[0].body as Record<string, unknown>;
+    expect(body.expected_config_fingerprint).toBe("fp-9");   // RED：脱离 pinned draft
+    expect(body.enabled).toBe(false);
+    expect(body.openai_base).toBeUndefined();                // 开关不夹带草稿编辑
+    // 未保存 URL 编辑保留（不静默 rebase/丢弃）
+    expect((screen.getByTestId("cloud-openai-base-prov-a") as HTMLInputElement).value).toBe("https://a.example/v9");
+  });
+});

@@ -159,3 +159,14 @@
 | 3 | 草稿 CAS 失纪律：提交用渲染时指纹且全字段覆盖——他端推进后被静默覆盖 | **S7i-3**：对齐 S7h-2——挂载即捕获 config_fingerprint；提交体只带**显式编辑过的字段**（enabled/URL/key 各自 dirty 追踪）；409 → 保留编辑 + 提示重载合并；enable 开关失败回滚服务端确认态。RED：两轮间 fingerprint fp-1→fp-9 → 提交体带 fp-1 且仅 dirty 字段；409 后开关回滚 | console ProviderDetail |
 | 4 | 探测结果过期：连通性结果不绑定探测时配置版本——改配置后旧「通过」沿用 | **S7i-4**：doProbe 结果绑定探测时 fingerprint，渲染前与当前版本比对——不匹配即丢弃不显示；凭据变更（保存成功推进指纹）后既有结果自动失效。RED：探测后配置推进 → 旧结果不显示 | console ProviderDetail.doProbe |
 | 5 | spec 模型开关无效面 | **S7i-5（核出语义，如实钉住）**：cloud.py `floor_models = enabled_models ∪ model_specs 键`——声明面模型（model_specs 键）**恒可路由**，disable 对其无实效 → 渲染为「可路由（声明面）」锁定徽标、不给无效勾选控件；仅 user-added（非 spec）模型提供有效 enable/disable 勾选。RED：声明面三模型锁定无 checkbox；user-added 勾掉发 disable | console ProviderDetail 模型网格 |
+
+### 第十二批（2026-12-12，vince-pc S7j 单 commit 收口——console CloudWorkbench 终态批）
+
+| # | 发现 | 处置 | 落点 |
+|---|---|---|---|
+| 1 | 失效端点不区分「显式清除」与「未触碰」——清空 base 被当未编辑，旧端点残留生效 | **S7j-1**：显式清除（置空）→ 提交体带显式 `null`（未触碰字段仍缺省）；网关侧契约钉住（provider-update 收 null 即摘除端点，最终端点集在探测/使用前重算——被移除端点零请求零凭据替换）。RED：清 anthropic_base 保存 → payload `anthropic_base: null` + openai_base 缺省 | console ProviderDetail save |
+| 2 | 凭据轮转代际：无独立 generation 面——并发轮转后重试恒 409 或被静默覆盖 | **S7j-2（核后择一：以 fp 代代际）**：核清网关无凭据 generation 字段，轮转即配置写 → config_fingerprint 变更，fp 已覆盖代际（ledger 注明「以 fp 代代际」）；冲突 → 编辑保留 + **显式重锚**刷新后的新代际（await 重取后读缓存），重试以新 fp 成功；拒绝/失败更新旧凭据在服务端维持生效（网关语义）。RED：fp-1→fp-9 并发轮转 409 → 重试 body fp-9 → 200，编辑跨 409 保留 | console ProviderDetail.update |
+| 3 | 探测结果代际回传 | **S7j-3**：结果绑定探测时 fp（前端绑定形态——网关无代际回传字段，核后择一），渲染前与当前确认 fp 比对，不匹配即丢弃；轮转成功（fp 推进）即失效既有结果。RED：探测 → 轮转成功 → 旧结果不显示 | console ProviderDetail.doProbe |
+| 4 | enable 开关 pinned 到草稿期 fp——立即动作被陈旧基版本阻塞，且可能与未保存编辑混提交 | **S7j-4**：enable 开关脱离 pinned draft——走最新确认态 fp（独立 CAS 路径），提交体只含 enabled 不夹带草稿编辑；pending 禁用防并发；成功/冲突后对账显示，未保存端点/凭据编辑保留不静默 rebase。RED：草稿 URL 编辑在场切开关 → 提交体 fp-9（最新确认）+ 仅 enabled + URL 编辑保留 | console ProviderDetail 开关 |
+
+**终态声明（第十二批）**：CloudWorkbench.tsx 自本批起进入终态——后续安全评审对同面（凭据/指纹/开关/模型网格）发现只 ledger 记账不派修，收官审计统一复核。
