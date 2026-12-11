@@ -279,11 +279,12 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
                                 "removing": bool}}（mgr 快照）；缺省读 engines
     配置并以全停机处理（dry-run 于未启动引擎 → local_not_ready）。
     local 就绪 = classify owned 且非 switching/sleeping/removing（方案 R3）；
-    块9 O3 S7（D7① + F-A 定稿）：engine_states.health 在场且非 "healthy"
-    （starting/unhealthy）不吸池流量——池自动落云备用；health 缺省（未观测，
-    None/键缺省）不参与判定（S5b #2 语义保持：未带 health 的调用方行为不变）。
-    health 为独立节拍采集的快照读（EngineHealthMonitor），与候选/凭据同代
-    事务互补不要求同时刻——路由决策容忍一个采集节拍的时滞（F-A③）。
+    块9 O3 S7（D7① + F-A 定稿）+ S7b-1（fail-open 闭合）：engine_states.health
+    须为新鲜 "healthy" 观测才吸池流量——None/过期/starting/unhealthy 一律
+    not-ready（缺失/过期/失败不吸流，池自动落云备用；dry-run 显示
+    local_not_ready 是诚实行径）。health 为独立节拍采集的快照读
+    （EngineHealthMonitor），与候选/凭据同代事务互补不要求同时刻——路由决策
+    容忍一个采集节拍的时滞（F-A③）。
     S5b #2：engines/providers/upstreams 显式传入时用调用方同事务快照
     （数据面单一事务代——就绪集与候选/凭据同记录），缺省自读（既有调用方）。
     """
@@ -298,9 +299,8 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
             continue
         if st.get("sleeping") or st.get("switching") or st.get("removing"):
             continue
-        health = st.get("health")
-        if health is not None and health != "healthy":
-            continue  # S7：starting/unhealthy 不吸池流量（快照读，非现做探活）
+        if st.get("health") != "healthy":
+            continue  # S7/S7b-1：非新鲜 healthy 观测不吸池流量（快照读）
         for m in spec.get("models") or []:
             if isinstance(m, str):
                 active.add(m)

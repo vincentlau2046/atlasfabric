@@ -12,6 +12,7 @@ import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from tests._harness import GatewayFixture, engine_spec, fresh_port
 from tests.test_bridge_http import _OPENAI_OK, BodyStub
@@ -206,6 +207,227 @@ class HealthGateTest(unittest.TestCase):
         self.assertFalse(monitor.is_running())
 
 
+class FailOpenClosureTest(unittest.TestCase):
+    """S7b-1（F-A 口径违背修复）：要求新鲜 healthy 观测——None/过期/失败一律
+    not-ready（health 缺省=未观测不放行）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        self.base = self.gw.base_url
+        self.mgr = self.gw.server.mgr
+        call(f"{self.base}/admin/keys", "PUT",
+             {"expected_revision": 0, "keys": [{"id": "t", "key": KEY}]})
+        self.port = fresh_port()
+        code, out = call(f"{self.base}/admin/engines", "PUT",
+                         {"expected_revision": 0,
+                          "engines": {"e1": engine_spec(
+                              self.port, "healthy", models=["stub-model"])}})
+        self.assertEqual(code, 200, out)
+        code, out = call(f"{self.base}/admin/engines/e1/start", "POST")
+        self.assertEqual(code, 200, out)
+        code, out = call(f"{self.base}/admin/pools", "PUT",
+                         {"expected_revision": 0,
+                          "pools": {"fabric-loc": _pool(
+                              candidates=[{"id": "l1", "priority": 1,
+                                           "kind": "local",
+                                           "model_name": "stub-model"}],
+                              allowed_locations=["local"])}})
+        self.assertEqual(code, 200, out)
+
+    def tearDown(self):
+        try:
+            call(f"{self.base}/admin/ops/reset", "POST")
+        except Exception:
+            pass
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_no_observation_not_absorbed_until_first_scan(self):
+        # RED：无观测（重启间隙——缓存空）→ 不吸流；monitor 启动即首轮扫描
+        # 或手动 tick 后 → 吸流
+        self.mgr._health_cache.pop("e1", None)  # 模拟重启间隙（无观测）
+        code, out = call(f"{self.base}{CHAT}", "POST",
+                         {"model": "fabric-loc", "messages": []},
+                         headers=AUTH)
+        self.assertEqual(code, 503, out)
+        self.assertEqual(out.get("status"), "no_ready_target", out)
+        monitor = self.gw.server.engine_health_monitor
+        noted = monitor.tick()
+        self.assertEqual(noted.get("e1"), "healthy")
+        code, out = call(f"{self.base}{CHAT}", "POST",
+                         {"model": "fabric-loc", "messages": []},
+                         headers=AUTH)
+        self.assertEqual(code, 200, out)
+
+    def test_monitor_first_scan_on_start(self):
+        # RED：monitor 启动即做首轮扫描（make_server 后 owned 引擎已入账）
+        monitor = self.gw.server.engine_health_monitor
+        self.assertEqual(self.mgr.cached_health("e1"), "healthy")
+
+
+class HealthObservationBindingTest(unittest.TestCase):
+    """S7b-2：健康观测绑运行实例代 + 探活目标身份（端口+health 路径）。"""
+
+    def setUp(self):
+        import tempfile
+        from atlasfabric_gateway import config as _config
+        from atlasfabric_gateway.engines import EngineManager
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "afroot"
+        _config.load_root(self.root)
+        self.mgr = EngineManager(self.root, runner=lambda *a, **k: None)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_stale_generation_publish_rejected(self):
+        spec = {"port": 123, "health_url": "/h"}
+        self.mgr._generation["e1"] = 2  # 当前代
+        # 旧代探活的迟到发布（重启后到达）→ 拒收
+        self.assertFalse(self.mgr.note_health("e1", "healthy", spec=spec,
+                                              generation=1))
+        self.assertIsNone(self.mgr.cached_health("e1", spec))
+        self.assertTrue(self.mgr.note_health("e1", "healthy", spec=spec,
+                                             generation=2))
+        self.assertEqual(self.mgr.cached_health("e1", spec), "healthy")
+
+    def test_identity_mismatch_not_credited_at_routing(self):
+        # 路由拒绝不匹配当前 spec（端口/health 路径）的缓存观测
+        spec = {"port": 123}
+        self.assertTrue(self.mgr.note_health("e1", "healthy", spec=spec))
+        self.assertEqual(self.mgr.cached_health("e1", spec), "healthy")
+        self.assertIsNone(self.mgr.cached_health("e1", {"port": 456}))
+        self.assertIsNone(self.mgr.cached_health(
+            "e1", {"port": 123, "health_url": "/custom/health"}))
+
+
+class DockerProbeDestinationTest(unittest.TestCase):
+    """S7b-3：docker 形态探活前核对容器实际发布端口映射 == spec 端口；
+    不可核验/不符 → 跳过 HTTP 探测并记 not-ready。"""
+
+    def _monitor(self, mgr, prober):
+        from atlasfabric_gateway.engines import EngineHealthMonitor
+        return EngineHealthMonitor(mgr, interval_s=30, budget_s=5.0,
+                                   prober=prober)
+
+    def test_port_mapping_mismatch_skips_http_probe(self):
+        class FakeMgr:
+            def __init__(self):
+                self.states = {}
+                self.http_probes = 0
+
+            def classify(self, eid, spec):
+                return ("owned", None)
+
+            def note_health(self, eid, state, **kw):
+                self.states[eid] = state
+
+            def probe_health(self, spec, budget=None):
+                self.http_probes += 1
+                return "healthy"
+
+            def docker_published_ports(self, eid, spec, timeout=None):
+                return {f"{9999}/tcp"}  # 实际映射 ≠ spec 端口
+
+        mgr = FakeMgr()
+        calls = []
+        monitor = self._monitor(mgr, lambda eid, spec, budget:
+                                calls.append(eid) or "healthy")
+        spec = {"type": "docker", "port": 8007}
+        monitor.probe_once({"e1": spec})
+        self.assertEqual(mgr.http_probes, 0)  # HTTP 探测被跳过
+        self.assertEqual(mgr.states, {"e1": "unhealthy"})  # not-ready 入账
+
+    def test_port_mapping_match_probes_http(self):
+        class FakeMgr:
+            def __init__(self):
+                self.states = {}
+                self.http_probes = 0
+
+            def classify(self, eid, spec):
+                return ("owned", None)
+
+            def note_health(self, eid, state, **kw):
+                self.states[eid] = state
+
+            def probe_health(self, spec, budget=None):
+                self.http_probes += 1
+                return "healthy"
+
+            def docker_published_ports(self, eid, spec, timeout=None):
+                return {f"{spec['port']}/tcp"}
+
+        mgr = FakeMgr()
+        monitor = self._monitor(mgr, lambda eid, spec, budget:
+                                mgr.probe_health(spec))
+        monitor.probe_once({"e1": {"type": "docker", "port": 8007}})
+        self.assertEqual(mgr.http_probes, 1)
+        self.assertEqual(mgr.states, {"e1": "healthy"})
+
+
+class ProbeDeadlineDisciplineTest(unittest.TestCase):
+    """S7b-4：单拍绝对 deadline——超时后到达的结果不入账。"""
+
+    def test_late_result_not_published(self):
+        from atlasfabric_gateway.engines import EngineHealthMonitor
+
+        class FakeMgr:
+            def __init__(self):
+                self.states = {}
+
+            def classify(self, eid, spec):
+                return ("owned", None)
+
+            def note_health(self, eid, state, **kw):
+                self.states[eid] = state
+
+            def probe_health(self, spec, budget=None):
+                return "healthy"
+
+        mgr = FakeMgr()
+
+        def slow_prober(eid, spec, budget):
+            time.sleep(0.4)  # 超出剩余预算
+            return "healthy"
+
+        monitor = EngineHealthMonitor(mgr, interval_s=30, budget_s=0.1,
+                                      prober=slow_prober)
+        noted = monitor.probe_once({"e1": {"port": 1}})
+        self.assertEqual(noted, {})  # 超 deadline：不入账
+        self.assertEqual(mgr.states, {})
+
+
+class MonitorRoundRobinTest(unittest.TestCase):
+    """S7b-1：扫描游标轮转——预算耗尽不得永久跳过同一批引擎。"""
+
+    def test_cursor_rotates_across_beats(self):
+        from atlasfabric_gateway.engines import EngineHealthMonitor
+
+        class FakeMgr:
+            def classify(self, eid, spec):
+                return ("owned", None)
+
+            def note_health(self, eid, state, **kw):
+                pass
+
+        mgr = FakeMgr()
+        probed = []
+
+        def prober(eid, spec, budget):
+            probed.append(eid)
+            time.sleep(0.15)  # 每引擎耗预算——单拍只装得下一个
+            return "healthy"
+
+        monitor = EngineHealthMonitor(mgr, interval_s=30, budget_s=0.1,
+                                      prober=prober)
+        specs = {f"e{i}": {"port": 1} for i in range(3)}
+        monitor.probe_once(specs)
+        monitor.probe_once(specs)
+        monitor.probe_once(specs)
+        self.assertEqual(sorted(probed), ["e0", "e1", "e2"],
+                         "三拍须轮转覆盖三个引擎（不重复不遗漏）")
+
+
 class MonitorUnitTest(unittest.TestCase):
     """EngineHealthMonitor 采集语义（prober 注入；F-A② 失败映射）。"""
 
@@ -234,7 +456,7 @@ class MonitorUnitTest(unittest.TestCase):
             def classify(self, eid, spec):
                 return ("owned", None)
 
-            def note_health(self, eid, state):
+            def note_health(self, eid, state, **kw):
                 self.states[eid] = state
 
             def probe_health(self, spec, budget=None):
@@ -257,7 +479,7 @@ class MonitorUnitTest(unittest.TestCase):
             def classify(self, eid, spec):
                 return ("owned", None)
 
-            def note_health(self, eid, state):
+            def note_health(self, eid, state, **kw):
                 self.states[eid] = state
 
         mgr = FakeMgr()
@@ -274,7 +496,7 @@ class MonitorUnitTest(unittest.TestCase):
             def classify(self, eid, spec):
                 return ("foreign", 123)
 
-            def note_health(self, eid, state):
+            def note_health(self, eid, state, **kw):
                 self.states[eid] = state
 
             def probe_health(self, spec, budget=None):
