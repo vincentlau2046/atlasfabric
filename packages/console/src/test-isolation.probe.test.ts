@@ -21,6 +21,8 @@ describe("global test isolation (test-setup afterEach)", () => {
   it("finds real timers after the previous cases", async () => {
     const t0 = Date.now();
     await new Promise((r) => setTimeout(r, 5));
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(5);
+    // >0 即证明真实计时器（fake timers 下 elapsed=0）；勿回改为 >=5——
+    // setTimeout(5) 在 CI 负载/取整下可于 elapsed=4ms 触发，属毫秒粒度竞态。
+    expect(Date.now() - t0).toBeGreaterThan(0);
   });
 });

@@ -49,9 +49,18 @@ class TempRoot:
         self._tmp.cleanup()
 
 
-def setUpModule():
-    # 卫生：清掉历史失败轮次可能遗留的 stub 孤儿（stub 文件名专属，无误伤面）
+def _pkill_stub_orphans() -> None:
+    # 卫生：清掉历史失败轮次可能遗留的 stub 孤儿（模式钉死 stub 进程形态，
+    # 无误伤面）。两种形态都要清：tests/_stub_engine.py 直跑（本文件 spec 默认）
+    # 与 `-m atlasfabric_gateway._stub_engine`（包桥 launch_argv 形态，
+    # packs_catalog.json）——后者漏杀曾致一次全套 4 个假失败（块9 O3 S10 记账）。
     subprocess.run(["pkill", "-f", "_stub_engine.py"], capture_output=True)
+    subprocess.run(["pkill", "-f", "atlasfabric_gateway._stub_engine"],
+                   capture_output=True)
+
+
+def setUpModule():
+    _pkill_stub_orphans()
     time.sleep(0.3)
 
 
@@ -292,6 +301,29 @@ class EngineManagerTest(unittest.TestCase):
             self.assertNotIn("e1", StateStore(root).read()["engines"])
             self.assertIsNone(port_owner(port))  # 子进程已被杀
 
+    def test_switch_target_oserror_rolls_back_and_raises_start_failed(self):
+        # S8（D7②）：目标 start 抛裸 OSError（可执行文件缺失——Popen 的
+        # FileNotFoundError 是 OSError 子类）不得逃逸 switch：已停的 rolled
+        # 引擎必须按既有回滚路径回拉，switch 以 StartFailed（engine_start_failed
+        # + 回滚明细）收场。旧行为只捕 EngineOpError，OSError 直接穿出。
+        p1, p2 = fresh_port(), fresh_port()
+        s1 = spec(p1)
+        s2 = spec(p2, argv=["/nonexistent/atlasfabric-no-such-bin", "--port", str(p2)])
+        with TempRoot() as root:
+            mgr = EngineManager(root)
+            mgr.start("e1", s1)
+            try:
+                with self.assertRaises(StartFailed) as cm:
+                    mgr.switch("e2", {"e1": s1, "e2": s2})
+                self.assertEqual(cm.exception.code, "engine_start_failed")
+                rollback = {r["engine"]: r["status"]
+                            for r in cm.exception.extra["rollback"]}
+                self.assertEqual(rollback.get("e1"), "succeeded")
+                self.assertEqual(mgr.classify("e1", s1)[0], "owned")  # 已回拉
+            finally:
+                if mgr.classify("e1", s1)[0] == "owned":
+                    mgr.stop("e1", s1)
+
     @staticmethod
     def _wait_port(port, timeout=10):
         deadline = time.time() + timeout
@@ -300,6 +332,26 @@ class EngineManagerTest(unittest.TestCase):
                 return
             time.sleep(0.1)
         raise AssertionError(f"stub 未在 {timeout}s 内监听 {port}")
+
+
+class StubOrphanCleanupTest(unittest.TestCase):
+    """块9 O3 S10：孤儿清理面钉住 `-m atlasfabric_gateway._stub_engine`
+    形态（包桥 launch_argv）。RED 取证：清理面缺该模式时 -m 形态存活。"""
+
+    def test_module_form_orphan_is_killed(self):
+        port = fresh_port()
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "atlasfabric_gateway._stub_engine",
+             "--port", str(port)])
+        try:
+            time.sleep(0.5)  # exec 完成、cmdline 落定
+            _pkill_stub_orphans()
+            proc.wait(timeout=10)  # 仍存活即 TimeoutExpired → RED
+            self.assertLess(proc.returncode, 0)  # 被信号终止（SIGTERM → -15）
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
 
 
 if __name__ == "__main__":

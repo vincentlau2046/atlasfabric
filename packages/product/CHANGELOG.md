@@ -2,6 +2,41 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.20] — 2026-12-11（块9 O3 双硬件工作台）
+
+### 双硬件画像（D7①）
+- `/api/gpu` 并入宿主平台画像：Linux→NVIDIA（`nvidia-smi` 型号/显存/利用率）、darwin-arm64→Apple Silicon（芯片型号 + 统一内存压力推算推理可用预算）；工具缺失/解析失败降级 `unknown` 不抛（只读采集零写状态）。
+- `engine_domain` 平台化：darwin-arm64 零实例不再折叠引擎域（全新 Mac 同见装机入口）。
+
+### Docker 容器引擎（块5b 收编）
+- engines.json 新容器形态 `type:"docker"`：必填 image/port/models、volumes host 绝对路径、`launch` 与 docker 互斥（写侧 400）；旧进程形态 spec 校验与发射行为零改动。
+- 容器生命周期：`docker run -d`（-p 端口映射 / --mount 只读挂载 / -e env / --gpus 按 gpu_role）→ classify 按 `af-<engine_id>` 容器名三态（running/stopped/foreign）→ stop = stop + rm → reconcile 孤儿容器收敛；红线 = 只处置 `af-*` 自有容器；docker CLI/daemon 缺失 fail-visible（`docker_unavailable`，不重试不拖垮网关）。
+- 发射中途失败以 StartFailed 收场且账本不落半态；no-pull 政策持久化（`pull_policy:"never"`——合成镜像永不外拉公共 registry）。
+
+### catalog 平台门禁与占位镜像通道
+- 条目层 `platforms` 字段 + 安装门禁：宿主平台不符拒装 fail-visible（`platform_unsupported`）；目录列表全集可见（跨平台条目按声明标注，门禁在安装面）。
+- `synthetic_placeholder` 占位条目无 override 拒装（`catalog_placeholder_requires_override`）；安装请求 `image_override` 通道——真镜像经安装请求注入，公开 catalog 永不写真名/永不回写；部署向导增 docker 条目。
+
+### 原地模型引用
+- manifest 声明的宿主权重目录以只读 bind-mount 进容器（`/models/<model-id>`），不复制权重；安装校验路径在场（缺失 fail-closed 带 cause）；卸载不动模型引用。
+
+### 模型池 healthy 联动
+- 池候选 local 就绪门 = owned ∧ 非过渡态 ∧ `health=="healthy"`：starting/unhealthy 不吸池流量，池自动落云备用；健康采集走独立节拍（快照读，数据面热路径零逐请求探活）；非默认 `health_url` 引擎探活 healthy 即吸流。直连路径语义不变。
+
+### 生命周期补漏
+- switch 回滚捕获面补裸 `OSError`（可执行文件缺失等此前逃逸致已停引擎不回滚）。
+- 引擎 spec 新可选 `idle_timeout_s`：空闲到期（无在途请求；零流量自 started_at 起算）自动 stop 全归还资源；到期与手动 stop 同锁同路径，失败记账下轮重试幂等。
+
+### 安全评审收口（八批）
+- bind-mount 安全面（root/socket/运行时 socket/系统目录 denylist + realpath 归一 + 发射时重检）、docker 记账语义（在途计数/draining/代际绑定）、健康门 fail-open 闭合（须新鲜 healthy 观测 + 观测代际绑定）等八批逐项处置；延窗家族归并 R-O3-7 待收官审计。
+
+## [0.1.19] — 2026-12-10（正式发布）
+
+### 协议全桥（块8 O2）
+- OpenAI Chat→Anthropic `/v1/messages` 反向桥：原生直通短路 + 相邻同角色合并 + thinking 映射 + usage 三桶恒等。
+- 无状态 `POST /v1/responses`：input items/扁平 tools 双向映射 + 标准 SSE 事件流；`previous_response_id` 400 fail-closed。
+- 官方 openai/anthropic SDK 契约门禁（dev 依赖不进产物）；只读 `atlasfabric connect` 三目标接入片段。
+
 ## [0.1.18] — 2026-12-10（正式发布）
 
 ### 传输层（D1：纯 Python httpx 供应商化）

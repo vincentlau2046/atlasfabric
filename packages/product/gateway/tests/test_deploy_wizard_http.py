@@ -37,14 +37,15 @@ class DeployWizardHttpTest(unittest.TestCase):
         code, _, body = call(f"{self.base}/admin/deploy/options")
         self.assertEqual(code, 200)
         self.assertEqual(body["capabilities"], ["llm", "embedding", "tts", "asr", "ocr"])
-        self.assertEqual([e["id"] for e in body["engines"]], ["llama_cpp", "vllm", "sglang"])
+        self.assertEqual([e["id"] for e in body["engines"]],
+                         ["llama_cpp", "vllm", "sglang", "docker"])
         for e in body["engines"]:
             self.assertIn("available", e)
         self.assertIn(body["platform"]["os"], ("darwin", "linux"))
         self.assertIsInstance(body["platform"]["nvidia"], bool)
         self.assertEqual(body["deployment_modes"],
                          {"llama_cpp": ["packs-catalog"], "vllm": ["packs-catalog"],
-                          "sglang": ["packs-catalog"]})
+                          "sglang": ["packs-catalog"], "docker": ["packs-catalog"]})
 
     def test_options_available_follows_engines(self):
         # 引擎域声明 vllm 型引擎 → options.engines 的 vllm.available 翻真
@@ -60,7 +61,8 @@ class DeployWizardHttpTest(unittest.TestCase):
             self.assertEqual(r.status, 200)
         _, _, body = call(f"{self.base}/admin/deploy/options")
         av = {e["id"]: e["available"] for e in body["engines"]}
-        self.assertEqual(av, {"llama_cpp": False, "vllm": True, "sglang": False})
+        self.assertEqual(av, {"llama_cpp": False, "vllm": True, "sglang": False,
+                              "docker": False})
 
     def test_search_success_and_no_store(self):
         from atlasfabric_gateway import deploy_wizard as dw

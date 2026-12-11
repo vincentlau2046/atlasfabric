@@ -16,18 +16,21 @@ class OptionsTest(unittest.TestCase):
     def test_shape_full(self):
         o = dw.deploy_options({}, has_nvidia=False, os_name="darwin", arch="arm64")
         self.assertEqual(o["capabilities"], ["llm", "embedding", "tts", "asr", "ocr"])
-        self.assertEqual([e["id"] for e in o["engines"]], ["llama_cpp", "vllm", "sglang"])
+        # R-O3-6：容器形态引擎 id 入列（块9 O3 S5）
+        self.assertEqual([e["id"] for e in o["engines"]],
+                         ["llama_cpp", "vllm", "sglang", "docker"])
         self.assertEqual(o["platform"], {"os": "darwin", "arch": "arm64", "nvidia": False})
-        # W2：三引擎均仅 packs-catalog（GGUF/local-dir 本版本全裁——UI 不得开启走不通通道）
+        # W2：全引擎仅 packs-catalog（GGUF/local-dir 本版本全裁——UI 不得开启走不通通道）
         self.assertEqual(o["deployment_modes"],
                          {"llama_cpp": ["packs-catalog"], "vllm": ["packs-catalog"],
-                          "sglang": ["packs-catalog"]})
+                          "sglang": ["packs-catalog"], "docker": ["packs-catalog"]})
 
     def test_available_from_declared_types(self):
         engines = {"my-vllm": {"type": "vllm"}, "stub": {"type": "generic"}}
         o = dw.deploy_options(engines, has_nvidia=True, os_name="linux", arch="x86_64")
         av = {e["id"]: e["available"] for e in o["engines"]}
-        self.assertEqual(av, {"llama_cpp": False, "vllm": True, "sglang": False})
+        self.assertEqual(av, {"llama_cpp": False, "vllm": True, "sglang": False,
+                              "docker": False})
         self.assertEqual(o["platform"]["nvidia"], True)
 
     def test_labels_present(self):

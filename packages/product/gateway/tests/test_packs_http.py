@@ -64,9 +64,10 @@ class PacksHttpTest(unittest.TestCase):
     def test_catalog_shape(self):
         code, body = call(f"{self.base}/admin/packs/catalog")
         self.assertEqual(code, 200)
-        self.assertEqual(len(body["packs"]), 1)
-        entry = body["packs"][0]
-        self.assertEqual(entry["pack_id"], "llm.stub-echo")
+        # 块9 O3 S5：容器形态条目入列（stub-docker/ninfer/darwin-stub）——
+        # 按 pack_id 查断言（条目数随块演进而增）
+        entry = next(e for e in body["packs"]
+                     if e["pack_id"] == "llm.stub-echo")
         self.assertEqual(entry["capability"], "llm")
         self.assertIs(entry["builtin"], True)
         self.assertIsInstance(entry["manifest"], dict)
