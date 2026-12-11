@@ -12,7 +12,6 @@ import re
 import secrets
 import shutil
 import socket
-import stat
 import sys
 import threading
 import time
@@ -5119,34 +5118,9 @@ def _packs_install_worker(root, pid: str, manifest: dict,
                     message=str(exc), action="检查日志后重试")
 
 
-# S3b-1（R-O3-7 v1 口径）：bind-mount 宿主路径 denylist——spec 写入者本就持有
-# launch.argv=宿主任意执行（可写挂载对其不构成提权），本门封的是「容器内工作
-# 负载（外部镜像，信任面不同）触达宿主密钥/容器运行时」：根路径、socket 文件、
-# docker/containerd/podman 运行时 socket 名。denylist 宁可误拒不可漏放；`..`
-# 不做字符串特判——统一 realpath 归一后过检查；完整 allowlist 重审窗口=收官审计。
-_RUNTIME_SOCKET_MARKS = ("docker", "containerd", "podman")
-
-
-def _bind_mount_host_issues(host: str) -> list[str]:
-    """docker volumes host 路径 v1 安全检查（S3b-1）；返回 issue 片段列表。"""
-    issues: list[str] = []
-    real = os.path.realpath(host)  # 归一（含 ..、symlink 解析；缺失路径按词法）
-    if real == os.sep:
-        issues.append("must not be the filesystem root（/）")
-    for p in dict.fromkeys((host, real)):
-        try:
-            if stat.S_ISSOCK(os.stat(p).st_mode):
-                issues.append(f"must not be a socket file（{p}）")
-                break
-        except OSError:
-            pass  # 不存在/不可 stat：交由发射期与 manifest 派生面处置
-    for p in dict.fromkeys((host, real)):
-        base = os.path.basename(p).lower()
-        if base.endswith(".sock") and any(m in base
-                                          for m in _RUNTIME_SOCKET_MARKS):
-            issues.append(f"must not reference a container runtime socket（{p}）")
-            break
-    return issues
+# S3b-1/S3c-3（R-O3-7 v1 口径）：bind-mount 宿主路径 denylist 实现收敛于
+# engines.py（bind_mount_host_issues/bind_mount_launch_issues）——写路径校验
+# 与发射重检共用同一实现（S3c-2 单一事实源）。
 
 
 def _valid_health_request_target(hu: str) -> bool:
@@ -5227,14 +5201,33 @@ def _validate_engines(engines) -> list[str]:
                             issues.append(
                                 f"{eid}: volumes[{i}].host must be an absolute path")
                         else:
-                            # S3b-1（R-O3-7）：根/socket/运行时 socket denylist
-                            #（realpath 归一后判定，含 symlink 解析）
-                            for issue in _bind_mount_host_issues(host):
-                                issues.append(f"{eid}: volumes[{i}].host {issue}")
+                            # S3c-1：--mount 字段文法（`:` `,` 空白拒——校验串
+                            # 必须等于 Docker 消费的字段）
+                            field_issue = engine_mod.mount_field_issue(host)
+                            if field_issue:
+                                issues.append(
+                                    f"{eid}: volumes[{i}].host {field_issue}")
+                            else:
+                                # S3b-1/S3c-3（R-O3-7）：根/socket/运行时
+                                # socket/系统目录 denylist（realpath 归一后
+                                # 判定，含 symlink 解析）
+                                for issue in engine_mod.bind_mount_host_issues(host):
+                                    issues.append(
+                                        f"{eid}: volumes[{i}].host {issue}")
                         if not isinstance(container, str) or not container:
                             issues.append(
                                 f"{eid}: volumes[{i}].container must be "
                                 "a non-empty string")
+                        elif not os.path.isabs(container):
+                            # S3c-1：容器目的地必须绝对路径（--mount target）
+                            issues.append(
+                                f"{eid}: volumes[{i}].container must be "
+                                "an absolute path")
+                        else:
+                            field_issue = engine_mod.mount_field_issue(container)
+                            if field_issue:
+                                issues.append(
+                                    f"{eid}: volumes[{i}].container {field_issue}")
                         if "ro" in vol and not isinstance(vol["ro"], bool):
                             issues.append(f"{eid}: volumes[{i}].ro must be a boolean")
             env = spec.get("env")
@@ -5244,6 +5237,13 @@ def _validate_engines(engines) -> list[str]:
                         for k, v in env.items()):
                     issues.append(f"{eid}: env must be an object of string to string")
                 else:
+                    # S3c-4：env 键文法（严格标识符）先于保护键检查
+                    bad_keys = sorted(k for k in env
+                                      if not packs_mod.env_key_valid(k))
+                    if bad_keys:
+                        issues.append(
+                            f"{eid}: env 键须匹配 [A-Za-z_][A-Za-z0-9_]*: "
+                            f"{', '.join(bad_keys)}")
                     # S3b-2：容器 env 与 launch.env 同边界（A-ENG3 同规）——
                     # 启动链路/加速设备可见性键不开放容器声明覆盖
                     hits = sorted(k for k in env if _is_protected_env_key(k))

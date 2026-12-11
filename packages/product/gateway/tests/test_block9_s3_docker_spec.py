@@ -85,6 +85,37 @@ class DockerSpecValidationTest(unittest.TestCase):
         code, out = self._put({"e1": docker_spec(volumes=["/abs"])})
         self.assertEqual(code, 400, out)
 
+    # S3c-1：--mount 结构化语法对齐——校验的字段=Docker 消费的字段
+    def test_docker_volume_host_colon_400(self):
+        code, out = self._put({"e1": docker_spec(
+            volumes=[{"host": "/tmp/a:b", "container": "/models"}])})
+        self.assertEqual(code, 400, out)
+
+    def test_docker_volume_host_comma_or_space_400(self):
+        for host in ("/tmp/a,b", "/tmp/a b"):
+            code, out = self._put({"e1": docker_spec(
+                volumes=[{"host": host, "container": "/models"}])})
+            self.assertEqual(code, 400, f"{host}: {out}")
+
+    def test_docker_volume_container_relative_400(self):
+        # S3c-1：容器目的地必须绝对路径（--mount target 语义）
+        code, out = self._put({"e1": docker_spec(
+            volumes=[{"host": "/abs", "container": "models"}])})
+        self.assertEqual(code, 400, out)
+
+    def test_docker_volume_container_colon_400(self):
+        code, out = self._put({"e1": docker_spec(
+            volumes=[{"host": "/abs", "container": "/models:x"}])})
+        self.assertEqual(code, 400, out)
+
+    # S3c-3：系统目录 denylist（/proc /sys /dev /run /var/run /etc 之下）
+    def test_docker_volume_system_dirs_400(self):
+        for host in ("/etc/letsencrypt", "/proc/1", "/run/secrets",
+                     "/sys/firmware", "/dev", "/var/run"):
+            code, out = self._put({"e1": docker_spec(
+                volumes=[{"host": host, "container": "/models"}])})
+            self.assertEqual(code, 400, f"{host}: {out}")
+
     def test_docker_env_shape_400(self):
         code, out = self._put({"e1": docker_spec(env={"K": 1})})
         self.assertEqual(code, 400, out)
@@ -176,6 +207,19 @@ class DockerEnvProtectedKeysTest(unittest.TestCase):
         code, out = self._put_env({"LD_PRELOAD": "/tmp/x.so"})
         self.assertEqual(code, 400, out)
 
+    # S3c-4：env 键文法（严格标识符）——先于保护键检查
+    def test_env_key_grammar_400(self):
+        for bad_key in ("LD_PRELOAD ", "", "A=B", "键", "A.B"):
+            code, out = self._put_env({bad_key: "x"})
+            self.assertEqual(code, 400, f"key={bad_key!r}: {out}")
+
+    def test_env_key_grammar_manifest_level(self):
+        bad = docker_manifest(runtime={"engine": "docker",
+                                       "image": "af-synthetic/stub:0.1.0",
+                                       "env": {"LD_PRELOAD ": "x"}})
+        with self.assertRaises(ManifestError):
+            packs.validate_manifest(bad)
+
     def test_ordinary_key_allowed(self):
         code, out = self._put_env({"AF_STUB_FLAG": "1"})
         self.assertEqual(code, 200, out)
@@ -232,7 +276,9 @@ class SyntheticPlaceholderSupplyChainTest(unittest.TestCase):
             self.assertIn("--pull=never", run_argv)
             runner2 = FakeRunner(script)
             mgr2 = _HealthyManager(root, runner=runner2)
-            mgr2.start("e2", dict(base, port=28701))
+            # S3c-5 后：无旗标控制面须用非保留命名空间镜像
+            mgr2.start("e2", dict(base, port=28701,
+                                  image="registry.example.com/eng:1"))
             run_argv2 = next(c for c in runner2.calls if c[1] == "run")
             self.assertNotIn("--pull=never", run_argv2)
 

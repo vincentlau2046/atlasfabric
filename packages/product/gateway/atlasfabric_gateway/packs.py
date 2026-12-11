@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -84,6 +85,15 @@ def _validate_entry(entry: dict[str, Any]) -> None:
     flag = entry.get("synthetic_placeholder")
     if flag is not None and not isinstance(flag, bool):
         raise ManifestError("pack entry.synthetic_placeholder", "必须是布尔值")
+
+
+# S3c-4：docker env 键文法（严格标识符，\Z 全串匹配天然拒空/含 =/NUL/
+# 非 ASCII/前后空白）——直接 spec 与 manifest 派生 spec 同一边界。
+_ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+def env_key_valid(key) -> bool:
+    return isinstance(key, str) and bool(_ENV_KEY_RE.match(key))
 
 
 # ---------- manifest 严格解析（AF 子集，E2；未知键任何层级拒绝） ----------
@@ -187,10 +197,16 @@ def validate_manifest(m: dict[str, Any]) -> None:
                     raise ManifestError(f"runtime.volumes[{i}].ro",
                                         "必须是布尔值")
         env = runtime.get("env")
-        if env is not None and (not isinstance(env, dict) or not all(
-                isinstance(k, str) and isinstance(v, str)
-                for k, v in env.items())):
-            raise ManifestError("runtime.env", "必须是字符串到字符串的对象")
+        if env is not None:
+            if not isinstance(env, dict) or not all(
+                    isinstance(k, str) and isinstance(v, str)
+                    for k, v in env.items()):
+                raise ManifestError("runtime.env", "必须是字符串到字符串的对象")
+            bad_keys = sorted(k for k in env if not env_key_valid(k))
+            if bad_keys:  # S3c-4：键文法
+                raise ManifestError(
+                    "runtime.env",
+                    f"键须匹配 [A-Za-z_][A-Za-z0-9_]*: {bad_keys}")
     else:
         argv = runtime.get("launch_argv")
         if (not isinstance(argv, list) or not argv

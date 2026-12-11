@@ -137,16 +137,82 @@ class StartTest(_DockerTestBase):
                 self.assertEqual(run_argv[run_argv.index("--gpus") + 1], "all")
 
     def test_volumes_and_env_forwarded(self):
-        mgr, runner = self.make_mgr(self.docker_script())
-        spec = docker_spec(28501, volumes=[{"host": "/data/m", "container":
-                                            "/models", "ro": True}],
-                           env={"AF_PORT": "x"})
-        mgr.start("e1", spec)
-        run_argv = next(c for c in runner.calls if c[1] == "run")
-        self.assertIn("-v", run_argv)
-        self.assertEqual(run_argv[run_argv.index("-v") + 1], "/data/m:/models:ro")
-        self.assertIn("-e", run_argv)
-        self.assertEqual(run_argv[run_argv.index("-e") + 1], "AF_PORT=x")
+        # S3c-1：结构化 --mount（校验的字段=Docker 消费的字段，无位置参数
+        # 切分歧义）；readonly 后缀随 ro；host 取实存目录（S3c-2 发射重检：
+        # 缺省即拒）
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            host_dir = Path(td) / "data-m"
+            host_dir.mkdir()
+            mgr, runner = self.make_mgr(self.docker_script())
+            spec = docker_spec(28501, volumes=[{"host": str(host_dir),
+                                                "container": "/models",
+                                                "ro": True}],
+                               env={"AF_PORT": "x"})
+            mgr.start("e1", spec)
+            run_argv = next(c for c in runner.calls if c[1] == "run")
+            self.assertIn("--mount", run_argv)
+            self.assertEqual(
+                run_argv[run_argv.index("--mount") + 1],
+                f"type=bind,source={host_dir},target=/models,readonly")
+            self.assertNotIn("-v", run_argv)
+            self.assertIn("-e", run_argv)
+            self.assertEqual(run_argv[run_argv.index("-e") + 1], "AF_PORT=x")
+
+    def test_launch_time_bind_mount_recheck(self):
+        # S3c-2（TOCTOU）：spec 校验合法后、发射前路径被换成
+        # symlink→docker.sock → 发射重检拒（StartFailed 族，账本不落半态）
+        import shutil as _shutil
+        from atlasfabric_gateway import config as _config
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "afroot"
+            _config.load_root(root)
+            weights = Path(td) / "weights"
+            weights.mkdir()
+            runner = FakeRunner(self.docker_script(exists=False))
+            mgr = _HealthyManager(root, runner=runner)
+            spec = docker_spec(28521, volumes=[{"host": str(weights),
+                                                "container": "/models"}])
+            _shutil.rmtree(weights)
+            weights.symlink_to("/var/run/docker.sock")
+            with self.assertRaises(StartFailed) as cm:
+                mgr.start("e1", spec)
+            self.assertIn("docker.sock", cm.exception.detail)
+            self.assertNotIn("e1", mgr.store.read()["engines"])
+
+    def test_pull_never_reserved_image_namespace(self):
+        # S3c-5：no-pull 政策 = synthetic_placeholder 旗标 OR af-synthetic/
+        # 保留命名空间（旧安装 spec 缺旗标也受保护）；正常镜像不受影响
+        import tempfile
+        from pathlib import Path as _Path
+        from atlasfabric_gateway import config as _config
+
+        def script(argv):
+            cmd = argv[1] if len(argv) > 1 else ""
+            if cmd == "version":
+                return (0, "24.0.0\n", "")
+            if cmd == "inspect":
+                return (1, "", "Error: No such object: x")
+            if cmd == "run":
+                return (0, "abc123def4567890\n", "")
+            return (0, "", "")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = _Path(td) / "afroot"
+            _config.load_root(root)
+            base = {"type": "docker", "models": ["m"], "port": 28710,
+                    "gpu_role": "none", "ready_timeout": 2}
+            runner1 = FakeRunner(script)
+            mgr1 = _HealthyManager(root, runner=runner1)
+            mgr1.start("e1", {**base, "image": "af-synthetic/engine:9"})
+            run1 = next(c for c in runner1.calls if c[1] == "run")
+            self.assertIn("--pull=never", run1)  # 命名空间派生（无旗标）
+            runner2 = FakeRunner(script)
+            mgr2 = _HealthyManager(root, runner=runner2)
+            mgr2.start("e2", {**base, "image": "registry.example.com/eng:1"})
+            run2 = next(c for c in runner2.calls if c[1] == "run")
+            self.assertNotIn("--pull=never", run2)
 
 
 class DockerUnavailableTest(_DockerTestBase):

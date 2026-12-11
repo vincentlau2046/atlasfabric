@@ -8,6 +8,7 @@ import json
 import os
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -78,10 +79,65 @@ class DockerUnavailable(EngineOpError):
 
 _DOCKER_NAME_PREFIX = "af-"  # 自有容器名空间红线：AF 只处置 af-<engine_id>
 _DOCKER_CMD_TIMEOUT_S = 10   # inspect/version/stop/rm 有界；run 不限时（拉取镜像合法耗时）
+SYNTHETIC_IMAGE_PREFIX = "af-synthetic/"  # S3c-5：合成镜像保留命名空间（永不外拉）
+
+# S3b-1/S3c-3（R-O3-7 v1 口径）：bind-mount 宿主路径 denylist——spec 写入者
+# 本就持有 launch.argv=宿主任意执行（可写挂载对其不构成提权），本门封的是
+# 「容器内工作负载（外部镜像，信任面不同）触达宿主密钥/容器运行时」：根路径、
+# socket 文件、docker/containerd/podman 运行时 socket 名、系统目录（运行时
+# socket/凭据聚集地）。denylist 宁可误拒不可漏放；`..` 不做字符串特判——
+# 统一 realpath 归一后过检查；完整 operator-owned allowlist 重审窗口=收官
+# 审计（评审三批 #2：目录型 socket 暴露=同窗口重审）。
+_RUNTIME_SOCKET_MARKS = ("docker", "containerd", "podman")
+_SYSTEM_DIR_DENYLIST = ("/proc", "/sys", "/dev", "/run", "/var/run", "/etc")
 
 
 def _container_name(engine_id: str) -> str:
     return f"{_DOCKER_NAME_PREFIX}{engine_id}"
+
+
+def mount_field_issue(value: str) -> str | None:
+    """S3c-1：--mount 结构化语法字段文法——host/container 含 `:` `,` 或空白
+    会被 Docker 另行切分（校验串≠实际挂载的解析歧义），一律拒绝。"""
+    if any(c in value for c in (":", ",")) or any(c.isspace() for c in value):
+        return (f"must not contain ':', ',' or whitespace"
+                f"（结构化 --mount 字段文法：{value!r}）")
+    return None
+
+
+def bind_mount_host_issues(host: str) -> list[str]:
+    """docker volumes host 路径 v1 安全检查（S3b-1/S3c-3；写路径校验与发射
+    重检共用同一实现）；返回 issue 片段列表。"""
+    issues: list[str] = []
+    real = os.path.realpath(host)  # 归一（含 ..、symlink 解析；缺失路径按词法）
+    if real == os.sep:
+        issues.append("must not be the filesystem root（/）")
+    for d in _SYSTEM_DIR_DENYLIST:
+        if real == d or real.startswith(d + os.sep):
+            issues.append(f"must not bind a system directory（{d}/ 之下）")
+            break
+    for p in dict.fromkeys((host, real)):
+        try:
+            if stat.S_ISSOCK(os.stat(p).st_mode):
+                issues.append(f"must not be a socket file（{p}）")
+                break
+        except OSError:
+            pass  # 不存在/不可 stat：交由发射期与 manifest 派生面处置
+    for p in dict.fromkeys((host, real)):
+        base = os.path.basename(p).lower()
+        if base.endswith(".sock") and any(m in base
+                                          for m in _RUNTIME_SOCKET_MARKS):
+            issues.append(f"must not reference a container runtime socket（{p}）")
+            break
+    return issues
+
+
+def bind_mount_launch_issues(host: str) -> list[str]:
+    """S3c-2（TOCTOU）：发射时重检——写路径校验与发射之间路径可被替换
+    （symlink/swap）；缺省/不可解析即拒。"""
+    if not os.path.exists(host):
+        return [f"path does not exist at launch（{host}）"]
+    return bind_mount_host_issues(host)
 
 
 def _now() -> str:
@@ -365,9 +421,11 @@ class EngineManager:
                           f"{self._log_tail_block(engine_id)}")
 
     def _start_docker(self, engine_id: str, spec: dict) -> dict:
-        """容器发射（块9 O3 S4；调用方持锁）。发射命令形（R-O3-1 gpu_role 映射）：
-        docker run -d --name af-<engine_id> -p <port>:<port> [-v h:c[:ro]]
-        [-e K=V] [--gpus all] <image>。
+        """容器发射（块9 O3 S4；调用方持锁）。发射命令形（R-O3-1 gpu_role 映射、
+        S3c-1 结构化挂载）：
+        docker run -d --name af-<engine_id> -p <port>:<port>
+          [--mount type=bind,source=<host>,target=<container>[,readonly]]
+          [-e K=V] [--gpus all] [--pull=never] <image>。
         F-C：run 中途失败（拉取失败/端口竞态/daemon 掉线）→ StartFailed 族收场
         + docker stderr 摘要 + 账本不落 container_id（不落半态）；run 成功后
         就绪门失败同样回滚（rm 容器 + 清账本）。红线：只以 af-<engine_id> 名
@@ -375,20 +433,34 @@ class EngineManager:
         self._docker_alive()  # B5-15：CLI/daemon 缺失 fail-visible，不重试
         port = spec["port"]
         name = _container_name(engine_id)
+        for vol in spec.get("volumes") or []:
+            # S3c-2（TOCTOU）：发射时重跑同一 bind-mount denylist（写路径
+            # 校验与发射之间路径可被替换）；缺省/不可解析即拒（StartFailed
+            # 族收场，账本不落半态）
+            issues = bind_mount_launch_issues(vol["host"])
+            if issues:
+                raise StartFailed(
+                    f"bind-mount 安全检查未通过（{vol['host']}）："
+                    f"{'；'.join(issues)}")
         argv = ["docker", "run", "-d", "--name", name, "-p", f"{port}:{port}"]
         for vol in spec.get("volumes") or []:
-            entry = f"{vol['host']}:{vol['container']}"
+            # S3c-1：结构化 --mount——校验的字段=Docker 消费的字段（位置参数
+            # -v 的 host:container 切分歧义已在校验层拒绝）
+            mount = (f"type=bind,source={vol['host']},"
+                     f"target={vol['container']}")
             if vol.get("ro"):
-                entry += ":ro"
-            argv += ["-v", entry]
+                mount += ",readonly"
+            argv += ["--mount", mount]
         env = spec.get("env") or {}
         for key in sorted(env):  # 序稳定：同 spec 同命令形
             argv += ["-e", f"{key}={env[key]}"]
         if spec.get("gpu_role") in ("exclusive", "shared"):  # R-O3-1
             argv += ["--gpus", "all"]
-        if spec.get("synthetic_placeholder"):
-            # S3b-3（R-O3-2 供应链面收口）：占位条目派生引擎的镜像由 override/
-            # 本地构建提供——缺镜像时绝不外拉公共 registry 同名镜像
+        if spec.get("synthetic_placeholder") or \
+                str(spec.get("image") or "").startswith(SYNTHETIC_IMAGE_PREFIX):
+            # S3b-3 + S3c-5（R-O3-2 供应链面收口）：占位旗标或保留命名空间
+            # 镜像——缺镜像时绝不外拉公共 registry 同名镜像（旧安装 spec
+            # 缺旗标也受命名空间派生保护）
             argv += ["--pull=never"]
         argv.append(spec["image"])
         try:
