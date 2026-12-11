@@ -752,7 +752,7 @@ con.close()
 print(n, v, rows)
 PY
 )"
-expect_eq "$S28" "1 5 1" "28 备份保留旧形态（1 行）/ 现库迁移 v5（块4 T5 pool_summary 列）/ 原行保留"
+expect_eq "$S28" "1 6 1" "28 备份保留旧形态（1 行）/ 现库迁移 v6（块4 T5 pool_summary 列 + 块10 O4 S6 provider 归属列）/ 原行保留"
 pass "28 升级演练（启动钩子整代备份 + schema 迁移 + 原行保留）"
 
 # 28b 回滚演练（终审 C1）：打包态 vendored python + vendored gateway 调
@@ -813,7 +813,7 @@ con.close()
 print(v, n)
 PY
 )"
-expect_eq "$S28B" "5 1" "28b 回退后重启应再迁移 v5（块4 T5 pool_summary 列）且原行保留"
+expect_eq "$S28B" "6 1" "28b 回退后重启应再迁移 v6（块4 T5 pool_summary 列 + 块10 O4 S6 provider 归属列）且原行保留"
 pass "28b 回滚演练（打包态 restore_data_root 整代对账 + 重启再迁移）"
 
 # 29. 块2 版本同步与编辑安全（0.1.12）：双编辑者代契约 + 外部坏候选门禁 +
