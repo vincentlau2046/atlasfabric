@@ -5,27 +5,31 @@ import { apiFetch } from "../client";
 export type AnomalyCategory = "routing" | "model" | "auth" | "config" | "cloud";
 export type AnomalySeverity = "info" | "warning" | "error" | "critical";
 
+/** S7 钥匙面同批（共享观测授权策略）：受限态事件只留骨架（id/ts/category/
+ * severity/status_code），message/possible_cause/detail/model 在 detail 门内
+ * ——字段全部可选（骨架形状安全渲染）。 */
 export interface AnomalyEventView {
   id: string;
   ts: string;
   category: string;
   severity: string;
-  model: string | null;
-  message: string;
-  status_code: number | null;
-  possible_cause: string | null;
-  detail: string | null;
+  model?: string | null;
+  message?: string;
+  status_code?: number | null;
+  possible_cause?: string | null;
+  detail?: string | null;
 }
 
 export async function fetchAnomalies(
   limit = 20,
-  opts: { category?: AnomalyCategory; severity?: AnomalySeverity } = {},
+  opts: { category?: AnomalyCategory; severity?: AnomalySeverity; key?: string | null } = {},
 ): Promise<AnomalyEventView[]> {
   const params = new URLSearchParams({ limit: String(limit) });
   if (opts.category) params.set("category", opts.category);
   if (opts.severity) params.set("severity", opts.severity);
   const { data } = await apiFetch<{ events: AnomalyEventView[]; count: number }>(
     `/api/anomalies?${params.toString()}`,
+    { headers: opts.key ? { Authorization: `Bearer ${opts.key}` } : {} },
   );
   return data.events ?? [];
 }

@@ -1,13 +1,366 @@
-import { Card } from "@atlaswork/ui-kit";
+// S7-⑤ 用量观测工作台（O5 设计 §3.5）：
+// - 三窗联动：近 24H | 今日(天窗) | 本月(月窗)——day/month 为**本地自然窗**
+//   语义（网关本地时区锚 R-O5-7），如实注明。
+// - 余量卡片矩阵：探针余额（preset quota_probe）/ OAuth 5h·周窗口余量 /
+//   第二层头捕获（captures 白名单字段）+ 一键刷新（POST /admin/quota/refresh
+//   绕 60s TTL）。
+// - 双独立统计表（R-O5-6 严禁合并）：by_pool（池聚合·用户视角：总请求/
+//   端到端成功率/主力直达 vs 自动兜底/耗时 p50|p95/TTFT p50/Tokens）与
+//   by_model（物理落点·模型视角：调用/错误/Tokens/耗时/TTFT 分位）。
+// - 异常事件 + 请求行 pool_summary 逐跳轨迹展开（detail 门内——钥匙面解锁）。
+// - S7-⑦ 钥匙面：受限降级（restricted_sections）→ 「接入钥匙后可见」引导 +
+//   内存会话钥匙输入（不落浏览器持久层；对齐 _telemetry_detail_allowed 判据）。
+import { useMemo, useState, useSyncExternalStore } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Badge, Card } from "@atlaswork/ui-kit";
+import {
+  fetchMetricsWithKey,
+  type MetricsWindow,
+  type PoolUsageRow,
+} from "../api/af/metrics";
+import {
+  fetchRecentRequestsWithKey,
+  type RequestRow,
+} from "../api/af/requests";
+import { fetchAnomalies } from "../api/af/anomalies";
+import {
+  getTelemetryKey,
+  setTelemetryKey,
+  subscribeTelemetryKey,
+} from "./telemetryKey";
+import "./workbenches.css";
 
-/** 用量观测工作台（O5 设计 §3.5）——S6 骨架占位，S7 填实：
- * 三窗联动 + 余量卡片矩阵 + by_pool/by_model 双独立表 + 异常与轨迹。 */
+type UsageWindow = "24h" | "day" | "month";
+
+const WINDOWS: { id: UsageWindow; label: string }[] = [
+  { id: "24h", label: "近 24H" },
+  { id: "day", label: "今日" },
+  { id: "month", label: "本月" },
+];
+
+interface QuotaView {
+  generated_at?: string;
+  window_ttl_s?: number;
+  providers?: Record<string, {
+    preset_id?: string | null;
+    probe?: unknown;
+    accounts?: { account_id?: string; expired?: boolean; window?: Record<string, unknown> }[];
+  }>;
+  captures?: {
+    provider: string;
+    key: string;
+    fields: Record<string, number>;
+    captured_at: string;
+  }[];
+}
+
 export function UsageWorkbench() {
+  const qc = useQueryClient();
+  const key = useSyncExternalStore(subscribeTelemetryKey, getTelemetryKey);
+  const [win, setWin] = useState<UsageWindow>("24h");
+  const [keyInput, setKeyInput] = useState("");
+  const [expanded, setExpanded] = useState<number | null>(null);
+
+  const metricsQ = useQuery({
+    queryKey: ["af-metrics", win, key ?? ""],
+    queryFn: () => fetchMetricsWithKey(win, key),
+    refetchInterval: 15000,
+  });
+  const requestsQ = useQuery({
+    queryKey: ["af-requests", key ?? ""],
+    queryFn: () => fetchRecentRequestsWithKey(50, key),
+    refetchInterval: 15000,
+  });
+  const anomaliesQ = useQuery({
+    queryKey: ["af-anomalies", key ?? ""],
+    queryFn: () => fetchAnomalies(20, { key }),
+    refetchInterval: 15000,
+  });
+  const quotaQ = useQuery({
+    queryKey: ["af-quota"],
+    queryFn: async () => {
+      const { data } = await apiGet<QuotaView>("/admin/quota");
+      return data;
+    },
+    refetchInterval: 60000,
+  });
+
+  const metrics: MetricsWindow | undefined = metricsQ.data;
+  const restricted = (metrics?.restricted_sections ?? []).includes("by_pool")
+    || (metrics?.restricted_sections ?? []).includes("by_model");
+  const requests: RequestRow[] = requestsQ.data?.requests ?? [];
+  const requestRestricted = requestsQ.data?.restricted_sections?.includes("requests.detail") ?? false;
+
+  const applyKey = () => {
+    setTelemetryKey(keyInput);
+    setKeyInput("");
+    void qc.invalidateQueries({ queryKey: ["af-metrics"] });
+    void qc.invalidateQueries({ queryKey: ["af-requests"] });
+    void qc.invalidateQueries({ queryKey: ["af-anomalies"] });
+  };
+  const clearKey = () => {
+    setTelemetryKey(null);
+    void qc.invalidateQueries({ queryKey: ["af-metrics"] });
+    void qc.invalidateQueries({ queryKey: ["af-requests"] });
+    void qc.invalidateQueries({ queryKey: ["af-anomalies"] });
+  };
+
+  const refreshQuota = async () => {
+    try {
+      const { data } = await apiGet<QuotaView>("/admin/quota/refresh", { method: "POST" });
+      qc.setQueryData(["af-quota"], data);
+    } catch { /* 刷新失败下一 TTL 周期自然重试（不误报成功） */ }
+  };
+
+  const captures = quotaQ.data?.captures ?? [];
+
   return (
-    <div className="af-product" data-testid="workbench-usage">
-      <Card title="用量观测">
-        <p className="af-product__muted">工作台建设中（S7 填实）。</p>
+    <div className="af-product" style={{ maxWidth: "none" }} data-testid="workbench-usage">
+      <Card
+        title="用量观测"
+        actions={
+          <div className="af-seg" data-testid="usage-window-seg" role="tablist" aria-label="观测窗口">
+            {WINDOWS.map((w) => (
+              <button key={w.id} type="button" role="tab"
+                aria-selected={win === w.id}
+                className={`af-seg__btn${win === w.id ? " is-active" : ""}`}
+                data-testid={`usage-win-${w.id}`}
+                onClick={() => setWin(w.id)}>
+                {w.label}
+              </button>
+            ))}
+          </div>
+        }
+      >
+        <p className="af-sb__hint af-product__muted" data-testid="usage-window-note">
+          今日/本月为本地自然窗（本地零点/月首起算，网关本地时区锚）；近 24H 为滚动窗。
+        </p>
+        {/* S7-⑦ 钥匙面：内存会话凭据 */}
+        <div className="af-conn__row">
+          <input
+            className="af-input" style={{ width: 260 }} type="password"
+            placeholder="会话钥匙 sk-af-…（仅内存，不落存储）"
+            data-testid="usage-key-input"
+            value={keyInput}
+            onChange={(e) => setKeyInput(e.target.value)}
+          />
+          <button type="button" className="af-btn" data-testid="usage-key-apply"
+            onClick={() => void applyKey()} disabled={!keyInput.trim()}>
+            应用钥匙
+          </button>
+          {key && (
+            <button type="button" className="af-btn" data-testid="usage-key-clear" onClick={clearKey}>
+              清除会话钥匙
+            </button>
+          )}
+          <Badge tone={key ? "ok" : "neutral"}>{key ? "会话钥匙已设置" : "降级态（受限明细不可见）"}</Badge>
+        </div>
+      </Card>
+
+      <Card title="云端余量" actions={
+        <button type="button" className="af-btn" data-testid="quota-refresh" onClick={() => void refreshQuota()}>
+          一键刷新
+        </button>
+      }>
+        <div className="af-quota__grid" data-testid="quota-cards">
+          {Object.entries(quotaQ.data?.providers ?? {}).map(([name, entry]) => (
+            <div key={name} className="af-quota__card" data-testid={`quota-card-${name}`}>
+              <span className="af-quota__title">{name}</span>
+              {entry.probe != null && (
+                <span>探针余额：{typeof entry.probe === "object" ? JSON.stringify(entry.probe) : String(entry.probe)}</span>
+              )}
+              {(entry.accounts ?? []).map((a) => (
+                <span key={a.account_id} className="af-num">
+                  {a.account_id} {a.expired ? <Badge tone="crit">expired</Badge> : <Badge tone="ok">OAuth 有效</Badge>}
+                  {a.window ? ` · 窗口 ${JSON.stringify(a.window)}` : ""}
+                </span>
+              ))}
+            </div>
+          ))}
+          {captures.map((c) => (
+            <div key={`${c.provider}/${c.key}/${c.captured_at}`} className="af-quota__card">
+              <span className="af-quota__title">{c.provider} · 头捕获 <Badge tone="warn">告警</Badge></span>
+              <span className="af-num">{JSON.stringify(c.fields)}</span>
+              <span className="af-sb__hint af-product__muted">{c.captured_at}</span>
+            </div>
+          ))}
+          {Object.keys(quotaQ.data?.providers ?? {}).length === 0 && captures.length === 0 && (
+            <p className="af-product__muted">暂无余量数据（探针/OAuth/头捕获均无样本；视图 60s TTL）。</p>
+          )}
+        </div>
+      </Card>
+
+      {restricted ? (
+        <Card title="池聚合与模型分布">
+          <p className="af-product__muted" data-testid="usage-degraded">
+            接入钥匙后可见——池聚合（by_pool）与物理模型分布（by_model）属受限明细：
+            在上方输入会话钥匙（系统设置可签发 sk-af-*）即解锁。
+          </p>
+        </Card>
+      ) : (
+        <>
+          <Card title={<span data-testid="by-pool-title">模型池聚合性能（by_pool · 用户视角）</span>}>
+            <table className="af-table" data-testid="by-pool-table">
+              <thead>
+                <tr>
+                  <th>池</th><th>总请求</th><th>成功率</th><th>主力直达</th><th>自动兜底</th>
+                  <th>p50 / p95</th><th>TTFT p50</th><th>Tokens 入/出</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(metrics?.by_pool ?? []).map((p) => (
+                  <PoolRow key={p.pool} row={p} />
+                ))}
+                {(metrics?.by_pool?.length ?? 0) === 0 && (
+                  <tr><td colSpan={8}>窗口内无池路由请求（{metrics?.by_pool_note ?? "口径：仅 pool_summary 在场行"}）。</td></tr>
+                )}
+              </tbody>
+            </table>
+          </Card>
+
+          <Card title={<span data-testid="by-model-title">物理模型用量（by_model · 模型本身）</span>}>
+            <table className="af-table" data-testid="by-model-table">
+              <thead>
+                <tr>
+                  <th>模型（物理落点）</th><th>调用</th><th>错误</th>
+                  <th>Tokens 入/缓存/出</th><th>p50 / p95</th><th>TTFT p50</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(metrics?.by_model ?? []).map((m) => (
+                  <tr key={m.model}>
+                    <td>{m.model}</td>
+                    <td className="af-num">{m.requests}</td>
+                    <td className="af-num">{m.errors}</td>
+                    <td className="af-num">{m.tokens_in} / {m.tokens_in_cached} / {m.tokens_out}</td>
+                    <td className="af-num">{fmtMs(m.duration_p50_ms)} / {fmtMs(m.duration_p95_ms)}</td>
+                    <td className="af-num">{fmtMs(m.ttft_p50_ms)}</td>
+                  </tr>
+                ))}
+                {(metrics?.by_model?.length ?? 0) === 0 && (
+                  <tr><td colSpan={6}>窗口内无模型调用。</td></tr>
+                )}
+              </tbody>
+            </table>
+          </Card>
+        </>
+      )}
+
+      <Card title="最近请求（展开看池路由轨迹）">
+        {requestRestricted && (
+          <p className="af-product__muted" data-testid="requests-degraded">
+            行骨架计数面（ts/route/status/耗时/tokens）——逐跳轨迹与身份列接入钥匙后可见。
+          </p>
+        )}
+        <table className="af-table" data-testid="requests-table">
+          <thead>
+            <tr><th></th><th>时间</th><th>路由</th><th>状态</th><th>耗时</th><th>TTFT</th><th>Tokens 入/出</th></tr>
+          </thead>
+          <tbody>
+            {requests.map((r, i) => (
+              <FragmentRow
+                key={`${r.ts}-${i}`}
+                index={i}
+                row={r}
+                expanded={expanded === i}
+                onToggle={() => setExpanded((e) => (e === i ? null : i))}
+              />
+            ))}
+            {requests.length === 0 && <tr><td colSpan={7}>窗口内暂无请求。</td></tr>}
+          </tbody>
+        </table>
+      </Card>
+
+      <Card title="异常事件">
+        <div className="af-product__list" data-testid="anomaly-list">
+          {(anomaliesQ.data ?? []).map((ev) => (
+            <p key={ev.id} className="af-sb__hint">
+              <Badge tone={ev.severity === "error" || ev.severity === "critical" ? "crit" : ev.severity === "warning" ? "warn" : "neutral"}>
+                {ev.severity}
+              </Badge>
+              {" "}{ev.ts} · {ev.category}
+              {ev.message ? ` — ${ev.message}` : ""}
+              {ev.possible_cause ? `（${ev.possible_cause}）` : ""}
+            </p>
+          ))}
+          {(anomaliesQ.data ?? []).length === 0 && <p className="af-product__muted">近期无异常事件。</p>}
+        </div>
       </Card>
     </div>
   );
+}
+
+function fmtMs(v: number | null | undefined): string {
+  return v == null ? "—" : `${Math.round(v)}ms`;
+}
+
+function PoolRow({ row }: { row: PoolUsageRow }) {
+  return (
+    <tr>
+      <td>{row.pool}</td>
+      <td className="af-num">{row.requests}</td>
+      <td className="af-num">{Math.round(row.success_rate * 100)}%</td>
+      <td className="af-num">{row.primary_direct}</td>
+      <td className="af-num">{row.fallbacks}</td>
+      <td className="af-num">{fmtMs(row.duration_p50_ms)} / {fmtMs(row.duration_p95_ms)}</td>
+      <td className="af-num">{fmtMs(row.ttft_p50_ms)}</td>
+      <td className="af-num">{row.tokens_in} / {row.tokens_out}</td>
+    </tr>
+  );
+}
+
+/** 请求行 + 轨迹展开（pool_summary 逐跳；detail 门内数据）。 */
+function FragmentRow({ index, row, expanded, onToggle }: {
+  index: number;
+  row: RequestRow;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const ps = row.pool_summary;
+  return useMemo(() => (
+    <>
+      <tr>
+        <td>
+          {ps && (
+            <button type="button" className="af-fold__toggle" data-testid={`request-row-expand-${index}`}
+              aria-expanded={expanded} onClick={onToggle}>
+              {expanded ? "▾" : "▸"}
+            </button>
+          )}
+        </td>
+        <td className="af-num">{row.ts}</td>
+        <td>{row.route}</td>
+        <td className="af-num">{row.status}</td>
+        <td className="af-num">{fmtMs(row.duration_ms)}</td>
+        <td className="af-num">{fmtMs(row.ttft_ms)}</td>
+        <td className="af-num">{row.tokens_in ?? "—"} / {row.tokens_out ?? "—"}</td>
+      </tr>
+      {expanded && ps && (
+        <tr>
+          <td colSpan={7}>
+            <div className="af-product__output" data-testid={`request-trajectory-${index}`}>
+              {`池 ${ps.pool ?? "—"} · outcome=${ps.outcome ?? "—"} · 尝试 ${ps.attempt_count ?? 0}`
+                + `（重试 ${ps.retry_count ?? 0}/兜底 ${ps.fallback_count ?? 0}）\n`}
+              {(ps.attempts ?? []).map((a, i) => a && (
+                <span key={i}>
+                  {`#${a.ordinal ?? i + 1} ${a.candidate_id ?? "—"} route=${a.route ?? "—"}`
+                    + ` status=${a.status ?? "—"} ${a.ok ? "ok" : "fail"}`
+                    + `${a.committed ? " [committed]" : ""} ${fmtMs(a.duration_ms ?? null)}\n`}
+                </span>
+              ))}
+            </div>
+          </td>
+        </tr>
+      )}
+    </>
+  ), [index, row, expanded, onToggle, ps]);
+}
+
+async function apiGet<T>(path: string, init?: { method?: string }): Promise<{ data: T }> {
+  const res = await fetch(path, { method: init?.method ?? "GET" });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`API ${res.status}: ${text.slice(0, 200) || res.statusText}`);
+  }
+  return { data: (await res.json()) as T };
 }
