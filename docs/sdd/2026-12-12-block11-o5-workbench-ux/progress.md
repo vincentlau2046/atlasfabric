@@ -140,3 +140,12 @@
 |---|---|---|---|
 | 1 | 接入片段插值（model/pool/URL）未按目标上下文序列化——双引号 shell 插值形态允许展开/命令替换（`$(…)`/反引号注入样例可穿越到用户粘贴执行的 shell 行） | **S7g-1 序列化按目标格式**：POSIX shell 单引号包裹（内部单引号 `'\'''` 转义，禁双引号插值形态）、TOML 基本字符串转义（\\ \" 控制符 \uXXXX）、Python repr 形态字面量；三格式各一个**往返 RED**（值含引号/反斜杠/换行/`;$(...)` 元字符 → 粘贴目标解析回原字面量、无逃逸）；凭据恒 `<your-gateway-key>` 占位不变 | console connectSnippets.ts（shQuote/tomlBasicString/pythonLiteral） |
 | 2 | `/pool/<segment>/v1` 段直接用池键原样拼接——fabric- 前缀两端重复（客户端带前缀 + 服务端 `forced_pool=f"fabric-{segment}"` 再补一层 → 池不可达） | **S7g-2 池段规范映射**：segment = 池键剥**恰好一层** `fabric-`（无前缀原样）再 encodeURIComponent；网关侧契约实核钉住（`_POOL_ENTRY_RE = ^/pool/([^/]+)/v1/(…)$` 段为 raw 路径段**无解码**，服务端补回一层前缀——两端「剥一层↔补一层」严格对齐）；RED：fabric-foo→/pool/foo/v1、foo→/pool/foo/v1、fabric-fabric-foo→/pool/fabric-foo/v1（剥一层）；需百分号编码的键在路径入口不可寻址（与 fabric-* 命名空间一致，测试注释如实钉住） | console connectSnippets.poolUrlSegment |
+
+### 第十批（2026-12-12，vince-pc S7h 单 commit 收口——console LocalWorkbench）
+
+| # | 发现 | 处置 | 落点 |
+|---|---|---|---|
+| 1 | 重启生命周期 fail-open：`stopped.ok \|\| true` 恒真——停止失败（foreign_port 409 等）仍强制 start | **S7h-1**：仅 stop 确认成功（200 含 already_stopped 语义）后 start；失败/不确定 → 保留「需重启」警示 + 浮出失败信息（重启中止横幅）；start 成功（运行态确认新配置接管）才清徽标。RED：stub stop 409 → 不发 start + 警示保留 | console LocalWorkbench.restart |
+| 2 | 草稿 CAS 失纪律：保存用**保存时**视图 revision——后台被他端推进后提交会静默覆盖 | **S7h-2**：草稿创建时捕获 engineId + revision，提交体恒用草稿创建时 expected_revision；409 → 保留未保存编辑 + 冲突提示（核对合并重试），绝不静默覆盖。RED：两轮 GET 间 revision 4→9 → 提交体 expected_revision=4 且 409 后输入值保留 | console LocalWorkbench draft/save |
+| 3 | argv/env 编辑 join("\n")/split+trim 往返破坏含换行/首尾空白/引号的参数元素 | **S7h-3**：高级区改 JSON 形态（argv 字符串数组 + env 对象的结构化真值文本框），保存时 parse 校验——非法 JSON 阻断保存并标注；RED：含换行+首尾空白+引号元素往返无损、`[not json` 阻断不发 PUT | console LocalWorkbench 高级折叠 |
+| 4 | 引擎 ID 动作 URL 段拼接未规范化 | **S7h-4（核后钉住）**：engineAction 已严格一次 encodeURIComponent（`/` → %2F、字面 `%` → %25，RED 双形态断言）；网关侧契约实核：`_handle_engine_action` 对 `urlsplit(self.path).path` 做 `path.split("/")` raw 段逐字匹配**无解码**（与 pool 入口同契约）——保留字符 id 在动作路由不可寻址，与引擎命名空间一致，测试注释钉住 | console api/af/engines.engineAction |

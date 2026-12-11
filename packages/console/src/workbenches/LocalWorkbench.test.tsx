@@ -2,7 +2,7 @@
  * 需重启徽标）+ 生命周期（启动/停止/休眠释放/重启生效）+ 参数表单
  * （docker 形 params 禁用——惰性字段；argv 硬值并存「需检查」P-O5-4）+
  * 平台过滤能力包目录（platform_note/native_packs 消费）。 */
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -249,5 +249,137 @@ describe("S7-③ 能力包目录（平台过滤）", () => {
     await user.click(screen.getByTestId("pack-install-llm.ninfer"));
     await waitFor(() => expect(bodies.length).toBe(1));
     expect(bodies[0]).toMatchObject({ pack_id: "llm.ninfer", image_override: "af-synthetic/custom:9" });
+  });
+});
+
+/* ── S7h（安全评审九批）：生命周期 fail-open / 草稿 CAS / argv 无损编辑 ── */
+
+describe("S7h-1 生命周期 fail-open 收口", () => {
+  it("stop 失败 → 不发 start 请求，需重启警示保留 + 失败信息浮出", async () => {
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      const method = init?.method ?? "GET";
+      if (path === "/admin/engines/e1/stop" && method === "POST") {
+        posts.push(path);
+        return jsonResponse({ error: "foreign_port", detail: "端口被外部进程持有" }, 409);
+      }
+      if (path === "/admin/engines/e1/start" && method === "POST") {
+        posts.push(path);
+        return jsonResponse({ status: "started" });
+      }
+      if (path === "/api/status") return jsonResponse(STATUS_OK);
+      if (path === "/admin/engines") return jsonResponse(ENGINES_CONFIG);
+      if (path === "/api/engines") return jsonResponse(RUNTIME);
+      if (path === "/api/gpu") return jsonResponse({ mode: "idle", exclusive: [], shared: [], source: "s", vram_used_mb: null, vram_total_mb: null, util_pct: null, host: { source: "s", state: "unknown" } });
+      if (path === "/admin/deploy/options") return jsonResponse(DEPLOY_OPTIONS);
+      if (path === "/admin/packs/catalog") return jsonResponse(PACKS_CATALOG);
+      if (path === "/admin/packs/status") return jsonResponse({ packs: [] });
+      if (path === "/admin/packs/policy") return jsonResponse({ max_model_parameters_b: 4, system_reserved_memory_mb: 8192 });
+      return jsonResponse({}, 404);
+    }));
+    // 预置需重启旗标（重启语义的清除前提）
+    window.localStorage.setItem("local-restart-flags", JSON.stringify({ e1: true }));
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByTestId("local-master");
+    await user.click(screen.getByTestId("engine-item-e1"));
+    await user.click(screen.getByTestId("engine-action-restart"));
+    await waitFor(() => expect(posts).toEqual(["/admin/engines/e1/stop"]));  // RED：现状强制 start
+    expect(await screen.findByTestId("engine-restart-note")).toHaveTextContent("停止失败");
+    expect(screen.getByTestId("engine-restart-flag-e1")).toBeInTheDocument();  // 警示保留
+  });
+});
+
+describe("S7h-2 草稿 CAS 纪律", () => {
+  it("提交体用草稿创建时 revision；409 → 编辑保留 + 冲突提示", async () => {
+    const puts: unknown[] = [];
+    let gets = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      const method = init?.method ?? "GET";
+      if (path === "/admin/engines" && method === "GET") {
+        gets += 1;
+        return jsonResponse({ revision: gets === 1 ? 4 : 9, engines: ENGINES_CONFIG.engines });
+      }
+      if (path === "/admin/engines" && method === "PUT") {
+        puts.push(JSON.parse(String(init?.body)));
+        return jsonResponse({ error: "revision_conflict", current_revision: 9 }, 409);
+      }
+      if (path === "/api/status") return jsonResponse(STATUS_OK);
+      if (path === "/api/engines") return jsonResponse(RUNTIME);
+      if (path === "/api/gpu") return jsonResponse({ mode: "idle", exclusive: [], shared: [], source: "s", vram_used_mb: null, vram_total_mb: null, util_pct: null, host: { source: "s", state: "unknown" } });
+      if (path === "/admin/deploy/options") return jsonResponse(DEPLOY_OPTIONS);
+      if (path === "/admin/packs/catalog") return jsonResponse(PACKS_CATALOG);
+      if (path === "/admin/packs/status") return jsonResponse({ packs: [] });
+      if (path === "/admin/packs/policy") return jsonResponse({ max_model_parameters_b: 4, system_reserved_memory_mb: 8192 });
+      return jsonResponse({}, 404);
+    }));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={qc}><LocalWorkbench /></QueryClientProvider>);
+    await screen.findByTestId("local-master");
+    await userEvent.setup().click(screen.getByTestId("engine-item-e1"));
+    // 草稿创建（rev 4）后，后台配置视图被他端推进到 rev 9
+    await qc.invalidateQueries({ queryKey: ["af-engines-config"] });
+    await waitFor(() => expect(screen.getByTestId("local-master").textContent).not.toContain("加载中"));
+    const user = userEvent.setup();
+    await user.clear(screen.getByTestId("param-port"));
+    await user.type(screen.getByTestId("param-port"), "9501");
+    await user.click(screen.getByTestId("param-save"));
+    await waitFor(() => expect(puts.length).toBe(1));
+    // RED：提交体必须用草稿创建时的 revision 4（非保存时的 9）
+    expect((puts[0] as { expected_revision: number }).expected_revision).toBe(4);
+    // 409 → 编辑保留（输入值仍在）+ 冲突提示
+    expect(screen.getByTestId("param-save-note")).toHaveTextContent("冲突");
+    expect((screen.getByTestId("param-port") as HTMLInputElement).value).toBe("9501");
+  });
+});
+
+describe("S7h-3 argv/env 无损编辑（JSON 形态）", () => {
+  it("含换行/首尾空白的 argv 元素 JSON 往返无损；非法 JSON 阻断保存", async () => {
+    const puts: unknown[] = [];
+    const argvNasty = ["a\nb ", " c\t", "x'y\"z"];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      const method = init?.method ?? "GET";
+      if (path === "/admin/engines" && method === "GET") {
+        return jsonResponse({ revision: 1, engines: { e3: {
+          type: "generic", models: ["lm-3"], port: 9304, gpu_role: "none",
+          launch: { argv: argvNasty },
+        } } });
+      }
+      if (path === "/admin/engines" && method === "PUT") {
+        puts.push(JSON.parse(String(init?.body)));
+        return jsonResponse({ revision: 2, engines: {} });
+      }
+      if (path === "/api/status") return jsonResponse(STATUS_OK);
+      if (path === "/api/engines") return jsonResponse({ engines: {}, switch_target: null });
+      if (path === "/api/gpu") return jsonResponse({ mode: "idle", exclusive: [], shared: [], source: "s", vram_used_mb: null, vram_total_mb: null, util_pct: null, host: { source: "s", state: "unknown" } });
+      if (path === "/admin/deploy/options") return jsonResponse(DEPLOY_OPTIONS);
+      if (path === "/admin/packs/catalog") return jsonResponse(PACKS_CATALOG);
+      if (path === "/admin/packs/status") return jsonResponse({ packs: [] });
+      if (path === "/admin/packs/policy") return jsonResponse({ max_model_parameters_b: 4, system_reserved_memory_mb: 8192 });
+      return jsonResponse({}, 404);
+    }));
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByTestId("local-master");
+    await user.click(screen.getByTestId("engine-item-e3"));
+    await user.click(screen.getByTestId("param-advanced"));
+    // RED：JSON 形态展示结构化真值（join("\n") 形态会破坏含换行元素）
+    const argvBox = screen.getByTestId("param-argv") as HTMLTextAreaElement;
+    expect(JSON.parse(argvBox.value)).toEqual(argvNasty);
+    await user.click(screen.getByTestId("param-save"));
+    await waitFor(() => expect(puts.length).toBe(1));
+    expect((puts[0] as { engines: Record<string, { launch: { argv: string[] } }> }).engines.e3.launch.argv)
+      .toEqual(argvNasty);   // 往返无损
+    // 非法 JSON 阻断保存
+    fireEvent.change(argvBox, { target: { value: "[not json" } });
+    await user.click(screen.getByTestId("param-save"));
+    expect(puts.length).toBe(1);   // 不再发 PUT
+    expect(screen.getByTestId("param-save-note")).toHaveTextContent("JSON");
   });
 });

@@ -76,8 +76,16 @@ export function LocalWorkbench() {
 
   const [selected, setSelected] = useState<string | null>(null);
   const [restartFlags, setRestartFlags] = useState<Record<string, boolean>>(() => readRestartFlags());
-  const [draft, setDraft] = useState<{ port: string; ctx: string; batch: string; idle: string; gpuRole: string; anthropicNative: boolean; argv: string; env: string } | null>(null);
+  // S7h-2 草稿 CAS 纪律：草稿携带创建时的 engineId + revision——提交体用
+  // **草稿创建时**的 expected_revision（后台视图被推进不静默换基）；409 →
+  // 保留未保存编辑 + 提示刷新合并。
+  const [draft, setDraft] = useState<{
+    engineId: string; revision: number;
+    port: string; ctx: string; batch: string; idle: string;
+    gpuRole: string; anthropicNative: boolean; argvJson: string; envJson: string;
+  } | null>(null);
   const [saveNote, setSaveNote] = useState<string | null>(null);
+  const [restartNote, setRestartNote] = useState<string | null>(null);
   const [showOtherPlatforms, setShowOtherPlatforms] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [overrides, setOverrides] = useState<Record<string, string>>({});
@@ -111,23 +119,49 @@ export function LocalWorkbench() {
   const running = !!rt && rt.ownership !== "stopped" && rt.ownership !== "unknown";
 
   const loadDraft = () => {
-    if (!spec) return;
+    if (!spec || !activeId || !configQ.data) return;
     setDraft({
+      engineId: activeId,
+      revision: configQ.data.revision,   // S7h-2：草稿创建时锚定基版本
       port: String(spec.port ?? ""),
       ctx: spec.params?.ctx_size != null ? String(spec.params.ctx_size) : "",
       batch: spec.params?.batch_size != null ? String(spec.params.batch_size) : "",
       idle: spec.idle_timeout_s != null ? String(spec.idle_timeout_s) : "",
       gpuRole: spec.gpu_role ?? "none",
       anthropicNative: spec.anthropic_native === true,
-      argv: (spec.launch?.argv ?? []).join("\n"),
-      env: Object.entries(spec.launch?.env ?? {}).map(([k, v]) => `${k}=${v}`).join("\n"),
+      // S7h-3：argv/env 结构化真值 JSON 形态（join/split 往返破坏含空白/
+      // 换行的元素）；保存时 parse 校验，非法 JSON 阻断保存。
+      argvJson: JSON.stringify(spec.launch?.argv ?? [], null, 2),
+      envJson: JSON.stringify(spec.launch?.env ?? {}, null, 2),
     });
   };
-  // 选中即装载草稿（无草稿时）
-  if (spec && !draft) loadDraft();
+  // 选中即装载草稿（无草稿或草稿属其他引擎时）
+  if (spec && activeId && (!draft || draft.engineId !== activeId)) loadDraft();
 
   const save = async () => {
-    if (!draft || !activeId || !configQ.data) return;
+    if (!draft || draft.engineId !== activeId || !configQ.data) return;
+    // S7h-3：JSON parse 校验（非法阻断保存并标注）
+    let argv: string[] | undefined;
+    let env: Record<string, string> | undefined;
+    try {
+      const parsedArgv = JSON.parse(draft.argvJson) as unknown;
+      if (!Array.isArray(parsedArgv) || !parsedArgv.every((a) => typeof a === "string")) {
+        setSaveNote("argv 须为字符串数组的 JSON（非法 JSON 已阻断保存）。");
+        return;
+      }
+      argv = parsedArgv;
+      const parsedEnv = JSON.parse(draft.envJson) as unknown;
+      if (parsedEnv === null || typeof parsedEnv !== "object"
+          || Array.isArray(parsedEnv)
+          || !Object.values(parsedEnv).every((v) => typeof v === "string")) {
+        setSaveNote("env 须为字符串到字符串对象的 JSON（非法 JSON 已阻断保存）。");
+        return;
+      }
+      env = parsedEnv as Record<string, string>;
+    } catch {
+      setSaveNote("argv/env JSON 解析失败——非法 JSON 已阻断保存（请修正后重试）。");
+      return;
+    }
     const next = JSON.parse(JSON.stringify(configQ.data.engines)) as Record<string, EngineSpec>;
     const target = next[activeId];
     if (!target) return;
@@ -148,24 +182,26 @@ export function LocalWorkbench() {
     if (draft.idle.trim()) target.idle_timeout_s = Number(draft.idle);
     else delete target.idle_timeout_s;
     target.anthropic_native = draft.anthropicNative;
-    const argv = draft.argv.split("\n").map((l) => l.trim()).filter((l) => l);
     if (target.type !== "docker") target.launch = { ...target.launch, argv };
-    const env: Record<string, string> = {};
-    for (const line of draft.env.split("\n")) {
-      const t = line.trim();
-      if (!t) continue;
-      const eq = t.indexOf("=");
-      if (eq > 0) env[t.slice(0, eq)] = t.slice(eq + 1);
-    }
     if (Object.keys(env).length) target.launch = { ...target.launch, env };
     else if (target.launch) delete target.launch.env;
     try {
       const res = await fetch("/admin/engines", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ engines: next, expected_revision: configQ.data.revision }),
+        // S7h-2：expected_revision = 草稿创建时的基版本
+        body: JSON.stringify({ engines: next, expected_revision: draft.revision }),
       });
-      const body = await res.json().catch(() => ({})) as { issues?: string[]; error?: string };
+      const body = await res.json().catch(() => ({})) as {
+        issues?: string[]; error?: string; current_revision?: number;
+      };
+      if (res.status === 409) {
+        // S7h-2：不静默覆盖——保留未保存编辑 + 提示刷新合并
+        setSaveNote(`配置冲突：他端已更新（当前 revision ${body.current_revision ?? "未知"}）——`
+          + "未保存编辑已保留，请核对合并后重试。");
+        await qc.invalidateQueries({ queryKey: ["af-engines-config"] });
+        return;
+      }
       if (!res.ok) {
         setSaveNote(body.issues?.length ? `校验拒绝：${body.issues.join("；")}` : `保存失败（HTTP ${res.status}）`);
         return;
@@ -198,10 +234,22 @@ export function LocalWorkbench() {
 
   const restart = async () => {
     if (!activeId) return;
+    // S7h-1：生命周期 fail-open 收口——仅在 stop 确认成功（200，含
+    // already_stopped 语义）后才 start；失败/不确定 → 保留「需重启」警示
+    // 并浮出失败信息（绝不带着运行态强制 start）。
     const stopped = await engineAction(activeId, "stop");
-    if (stopped.ok || true) {  // stop 409（未运行）不阻断 start——重启语义
-      await engineAction(activeId, "start");
+    if (!stopped.ok) {
+      const why = stopped.kind === "conflict" ? (stopped.detail ?? stopped.error)
+        : stopped.kind === "invalid" ? stopped.issues.join("；")
+        : stopped.kind === "failed" ? stopped.message
+        : "结果无法确认";
+      setRestartNote(`重启中止：停止失败（${why}）——需重启警示保留，请处理后重试。`);
+      await qc.invalidateQueries({ queryKey: ["af-engines-runtime"] });
+      return;
     }
+    setRestartNote(null);
+    await engineAction(activeId, "start");
+    // 运行态确认（start 成功 = 新配置已接管）才清需重启徽标
     const flags = { ...readRestartFlags() };
     delete flags[activeId];
     writeRestartFlags(flags);
@@ -330,20 +378,21 @@ export function LocalWorkbench() {
                   {advancedOpen && (
                     <div className="af-fold__body">
                       <label>
-                        launch.argv（每行一个参数；{"{port}/{ctx}/{batch_size}"} 占位符在发射沿替换）
-                        <textarea className="af-input" data-testid="param-argv" rows={5} value={draft?.argv ?? ""}
-                          onChange={(e) => setDraft((d) => d ? { ...d, argv: e.target.value } : d)} />
+                        launch.argv（JSON 字符串数组——结构化真值无损编辑；{"{port}/{ctx}/{batch_size}"} 占位符在发射沿替换）
+                        <textarea className="af-input" data-testid="param-argv" rows={5} value={draft?.argvJson ?? ""}
+                          onChange={(e) => setDraft((d) => d ? { ...d, argvJson: e.target.value } : d)} />
                       </label>
                       <label>
-                        Docker 环境变量（每行 KEY=VALUE）
-                        <textarea className="af-input" data-testid="param-env" rows={3} value={draft?.env ?? ""}
-                          onChange={(e) => setDraft((d) => d ? { ...d, env: e.target.value } : d)} />
+                        Docker 环境变量（JSON 对象 KEY→VALUE）
+                        <textarea className="af-input" data-testid="param-env" rows={3} value={draft?.envJson ?? ""}
+                          onChange={(e) => setDraft((d) => d ? { ...d, envJson: e.target.value } : d)} />
                       </label>
                     </div>
                   )}
                   <div className="af-conn__row">
                     <button type="button" className="af-btn af-btn--primary" data-testid="param-save" onClick={() => void save()}>保存配置</button>
-                    {saveNote && <span className="af-sb__hint af-product__muted">{saveNote}</span>}
+                    <span className="af-sb__hint af-product__muted" data-testid="param-save-note">{saveNote ?? ""}</span>
+                    <span className="af-sb__hint af-product__muted" data-testid="engine-restart-note">{restartNote ?? ""}</span>
                   </div>
                 </div>
               </div>
