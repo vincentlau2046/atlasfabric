@@ -72,7 +72,7 @@
 - [x] S4 缺口4 engines params 透传（RED：校验/透传/兼容三件）——5446a3d
 - [x] S5 视觉系统贯通（RED：主题切换/持久化/机械门 7 断言）——fbaa105
 - [x] S6 骨架+路由重定向（RED：六区/深链/7 条重定向 10 断言）——2acd725
-- [x] S7 六工作台（每台一 commit）：①d937c65 ②fc747f2 ③8f064fa ④92a18da ⑤e752e27 ⑥本 commit；插单收口：S3f ed76ebb、并办 7e4f0ee、S7g 23738de、S7h 032e791、S7i 14844af、S7j 447881f
+- [x] S7 六工作台（每台一 commit）：①d937c65（+覆盖补全 c11b149）②fc747f2 ③8f064fa ④92a18da ⑤e752e27 ⑥2d2c8d7；插单收口：S3f ed76ebb、并办 7e4f0ee、S7g 23738de、S7h 032e791、S7i 14844af、S7j 447881f
 - [ ] S8 验收+版本 0.1.22（vitest/tsc/eslint/cssIntegrity + e2e 双端 + Mac Playwright 接力）
 
 ## 评审收编（Mac fabric-reviewer @81f4fa7 方案评审，2026-12-12；PR#104 评论 7630920123）
