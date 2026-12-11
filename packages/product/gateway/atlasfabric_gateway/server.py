@@ -1330,6 +1330,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 window, from_ts = obs.resolve_window((q.get("window") or [None])[0])
                 to_ts = config.now_iso()
                 stats = obs.aggregate_metrics(log.window_rows(from_ts), window, from_ts, to_ts)
+                # 块11 O5 缺口3（S3）：by_pool 增量键——数据源 pool_summary 列，
+                # 与 by_model（model 列 = 物理落点）独立聚合（R-O5-6：双表
+                # 严禁合并视图，同一请求数据两表数字可不同）。
+                stats["by_pool"] = obs.aggregate_by_pool(log.window_pool_rows(from_ts))
                 self._json(200, stats)
             elif path == "/api/metrics/providers":
                 # 块10 O4 S6：provider 归属聚合（v6 provider 记账列；窗口

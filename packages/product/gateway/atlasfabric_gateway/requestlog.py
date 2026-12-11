@@ -210,6 +210,30 @@ class RequestLog:
                 "by_status": by_status,
             }
 
+    def window_pool_rows(self, from_ts: str | None) -> list[dict]:
+        """pool_summary 行窗读（块11 O5 缺口3 by_pool 数据源）：仅取池摘要
+        非空行；pool_summary 解析为 dict，损坏行跳过（recent 同纪律，诊断面
+        不炸）。与 by_model 的 window_rows 数据源分离（R-O5-6 双表独立）。"""
+        with self._write_lock:
+            where = ("WHERE pool_summary IS NOT NULL" if from_ts is None
+                     else "WHERE ts >= ? AND pool_summary IS NOT NULL")
+            params = () if from_ts is None else (from_ts,)
+            cur = self._conn.execute(
+                "SELECT pool_summary, duration_ms, ttft_ms, tokens_in, tokens_out "
+                f"FROM requests {where} ORDER BY rowid ASC", params)
+            rows: list[dict] = []
+            for ps, dur, ttft, tin, tout in cur.fetchall():
+                try:
+                    summary = json.loads(ps)
+                except ValueError:
+                    continue
+                if not isinstance(summary, dict):
+                    continue
+                rows.append({"pool_summary": summary, "duration_ms": dur,
+                             "ttft_ms": ttft, "tokens_in": tin,
+                             "tokens_out": tout})
+            return rows
+
     def window_provider_stats(self, from_ts: str | None) -> list[dict]:
         """provider 归属聚合（块10 O4 S6）：/api/metrics/providers 窗口直聚
         （SQL 直聚不物化全史行——window_stats 同纪律）。provider 列 v6 起
