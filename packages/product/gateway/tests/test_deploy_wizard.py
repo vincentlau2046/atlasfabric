@@ -64,6 +64,68 @@ class NvidiaProbeTest(unittest.TestCase):
             self.assertIs(dw._probe_nvidia(), False)
 
 
+class HostAwareOptionsTest(unittest.TestCase):
+    """块11 O5 缺口2（S2）：deploy_options 宿主感知——host_profile 注入
+    （device.py 画像），darwin 突出原生推荐并屏蔽 Linux CUDA 容器框架，
+    linux 按 GPU 在场标注适配性；engines id 恒列与 available 语义不变。"""
+
+    DARWIN_PROFILE = {"source": "sysctl+vm_stat", "state": "ok",
+                      "chip": "synth-chip",
+                      "mem_total_bytes": 16 * 1024 ** 3,
+                      "mem_used_bytes": 8 * 1024 ** 3,
+                      "inference_budget_bytes": 8 * 1024 ** 3}
+    LINUX_GPU_PROFILE = {"source": "nvidia-smi", "state": "ok",
+                         "gpus": [{"name": "synth-gpu", "used_mb": 1,
+                                   "total_mb": 2, "util_pct": 0}],
+                         "external_hint": False}
+    LINUX_NOGPU_PROFILE = {"source": "nvidia-smi", "state": "unknown"}
+
+    def _options(self, os_name, profile):
+        return dw.deploy_options({}, has_nvidia=False, os_name=os_name,
+                                 arch="arm64" if os_name == "darwin" else "x86_64",
+                                 host_profile=profile)
+
+    def test_darwin_recommends_native_and_masks_linux_cuda(self):
+        o = self._options("darwin", self.DARWIN_PROFILE)
+        # id 恒列不变（既有 schema 枚举面）
+        self.assertEqual([e["id"] for e in o["engines"]],
+                         ["llama_cpp", "vllm", "sglang", "docker"])
+        rec = {e["id"]: e["recommended"] for e in o["engines"]}
+        self.assertEqual(rec, {"llama_cpp": True, "vllm": False,
+                               "sglang": False, "docker": False})
+        # darwin 原生 catalog 条目（进程形态）入推荐；docker 占位条目不在列
+        self.assertIn("llm.mlx-synth", o["native_packs"])
+        self.assertIn("llm.llama-cpp-metal-synth", o["native_packs"])
+        self.assertNotIn("llm.darwin-stub", o["native_packs"])
+        # platform_note 携带屏蔽说明 + 统一内存可用预算（画像集成）
+        self.assertIn("CUDA", o["platform_note"])
+        self.assertIn("原生", o["platform_note"])
+        self.assertIn("8 GB", o["platform_note"])
+
+    def test_linux_with_gpu_all_frameworks_adaptive(self):
+        o = self._options("linux", self.LINUX_GPU_PROFILE)
+        rec = {e["id"]: e["recommended"] for e in o["engines"]}
+        self.assertEqual(rec, {"llama_cpp": True, "vllm": True,
+                               "sglang": True, "docker": True})
+        self.assertIn("检测到 NVIDIA GPU", o["platform_note"])
+
+    def test_linux_without_gpu_masks_cuda_containers(self):
+        o = self._options("linux", self.LINUX_NOGPU_PROFILE)
+        rec = {e["id"]: e["recommended"] for e in o["engines"]}
+        self.assertEqual(rec, {"llama_cpp": True, "vllm": False,
+                               "sglang": False, "docker": False})
+        self.assertIn("未检测到", o["platform_note"])
+
+    def test_default_host_profile_from_device_module(self):
+        # 缺省注入路径：host_profile 未传 → 调 device.host_profile()
+        with patch.object(dw.device_mod, "host_profile",
+                          return_value=self.LINUX_GPU_PROFILE) as hp:
+            o = dw.deploy_options({}, has_nvidia=True, os_name="linux",
+                                  arch="x86_64")
+        hp.assert_called_once_with()
+        self.assertIn("检测到 NVIDIA GPU", o["platform_note"])
+
+
 def _row(path="org", name="m1", downloads=5, pipelines=None):
     return {"Path": path, "Name": name, "Downloads": downloads,
             "Pipelines": pipelines if pipelines is not None else []}
