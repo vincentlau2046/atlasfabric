@@ -36,6 +36,7 @@ import secrets
 import tempfile
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any, Callable
 
@@ -363,6 +364,37 @@ def refresh_if_needed(
 # 注入一处生效；显式参数注入仍优先于环境变量（单测 fixture 面不变）。
 OAUTH_ENDPOINTS_ENV = "ATLASFABRIC_OAUTH_ENDPOINTS"
 
+# S6c-1：凭据端点受信 provider 源白名单（官方公开域常量）。当前条目 = 合成
+# 占位域（.invalid 保留 TLD，与 CODEX_OAUTH_ENDPOINTS 缺省表一致）——真实
+# Codex 官方域实现期以官方公开文档核对后替换。环回 HTTP（127.0.0.1/
+# localhost/::1）仅放行为 fixture 隔离形态（OAUTH_ENDPOINTS_ENV 注入面 /
+# 单测参数注入面）。
+_TRUSTED_OAUTH_HOSTS = frozenset({
+    "auth.synthetic-codex.invalid",
+    "api.synthetic-codex.invalid",
+})
+_LOOPBACK_OAUTH_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+# S6c-2：端点配置错误固定文案（不回显 key/value/注入配置文本——错误面
+# 不得成为注入配置的回显信道）。
+_ENDPOINT_CONFIG_ERROR = "oauth 端点配置非法（检查端点注入来源）"
+
+
+def _endpoint_source_reject_reason(url: str) -> bool:
+    """凭据端点来源校验（S6c-1）：HTTPS 且属受信 provider 域白名单，或
+    字面环回 HTTP（fixture 隔离形态）。True = 拒绝（fail-closed）。"""
+    try:
+        parsed = urllib.parse.urlsplit(str(url))
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return True
+    scheme = (parsed.scheme or "").lower()
+    if scheme == "https" and host in _TRUSTED_OAUTH_HOSTS:
+        return False
+    if scheme == "http" and host in _LOOPBACK_OAUTH_HOSTS:
+        return False
+    return True
+
 
 def _env_endpoint_override() -> dict[str, str] | None:
     raw = os.environ.get(OAUTH_ENDPOINTS_ENV)
@@ -379,13 +411,18 @@ def _env_endpoint_override() -> dict[str, str] | None:
             f"{OAUTH_ENDPOINTS_ENV} 非法（须 JSON 对象：端点键 → URL 字符串）")
     for key, val in parsed.items():
         if not isinstance(key, str) or key not in CODEX_OAUTH_ENDPOINTS:
-            raise OAuthError(f"oauth 端点键非法：{key!r}")
+            raise OAuthError(_ENDPOINT_CONFIG_ERROR)  # S6c-2：不回显 key
         if not isinstance(val, str) or not val:
-            raise OAuthError(f"oauth 端点值非法：{key!r}")
+            raise OAuthError(_ENDPOINT_CONFIG_ERROR)  # S6c-2：不回显 key
     return parsed
 
 
 def endpoints_with(override: dict[str, str] | None) -> dict[str, str]:
+    """生效端点表合并单点（缺省常量 > 环境变量注入 > 参数注入）。
+
+    S6c-1：每次合并出口对**全表**做来源校验（凭据端点须 HTTPS+受信域，
+    或字面环回 HTTP fixture 面）——不合法 fail-closed（OAuthError），请求
+    前拒绝、不发凭据。错误固定文案不回显注入配置（S6c-2）。"""
     ep = dict(CODEX_OAUTH_ENDPOINTS)
     env = _env_endpoint_override()
     if env:
@@ -393,8 +430,11 @@ def endpoints_with(override: dict[str, str] | None) -> dict[str, str]:
     if override:
         unknown = set(override) - set(ep)
         if unknown:
-            raise OAuthError(f"oauth 端点键非法：{sorted(unknown)}")
+            raise OAuthError(_ENDPOINT_CONFIG_ERROR)
         ep.update(override)
+    for url in ep.values():
+        if _endpoint_source_reject_reason(url):
+            raise OAuthError(_ENDPOINT_CONFIG_ERROR)
     return ep
 
 

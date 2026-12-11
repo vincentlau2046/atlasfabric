@@ -517,6 +517,21 @@ class OAuthAdminSurfaceTest(unittest.TestCase):
                             "/admin/oauth/../escape")
         self.assertIn(status, (400, 404))
 
+    def test_login_error_response_no_injected_config_echo(self):
+        # S6c-2：HTTP 层断言——端点来源校验失败的错误响应体不含被拒配置文本
+        oauth.CODEX_OAUTH_ENDPOINTS["device_code"] = "http://evil.invalid/d"
+        try:
+            status, out = _call(self.gw.base_url, "POST",
+                                "/admin/oauth/login", {"provider": "codex"})
+        finally:
+            oauth.CODEX_OAUTH_ENDPOINTS.update(self.fake.endpoints())
+        self.assertEqual(status, 502)
+        body = json.dumps(out)
+        self.assertNotIn("evil.invalid", body)   # 不回显注入值
+        self.assertNotIn("device_code", body)    # 不回显 key
+        # 中文固定文案经 json 转义——对解析后 detail 断言
+        self.assertEqual(out.get("detail"), "oauth 端点配置非法（检查端点注入来源）")
+
 
 def _call(base_url, method, path, body=None):
     data = json.dumps(body).encode() if body is not None else None

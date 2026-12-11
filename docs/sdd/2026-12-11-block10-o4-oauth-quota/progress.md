@@ -106,6 +106,19 @@
 - **记账（#4）**：`_oauth_ledger`/`_FLOWS` 纯进程内为 R-O4-1 既有口径——
   多进程部署不在 0.1.x 范围（重审窗口 = 多进程需求落地时）。
 
+## S6c 处置（2026-12-12 commit 安全评审波，oauth.py 两项单 commit）
+
+- **S6c-1（HIGH）**：凭据端点来源收紧——`endpoints_with` 单点出口每次
+  合并后对**全表**校验：HTTPS 且属受信 provider 域白名单
+  （`_TRUSTED_OAUTH_HOSTS`，当前 = 合成占位域，真实官方域实现期以官方
+  公开文档核对替换），或字面环回 HTTP（127.0.0.1/localhost/::1，仅
+  fixture 隔离形态 = ATLASFABRIC_OAUTH_ENDPOINTS 注入面 / 单测参数注入）。
+  不合法 fail-closed 请求前拒绝、零凭据出站（RED 含 HTTP 层收编前实测
+  外连被拒端点的 fail-open 证据）。
+- **S6c-2（MEDIUM）**：端点配置错误固定文案
+  `oauth 端点配置非法（检查端点注入来源）`——错误面不回显 key/value/
+  注入配置文本（HTTP 层 RED 断言登录 502 响应体无被拒配置回显）。
+
 ## S7 收口（2026-12-12，vince-pc 实施）
 
 **证据行**：
