@@ -2,7 +2,7 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## [0.1.21] — 2026-12-12（块10 O4 OAuth 与 Provider 余量）
+## [0.1.21] - 2026-12-12（正式发布） — 2026-12-12（块10 O4 OAuth 与 Provider 余量）
 
 ### OAuth 账号池（D2）
 - 合规公开 Codex 协议接入：PKCE（RFC 7636 S256）+ Device 授权流（RFC 8628）；账号凭据落 `secrets/oauth/<account_id>.json`（目录 0700、文件 0600，锁内临时件 + 原子 rename，写前 fsync 文件、写后 fsync 目录）。
