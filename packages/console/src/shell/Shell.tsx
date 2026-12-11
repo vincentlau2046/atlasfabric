@@ -1,4 +1,5 @@
 import type { JSX } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useHashRoute, DEFAULT_ROUTE } from "./HashRouter";
 import { StatusPage } from "../features/status/StatusPage";
@@ -14,6 +15,7 @@ import { SecurityPanel } from "../features/security/SecurityPanel";
 import { PacksPanel } from "../features/packs/PacksPanel";
 import { WizardPanel } from "../features/wizard/WizardPanel";
 import { fetchGatewayStatus } from "../api/af/status";
+import { readStoredTheme, toggleTheme, type ThemeName } from "../theme";
 import "./shell.css";
 
 /** 六区 IA（③-1 裁决）：标签对齐 .47 dashboard 能力对照基准
@@ -104,6 +106,7 @@ function WizardPage() {
 
 export function Shell() {
   const [route, navigate] = useHashRoute();
+  const [theme, setTheme] = useState<ThemeName>(() => readStoredTheme());
   const active = PAGES[route] ? route : DEFAULT_ROUTE;
   const Page = PAGES[active];
 
@@ -136,6 +139,15 @@ export function Shell() {
             </button>
           ))}
         </nav>
+        <button
+          type="button"
+          className="af-btn af-shell__theme"
+          data-testid="theme-toggle"
+          aria-label={theme === "dark" ? "切换到暖瓷白主题" : "切换到暖炭黑主题"}
+          onClick={() => setTheme((t) => toggleTheme(t))}
+        >
+          {theme === "dark" ? "暖瓷白" : "暖炭黑"}
+        </button>
         <footer className="af-shell__foot" data-testid="dist-version">
           dist {__APP_VERSION__}
         </footer>

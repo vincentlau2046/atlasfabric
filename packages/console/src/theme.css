@@ -1,0 +1,48 @@
+/* S5 全局主题绑定（O5 设计 §2）：tokens.css 令牌贯通到文档基面。
+   tokens.css（ui-kit）为 L1/L2 令牌单一源——本文件只做绑定与全局伪元素，
+   不新增颜色字面量。默认暖炭黑（:root dark），暖瓷白经 [data-theme="light"]。 */
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 选区色：品牌铜琥珀着色（双主题各自 accent）。 */
+::selection {
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+/* 自定义滚动条：细轨 + surface-2 滑块（Firefox scrollbar-color 同源）。 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-2) transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--surface-2);
+  border-radius: var(--radius-pill);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--border); background-clip: content-box; }
+
+/* focus-visible 铜琥珀聚焦环（全局兜底；控件级已各自带环）。 */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 代码/等宽读数沿用 token 字族。 */
+code,
+pre {
+  font-family: var(--font-mono);
+}
