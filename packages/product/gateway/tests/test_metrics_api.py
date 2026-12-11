@@ -2,20 +2,29 @@
 import calendar
 import http.client
 import json
+import tempfile
 import unittest
 import urllib.request
+from pathlib import Path
+from unittest import mock
 
+from atlasfabric_gateway import cloud as cloud_mod
 from atlasfabric_gateway import config
+from atlasfabric_gateway import requestlog as rl_mod
 from atlasfabric_gateway.observability import (aggregate_by_pool,
                                                aggregate_metrics,
                                                render_prometheus,
                                                resolve_window)
+from atlasfabric_gateway.requestlog import RequestLog
 
 from tests._harness import GatewayFixture, seed_upstreams
 from tests._stub import StubUpstream
+from tests.test_bridge_http import CHAT, call as gw_call
+from tests.test_pools_config import _pool
+from tests.test_pools_dataplane import _cloud
 
-CHAT = "/v1/chat/completions"
 KEY = "sk-e2e-local-0000000000000000"
+BRIDGE_KEY = "gw-test-key"  # tests.test_bridge_http.call 附带的 Bearer
 
 
 def _row(ts, model, status, duration_ms, ttft_ms=None, tin=0, tcached=0, tout=0, error=None):
@@ -203,19 +212,22 @@ class Block11S3ByPoolTest(unittest.TestCase):
 
 
 class Block11S3MetricsHttpTest(unittest.TestCase):
-    """/api/metrics handler 接线：day/month 窗 + by_pool 键增量（兼容窗不回归）。"""
+    """/api/metrics handler 接线：day/month 窗 + by_pool 键增量（兼容窗不回归）。
+    S3b-4 起双表段按钥匙库校验——本类带有效凭据请求（enforced 缺省模式）。"""
 
     def setUp(self):
         self.gw = GatewayFixture()
+        config.write_keys(self.gw.root, [{"id": "k1", "key": KEY}], 0)
 
     def tearDown(self):
         self.gw.stop()
         self.gw.cleanup()
 
     def _get(self, window):
-        with urllib.request.urlopen(
-                f"{self.gw.base_url}/api/metrics?window={window}",
-                timeout=5) as r:
+        req = urllib.request.Request(
+            f"{self.gw.base_url}/api/metrics?window={window}",
+            headers={"Authorization": f"Bearer {KEY}"})
+        with urllib.request.urlopen(req, timeout=5) as r:
             return json.loads(r.read())
 
     def test_day_month_windows_and_by_pool_key(self):
@@ -226,6 +238,7 @@ class Block11S3MetricsHttpTest(unittest.TestCase):
             if window == "month":
                 self.assertEqual(out["from_ts"][8:10], "01")
             self.assertEqual(out["by_pool"], [])  # 无池请求 → 空表（形状在场）
+            self.assertIs(out["by_pool_truncated"], False)
 
     def test_legacy_windows_still_served(self):
         for window in ("1h", "24h", "7d", "all"):
@@ -233,6 +246,213 @@ class Block11S3MetricsHttpTest(unittest.TestCase):
             self.assertEqual(out["window"], window)
             self.assertIn("by_model", out)
             self.assertIn("by_pool", out)  # 增量键并存
+
+
+class Block11S3bSelectionFailureAccountingTest(unittest.TestCase):
+    """S3b-1（安全评审四批 #3）：池命中但无就绪目标（选择失败）须入账——
+    既有路径只记请求行、无 pool_summary → by_pool 可用性虚高。修后：该池
+    by_pool 有 1 失败请求行（计入可用性；零 attempts/retries/fallbacks
+    ——不计上游活动）。fixture 全合成（prov-ok/not-enabled）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = gw_call(f"{self.gw.base_url}/admin/keys", "PUT",
+                          {"expected_revision": 0,
+                           "keys": [{"id": "t", "key": BRIDGE_KEY}]})
+        self.assertEqual(code, 200)
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {"prov-ok": {"enabled": True,
+                                      "openai_base": "http://127.0.0.1:1",
+                                      "anthropic_base": None,
+                                      "enabled_models": ["cloud-model"],
+                                      "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_selection_failure_counted_in_by_pool(self):
+        code, out = gw_call(f"{self.gw.base_url}/admin/pools", "PUT",
+                            {"expected_revision": 0,
+                             "pools": {"fabric-sf": _pool(candidates=[
+                                 _cloud("c1", 1, "prov-ok",
+                                        model_id="not-enabled")])}})
+        self.assertEqual(code, 200, out)
+        code, out = gw_call(f"{self.gw.base_url}{CHAT}", "POST",
+                            {"model": "fabric-sf", "messages": []})
+        self.assertEqual(code, 503, out)
+        self.assertEqual(out["status"], "no_ready_target", out)
+        code, out = gw_call(f"{self.gw.base_url}/api/metrics?window=24h", "GET")
+        self.assertEqual(code, 200, out)
+        by_pool = {r["pool"]: r for r in out["by_pool"]}
+        self.assertIn("fabric-sf", by_pool)        # RED：选择失败既有实现无行
+        row = by_pool["fabric-sf"]
+        self.assertEqual(row["requests"], 1)
+        self.assertEqual(row["successes"], 0)      # 计入可用性（失败）
+        self.assertEqual(row["primary_direct"], 0)  # 零 attempts：不计直达
+        self.assertEqual(row["fallbacks"], 0)
+        self.assertIs(out["by_pool_truncated"], False)
+
+
+class Block11S3bBoundarySecondTest(unittest.TestCase):
+    """S3b-2（安全评审四批 #4）：存储 ts（now_iso=+00:00 形）与窗口 cutoff
+    （Z 形）同秒字典序错位——'+'(0x2B) < 'Z'(0x5A) 使恰在边界秒写入的行被
+    排除（day/month 边界窗放大该既有瑕疵）。修后：边界秒行 day/month 与既有
+    窗口均计入；展示时间戳（from_ts 响应字段）保持 Z 形（展示与 SQL cutoff
+    分离）。"""
+
+    def _log_with_row_at(self, ts, pool_summary=None):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        log = RequestLog(Path(td.name) / "requests.db")
+        with mock.patch.object(rl_mod, "now_iso", return_value=ts):
+            log.record(route="/v1/chat/completions", model="m", upstream="u",
+                       status=200, duration_ms=5, request_bytes=1,
+                       response_bytes=1, pool_summary=pool_summary)
+        return log
+
+    def test_boundary_second_row_counted_in_all_window_kinds(self):
+        pool_summary = {"v": 1, "pool": "fabric-a", "outcome": "ok",
+                        "attempt_count": 1, "retry_count": 0,
+                        "fallback_count": 0}
+        cases = [
+            ("day", "2026-12-12T00:00:00Z", "2026-12-12T00:00:00+00:00"),
+            ("month", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00+00:00"),
+            ("24h", "2026-12-05T09:00:00Z", "2026-12-05T09:00:00+00:00"),
+            ("1h", "2026-12-05T09:00:00Z", "2026-12-05T09:00:00+00:00"),
+        ]
+        for name, cutoff, stored in cases:
+            with self.subTest(window=name):
+                log = self._log_with_row_at(stored,
+                                            pool_summary=pool_summary)
+                self.assertEqual(len(log.window_rows(cutoff)), 1, name)
+                pool_rows, truncated = log.window_pool_rows(cutoff)
+                self.assertEqual(len(pool_rows), 1, name)
+                self.assertFalse(truncated, name)
+                self.assertEqual(log.window_stats(cutoff)["totals"]["requests"],
+                                 1, name)
+
+    def test_row_before_boundary_still_excluded(self):
+        # 边界前一秒的行仍被排除——规范化只修同秒错位，不放宽窗口
+        log = self._log_with_row_at("2026-12-11T23:59:59+00:00")
+        self.assertEqual(log.window_rows("2026-12-12T00:00:00Z"), [])
+
+
+class Block11S3bPoolRowsCapTest(unittest.TestCase):
+    """S3b-3（安全评审四批 #1）轻缓解：window_pool_rows 行上限 POOL_ROWS_MAX
+    ——超限取最近 N 行 + truncated 标志（诚实降级）；恰好 N 行不误标
+    （LIMIT N+1 探测）。独立读连接重构延后（ledger 记账，重审窗口 = O5
+    用量观测实测负载）。"""
+
+    def _log(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        return RequestLog(Path(td.name) / "requests.db")
+
+    def _seed(self, log, n):
+        for i in range(1, n + 1):
+            log.record(route="/v1/chat/completions", model="m", upstream="u",
+                       status=200, duration_ms=5, request_bytes=1,
+                       response_bytes=1,
+                       pool_summary={"v": 1, "pool": "fabric-a",
+                                     "outcome": "ok", "attempt_count": 1,
+                                     "retry_count": 0, "fallback_count": 0,
+                                     "requested_model": f"r{i}"})
+
+    def test_over_cap_keeps_most_recent_and_flags(self):
+        log = self._log()
+        self._seed(log, 5)
+        with mock.patch.object(rl_mod, "POOL_ROWS_MAX", 3):
+            rows, truncated = log.window_pool_rows(None)
+        self.assertTrue(truncated)
+        self.assertEqual([r["pool_summary"]["requested_model"] for r in rows],
+                         ["r3", "r4", "r5"])  # 最近 3 行、时间序出参
+
+    def test_exact_cap_not_flagged(self):
+        log = self._log()
+        self._seed(log, 3)
+        with mock.patch.object(rl_mod, "POOL_ROWS_MAX", 3):
+            rows, truncated = log.window_pool_rows(None)
+        self.assertEqual(len(rows), 3)
+        self.assertFalse(truncated)
+
+    def test_under_cap_no_flag(self):
+        log = self._log()
+        self._seed(log, 2)
+        with mock.patch.object(rl_mod, "POOL_ROWS_MAX", 3):
+            rows, truncated = log.window_pool_rows(None)
+        self.assertEqual(len(rows), 2)
+        self.assertFalse(truncated)
+
+    def test_http_response_carries_truncated_flag(self):
+        gw = GatewayFixture()
+        try:
+            config.write_keys(gw.root, [{"id": "k1", "key": KEY}], 0)
+            req = urllib.request.Request(
+                f"{gw.base_url}/api/metrics?window=24h",
+                headers={"Authorization": f"Bearer {KEY}"})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                out = json.loads(r.read())
+            self.assertIs(out["by_pool_truncated"], False)
+        finally:
+            gw.stop()
+            gw.cleanup()
+
+
+class Block11S3bMetricsSectionsAuthTest(unittest.TestCase):
+    """S3b-4（安全评审四批 #2）现状核实（如实）：/api/metrics 全模式未门控
+    （0.1.x 安全模型=回环绑定即边界，__main__ 拒非回环绑定；policy 只门数据
+    面；console 同源 fetch 亦不带凭据）。处置：双表段（by_pool/by_model）
+    policy 非 off 时按数据面同一钥匙库校验（Bearer/x-api-key、enabled、
+    expires_at 同规），无有效凭据 → 段降级不返回（restricted_sections 标注，
+    非 401——既有 totals/by_status 消费面零破坏）；off 模式恒放行。"""
+
+    def _gw(self, policy=None):
+        gw = GatewayFixture()
+        self.addCleanup(gw.cleanup)   # LIFO：stop 先于 cleanup
+        self.addCleanup(gw.stop)
+        if policy is not None:
+            config.write_security(gw.root, {"policy": policy}, 0)
+        config.write_keys(gw.root, [{"id": "k1", "key": KEY}], 0)
+        return gw
+
+    def _get(self, gw, key=None):
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        req = urllib.request.Request(
+            f"{gw.base_url}/api/metrics?window=24h", headers=headers)
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return json.loads(r.read())
+
+    def test_off_mode_sections_open_without_credential(self):
+        gw = self._gw(policy="off")
+        out = self._get(gw)  # 无凭据
+        self.assertIn("by_model", out)
+        self.assertIn("by_pool", out)
+        self.assertNotIn("restricted_sections", out)
+
+    def test_enforced_mode_without_key_sections_withheld(self):
+        gw = self._gw()      # 缺省 security.json 缺席 = 非 off（fail-closed 同口径）
+        out = self._get(gw)  # 无凭据
+        self.assertNotIn("by_model", out)    # RED：现状返回双表
+        self.assertNotIn("by_pool", out)
+        self.assertNotIn("by_pool_truncated", out)
+        self.assertEqual(out["restricted_sections"], ["by_pool", "by_model"])
+        self.assertIn("totals", out)         # 既有面保留
+        self.assertIn("by_status", out)
+
+    def test_enforced_mode_with_valid_key_sections_present(self):
+        gw = self._gw()
+        out = self._get(gw, key=KEY)
+        self.assertIn("by_model", out)
+        self.assertIn("by_pool", out)
+        self.assertNotIn("restricted_sections", out)
+
+    def test_enforced_mode_with_wrong_key_sections_withheld(self):
+        gw = self._gw()
+        out = self._get(gw, key="sk-wrong-key")
+        self.assertNotIn("by_model", out)
+        self.assertEqual(out["restricted_sections"], ["by_pool", "by_model"])
 
 
 class RenderPrometheusTest(unittest.TestCase):

@@ -1333,7 +1333,18 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 块11 O5 缺口3（S3）：by_pool 增量键——数据源 pool_summary 列，
                 # 与 by_model（model 列 = 物理落点）独立聚合（R-O5-6：双表
                 # 严禁合并视图，同一请求数据两表数字可不同）。
-                stats["by_pool"] = obs.aggregate_by_pool(log.window_pool_rows(from_ts))
+                # S3b-3（安全评审四批 #1）：window_pool_rows 行上限，超限
+                # truncated 诚实降级标志。
+                # S3b-4（安全评审四批 #2）：双表段凭据门——policy 非 off 且
+                # 无有效凭据 → 段降级不返回（restricted_sections 标注，非
+                # 401，既有 totals/by_status 消费面零破坏）。
+                if self._metrics_sections_allowed():
+                    pool_rows, pool_truncated = log.window_pool_rows(from_ts)
+                    stats["by_pool"] = obs.aggregate_by_pool(pool_rows)
+                    stats["by_pool_truncated"] = pool_truncated
+                else:
+                    stats.pop("by_model", None)
+                    stats["restricted_sections"] = ["by_pool", "by_model"]
                 self._json(200, stats)
             elif path == "/api/metrics/providers":
                 # 块10 O4 S6：provider 归属聚合（v6 provider 记账列；窗口
@@ -2565,6 +2576,38 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return False
             return True
 
+        def _metrics_sections_allowed(self) -> bool:
+            """S3b-4（安全评审四批 #2）：/api/metrics 双表段（by_pool/by_model）
+            凭据门。现状核实（如实）：/api/metrics 全模式未门控——0.1.x 安全
+            模型 = 回环绑定即边界（__main__ 拒非回环绑定："admin API 未鉴权"），
+            policy 只门数据面。块11 新增双表段在 policy 非 off 时按数据面同一
+            钥匙库校验（Bearer/x-api-key、enabled、expires_at 同规——与
+            _guard_api_key 同判据，但不发 401/异常账：调用方降级为段不返回，
+            既有 totals/by_status 消费面零破坏）。off 模式恒放行。"""
+            auth = self.headers.get("Authorization")
+            key = ""
+            if auth is not None:
+                if auth.startswith("Bearer "):
+                    key = auth[len("Bearer "):].strip()
+            else:
+                xkey = self.headers.get_all("x-api-key") or []
+                key = (xkey[0] if xkey else "").strip()
+            with _ADMIN_WRITE_LOCK:
+                sec_policy = (config.read_security(root)["security"] or {}).get("policy")
+                kentries = config.read_keys(root).get("keys", [])
+                kmatch = next((e for e in kentries
+                               if key and config.key_value(root, e) == key), None)
+            if sec_policy == "off":
+                return True
+            if kmatch is None or kmatch.get("enabled") is False:
+                return False
+            exp = _parse_expires_at(kmatch.get("expires_at"))
+            if exp is None and kmatch.get("expires_at") is not None:
+                return False  # expires_at 非法 fail-closed（数据面同规）
+            if exp is not None and exp <= datetime.now(timezone.utc):
+                return False
+            return True
+
         def _merged_model_view(self, *, include_pools: bool = True) -> dict:
             """既有 /v1/models 四源合并视图（块4 T6 R7/N5 同源抽离，S4 池过滤
             投影复用）：engines 声明 + profiles 有效视图 + cloud 启用模型
@@ -3228,8 +3271,25 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # A-PS1/A-PS2：状态按契约归位（no_compatible_target=400）、
                 # 信封按入站协议成形、503 类附 Retry-After: 10
                 status = _POOL_ERROR_STATUS.get(sel.error, 503)
+                # S3b-1（安全评审四批 #3）：选择失败（池已命中但无就绪目标）
+                # 入账——既有路径只记请求行、无 pool_summary → by_pool 可用性
+                # 虚高。最小 v1 摘要（零 attempts/retries/fallbacks + failed
+                # outcome）计入可用性、不计上游活动；与 build_pool_summary v1
+                # 同形（first/final 明确 null 不冒认；C1 固定码纪律不变，
+                # sel.error 细节走异常账既有 _emit 行）。
+                sel_summary = {
+                    "v": 1, "pool": model, "protocol": protocol,
+                    "config_revision": pools_revision,
+                    "requested_model": (acct_requested_display
+                                        if acct_original_model
+                                        else _sanitize_acct_text(model)),
+                    "first_attempted": None, "final_target": None,
+                    "attempt_count": 0, "retry_count": 0, "fallback_count": 0,
+                    "outcome": "pool_unavailable", "attempts": [],
+                }
                 self._record(acct_route, _acct_model(model), f"pool:{model}",
-                             status, _ms(t0), len(body), 0, sel.error)
+                             status, _ms(t0), len(body), 0, sel.error,
+                             pool_summary=sel_summary)
                 self._emit("routing", "warning", model, status, sel.error,
                            "池选择无就绪目标（/admin/pools/dry-run 可诊断逐候选排除原因）")
                 self._pool_error_json(path, status, sel.error, model,

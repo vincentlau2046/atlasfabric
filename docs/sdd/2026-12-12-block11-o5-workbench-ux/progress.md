@@ -78,3 +78,14 @@
 ## 进入实现的最小记录（migration-review.md §2）
 
 `设计状态：草案 v1（设计稿=Mac 定稿；待 Mac 对本分解评审）｜裁决日期与范围：设计稿@2026-12-11 用户逐项确认；本块=O5 全量+三缺口+O6 不在本块｜保留项：旧 islands 暂留、CAS/生命周期语义、声明≠运行值契约、单包克制（无新 runtime 依赖）｜必验平台与隔离方式：双端单测+e2e+Mac Playwright 四视口双主题（接力 ping）｜回退动作：patch 位回退（路由兼容层）｜负责端：vince-pc 实施；Mac 设计稿作者+Playwright 终验`
+
+## 安全评审处置（S1–S4 commit 后自动评审；本节只记处置，不记过程）
+
+### 第四批（2026-12-12，vince-pc S3b 单 commit 收口）
+
+| # | 发现 | 处置 | 落点 |
+|---|---|---|---|
+| 1 | by_pool 全历史窗：`window_pool_rows(None)` 写锁内物化 + 逐行 JSON 解析无上界 | **轻缓解**：行上限常量 `POOL_ROWS_MAX=20000`（超限按 rowid 取最近 N 行，LIMIT N+1 探测不误标）+ `by_pool_truncated` 诚实降级标志入 /api/metrics 响应；**独立读连接重构延后**（重审窗口 = O5 用量观测实测负载） | requestlog.window_pool_rows；handler |
+| 2 | /api/metrics 鉴权面核实：现状全模式未门控（0.1.x 安全模型=回环绑定即边界，`__main__` 拒非回环绑定"admin API 未鉴权"；policy 只门数据面；console 同源 fetch 不带凭据） | **新增双表段凭据门**：by_pool/by_model 段 policy 非 off 时按数据面同一钥匙库校验（Bearer/x-api-key、enabled、expires_at 同规），无有效凭据 → 段降级不返回（`restricted_sections` 标注，非 401，既有 totals/by_status 面零破坏）；off 模式恒放行。**遗留候选**：全 admin/观测面 Host 头加固——随前端接钥匙面（S7 用量观测）另行裁决 | server._metrics_sections_allowed |
+| 3 | 选择失败（池命中但无就绪目标）只记请求行、无 pool_summary → by_pool 可用性虚高 | **入账**：sel.error 分支写最小 v1 摘要（零 attempts/retries/fallbacks + outcome=pool_unavailable，first/final 明确 null）——计入可用性、不计上游活动；C1 固定码纪律不变（sel.error 细节仍走异常账） | server._handle_pool_inference |
+| 4 | 存储 ts（now_iso=+00:00 形）与窗口 cutoff（Z 形）同秒字典序错位——恰在边界秒的行被排除（day/month 边界窗放大既有瑕疵） | **同轴归一**：SQL cutoff 统一经 `_sql_cutoff` 归一为 +00:00 形再比较（四个查询面 window_rows/window_stats/window_pool_rows/window_provider_stats 同批收敛）；展示时间戳（from_ts 响应字段）保持 Z 形——展示与 SQL cutoff 分离 | requestlog._sql_cutoff |

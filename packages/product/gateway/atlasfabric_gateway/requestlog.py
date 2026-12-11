@@ -9,6 +9,24 @@ from pathlib import Path
 
 from .config import now_iso
 
+
+def _sql_cutoff(from_ts: str | None) -> str | None:
+    """窗口 cutoff 与存储 ts 同轴规范化（S3b-2，安全评审四批 #4）：存储形态
+    = now_iso() 的 +00:00 后缀，展示/入参形态 = Z 后缀——'+'(0x2B) < 'Z'(0x5A)
+    使恰在边界秒写入的存储行被字典序排除（day/month 边界窗放大该既有瑕疵）。
+    SQL 比较前把 Z 形 cutoff 归一为 +00:00 形（与存储同字节轴）；展示时间戳
+    （from_ts 响应字段）不经本函数，保持 Z 形不变。"""
+    if from_ts is None or not from_ts.endswith("Z"):
+        return from_ts
+    return from_ts[:-1] + "+00:00"
+
+
+# by_pool 窗读行上限（S3b-3，安全评审四批 #1 轻缓解）：写锁内物化 + 逐行
+# JSON 解析的成本界——超限按 rowid 取最近 N 行（诚实降级，truncated 标志入
+# /api/metrics 响应）；独立读连接重构延后（ledger 记账，重审窗口 = O5 用量
+# 观测实测负载）。
+POOL_ROWS_MAX = 20000
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -167,7 +185,8 @@ class RequestLog:
             else:
                 cur = self._conn.execute(
                     "SELECT ts, model, status, duration_ms, ttft_ms, tokens_in, tokens_in_cached, tokens_out, error "
-                    "FROM requests WHERE ts >= ? ORDER BY rowid ASC", (from_ts,))
+                    "FROM requests WHERE ts >= ? ORDER BY rowid ASC",
+                    (_sql_cutoff(from_ts),))
             cols = ["ts", "model", "status", "duration_ms", "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out", "error"]
             return [dict(zip(cols, row)) for row in cur.fetchall()]
 
@@ -176,7 +195,7 @@ class RequestLog:
         不算不导出的分位数——形状与 aggregate_metrics 输出对齐（by_model 无分位字段）。"""
         with self._write_lock:
             where = "" if from_ts is None else "WHERE ts >= ?"
-            params = () if from_ts is None else (from_ts,)
+            params = () if from_ts is None else (_sql_cutoff(from_ts),)
             err = "CASE WHEN status >= 400 OR error IS NOT NULL THEN 1 ELSE 0 END"
             cur = self._conn.execute(
                 "SELECT COUNT(*),"
@@ -210,17 +229,25 @@ class RequestLog:
                 "by_status": by_status,
             }
 
-    def window_pool_rows(self, from_ts: str | None) -> list[dict]:
+    # by_pool 窗读行上限（S3b-3，安全评审四批 #1 轻缓解）：行上限常量
+    # POOL_ROWS_MAX（模块级）；本方法超限取最近 N 行 + truncated 标志，
+    # 独立读连接重构延后（ledger 记账）。
+    def window_pool_rows(self, from_ts: str | None) -> tuple[list[dict], bool]:
         """pool_summary 行窗读（块11 O5 缺口3 by_pool 数据源）：仅取池摘要
         非空行；pool_summary 解析为 dict，损坏行跳过（recent 同纪律，诊断面
-        不炸）。与 by_model 的 window_rows 数据源分离（R-O5-6 双表独立）。"""
+        不炸）。与 by_model 的 window_rows 数据源分离（R-O5-6 双表独立）。
+
+        S3b-3：行数上限 POOL_ROWS_MAX——超限按 rowid 取最近 N 行并返回
+        truncated=True（诚实降级；恰 N 行经 LIMIT N+1 探测不误标）；出参
+        保持 rowid ASC（时间序）。返回 (rows, truncated)。"""
         with self._write_lock:
             where = ("WHERE pool_summary IS NOT NULL" if from_ts is None
                      else "WHERE ts >= ? AND pool_summary IS NOT NULL")
-            params = () if from_ts is None else (from_ts,)
+            params = () if from_ts is None else (_sql_cutoff(from_ts),)
             cur = self._conn.execute(
                 "SELECT pool_summary, duration_ms, ttft_ms, tokens_in, tokens_out "
-                f"FROM requests {where} ORDER BY rowid ASC", params)
+                f"FROM requests {where} ORDER BY rowid DESC LIMIT ?",
+                (*params, POOL_ROWS_MAX + 1))
             rows: list[dict] = []
             for ps, dur, ttft, tin, tout in cur.fetchall():
                 try:
@@ -232,7 +259,11 @@ class RequestLog:
                 rows.append({"pool_summary": summary, "duration_ms": dur,
                              "ttft_ms": ttft, "tokens_in": tin,
                              "tokens_out": tout})
-            return rows
+        truncated = len(rows) > POOL_ROWS_MAX
+        if truncated:
+            rows = rows[:POOL_ROWS_MAX]
+        rows.reverse()  # rowid DESC 取最近 → 出参还原时间序（ASC）
+        return rows, truncated
 
     def window_provider_stats(self, from_ts: str | None) -> list[dict]:
         """provider 归属聚合（块10 O4 S6）：/api/metrics/providers 窗口直聚
@@ -240,7 +271,7 @@ class RequestLog:
         记账；存量行 NULL → (unknown) 组。429 计数单列（rate_limited）。"""
         with self._write_lock:
             where = "" if from_ts is None else "WHERE ts >= ?"
-            params = () if from_ts is None else (from_ts,)
+            params = () if from_ts is None else (_sql_cutoff(from_ts),)
             cur = self._conn.execute(
                 "SELECT COALESCE(provider, '(unknown)'), COUNT(*),"
                 " COALESCE(SUM(CASE WHEN status = 429 THEN 1 ELSE 0 END), 0),"
