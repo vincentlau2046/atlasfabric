@@ -176,6 +176,25 @@ class ProbeExecutionTest(unittest.TestCase):
             self.stub.base_url + "/v1", "k")
         self.assertIsNone(out["remaining"])  # 非数值不入量面
 
+    def test_probe_rejects_metadata_target_ssrf_guard(self):
+        # S6b-1：与 cloud.probe 管理面探针同守卫（复用其守卫实现）——
+        # quota_probe 目标虽源自 cloud.json，出站守卫面对齐（拒绝 = 零出站
+        # 尝试，以传输层 spy 判别；元数据地址在多数环境本就不可达，
+        # 连接失败会掩盖守卫缺失）
+        from unittest import mock
+        calls: list[str] = []
+
+        def spy_get(url, headers, *, timeout=10.0):
+            calls.append(url)
+            return 200, {"data": {"total": 1}}
+
+        for bad in ("http://169.254.169.254/latest/meta-data",
+                    "https://169.254.169.254:8443/v1/quota"):
+            with mock.patch.object(quota, "_http_get_json", spy_get):
+                self.assertIsNone(quota.probe_provider_quota(
+                    SPEC, bad, "synthetic-key"))
+        self.assertEqual(calls, [])  # 守卫拒绝：零出站尝试
+
 
 class QuotaCacheTest(unittest.TestCase):
     def test_ttl_cache_expiry_and_force_refresh(self):

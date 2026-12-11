@@ -3553,7 +3553,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return quota_mod.select_account(root, provider_name,
                                                 ledger=_oauth_ledger,
                                                 quota_hints=hints)
-            except Exception:  # noqa: BLE001 — oauth 域故障不拦云转发
+            except Exception as exc:  # noqa: BLE001 — oauth 域故障不拦云转发
+                # S6b-3：fail-open 行为不变（回退静态 key），异常账发射使
+                # 降级可观测——detail 只含异常类型名（不透传异常文本）
+                self._emit("cloud", "warning", None, None,
+                           "oauth_selector_fallback",
+                           "OAuth 选号器故障，已回退静态 key（检查账号文件）",
+                           f"selector_error={type(exc).__name__}")
                 return None
 
         def _cloud_credential(self, provider_name: str,

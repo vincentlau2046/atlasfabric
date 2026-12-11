@@ -174,6 +174,23 @@ def _drop_sidecars(dst: Path) -> None:
         Path(str(dst) + suffix).unlink(missing_ok=True)
 
 
+def _mkdirs_0700(path: Path) -> None:
+    """restore 重建目录树逐级显式 0700（S6b-4，S1 存储域同款修法）——
+    Path.mkdir(parents=True) 的 mode 只落末级、中间级被 umask 侵蚀；
+    布局骨架全 0700（config._ensure_layout），restore 重建同则。
+    既有目录不收紧（exist_ok 不 chmod，0.1.8 语义一致）。"""
+    missing: list[Path] = []
+    cur = Path(path)
+    while not cur.exists():
+        missing.append(cur)
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    for d in reversed(missing):
+        d.mkdir(mode=0o700, exist_ok=True)
+
+
 def restore_data_root(root: Path, backup: Path) -> None:
     """整代回退（终审 C1）：按备份 manifest 对账——
 
@@ -228,7 +245,7 @@ def restore_data_root(root: Path, backup: Path) -> None:
             src = backup / rel
             if not src.is_file():
                 raise FileNotFoundError(f"备份缺在册成员: {rel}")
-            dst.parent.mkdir(parents=True, exist_ok=True)
+            _mkdirs_0700(dst.parent)
             tmp = dst.with_name(f"{dst.name}.restore-{os.getpid()}")
             try:
                 shutil.copy2(src, tmp)
@@ -259,7 +276,8 @@ def restore_data_root(root: Path, backup: Path) -> None:
     for rel in sorted(backup_secrets):
         src = backup / rel
         dst = root / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
+        # S6b-4：secrets 子树重建逐级 0700（含 oauth/ 旧代成员回填形态）
+        _mkdirs_0700(dst.parent)
         rtmp = dst.with_name(f"{dst.name}.restore-{os.getpid()}")
         shutil.copy2(src, rtmp)
         os.replace(rtmp, dst)

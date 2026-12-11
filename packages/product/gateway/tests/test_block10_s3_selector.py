@@ -302,6 +302,27 @@ class OAuthInjectionHttpTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(self.stub.auths, [f"Bearer {STATIC_KEY}"])
 
+    def test_selector_failopen_emits_anomaly_and_forward_survives(self):
+        # S6b-3：oauth 域故障（账号文件损坏）→ 行为不变（回退静态 key、
+        # 转发成功）+ 异常账发射（账面可观测）
+        self._save_accounts()
+        (self.gw.root / "secrets" / "oauth" / "acct-a.json").write_text(
+            "{not json", encoding="utf-8")
+        status, out = self._infer()
+        self.assertEqual(status, 200, out)  # 行为不变：转发成功
+        self.assertEqual(self.stub.auths[-1], f"Bearer {STATIC_KEY}")
+        import urllib.error as _ue
+        try:
+            with urllib.request.urlopen(
+                    f"{self.gw.base_url}/api/anomalies?category=cloud",
+                    timeout=10) as r:
+                anomalies = json.loads(r.read())
+        except _ue.HTTPError as e:
+            anomalies = json.loads(e.read())
+        msgs = [ev["message"] for ev in anomalies.get("events") or []]
+        self.assertTrue(any("oauth_selector_fallback" in m for m in msgs),
+                        msgs)
+
     def test_pool_path_oauth_token_replaces_static_key(self):
         # 池路径同面注入（同一凭据入口；R-O4-1 对池透明）
         self._save_accounts()

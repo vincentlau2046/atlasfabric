@@ -222,6 +222,42 @@ class BackupExcludesOAuthTest(unittest.TestCase):
         self.assertTrue(
             (self.root / "secrets" / "cloud_secrets.env").is_file())
 
+    def test_restore_recreates_secret_dirs_0700_per_level(self):
+        # S6b-4（S1 遗留候选）：restore 重建目录树补逐级显式 0700——
+        # Path.mkdir(parents=True) 的 mode 只落末级、中间级被 umask 侵蚀
+        #（S1 存储域同款修法）。旧代备份（manifest 在册 oauth 成员）+
+        # 清理后的 root → restore 重建 secrets/ 与 secrets/oauth/ 均 0700。
+        import shutil as _shutil
+        import stat as _stat
+        import tempfile as _tempfile
+        with _tempfile.TemporaryDirectory() as bare:
+            backup = Path(bare) / "legacy-bak"
+            (backup / "secrets" / "oauth").mkdir(parents=True)
+            (backup / "secrets" / "cloud_secrets.env").write_text(
+                "ATLASFABRIC_X_KEY=synthetic-x\n", encoding="utf-8")
+            (backup / "secrets" / "oauth" / "acct-1.json").write_text(
+                "{}", encoding="utf-8")
+            (backup / "manifest.json").write_text(json.dumps(
+                {"members": {"secrets/cloud_secrets.env": True,
+                             "secrets/oauth/acct-1.json": True}}),
+                encoding="utf-8")
+            root = Path(_tempfile.mkdtemp()) / "afroot"
+            try:
+                config.load_root(root)
+                _shutil.rmtree(root / "secrets")  # 清理目录树（restore 重建）
+                upgrade.restore_data_root(root, backup)
+                self.assertEqual(
+                    _stat.S_IMODE((root / "secrets").stat().st_mode), 0o700)
+                self.assertEqual(
+                    _stat.S_IMODE(
+                        (root / "secrets" / "oauth").stat().st_mode), 0o700)
+                self.assertTrue(
+                    (root / "secrets" / "cloud_secrets.env").is_file())
+                self.assertTrue(
+                    (root / "secrets" / "oauth" / "acct-1.json").is_file())
+            finally:
+                _shutil.rmtree(root, ignore_errors=True)
+
 
 class _UsageStubHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"

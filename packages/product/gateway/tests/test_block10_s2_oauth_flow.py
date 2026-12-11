@@ -106,6 +106,8 @@ class FakeOAuthServer:
         self.crash_on_refresh = False
         self.crash_done = False
         self.pkce_pairings: list[tuple[str, str]] = []  # (challenge, verifier)
+        self.device_token_calls = 0   # device grant token 端点命中数
+        self.device_grant_delay = 0.0  # 放大竞态窗（并发轮询单飞用）
         # S4：合成配额窗口响应
         self.window_payload: dict = {
             "five_hour": {"used_percent": 20.0,
@@ -169,6 +171,9 @@ class FakeOAuthServer:
 
     def token_grant(self, data: dict) -> tuple[int, dict]:
         if data.get("grant_type") == self.DEVICE_GRANT:
+            self.device_token_calls += 1
+            if self.device_grant_delay:
+                time.sleep(self.device_grant_delay)
             rec = self.device_grants.get(data.get("device_code") or "")
             if rec is None:
                 return (400, {"error": "invalid_grant"})
@@ -304,6 +309,31 @@ class OAuthFlowUnitTest(unittest.TestCase):
     def test_device_flow_unknown_flow_id_rejected(self):
         with self.assertRaises(oauth.OAuthError):
             oauth.poll_device_flow(self.root, "oafl-nonexistent")
+
+    def test_device_flow_concurrent_polls_single_token_request(self):
+        # S6b-2：流态读-改-写收进 _FLOWS_LOCK——并发双轮询同 flow 只发生
+        # 一次 token 端点请求（单飞语义对齐 R-O4-6）
+        import threading
+        flow = self._start()
+        self.fake.approve(flow["user_code"])
+        self.fake.device_grant_delay = 0.2  # 放大竞态窗
+        barrier = threading.Barrier(2)
+        results: list[dict] = []
+
+        def worker():
+            barrier.wait()
+            results.append(oauth.poll_device_flow(
+                self.root, flow["flow_id"],
+                endpoints=self.fake.endpoints()))
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+        self.assertFalse(any(t.is_alive() for t in threads))
+        self.assertEqual(self.fake.device_token_calls, 1)  # 单飞：恰一次
+        self.assertEqual([r["status"] for r in results], ["done", "done"])
 
     def test_device_flow_unsupported_provider_rejected(self):
         with self.assertRaises(oauth.OAuthError):

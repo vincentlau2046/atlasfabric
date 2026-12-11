@@ -88,6 +88,23 @@
 - **F-O4-4（S1 裁决输入）→ R-O4-7**：备份面两案权衡后择一——**不入**（采 Mac 倾向）：回退丢号可重授权、代价低、不扩大静态密面（备份文件不携带活 refresh_token）；代价=restore 后需重新 device 授权。实现=upgrade.py rglob 扫描排除 `secrets/oauth/` 子树 + S1 对应测试调整（原「sweeps oauth accounts」测试改为断言排除）。权衡两案已如 Mac 要求写明，非默认取用。
 - **S1 掩码面措辞对齐**：S1 已按实现落 `has_refresh`（掩码面）；`quota_hint` 属 S4 数据面非存储域，ledger 任务行措辞随本节对齐。
 
+## S6b 处置（2026-12-11 O4 自察四项收口，主会话分级后单 commit）
+
+- **S6b-1（#1）**：quota 探针 SSRF 守卫——cloud.probe 既有守卫提取为
+  `probe_target_reject_reason` 复用（同口径拒 169.254.169.254），quota_probe
+  目标出站守卫面对齐，拒绝 = 零出站尝试（RED 以传输层 spy 判别——元数据
+  地址在多数环境本就不可达，连接失败会掩盖守卫缺失）。
+- **S6b-2（#2）**：`poll_device_flow` 流态读-改-写整体收进 `_FLOWS_LOCK`
+  （单飞对齐 R-O4-6，持锁跨 HTTP 往返同 refresh 单飞既有取舍）；RED 钉
+  并发双轮询同 flow 恰一次 token 请求。
+- **S6b-3（#3）**：select_account fail-open 回退静态 key 时发射既有异常账
+  （`oauth_selector_fallback`，detail 只含异常类型名），行为不变、账面可观测。
+- **S6b-4（S1 遗留候选）**：upgrade.py restore 重建目录树改 `_mkdirs_0700`
+  逐级显式 0700（Path.mkdir(parents=True) mode 只落末级、中间级被 umask
+  侵蚀——S1 存储域同款修法；旧代备份含 oauth 成员回填形态覆盖）。
+- **记账（#4）**：`_oauth_ledger`/`_FLOWS` 纯进程内为 R-O4-1 既有口径——
+  多进程部署不在 0.1.x 范围（重审窗口 = 多进程需求落地时）。
+
 ## 进入实现的最小记录（migration-review.md §2）
 
 `设计状态：草案 v1（待 Mac 评审定稿）｜裁决日期与范围：D2+D6@2026-12-09；本块=O4 全量｜保留项：cloud_secrets.env 语义、O1 冷却语义、requestlog 既有列、presets override 链、secrets 脱敏红线｜必验平台与隔离方式：双端单测（FakeOAuthServer fixture）+ 离线 e2e + 真实 OAuth/探针用户手工验收（不入 CI）｜回退动作：patch 位回退 + requests.db 整代恢复 + secrets/oauth 目录整体移除｜负责端：vince-pc 实施；Mac fabric-reviewer 评审 + darwin 侧验收`

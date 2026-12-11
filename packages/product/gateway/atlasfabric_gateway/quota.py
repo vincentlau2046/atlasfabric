@@ -273,7 +273,12 @@ def probe_provider_quota(spec: dict[str, Any], base_url: str,
     字段路径映射 total/used/remaining/currency。
 
     数值字段非数值（含 bool）→ 字段级 None；currency 非字符串 → None。
-    源级失败（传输/非 200/非 JSON）→ None（该源无数据，不误报 0）。"""
+    源级失败（传输/非 200/非 JSON）→ None（该源无数据，不误报 0）。
+    出站守卫（S6b-1）：与 cloud.probe 管理面探针同口径——目标指云元数据
+    地址直接拒绝（零出站尝试）。"""
+    reject = cloud_mod.probe_target_reject_reason(str(base_url or ""))
+    if reject is not None:
+        return None
     get = get_json or _http_get_json
     url = str(base_url or "").rstrip("/") + spec["path"]
     headers = {"Accept": "application/json"}

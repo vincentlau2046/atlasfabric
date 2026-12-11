@@ -490,51 +490,54 @@ def poll_device_flow(
     - expired_token / access_denied / 流自身到期 → expired（终态）；
     - 成功 → save_account 落档 + done（终态；重复轮询幂等返回 done）。
     其余 HTTP 形态保守 pending（可重试；流 expires_at 兜底过期）。
-    """
+
+    S6b-2：流态读-改-写整体收进 _FLOWS_LOCK（单飞语义对齐 R-O4-6）——
+    并发轮询同 flow 只发生一次 token 端点请求；持锁跨 HTTP 往返与
+    refresh_if_needed 的单飞锁纪律同型（S1 起既有取舍，admin 面 32 流上限）。"""
     if not isinstance(flow_id, str) or not _FLOW_ID_RE.fullmatch(flow_id):
         raise OAuthError(f"oauth flow_id 非法：{flow_id!r}")
     with _FLOWS_LOCK:
         flow = _FLOWS.get(flow_id)
         if flow is None:
             raise OAuthError(f"oauth 登录流不存在：{flow_id}")
-    now = time.time() if now is None else now
-    if flow["status"] == "done":
-        return _flow_masked(flow)  # 幂等
-    if now >= flow["expires_at"]:
-        flow["status"] = "expired"
+        if flow["status"] == "done":
+            return _flow_masked(flow)  # 幂等
+        now = time.time() if now is None else now
+        if now >= flow["expires_at"]:
+            flow["status"] = "expired"
+            return _flow_masked(flow)
+        if now - flow["last_poll"] < flow["interval_s"]:
+            return _flow_masked(flow)  # 轮询间隔未到：不打端点
+        flow["last_poll"] = now
+        post = post_form or _http_post_form
+        ep = flow["endpoints"] if endpoints is None else endpoints_with(endpoints)
+        status, body = post(ep["token"], {
+            "grant_type": _DEVICE_GRANT,
+            "device_code": flow["device_code"],
+            "client_id": flow["client_id"],
+            "code_verifier": flow["verifier"],
+        })
+        if status == 200 and isinstance(body.get("access_token"), str) \
+                and body["access_token"]:
+            expires_in = body.get("expires_in")
+            if not isinstance(expires_in, (int, float)) \
+                    or isinstance(expires_in, bool) or expires_in <= 0:
+                return _flow_masked(flow)  # 形态非法保守 pending（可重试）
+            save_account(root, flow["account_id"], provider=flow["provider"],
+                         access_token=body["access_token"],
+                         refresh_token=body.get("refresh_token")
+                         if isinstance(body.get("refresh_token"), str) else "",
+                         expires_at=now + float(expires_in),
+                         scope=body.get("scope")
+                         if isinstance(body.get("scope"), str) else "")
+            flow["status"] = "done"
+            return _flow_masked(flow)
+        err = body.get("error")
+        if err in ("authorization_pending", "slow_down"):
+            return _flow_masked(flow)
+        if err in ("expired_token", "access_denied"):
+            flow["status"] = "expired"
         return _flow_masked(flow)
-    if now - flow["last_poll"] < flow["interval_s"]:
-        return _flow_masked(flow)  # 轮询间隔未到：不打端点
-    flow["last_poll"] = now
-    post = post_form or _http_post_form
-    ep = flow["endpoints"] if endpoints is None else endpoints_with(endpoints)
-    status, body = post(ep["token"], {
-        "grant_type": _DEVICE_GRANT,
-        "device_code": flow["device_code"],
-        "client_id": flow["client_id"],
-        "code_verifier": flow["verifier"],
-    })
-    if status == 200 and isinstance(body.get("access_token"), str) \
-            and body["access_token"]:
-        expires_in = body.get("expires_in")
-        if not isinstance(expires_in, (int, float)) \
-                or isinstance(expires_in, bool) or expires_in <= 0:
-            return _flow_masked(flow)  # 形态非法保守 pending（可重试）
-        save_account(root, flow["account_id"], provider=flow["provider"],
-                     access_token=body["access_token"],
-                     refresh_token=body.get("refresh_token")
-                     if isinstance(body.get("refresh_token"), str) else "",
-                     expires_at=now + float(expires_in),
-                     scope=body.get("scope")
-                     if isinstance(body.get("scope"), str) else "")
-        flow["status"] = "done"
-        return _flow_masked(flow)
-    err = body.get("error")
-    if err in ("authorization_pending", "slow_down"):
-        return _flow_masked(flow)
-    if err in ("expired_token", "access_denied"):
-        flow["status"] = "expired"
-    return _flow_masked(flow)
 
 
 def codex_refresh_refresher(
