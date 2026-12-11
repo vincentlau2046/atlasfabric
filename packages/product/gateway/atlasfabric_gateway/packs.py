@@ -92,7 +92,9 @@ _ALLOWED = {
     "pack_id": str, "pack_version": str, "capability": str, "platforms": list,
     "model": dict, "runtime": dict, "resources": dict, "lifecycle": dict,
 }
-_MODEL_ALLOWED = {"id", "parameter_count_b"}
+# 块9 O3 S6：model.path = 宿主权重目录原地引用（挂载不复制）；绝对路径在
+# manifest 校验收敛，在场性在安装门禁 fail-closed（缺失带 cause）。
+_MODEL_ALLOWED = {"id", "parameter_count_b", "path"}
 # 块9 O3 S3（F-1 收编）：docker 形态放行所需字段（image/volumes/env）——
 # runtime.engine=="docker" 走容器字段校验，其余形态仍要求 launch_argv。
 _RUNTIME_ALLOWED = {"engine", "launch_argv", "image", "volumes", "env"}
@@ -143,6 +145,12 @@ def validate_manifest(m: dict[str, Any]) -> None:
     pcb = model.get("parameter_count_b")
     if not isinstance(pcb, (int, float)) or isinstance(pcb, bool) or pcb <= 0:
         raise ManifestError("model.parameter_count_b", "必须是正数")
+    mpath = model.get("path")  # S6：可选——宿主权重目录原地引用
+    if mpath is not None:
+        if not isinstance(mpath, str) or not mpath:
+            raise ManifestError("model.path", "必须是非空字符串")
+        if not os.path.isabs(mpath):
+            raise ManifestError("model.path", "必须是绝对路径")
     runtime = m.get("runtime")
     if not isinstance(runtime, dict):
         raise ManifestError("runtime", "必须是对象")
@@ -491,6 +499,18 @@ def build_engine_spec(manifest: dict[str, Any], *, engine_id: str, port: int,
         }
         if runtime.get("env"):
             spec["env"] = dict(runtime["env"])
+        # 块9 O3 S6（B5-17）：原地模型引用——manifest 声明的宿主权重目录只读
+        # 挂载进容器（不复制权重）；runtime.volumes 一并随桥携带（spec 层同一
+        # 校验器复查 host 绝对路径与 denylist）。容器挂点 = /models/<model-id>。
+        model = manifest.get("model") or {}
+        volumes = [dict(v) for v in (runtime.get("volumes") or [])]
+        mpath = model.get("path")
+        if isinstance(mpath, str) and mpath:
+            volumes.append({"host": mpath,
+                            "container": f"/models/{model.get('id') or 'model'}",
+                            "ro": True})
+        if volumes:
+            spec["volumes"] = volumes
         if synthetic_placeholder:
             spec["synthetic_placeholder"] = True
         return spec

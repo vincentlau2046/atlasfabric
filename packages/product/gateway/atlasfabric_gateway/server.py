@@ -2160,6 +2160,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                   "message": d.get("message", "准入拒绝"),
                                   "decision": d})
                 return
+            # 块9 O3 S6（B5-17）：原地模型引用——宿主权重路径在场性 fail-closed
+            #（缺失带 cause；权重不随包不复制，路径仅供只读挂载消费）
+            model_path = (manifest.get("model") or {}).get("path")
+            if isinstance(model_path, str) and model_path \
+                    and not os.path.isdir(model_path):
+                self._json(422, {"error": "model_path_missing", "pack_id": pid,
+                                 "message": f"manifest 引用的宿主模型路径不存在: "
+                                            f"{model_path}（原地引用不复制权重，"
+                                            f"路径须先在场）"})
+                return
             # 记账先于响应：所有权登记（installed_at 先空，worker 完成时补）
             state = packs_mod.read_state(root)["packs"]
             state[pid] = {"pack_version": manifest["pack_version"], "status": "installing",
