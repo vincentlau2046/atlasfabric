@@ -3003,6 +3003,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     # S3：phase 透传（R-O1-3）——connect 类供熔断 streak 计数
                     return pools_mod.AttemptResult(status=None, error="unreachable",
                                                    phase=up.phase)
+                if c.get("kind") == "cloud":
+                    # 块10 O4 S5：池云候选响应头捕获（主路径一次轻量提取，
+                    # 白名单头名、无网络无重 IO；原始头值不落日志 R-O4-5）
+                    _quota_store.capture_headers(
+                        resp.header, c.get("provider"),
+                        _pf_oauth_acct or base_url)
                 if resp.status != 200:
                     # 动作表候选失败：捕获 Retry-After 后不落笔（iter_chunks finally 收口）
                     # A-B4（块6 T9）：双形解析（延迟秒数 + HTTP-date）+ 0..3600 钳制
@@ -4719,6 +4725,14 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                          "detail": "cloud retry budget exhausted"
                                                    "（无完整上游响应可交付）"})
                     return
+
+                if cloud_route:
+                    # 块10 O4 S5：第二层头捕获——主路径一次轻量提取（白名单
+                    # 头名纯字典查询，无网络无重 IO；非数值丢弃；原始头值
+                    # 不落日志不存状态，R-O4-5）。捕获失败不影响转发。
+                    _quota_store.capture_headers(
+                        resp.header, provider_name,
+                        _oauth_switch["account_id"] or base_url)
 
                 # 二轮 M3 + 六波 5：流式独立 idle 超时仅在最终「成功」响应接受后
                 # 启用（终态错误体的采集不换流式 idle——pre-commit socket 超时

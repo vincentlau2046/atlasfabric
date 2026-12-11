@@ -385,9 +385,11 @@ def _window_hint(window: Any) -> float | None:
 
 class QuotaStore:
     """余量视图聚合（S4/S5）：第一层 preset 探针 + Codex 原生窗口 + 第二层
-    响应头捕获数据并位（headers 由 server 注入 QuotaHeaderStore，S5）。
-    视图级 60s TTL 缓存（force=True 绕过——POST /admin/quota/refresh）；
-    探针/窗口/头捕获任何一源失败 → 该源无数据，不误报 0、不炸视图。"""
+    响应头捕获数据并位（headers 内置 QuotaHeaderStore，S5）。
+    providers 段 60s TTL 缓存（force=True 绕过——POST /admin/quota/refresh）；
+    captures 段实时并位不缓存（捕获晚于视图构建）。构建含探针网络往返——
+    只由 /admin/quota 读取/refresh 触发，转发热路径绝不同步构建（hints 只读
+    缓存）。探针/窗口/头捕获任何一源失败 → 该源无数据，不误报 0、不炸视图。"""
 
     def __init__(self, root: Path, *, ttl_s: float = 60.0,
                  clock: "Callable[[], float] | None" = None,
@@ -404,12 +406,14 @@ class QuotaStore:
 
     def view(self, *, force: bool = False) -> dict[str, Any]:
         with self._view_lock:
-            if not force:
-                cached = self._cache.get("view", _MISSING)
-                if cached is not _MISSING:
-                    return cached
-            out = self._build()
-            self._cache.set("view", out)
+            cached = self._cache.get("view", _MISSING) if not force else _MISSING
+            if cached is _MISSING:
+                cached = self._build()
+                self._cache.set("view", cached)
+            out = dict(cached)
+            # S5：头捕获实时并位（不随视图 TTL 缓存——捕获发生在视图构建
+            # 之后，缓存快照必须让位于最新入账）
+            out["captures"] = self.headers.view()
             return out
 
     def capture_headers(self, header_getter: "Callable[[str], Any]",
@@ -423,12 +427,23 @@ class QuotaStore:
 
     def hints(self, provider: str) -> dict[str, float]:
         """选号器 quota_hint 供给（S3 quota_hints 数据面）：该 provider 的
-        OAuth 账号窗口余量（0..100）。任何故障 → 空 dict（无数据排后）。"""
+        OAuth 账号窗口余量（0..100）。
+
+        热路径纪律：只读最近一次已缓存的视图，**不在选号路径同步构建**
+        （构建含探针网络往返——转发热路径不付）。视图由 /admin/quota 读取
+        或 /admin/quota/refresh 触发构建；无缓存 → 空 dict（选号器按无数据
+        语义回退 account_id 序）。任何故障同样空 dict。"""
         try:
-            entry = self.view().get("providers", {}).get(provider)
-        except Exception:  # noqa: BLE001 — hints 故障不影响选号（空数据面）
+            cached = self._cache.get("view", _MISSING)
+        except Exception:  # noqa: BLE001 — hints 故障不影响选号
+            return {}
+        if cached is _MISSING:
             return {}
         out: dict[str, float] = {}
+        try:
+            entry = cached.get("providers", {}).get(provider)
+        except Exception:  # noqa: BLE001 — 形态异常按无数据
+            return {}
         if not isinstance(entry, dict):
             return out
         for acct in entry.get("accounts") or []:
@@ -495,7 +510,6 @@ class QuotaStore:
             "generated_at": _now_iso(),
             "window_ttl_s": self.ttl_s,
             "providers": providers_out,
-            "captures": self.headers.view(),  # S5 第二层头捕获并位
         }
 
 

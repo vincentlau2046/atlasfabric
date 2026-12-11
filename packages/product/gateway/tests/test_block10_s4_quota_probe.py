@@ -340,6 +340,8 @@ class QuotaHintsWiringTest(unittest.TestCase):
                     fake.window_by_access[access] = {
                         "five_hour": {"used_percent": used}}
                 store = quota.QuotaStore(root, endpoints=fake.endpoints())
+                store.view()  # 视图构建由管理面读取触发（hints 只读缓存——
+                # 转发热路径不同步构建，见 QuotaStore.hints 注释）
                 hints = store.hints("codex")
                 self.assertEqual(hints,
                                  {"acct-low": 90.0, "acct-high": 10.0})
