@@ -1,0 +1,80 @@
+# SDD ledger — plan: 块11 O5 Console 工作台重塑（0.1.22；接块10 O4 ledger）
+
+设计状态：**草案 v1（2026-12-12，vince-pc 执笔；设计稿=Mac 定稿 [o5-webui-workbench-design.md](../../architecture/o5-webui-workbench-design.md)（用户逐项确认），本 ledger 为任务分解与审视；待 Mac 对分解评审）**｜
+裁决依据：设计稿（上位 D1–D7）+ 用户 2026-12-11 交接指令｜
+范围：六区四字工作台重塑 + tokens.css 双主题贯通 + 旧路由重定向 + 三项后端缺口（packs_catalog 平台条目/deploy_wizard 宿主感知/metrics 分窗与 by_pool + engines params 透传）｜
+非目标：旧 islands 删除（暂留至切流归档）、MLX/Metal 实装（M1）、私有协议接入、引擎新生命周期语义｜
+回退动作：patch 位回退（前端为增量重写+路由兼容层，后端缺口全部为可选增量字段）；upgrade.py 链不动。
+
+## 一、迁前审视（migration-review.md §1）
+
+### 基线与范围
+- **源/目标仓 SHA**：AF `origin/main` `2d880c7`（0.1.21 已发布，O1–O4 已合）；IF 冻结零触达。
+- **边界一句话**：用户在控制台经六个四字工作台完成「看态势→控池→管本地推理→接云端→看用量→设系统」全部高频任务，双主题贯通、宿主硬件自动感知。
+- **输入**：既有 12 岛与全部管理 API（零新契约面，by_pool/by_model 为只读 metrics 增量）、/api/gpu host_profile（O3）、O4 余量面、device.py。
+- **输出**：console 六工作台 + ui-kit 控件补齐 + 主题切换；gateway：packs_catalog 条目、deploy_wizard 感知、metrics 分窗/by_pool、engines params。
+- **状态写入者**：前端零后端写面扩张（全部走既有管理 API；池切主走 CAS PUT 既有）；engines.json params 走既有 PUT /admin/engines 校验链。
+- **外部依赖**：无新（Playwright 归 Mac 验收面）。
+- **必须保留的失败行为**：CAS 冲突 409、池冷却语义、声明≠运行值契约（需重启徽标）、旧 islands 对旧宿主可用。
+
+### 逐项过清单（migration-baseline.md @2d880c7）
+
+| 清单 ID | 现状证据 | 本次处置 | 影响与验收口径 |
+|---|---|---|---|
+| A05 独立控制台（baseline:25） | 12 岛堆砌（islands/ 14 文件）、浅色硬编码、O1-O4 能力未呈现 | **纳入（本块主体）** | 12→6 工作台收敛 + 旧 Hash 重定向 + islands 暂留。验收：vitest 全绿 + tsc/eslint 0 错 + cssIntegrity + Playwright 四视口×双主题（Mac）+ 深链/键盘/Esc 抽屉/剪贴板 |
+| A09 各槽验收（baseline:29） | Playwright 门禁归 Mac | **纳入** | 双端同制品 e2e（product-e2e 回归）+ Mac Playwright 视觉交互门禁 |
+| A06 运行时分发（baseline:26） | deploy_wizard 仅 nvidia-smi 探测恒列四选项（deploy_wizard.py:15-30） | **纳入（缺口 2）** | 接 device.py 宿主画像：darwin→统一内存状态+MLX/llama_cpp 突出+Linux CUDA 容器屏蔽；linux→CUDA 路径+适配标注。验收：双平台单测 |
+| A12 能力包断层（baseline:32） | catalog 4 条目（darwin 仅 docker 占位 darwin-stub） | **纳入（缺口 1）** | darwin 原生进程形态合成占位条目（MLX/llama.cpp Metal，platforms darwin+内存预算，实装 M1）与 linux CUDA 区隔；前端默认本机兼容过滤+「显示非当前平台」复选。验收：catalog 单测 |
+| A07 存量数据（baseline:27） | engines.json CAS+完整性侧车 | **纳入（缺口 4）** | spec 可选 `params:{ctx_size,batch_size}` 结构化校验+启动器模板占位符 `{ctx}/{batch_size}` 透传；向后兼容（无 params 行为不变）。验收：校验/透传/兼容三 RED |
+| A02/A03 池契约（baseline:22-23） | O1 已收 | **不适用（消费面）** | 切主走 CAS PUT 既有；by_pool/by_model 为只读聚合增量（A02 无新写契约） |
+| A08 网关接管（baseline:28） | O3 已收（生命周期/idle_timeout） | **不适用（消费面）** | 本地推理台操作全部映射既有 API（start/stop/switch/sleep）；零新生命周期语义 |
+| A10 测试隔离（baseline:30） | 块6 全局 afterEach 已落 | **纳入（随重写）** | 新工作台测试一律 unmount+waitFor+既有全局复位；旧岛测试不动（暂留） |
+| A01/A04/A11 | 构建审计/宿主订阅/依赖审计 | **不适用/保留** | 前端零 gateway 依赖变化；A04 契约随新组件遵守（on() 退订消费） |
+
+### A07 持久配置 PR 检查（slot-12 契约）
+- engines.json `params`：用户经 PUT /admin/engines 写（既有唯一链）、engines.py 读透传；可选字段缺省行为逐字节不变；CAS/完整性侧车不动。
+- packs_catalog.json：仓内预设文件（安装域既有读面），条目增量为合成占位（脱敏红线）。
+- 失败/回滚：params 校验失败 400 不落半态（CAS）；前端回退=patch 位回退（路由兼容层保证旧链接可达）。
+
+### 停止条件核查
+不触 IF 仓；不改宿主外部文件；不破坏 CAS/upgrade 链；旧 islands 不删。**无阻塞。**
+
+## 二、方案（migration-review.md §2）
+
+**推荐做法（S1–S8）**——设计稿即规格，本方案只定落点与顺序；**备选** = 渐进改造旧岛，**拒**：12 表信息架构与六工作台正交，改造即重写且留双份导航债。
+
+- **S1 缺口1**：packs_catalog 增 darwin 原生合成占位条目（`llm.mlx-synth`/`llama-cpp-metal-synth` 形，platforms:["darwin"]+内存预算字段）+ linux CUDA 条目描述区隔标注。RED：catalog 校验/平台门禁既有用例扩展。
+- **S2 缺口2**：deploy_wizard 接 device.py（`host_profile()`）——darwin 分支：统一内存可用预算 + 推荐 llama_cpp/mlx 原生、屏蔽 docker CUDA 框架；linux 分支：现状 + 适配性标注。RED：双平台参数化单测（device 画像注入）。
+- **S3 缺口3**：observability.py `WINDOW_SECONDS` 增 `day|month`（兼容保留 1h|7d|24h|all）；`/api/metrics` 增 `by_pool`（基于 pool_summary 列：总请求/端到端成功率/主力直达 vs 兜底/p50/p95/TTFT p50/Tokens）与 `by_model`（物理落点：调用/错误/Tokens 三桶/p50/p95/TTFT）。RED：聚合窗口/分维度独立性（同请求数据两表数字可不同——严禁混同，R-O5-6）。
+- **S4 缺口4**：engines spec `params:{ctx_size,batch_size}` 可选结构化校验（int>0）+ 启动器 argv 模板占位符 `{ctx}/{batch_size}` 替换（无占位符则不注入——不强行改 argv）；无 params 行为逐字节不变。RED：校验/透传/兼容三件。
+- **S5 视觉系统**：console/main.tsx 引 tokens.css + body 令牌绑定 + shell.css 硬编码清扫 + 主宽 1280px（var(--main-max)）+ ui-kit 补 `.af-input/.af-select/.af-switch/.af-drawer(Esc)` + tabular-nums + 侧栏主题切换（localStorage + dataset.theme）。验收：cssIntegrity + 快照/组件测试。
+- **S6 骨架与路由**：六区导航（网关总览/模型池控/本地推理/云端接入/用量观测/系统设置）+ 旧 Hash 重定向映射（models/packs/wizard→local；routing→cloud；requests/anomaly→usage；security→settings）+ islands 暂留不删。RED：重定向表逐条。
+- **S7 六工作台**（每台一 commit，可两 agent 分片）：总览（硬件遥测条/一键接入/近 1h+7 天趋势+今日分布）→ 池控（Switchboard/行内切主 CAS/编排抽屉/Dry-Run）→ 本地推理（Master-Detail/参数表单/需重启徽标/平台过滤目录）→ 云端接入（Master-Detail/预设快添/可路由模型勾选）→ 用量观测（三窗切换/余量卡片/by_pool+by_model 双表/异常+轨迹展开）→ 设置（密钥合一/三协议试验台/高级折叠）。
+- **S8 验收**：vitest/tsc/eslint/cssIntegrity + product-e2e 双端 + 0.1.22 三镜像+双 CHANGELOG + Mac Playwright（接力 ping）。
+
+**失败语义**：S4 校验 fail-closed；S6 重定向层纯客户端；S7 全部消费既有 API 错误面（无新错误码）。
+**复用面**：/api/gpu host_profile（O3）、O4 余量面、O1 双入口/CAS、device.py、ui-kit tokens、块6 测试隔离规约。
+
+## 三、Rulings（草案期）
+
+- **R-O5-1（信息架构）**：六区四字名与路由按设计稿定稿（supersede D7① 的「5 大工作台」表述——Mac 定稿为准）；旧 Hash 重定向映射按设计稿 §1 表。
+- **R-O5-2（旧岛暂留）**：`src/islands/*` 文件暂留不删（旧 IF 宿主兼容），新工作台不走 islands 机制（新组件树）；删除归档后置裁决。
+- **R-O5-3（params 形态）**：`spec.params:{ctx_size:int>0, batch_size:int>0}` 结构化可选字段 + launch.argv 模板占位符 `{ctx}/{batch_size}` 替换双支持；无占位符无 params → argv 逐字节不变。
+- **R-O5-4（darwin 条目）**：MLX/Metal 条目为合成占位结构表达（B5-14 同族），实装归 M1 窗口；脱敏红线（合成名）。
+- **R-O5-5（主题持久化）**：localStorage `theme` + `document.documentElement.dataset.theme`；默认暖炭黑（设计稿原文）；绝无全局侧栏平台切换按钮（宿主感知自动）。
+- **R-O5-6（双表严禁混同）**：by_pool（用户视角，池聚合含兜底）与 by_model（物理模型视角）两张独立统计表，禁止合并视图。
+
+## 任务分解（TDD）
+
+- [ ] S1 缺口1 catalog darwin 原生条目（RED：条目校验/平台门禁扩展）
+- [ ] S2 缺口2 deploy_wizard 宿主感知（RED：双平台参数化）
+- [ ] S3 缺口3 metrics 分窗+by_pool/by_model（RED：窗口/聚合/双表独立）
+- [ ] S4 缺口4 engines params 透传（RED：校验/透传/兼容三件）
+- [ ] S5 视觉系统贯通（验收：cssIntegrity+组件测试）
+- [ ] S6 骨架+路由重定向（RED：重定向表逐条）
+- [ ] S7 六工作台（每台一 commit）
+- [ ] S8 验收+版本 0.1.22（vitest/tsc/eslint/cssIntegrity + e2e 双端 + Mac Playwright 接力）
+
+## 进入实现的最小记录（migration-review.md §2）
+
+`设计状态：草案 v1（设计稿=Mac 定稿；待 Mac 对本分解评审）｜裁决日期与范围：设计稿@2026-12-11 用户逐项确认；本块=O5 全量+三缺口+O6 不在本块｜保留项：旧 islands 暂留、CAS/生命周期语义、声明≠运行值契约、单包克制（无新 runtime 依赖）｜必验平台与隔离方式：双端单测+e2e+Mac Playwright 四视口双主题（接力 ping）｜回退动作：patch 位回退（路由兼容层）｜负责端：vince-pc 实施；Mac 设计稿作者+Playwright 终验`
