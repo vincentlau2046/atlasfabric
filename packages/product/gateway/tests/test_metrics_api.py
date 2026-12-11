@@ -3,6 +3,7 @@ import calendar
 import http.client
 import json
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -779,6 +780,108 @@ class Block11S3eTests(unittest.TestCase):
         self.assertNotIn("legacy_field", row["pool_summary"])  # RED：原样透出
         self.assertEqual(row["pool_summary"]["pool"], "fabric-a")  # v1 键保留
         self.assertEqual(row["pool_summary"]["outcome"], "ok")
+
+
+def _seed_raw_summary(db_path: Path, raw: str) -> None:
+    """绕过 record() 直插一行原始 pool_summary 文本（模拟手改 DB / 旧版
+    writer 落下的损坏摘要——写入面契约是 json.dumps(dict)，损坏行只能
+    经 DB 直写构造）。"""
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(
+            "INSERT INTO requests (ts, route, model, upstream, status,"
+            " duration_ms, request_bytes, response_bytes, error, pool_summary)"
+            " VALUES (?, 'test', NULL, NULL, 200, 1, 1, 1, NULL, ?)",
+            ("2026-12-12T00:00:00+00:00", raw))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class Block11S3fPoolSummaryProjectionTest(unittest.TestCase):
+    """S3f（安全评审第七批 #1 收口）：pool_summary 类型化投影 fail-closed。
+    旧面 `except ValueError: pass` 把损坏 JSON 原样透出——读取沿改 fail-closed：
+    JSON 解析失败 / 顶层非 dict / v != 1 → 摘要位置置 null（不透传原始存储值）；
+    v1 白名单投影保持（S3e-3 语义不变）；嵌套 attempts 非 dict 条目 → 该条目
+    置 null（不透传原始标量）。诊断面 = 网关日志一条无内容计数。"""
+
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.db = Path(td.name) / "requests.db"
+        self.log = RequestLog(self.db)
+
+    def _recent_summary(self):
+        return self.log.recent(5)[0]["pool_summary"]
+
+    def test_corrupted_json_summary_becomes_null_not_raw(self):
+        _seed_raw_summary(self.db, '{"v": 1, "pool": "fabric-a", broken')
+        with self.assertLogs("atlasfabric_gateway.requestlog", level="WARNING") as captured:
+            row = self._recent_summary()
+        self.assertIsNone(row)  # RED：现状原样透出损坏原文
+        # 日志计数面：无内容（不携带存储原文）
+        self.assertTrue(any("损坏" in m for m in captured.output))
+        self.assertFalse(any("broken" in m for m in captured.output))
+
+    def test_non_dict_top_level_becomes_null(self):
+        for raw in ('"just-a-string"', "[1, 2, 3]", "42"):
+            with self.subTest(raw=raw):
+                _seed_raw_summary(self.db, raw)
+                self.assertIsNone(self._recent_summary())
+
+    def test_wrong_version_becomes_null(self):
+        _seed_raw_summary(self.db, json.dumps({
+            "v": 2, "pool": "fabric-a", "outcome": "ok"}))
+        self.assertIsNone(self._recent_summary())
+
+    def test_missing_version_becomes_null(self):
+        _seed_raw_summary(self.db, json.dumps({"pool": "fabric-a"}))
+        self.assertIsNone(self._recent_summary())
+
+    def test_attempts_non_dict_entries_nulled_valid_kept(self):
+        summary = {"v": 1, "pool": "fabric-a", "outcome": "ok",
+                   "attempt_count": 3, "retry_count": 0, "fallback_count": 0,
+                   "attempts": [
+                       {"ordinal": 1, "candidate_id": "c1", "ok": True},
+                       "junk-scalar",
+                       42,
+                   ]}
+        _seed_raw_summary(self.db, json.dumps(summary))
+        attempts = self._recent_summary()["attempts"]
+        self.assertEqual(attempts[0]["candidate_id"], "c1")   # dict 条目照常投影
+        self.assertIsNone(attempts[1])  # RED：现状原样透出 "junk-scalar"
+        self.assertIsNone(attempts[2])
+
+    def test_valid_v1_summary_unregressed(self):
+        summary = {"v": 1, "pool": "fabric-a", "protocol": "openai",
+                   "outcome": "ok", "attempt_count": 1, "retry_count": 0,
+                   "fallback_count": 0, "legacy": "strip-me",
+                   "attempts": [{"ordinal": 1, "ok": True, "intruder": 1}]}
+        log = RequestLog(self.db)
+        log.record(route="/v1/chat/completions", model="m", upstream="u",
+                   status=200, duration_ms=5, request_bytes=1, response_bytes=1,
+                   pool_summary=summary)
+        row = self.log.recent(1)[0]["pool_summary"]
+        self.assertEqual(row["pool"], "fabric-a")
+        self.assertNotIn("legacy", row)
+        self.assertNotIn("intruder", row["attempts"][0])
+
+    def test_http_face_corrupted_summary_null_not_raw(self):
+        # HTTP 读面同规：损坏行 /api/requests 响应该字段为 null 而非原文
+        # （带有效凭据走 detail 面——无凭据行整列被 S3e-2 白名单剥离）
+        self.gw = GatewayFixture()
+        self.addCleanup(self.gw.stop)
+        self.addCleanup(self.gw.cleanup)
+        config.write_keys(self.gw.root, [{"id": "k1", "key": KEY}], 0)
+        _seed_raw_summary(self.gw.root / "data" / "requests.db",
+                          '{"v": 1, "pool": "fabric-a", broken')
+        req = urllib.request.Request(
+            f"{self.gw.base_url}/api/requests?limit=5",
+            headers={"Authorization": f"Bearer {KEY}"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            out = json.loads(r.read())
+        self.assertIn("pool_summary", out["requests"][0])
+        self.assertIsNone(out["requests"][0]["pool_summary"])
 
 
 class RenderPrometheusTest(unittest.TestCase):

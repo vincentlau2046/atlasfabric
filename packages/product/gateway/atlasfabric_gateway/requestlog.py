@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import threading
 from pathlib import Path
 
 from .config import now_iso
+
+# S3f（安全评审第七批 #1）：损坏摘要置空的日志计数面——固定无内容文案，
+# 绝不携带存储原文（诊断不外泄）。
+_log = logging.getLogger(__name__)
 
 
 def _sql_cutoff(from_ts: str | None) -> str | None:
@@ -44,10 +49,12 @@ _POOL_SUMMARY_ATTEMPT_KEYS = frozenset({
 
 
 def _pool_summary_read_shape(summary):
-    """读取沿 v1 形白名单：非 dict 原样返回（recent 外层再跳过）；已知键
-    逐层保留、未知键剥离（遗留 caller-supplied 字段不外泄）。"""
-    if not isinstance(summary, dict):
-        return summary
+    """读取沿 v1 形白名单（S3f 类型化投影）：输入必须是 v1 dict——非 dict
+    或 v != 1 返回 None（fail-closed，recent 摘要位置置空，不透传原始存储
+    值）；已知键逐层保留、未知键剥离（遗留 caller-supplied 字段不外泄）；
+    嵌套 attempts 非 dict 条目置 None（不透传原始标量）。"""
+    if not isinstance(summary, dict) or summary.get("v") != 1:
+        return None
     out = {k: v for k, v in summary.items() if k in _POOL_SUMMARY_V1_KEYS}
     for key in ("first_attempted", "final_target"):
         target = out.get(key)
@@ -58,7 +65,7 @@ def _pool_summary_read_shape(summary):
     if isinstance(attempts, list):
         out["attempts"] = [
             {k: v for k, v in a.items() if k in _POOL_SUMMARY_ATTEMPT_KEYS}
-            if isinstance(a, dict) else a for a in attempts]
+            if isinstance(a, dict) else None for a in attempts]
     return out
 
 _SCHEMA = """
@@ -203,12 +210,18 @@ class RequestLog:
                 d = dict(zip(cols, row))
                 if d.get("pool_summary"):
                     try:
-                        # S3e-3（安全评审六批 #4）：读取沿 v1 形白名单——
-                        # 遗留/漂移键在响应沿剥离（落盘迁移延窗记账）
+                        # S3e-3（安全评审六批 #4）+ S3f（七批 #1 类型化投影
+                        # fail-closed）：读取沿 v1 形白名单——遗留/漂移键在
+                        # 响应沿剥离；解析失败/形态越界（非 dict / v != 1 /
+                        # attempts 非法条目）→ 摘要位置置 None，不透传原始
+                        # 存储值（落盘迁移延窗记账）
                         d["pool_summary"] = _pool_summary_read_shape(
                             json.loads(d["pool_summary"]))
                     except ValueError:
-                        pass  # 损坏摘要原样透出（诊断面不炸）
+                        # S3f：损坏摘要不再原样透出——置空 + 无内容日志计数
+                        d["pool_summary"] = None
+                        _log.warning(
+                            "pool_summary 损坏已置空（读取沿 fail-closed）")
                 rows.append(d)
             return rows
 

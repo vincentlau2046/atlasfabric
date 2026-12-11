@@ -126,3 +126,10 @@
 | 2 | /api/requests 受限面仅剥 pool_summary，身份列（model/upstream/provider/key_name）仍无凭据透出 | **显式白名单**（收窄 S3c-3 初版）：受限行只留行骨架计数（ts/route/status/耗时/字节/TTFT/tokens；error 为 C1 固定码面），身份字段一律留在 detail 门内（`_REQUESTS_ROW_SAFE_FIELDS`）；restricted_sections 标注改 requests.detail。console 无凭据明细为降级态——接钥匙面=S7 事项（与前批记账一致） | server._handle_requests_list |
 | 3 | recent(limit) 读路径遗留 caller-supplied 字段（事实核实：recent 为固定列清单，自由面=pool_summary JSON blob——record 写入透传 json.dumps、读回 verbatim，writer 漂移/手改 DB 的遗留键经 /api/requests 外泄） | **读取沿 v1 形白名单**：_pool_summary_read_shape 三层（顶层/目标身份/逐 attempt）剥遗留键；**落盘迁移（v7 或原地清洗）延窗**——涉存量数据迁移面，收官审计裁决 | requestlog._pool_summary_read_shape |
 | 4 | 路径选池请求 requested_model 持久化 | **裁定不改码**：O1 D5 既定语义（保留原请求模型名经脱敏展示，S3c-2 已对齐密文集脱敏）；再收窄损客户端误配诊断价值。重审窗口=收官审计 | ledger 本行 |
+
+### 第八批（2026-12-12，vince-pc S3f + 并办小项单 commit 收口）
+
+| # | 发现 | 处置 | 落点 |
+|---|---|---|---|
+| 1 | recent() 损坏摘要 `except ValueError: pass` 原样透出——存储原文（含潜在遗留键）经 /api/requests 外泄 | **S3f 类型化投影 fail-closed**：JSON 解析失败/顶层非 dict/v != 1 → 摘要位置置 null（不透传原始存储值）；v1 白名单投影保持；嵌套 attempts 非 dict 条目置 null（不透传原始标量）；诊断面=网关日志一条固定无内容计数（不携带原文）。RED：损坏行→null 非原文（含 HTTP 读面） | requestlog._pool_summary_read_shape + recent |
+| 2 | requested_model 历史暴露（「未验证历史行」） | **裁定不改码，归并收官审计延窗**：pool_summary 列 0.1.17（v5）起才有值，晚于记账脱敏落地（0.1.15-16）——历史暴露面实际不存在；与第七批 #3 落盘迁移同窗（收官审计统一裁决 requested_model 语义与存量迁移） | ledger 本行 |
