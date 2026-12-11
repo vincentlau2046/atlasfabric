@@ -116,6 +116,59 @@ class ResolveLaunchArgvTest(unittest.TestCase):
             ["llama-server", "--ctx-size", "8"])  # 仅 {ctx} 被替换
 
 
+class HalfFormParamsDefenseTest(unittest.TestCase):
+    """S7 并办 (c)（P-O5-4 防御面专项）：resolve_launch_argv 对半形/越形
+    params 的防御行为——仅正值 int 参与替换；非法值（缺键/字符串/0/负数/
+    bool/None）不产生 "None"/"True"/异常串注入 argv，对应占位符原样保留
+    （引擎侧 fail-visible），且不原地改写入参。手改 engines.json 可落任何
+    形态——写路径校验只守 PUT 面，读沿防御必须有测试钉住。"""
+
+    ARGV = ["llama-server", "--ctx-size", "{ctx}", "--batch-size", "{batch_size}"]
+
+    def test_half_form_only_ctx_replaces_ctx_keeps_batch_placeholder(self):
+        out = engine_mod.resolve_launch_argv(
+            self.ARGV, {"ctx_size": 4096})   # 缺 batch_size
+        self.assertEqual(out, ["llama-server", "--ctx-size", "4096",
+                               "--batch-size", "{batch_size}"])
+
+    def test_half_form_only_batch_symmetric(self):
+        out = engine_mod.resolve_launch_argv(
+            self.ARGV, {"batch_size": 128})
+        self.assertEqual(out, ["llama-server", "--ctx-size", "{ctx}",
+                               "--batch-size", "128"])
+
+    def test_empty_params_keeps_placeholders(self):
+        self.assertEqual(engine_mod.resolve_launch_argv(self.ARGV, {}),
+                         self.ARGV)
+
+    def test_non_positive_and_wrong_types_never_injected(self):
+        bad_values = [0, -1, "8192", True, False, None, 1.5,
+                      float("nan"), [8192], {"v": 8}]
+        for value in bad_values:
+            with self.subTest(value=repr(value)):
+                out = engine_mod.resolve_launch_argv(
+                    self.ARGV, {"ctx_size": value, "batch_size": value})
+                self.assertEqual(out, self.ARGV)
+
+    def test_mixed_half_form_valid_and_invalid(self):
+        # ctx 合法、batch 非法（字符串）：ctx 替换、batch 占位符保留
+        out = engine_mod.resolve_launch_argv(
+            self.ARGV, {"ctx_size": 2048, "batch_size": "big"})
+        self.assertEqual(out, ["llama-server", "--ctx-size", "2048",
+                               "--batch-size", "{batch_size}"])
+
+    def test_input_argv_not_mutated_by_half_form(self):
+        argv = list(self.ARGV)
+        engine_mod.resolve_launch_argv(argv, {"ctx_size": 4096})
+        self.assertEqual(argv, self.ARGV)
+
+    def test_bool_is_rejected_even_though_int_subclass(self):
+        # True 是 int 子类——防御判据显式排除 bool（isinstance(x, bool) 先判）
+        out = engine_mod.resolve_launch_argv(
+            self.ARGV, {"ctx_size": True, "batch_size": False})
+        self.assertEqual(out, self.ARGV)
+
+
 class LauncherSubstitutionIntegrationTest(unittest.TestCase):
     """start() 实发观测：stub 第 4 参须可 float() 解析——占位符未替换时
     float("{batch_size}") 立即崩 → StartFailed；替换后 healthy 正常启动。"""

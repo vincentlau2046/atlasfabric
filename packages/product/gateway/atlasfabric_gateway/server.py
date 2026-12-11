@@ -1357,8 +1357,24 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 severity = (q.get("severity") or [None])[0]
                 events = anomalies.query(since=since, limit=max(0, min(limit, 500)),
                                          category=category, severity=severity)
-                self._json(200, {"events": [e.as_dict() for e in events],
-                                 "count": len(events)})
+                # S7 钥匙面同批（S3c-3 候选收编，共享观测授权策略）：message/
+                # possible_cause/detail 为自由文本面、model 为身份列——受限态
+                # 只留事件骨架（id/ts/category/severity/status_code）。本路由
+                # 自本批起为凭据差异化响应，两态同加 no-store（S3c-1 同据由）。
+                if self._telemetry_detail_allowed():
+                    self._json(200, {"events": [e.as_dict() for e in events],
+                                     "count": len(events)},
+                               headers={"Cache-Control": "no-store"})
+                else:
+                    skeleton = [{"id": e.id, "ts": e.ts, "category": e.category,
+                                 "severity": e.severity,
+                                 "status_code": e.status_code}
+                                for e in events]
+                    self._json(200, {"events": skeleton,
+                                     "count": len(skeleton),
+                                     "restricted_sections":
+                                         ["anomalies.detail"]},
+                               headers={"Cache-Control": "no-store"})
             elif path == "/api/metrics":
                 q = parse_qs(urlsplit(self.path).query)
                 window, from_ts = obs.resolve_window((q.get("window") or [None])[0])
@@ -1400,6 +1416,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     window, seconds = "24h", 86400
                 from_ts = time.strftime("%Y-%m-%dT%H:%M:%S",
                                         time.gmtime(time.time() - seconds)) + "Z"
+                # S7 钥匙面同批（S3c-3 候选收编）：行=provider 身份聚合，无
+                # 骨架可保留——受限态空表 + restricted_sections 标注；两态
+                # no-store（差异化响应同据由）。
+                if not self._telemetry_detail_allowed():
+                    self._json(200, {"window": window, "from_ts": from_ts,
+                                     "providers": [],
+                                     "restricted_sections": ["providers"]},
+                               headers={"Cache-Control": "no-store"})
+                    return
                 rows = log.window_provider_stats(from_ts)
                 try:
                     providers_cfg = cloud_mod.read_cloud(root)["providers"]
@@ -1415,7 +1440,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             row["budget_warning"] = {"threshold": int(bw),
                                                      "observed": observed}
                 self._json(200, {"window": window, "from_ts": from_ts,
-                                 "providers": rows})
+                                 "providers": rows},
+                           headers={"Cache-Control": "no-store"})
             elif path == "/metrics":
                 # 抓取快路径（终审 Important）：SQL 直聚不物化全史行、不算不导出的分位数，
                 # 避免在写锁内长读阻塞记账；anomalies_total 用生命周期累计（counter 语义）
@@ -2248,6 +2274,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     (not isinstance(override, str) or not override):
                 self._json(400, {"error": "invalid_request", "pack_id": pid,
                                  "message": "image_override 必须是非空字符串"})
+                return
+            # S7 并办 (b)：进程形态条目（runtime 非 docker）无镜像可覆盖——
+            # 一律 400 不受理（原实现被静默接受，覆盖语义在进程形态上无意义）
+            if override is not None and \
+                    ((entry.get("manifest") or {}).get("runtime") or {}).get(
+                        "engine") != "docker":
+                self._json(400, {"error": "image_override_unsupported",
+                                 "pack_id": pid,
+                                 "message": "进程形态条目（runtime 非 docker）"
+                                            "无镜像可覆盖——image_override "
+                                            "不受理"})
                 return
             host_key = _host_platform_key()
             entry_platforms = entry.get("platforms")

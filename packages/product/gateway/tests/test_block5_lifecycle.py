@@ -37,6 +37,12 @@ class Block5LifecycleBase(unittest.TestCase):
                              "engines": engines})
         self.assertEqual(code, 200, out)
 
+    def _anomalies(self):
+        """S7 钥匙面同批：异常 message/detail 在 detail 门内——full detail
+        断言带已 seed 凭据读（读者=操作者语义不变，S3e 批同先例）。"""
+        return call(f"{self.gw.base_url}/api/anomalies?limit=50",
+                    headers={"Authorization": "Bearer sk-test-0000000000000000"})
+
     def start(self, eid: str) -> tuple:
         return call(f"{self.gw.base_url}/admin/engines/{eid}/start", "POST")
 
@@ -259,7 +265,7 @@ class T4ConfigDriftTest(Block5LifecycleBase):
         deadline = time.time() + 3
         found = False
         while time.time() < deadline and not found:
-            _, an, _ = call(f"{self.gw.base_url}/api/anomalies?limit=50")
+            _, an, _ = self._anomalies()
             for e in an.get("events", []):
                 if e.get("category") == "config" and "漂移" in (e.get("message") or ""):
                     found = True
@@ -289,7 +295,7 @@ class T4RemovedDriftTest(Block5LifecycleBase):
         self.assertEqual(mgr.probe_health({"port": self.ports["e1"]}),
                          "healthy")   # 进程未被杀/未被重启——仍在跑
         self.assertEqual(pid1, v1["engines"]["e1"]["pid"])
-        _, an, _ = call(f"{self.gw.base_url}/api/anomalies?limit=50")
+        _, an, _ = self._anomalies()
         self.assertTrue(any(
             e.get("category") == "config"
             and "removed_drift" in (e.get("message") or "")

@@ -884,6 +884,103 @@ class Block11S3fPoolSummaryProjectionTest(unittest.TestCase):
         self.assertIsNone(out["requests"][0]["pool_summary"])
 
 
+class Block11S7KeyFaceRoutesGateTest(unittest.TestCase):
+    """S7 钥匙面同批（安全评审五批 #1 候选收编）：/api/anomalies 与
+    /api/metrics/providers 纳入 S3c 共享观测授权策略路由清单——
+    - /api/anomalies：事件 message/possible_cause/detail 为自由文本面、
+      model 为身份列——受限态只留事件骨架（id/ts/category/severity/
+      status_code），restricted_sections=["anomalies.detail"]；
+    - /api/metrics/providers：行=provider 身份聚合，无骨架可保留——受限态
+      providers 空表 + restricted_sections=["providers"]；
+    - 两路由自本批起为凭据差异化响应——两态同加 no-store（S3c-1 同据由）。
+    off 模式全放行（共享策略同规）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        config.write_keys(self.gw.root, [{"id": "k1", "key": KEY}], 0)
+        # 异常账播种：伪 key 数据面请求 → 401 auth 异常（message 自由文本）
+        req = urllib.request.Request(
+            f"{self.gw.base_url}/v1/chat/completions",
+            data=json.dumps({"model": "never-declared", "messages": []}).encode(),
+            method="POST",
+            headers={"Content-Type": "application/json",
+                     "Authorization": "Bearer sk-not-a-key"})
+        try:
+            urllib.request.urlopen(req, timeout=5)
+        except urllib.error.HTTPError:
+            pass  # 401 拒绝即异常账入账
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _get(self, path, key=KEY):
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        req = urllib.request.Request(f"{self.gw.base_url}{path}",
+                                     headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, dict(r.headers), json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), json.loads(e.read())
+
+    def test_anomalies_restricted_skeleton_only(self):
+        code, _h, out = self._get("/api/anomalies?limit=10", key=None)
+        self.assertEqual(code, 200)
+        self.assertTrue(out["events"])  # 播种异常在场
+        ev = out["events"][0]
+        for field in ("id", "ts", "category", "severity", "status_code"):
+            self.assertIn(field, ev, field)      # 事件骨架保留
+        for field in ("model", "message", "possible_cause", "detail"):
+            self.assertNotIn(field, ev, field)   # RED：自由文本/身份列现状透出
+        self.assertEqual(out["restricted_sections"], ["anomalies.detail"])
+
+    def test_anomalies_with_key_full_detail(self):
+        code, _h, out = self._get("/api/anomalies?limit=10", key=KEY)
+        self.assertEqual(code, 200)
+        self.assertNotIn("restricted_sections", out)
+        ev = out["events"][0]
+        self.assertIn("message", ev)
+        self.assertIn("possible_cause", ev)
+
+    def test_anomalies_no_store_both_states(self):
+        for key in (KEY, None):
+            with self.subTest(state="privileged" if key else "restricted"):
+                _code, headers, _out = self._get("/api/anomalies?limit=10",
+                                                 key=key)
+                self.assertEqual(headers.get("Cache-Control"), "no-store")
+
+    def test_providers_restricted_empty_with_marker(self):
+        code, _h, out = self._get("/api/metrics/providers", key=None)
+        self.assertEqual(code, 200)
+        self.assertEqual(out["providers"], [])   # RED：现状行（provider 名）透出
+        self.assertEqual(out["restricted_sections"], ["providers"])
+
+    def test_providers_with_key_rows_present(self):
+        code, _h, out = self._get("/api/metrics/providers", key=KEY)
+        self.assertEqual(code, 200)
+        self.assertNotIn("restricted_sections", out)
+        self.assertTrue(out["providers"])  # 401 拒绝行已入 provider 账
+        self.assertIn("provider", out["providers"][0])
+
+    def test_providers_no_store_both_states(self):
+        for key in (KEY, None):
+            with self.subTest(state="privileged" if key else "restricted"):
+                _code, headers, _out = self._get("/api/metrics/providers",
+                                                 key=key)
+                self.assertEqual(headers.get("Cache-Control"), "no-store")
+
+    def test_off_mode_anomalies_and_providers_open(self):
+        config.write_security(self.gw.root, {"policy": "off"}, 0)
+        code, _h, out = self._get("/api/anomalies?limit=10", key=None)
+        self.assertEqual(code, 200)
+        self.assertNotIn("restricted_sections", out)
+        self.assertIn("message", out["events"][0])
+        code, _h, out = self._get("/api/metrics/providers", key=None)
+        self.assertEqual(code, 200)
+        self.assertNotIn("restricted_sections", out)
+
+
 class RenderPrometheusTest(unittest.TestCase):
     def test_families_and_escaping(self):
         stats = {"totals": {"requests": 12, "errors": 2, "tokens_in": 30,

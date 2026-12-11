@@ -89,7 +89,12 @@ class AnomalyHttpTest(unittest.TestCase):
         return status
 
     def _events(self, query=""):
-        with urllib.request.urlopen(f"{self.gw.base_url}/api/anomalies{query}", timeout=5) as r:
+        # S7 钥匙面同批：/api/anomalies 自由文本面在 detail 门内——断言 full
+        # detail 的读取带已 seed 凭据（读者=操作者语义不变，S3e 批同先例）
+        req = urllib.request.Request(
+            f"{self.gw.base_url}/api/anomalies{query}",
+            headers={"Authorization": f"Bearer {KEY}"})
+        with urllib.request.urlopen(req, timeout=5) as r:
             return json.loads(r.read())
 
     def test_401_emits_auth_warning(self):

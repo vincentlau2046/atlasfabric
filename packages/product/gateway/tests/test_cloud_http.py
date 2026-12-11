@@ -786,7 +786,10 @@ class CloudHttpTest(unittest.TestCase):
         self._add_cloud_provider("relay-retry-acc", base, "retry-model")
         status, out = self._post_retry("retry-model")
         self.assertEqual(status, 200, out)
-        _, events = call(f"{self.gw.base_url}/api/anomalies")
+        # S7 钥匙面同批：异常 message 在 detail 门内——带已 seed 凭据读
+        # （读者=操作者语义不变，S3e 批同先例）
+        _, events = call(f"{self.gw.base_url}/api/anomalies",
+                         headers={"Authorization": "Bearer gw-test-key"})
         retry_ev = [e for e in events["events"] if e["message"] == "cloud_retry"]
         self.assertEqual(len(retry_ev), 1)
         self.assertEqual(retry_ev[0]["status_code"], 429)

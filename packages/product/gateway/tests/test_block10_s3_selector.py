@@ -312,10 +312,13 @@ class OAuthInjectionHttpTest(unittest.TestCase):
         self.assertEqual(status, 200, out)  # 行为不变：转发成功
         self.assertEqual(self.stub.auths[-1], f"Bearer {STATIC_KEY}")
         import urllib.error as _ue
+        # S7 钥匙面同批：异常 message 在 detail 门内——带已 seed 凭据读
+        # （读者=操作者语义不变，S3e 批同先例）
         try:
-            with urllib.request.urlopen(
-                    f"{self.gw.base_url}/api/anomalies?category=cloud",
-                    timeout=10) as r:
+            req = urllib.request.Request(
+                f"{self.gw.base_url}/api/anomalies?category=cloud",
+                headers={"Authorization": "Bearer gw-test-key"})
+            with urllib.request.urlopen(req, timeout=10) as r:
                 anomalies = json.loads(r.read())
         except _ue.HTTPError as e:
             anomalies = json.loads(e.read())
