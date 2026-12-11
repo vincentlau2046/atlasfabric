@@ -2350,9 +2350,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     "sleeping": mgr.store.get_sleeping() == eid,
                     "switching": mgr.switch_target == eid,
                     "removing": eid in removing,
-                    # 块9 O3 S7：健康快照读（独立节拍采集缓存；None=未观测，
-                    # 不参与池就绪判定）——本函数是快照组装点，绝不在此探活
-                    "health": mgr.cached_health(eid),
+                    # 块9 O3 S7：健康快照读（独立节拍采集缓存；S7b-2：绑当前
+                    # 实例代与 spec 身份核验）——本函数是快照组装点，绝不在此
+                    # 探活。None=无新鲜观测 → 池就绪门按 not-ready（S7b-1）
+                    "health": mgr.cached_health(eid, es),
                 }
             return states
 
@@ -2942,12 +2943,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             _pf_token = None
             if c.get("kind") == "local" and eng_id is not None:
                 # S9b-2：候选校验通过、即将实发才占额（被拒请求不占额
-                # 不刷 idle 计时）；S9b-3：draining → 按未就绪交动作表
+                # 不刷 idle 计时）；S9b-加4：draining 拒绝 = admitted=False
+                # 形态（同 profile ingress 门）——run_attempts 释放半开声明
+                # 并试下一候选，不计失败尝试、不延长冷却
                 _pf_token = mgr.request_begin(eng_id)
                 if _pf_token is None:
                     return pools_mod.AttemptResult(status=None,
-                                                   error="local_not_ready")
+                                                   error="local_not_ready",
+                                                   admitted=False)
             try:
+                resp = None  # S9b-加3：转发前初始化——异常退出可关已获取响应
                 try:
                     # A-B2（块6 T9）：池路径剩余预算传导——pre-commit（connect/
                     # headers）超时 = 剩余预算（IF 终审 #7 同构，排队堆积防线；
@@ -3056,6 +3061,14 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 if _pf_token is not None:
                     # S9b-2：finally 恰一次释放，只覆盖已受理尝试
                     mgr.request_end(eng_id, _pf_token)
+                if sys.exc_info()[0] is not None:
+                    # S9b-加3：异常退出关掉已获取（或获取中途）的上游响应——
+                    # 与直路共享响应生命周期纪律，不悬挂连接
+                    try:
+                        if resp is not None:
+                            resp.close()
+                    except Exception:  # noqa: BLE001 — 关闭失败不遮蔽原异常
+                        pass
 
         def _handle_pool_inference(self, path: str, model: str, payload,
                                    body: bytes, t0: float, *,
@@ -4161,6 +4174,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                          "detail": "引擎未运行（控制台可启动）"})
                     return
                 target_id = eng_id
+                # S9b-加2：所有权门捕获运行代——准入（request_begin）须同代
+                _af_gate_gen = mgr.current_generation(eng_id)
                 base_url = f"http://127.0.0.1:{es['port']}"
                 eng_key = es.get("api_key") or ""
                 # A1b（引擎分支）：引擎无 ingress 声明 → 判定序 1 跳过（gate 不适用）；
@@ -4436,7 +4451,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if eng_id is not None:
                 # S9/S9b：直路引擎在途/活动记账——占额返回代际令牌；
                 # draining（S9b-3）→ 未就绪 503 改道；try/finally 恰一次释放
-                _af_token = mgr.request_begin(eng_id)
+                _af_token = mgr.request_begin(
+                    eng_id, expected_generation=_af_gate_gen)
                 if _af_token is None:
                     self._record(req_route, model, eng_id, 503, _ms(t0),
                                  len(body), 0, "local_not_ready")
@@ -4924,9 +4940,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     srv.idle_reaper = idle_reaper
     idle_reaper.start()
     # 块9 O3 S7：引擎健康周期采集（独立节拍；间隔取 config/health.json 与
-    # 上游探活同一运维面）——随 GatewayServer 生命周期启停
+    # 上游探活同一运维面）——随 GatewayServer 生命周期启停。
+    # S7b-1：新鲜度窗口 = 2×采集节拍（观测至多一拍旧 + 一拍容差）；
+    # monitor.start() 即首轮扫描（boot 时 owned 引擎立即入账）
+    _eh_interval = config.read_health_config(root)["interval_s"]
+    mgr.health_ttl_s = float(_eh_interval) * 2
     engine_health = engine_mod.EngineHealthMonitor(
-        mgr, interval_s=config.read_health_config(root)["interval_s"])
+        mgr, interval_s=_eh_interval)
     srv.engine_health_monitor = engine_health
     engine_health.start()
     srv.mgr = mgr  # 测试/视图经 server.mgr 访问互斥态（switch_target 等）

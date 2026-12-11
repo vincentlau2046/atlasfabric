@@ -222,6 +222,33 @@ class ReaperTest(_IdleTestBase):
         mgr.request_end("e1", t2)
         self.assertEqual(mgr.inflight_count("e1"), 0)
 
+    def test_concurrent_request_blocks_reap_atomically(self):
+        # S9b-加1：reaper 预读（started_epoch）与原子转移之间的并发进入 →
+        # 原子复查见在途增量 → 本轮放弃（不出现「查空→进入→仍被 stop」）
+        mgr, runner = self.make_mgr(_idle_docker_script())
+        spec = self.seed_owned(mgr)
+        orig = mgr._started_epoch
+
+        def spy(eid):
+            mgr.request_begin(eid)  # 模拟两阶段之间的并发进入
+            return orig(eid)
+
+        mgr._started_epoch = spy
+        try:
+            self.assertEqual(mgr.reap_idle_once({"e1": spec}), [])
+        finally:
+            mgr._started_epoch = orig
+        self.assertIn("e1", mgr.store.read()["engines"])
+
+    def test_admission_generation_mismatch_refused(self):
+        # S9b-加2：所有权门捕获代 ≠ 当前代（门与准入之间停后再启）→ 拒
+        mgr, _ = self.make_mgr(_idle_docker_script())
+        gen = mgr.current_generation("e1")
+        mgr._forget_runtime_counters("e1")  # 换代（stop→start 等价面）
+        self.assertIsNone(mgr.request_begin("e1", expected_generation=gen))
+        self.assertIsNotNone(mgr.request_begin("e1",
+                                               expected_generation=gen + 1))
+
     def test_reap_cooperative_cancel(self):
         # S9b-5：取消事件置位后，扫描中的 reaper 不再发起引擎 stop
         mgr, runner = self.make_mgr(_idle_docker_script())
@@ -322,9 +349,9 @@ class DataPlaneAccountingTest(unittest.TestCase):
         recorded = {"begin": [], "end": []}
         orig_begin, orig_end = self.mgr.request_begin, self.mgr.request_end
 
-        def begin(eid):
+        def begin(eid, *a, **kw):
             recorded["begin"].append(eid)
-            return orig_begin(eid)
+            return orig_begin(eid, *a, **kw)
 
         def end(*a):
             recorded["end"].append(a[0])
@@ -432,6 +459,112 @@ class DataPlaneAccountingTest(unittest.TestCase):
             pass  # 信封形态随响应路径而定——记账面断言如下
         self.assertIsNone(self.mgr.last_activity("e1"))
         self.assertEqual(self.mgr.inflight_count("e1"), 0)
+
+    def test_draining_refusal_no_cooldown_next_candidate(self):
+        # S9b-加4：draining 拒绝 = admitted=False 形态——run_attempts 释放
+        # 半开声明并试下一候选（200 落云），不计失败尝试、不延长冷却
+        from tests.test_bridge_http import _OPENAI_OK, BodyStub
+        stub = BodyStub({"/v1/chat/completions": ("json", (200, _OPENAI_OK))})
+        stub.start()
+        try:
+            self._start_stub()
+            call(f"{self.base}/admin/profiles", "PUT",
+                 {"expected_revision": 0,
+                  "profiles": {"u1": {"kind": "cloud",
+                                      "models": ["cloud-model"],
+                                      "credential_ref": None,
+                                      "ingress": {"openai": True,
+                                                  "anthropic": True},
+                                      "enabled": True, "source": "user",
+                                      "note": ""}}})
+            call(f"{self.base}/admin/bindings", "PUT",
+                 {"expected_revision": 0,
+                  "bindings": {"u1": {"openai_base_url": stub.base_url,
+                                      "host_scope": "this-host"}}})
+            code, out = call(f"{self.base}/admin/pools", "PUT",
+                             {"expected_revision": 0,
+                              "pools": {"fabric-mix": {
+                                  "enabled": True,
+                                  "strategy": "priority_failover",
+                                  "allowed_locations": ["local", "cloud"],
+                                  "allow_cross_location": True,
+                                  "max_attempts": 3,
+                                  "deadline_ms": 60000,
+                                  "candidates": [
+                                      {"id": "l1", "priority": 1,
+                                       "kind": "local",
+                                       "model_name": "stub-model"},
+                                      {"id": "p2", "priority": 2,
+                                       "kind": "profile", "profile": "u1",
+                                       "model": "cloud-model"}]}}})
+            self.assertEqual(code, 200, out)
+            self.mgr._draining.add("e1")
+            code, out = call(f"{self.base}{CHAT}", "POST",
+                             {"model": "fabric-mix",
+                              "messages": [{"role": "user", "content": "hi"}]},
+                             headers=AUTH)
+            self.assertEqual(code, 200, out)
+            self.assertIn("bridge-ok", json.dumps(out), out)  # 下一候选实发
+            _, dry = call(f"{self.base}/admin/pools/dry-run", "POST",
+                          {"pool": "fabric-mix", "protocol": "openai"})
+            reasons = {d["candidate_id"]: d["reason"]
+                       for d in dry["decisions"]}
+            self.assertNotEqual(reasons.get("l1"), "cooldown", dry)
+        finally:
+            stub.stop()
+
+    def test_pool_attempt_exception_closes_response(self):
+        # S9b-加3：池尝试异常退出 → finally 关掉已获取（或获取中途）的上游响应
+        from atlasfabric_gateway import proxy as proxy_mod
+
+        class FakeResp:
+            def __init__(self):
+                self.closed = False
+                self.status = 200
+                self.content_type = "application/json"
+
+            def header(self, name):
+                return None
+
+            def close(self):
+                self.closed = True
+
+            def iter_chunks(self):
+                raise RuntimeError("injected-pump-failure")
+
+        self._start_stub()
+        code, out = call(f"{self.base}/admin/pools", "PUT",
+                         {"expected_revision": 0,
+                          "pools": {"fabric-loc": {
+                              "enabled": True,
+                              "strategy": "priority_failover",
+                              "allowed_locations": ["local"],
+                              "allow_cross_location": False,
+                              "max_attempts": 3,
+                              "deadline_ms": 60000,
+                              "candidates": [{"id": "l1", "priority": 1,
+                                              "kind": "local",
+                                              "model_name": "stub-model"}]}}})
+        self.assertEqual(code, 200, out)
+        fake_resp = FakeResp()
+        orig = proxy_mod.forward
+
+        def forward_fake(*a, **kw):
+            return fake_resp
+
+        proxy_mod.forward = forward_fake
+        try:
+            try:
+                call(f"{self.base}{CHAT}", "POST",
+                     {"model": "fabric-loc",
+                      "messages": [{"role": "user", "content": "hi"}]},
+                     headers=AUTH, timeout=10)
+            except Exception:
+                pass  # 泵送异常面（腐坏防线 committed 收场/连接中止）
+        finally:
+            proxy_mod.forward = orig
+        self.assertTrue(fake_resp.closed, "异常退出须关闭已获取的上游响应")
+        self._wait_inflight_zero("e1", timeout=10)
 
     def test_draining_blocks_new_requests(self):
         # S9b-3：reaper 判停（draining 标记）→ request_begin 拒 → 池面按

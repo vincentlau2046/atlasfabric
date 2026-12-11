@@ -307,18 +307,31 @@ class EngineManager:
         self._generation: dict[str, int] = {}
         self._draining: set[str] = set()
         # S7：引擎健康快照缓存（EngineHealthMonitor 独立节拍写入；数据面/
-        # 池就绪门快照读，不在此现做探活）
-        self._health_cache: dict[str, str] = {}
+        # 池就绪门快照读，不在此现做探活）。S7b-2：观测绑运行实例代 + 探活
+        # 目标身份（端口+health 路径）；S7b-1：新鲜度窗口（过期=未观测）。
+        self._health_cache: dict[str, dict] = {}
+        self.health_ttl_s: float = 90.0  # make_server 按 2×采集节拍覆写
 
     # ---- 数据面在途/活动记账（S9；mgr 由 server 数据面喂给） ----
-    def request_begin(self, engine_id: str) -> int | None:
+    def current_generation(self, engine_id: str) -> int:
+        """当前运行实例代（S9b-加2：数据面在所有权门捕获，准入时复核）。"""
+        with self._inflight_lock:
+            return self._generation.get(engine_id, 1)
+
+    def request_begin(self, engine_id: str,
+                      expected_generation: int | None = None) -> int | None:
         """占额并返回代际令牌（S9b-4）；draining 中（S9b-3：idle 归还判停
         与 stop 完成之间）→ None——调用方按未就绪处置（池面换候选/直连
-        local_not_ready），被拒请求不占额不刷 idle 计时（S9b-2 同口径）。"""
+        local_not_ready），被拒请求不占额不刷 idle 计时（S9b-2 同口径）。
+        S9b-加2：expected_generation（所有权门捕获代）≠ 当前代 → None——
+        引擎在门与准入之间换代（停后再启/收编）按未就绪处置；已停代的代际
+        不可用直至新 start/adopt 发布新运行时。"""
         with self._inflight_lock:
             if engine_id in self._draining:
                 return None
             gen = self._generation.setdefault(engine_id, 1)
+            if expected_generation is not None and gen != expected_generation:
+                return None  # 门后代际已变：按未就绪处置（重验由下次准入承担）
             self._inflight[engine_id] = self._inflight.get(engine_id, 0) + 1
             self._last_activity[engine_id] = self._clock()
             return gen
@@ -355,14 +368,61 @@ class EngineManager:
         self._health_cache.pop(engine_id, None)  # S7：停止即出健康账
 
     # ---- 引擎健康快照（S7；EngineHealthMonitor 独立节拍写入） ----
-    def note_health(self, engine_id: str, state: str) -> None:
+    def note_health(self, engine_id: str, state: str, spec: dict | None = None,
+                    generation: int | None = None) -> bool:
         """健康采集节拍写入快照（healthy/starting/unhealthy）；调用方 =
-        EngineHealthMonitor 节拍与 start 就绪门播种——绝不逐请求探活。"""
-        self._health_cache[engine_id] = state
+        EngineHealthMonitor 节拍与 start 就绪门播种——绝不逐请求探活。
+        S7b-2：观测绑发布时的运行实例代（generation ≠ 当前代 = 迟到发布，
+        拒收不覆盖）与探活目标身份（spec 端口 + health 路径）。"""
+        with self._inflight_lock:
+            current = self._generation.get(engine_id, 1)
+            gen = current if generation is None else generation
+            if gen != current:
+                return False  # 旧代观测：不入账（引擎已重启/换代）
+            entry = {"state": state, "ts": self._clock(), "gen": gen}
+            if isinstance(spec, dict):
+                entry["port"] = spec.get("port")
+                entry["health_url"] = spec.get("health_url")
+            self._health_cache[engine_id] = entry
+            return True
 
-    def cached_health(self, engine_id: str) -> str | None:
-        """快照读：None = 未观测（不参与池就绪判定，S5b #2 语义保持）。"""
-        return self._health_cache.get(engine_id)
+    def cached_health(self, engine_id: str, spec: dict | None = None) -> str | None:
+        """快照读（S7b-1 新鲜度 + S7b-2 代际/身份核验）：entry 过期、代际
+        不符、或身份（spec 给出时：端口+health 路径）与当前不符 → None
+        （not-ready——fail-closed，不放行无凭据观测）。"""
+        entry = self._health_cache.get(engine_id)
+        if not isinstance(entry, dict):
+            return None
+        if self._clock() - entry.get("ts", 0) > self.health_ttl_s:
+            return None  # 过期观测 = 未观测（F-A：缺失/过期不吸流）
+        with self._inflight_lock:
+            if entry.get("gen") != self._generation.get(engine_id, 1):
+                return None  # 旧代观测
+        if spec is not None:
+            if entry.get("port") != spec.get("port") or \
+                    entry.get("health_url") != spec.get("health_url"):
+                return None  # 探活目标身份与当前 spec 不符
+        return entry.get("state")
+
+    def docker_published_ports(self, engine_id: str, spec: dict,
+                               timeout: float = _DOCKER_CMD_TIMEOUT_S) -> set | None:
+        """S7b-3：docker 形态容器实际发布端口（{"<port>/tcp"} 集）；
+        不可核验（解析失败/无映射）→ None（调用方跳过 HTTP 探测记
+        not-ready）。timeout 由调用方按剩余预算钳制（S7b-4）。"""
+        r = self._docker(["docker", "inspect", "--format",
+                          "{{json .NetworkSettings.Ports}}",
+                          _container_name(engine_id)], timeout=timeout)
+        if r is None or getattr(r, "returncode", 1) != 0:
+            return None
+        try:
+            ports = json.loads(r.stdout)
+            out = set()
+            for key, bindings in (ports or {}).items():
+                if bindings:
+                    out.add(key)
+            return out or None
+        except (ValueError, AttributeError):
+            return None
 
     # ---- 分类 ----
     def classify(self, engine_id: str, spec: dict) -> tuple[str, int | None]:
@@ -472,7 +532,8 @@ class EngineManager:
                 self.store.set_engine(engine_id, None)
                 raise
             health = self.probe_health(spec)
-            self.note_health(engine_id, health)  # S7：启动即播种健康快照
+            # S7：启动即播种健康快照（S7b-2：绑 spec 身份与当前代）
+            self.note_health(engine_id, health, spec=spec)
             return {"status": "started", "pid": proc.pid, "port": spec["port"],
                     "health": health}
 
@@ -577,7 +638,7 @@ class EngineManager:
             self._forget_runtime_counters(engine_id)  # S9：计数清零
             raise
         health = self.probe_health(spec)
-        self.note_health(engine_id, health)  # S7：启动即播种健康快照
+        self.note_health(engine_id, health, spec=spec)  # S7b-2：绑身份/代
         return {"status": "started", "container_id": container_id,
                 "port": port, "health": health}
 
@@ -977,12 +1038,12 @@ class EngineManager:
                        cancelled=None) -> list[str]:
         """扫描一轮 idle_timeout_s 到期的 owned 引擎并走既有 stop（显存/内存
         全归还）。到期条件 = owned ∧ 无在途请求 ∧ 距 last_activity（F-B 零
-        流量口径：无记账自 started_at 起算）超时。F-B ①：stop 路径锁内复查
-        在途计数，有增量即本轮放弃（best-effort，与手动 stop 同族竞态窗口）；
-        S9b-3：判停在锁内置 draining——stop 宽限期内新请求按未就绪改道，不
-        发生「进入后被停中断」；stop 失败清标记下轮重试幂等。S9b-5：
-        cancelled（Event）置位后扫描即收手，不再发起破坏性 stop。生命周期
-        互斥被持（switch 进行中）→ 本轮跳过不排队。"""
+        流量口径：无记账自 started_at 起算）超时。
+        S9b-加1：在途复查 + last_activity 复查 + draining 置位 = _inflight_lock
+        单次原子转移（「查空→新请求进入→仍被 stop」竞态闭合）；锁释放后才做
+        慢操作（stop）。S9b-3：draining 期间新请求按未就绪改道；stop 失败清
+        标记下轮重试幂等。S9b-5：cancelled（Event）置位后扫描即收手，不再
+        发起破坏性 stop。"""
         stopped: list[str] = []
         now = self._clock() if now is None else now
         for eid, spec in engines_cfg.items():
@@ -1000,36 +1061,33 @@ class EngineManager:
                 continue  # 不可观测（探针/docker 不可用）：本轮跳过
             if kind != "owned":
                 continue
+            started_epoch = self._started_epoch(eid)  # 锁外预读 fallback 起点
+            if cancelled is not None and cancelled.is_set():
+                break  # S9b-5：破坏性动作前最后一查
+            # S9b-加1：原子转移——在途计数 + last_activity 复查与 draining
+            # 置位在同一 _inflight_lock 临界区内完成
+            with self._inflight_lock:
+                if self._inflight.get(eid, 0) > 0:
+                    continue  # F-B ①：在途增量 → 本轮放弃
+                last = self._last_activity.get(eid)
+                if last is None:
+                    last = started_epoch
+                if last is None or (now - last) < timeout:
+                    continue  # 未到期（无起点证据保守不归还）
+                self._draining.add(eid)  # S9b-3：判停即改道新请求
             try:
-                with self.lock:  # 与手动 stop 同锁同路径；被占 → 409 异常 → 跳过
-                    # F-B ①：锁内复查在途计数——预检与持锁之间可能有请求进入
-                    if self._inflight.get(eid, 0) > 0:
-                        continue
-                    try:
-                        kind, _ = self.classify(eid, spec)
-                    except EngineOpError:
-                        continue
-                    if kind != "owned" or \
-                            not self._idle_elapsed_exceeds(eid, now, timeout):
-                        continue
-                    if cancelled is not None and cancelled.is_set():
-                        break  # S9b-5：破坏性动作（stop）前最后一查
-                    # S9b-3：锁内置 draining——stop 宽限期内新请求改道
-                    self._draining.add(eid)
-                    try:
-                        self.stop(eid, spec)  # RLock 同线程重入；既有 stop 全归还
-                    except EngineOpError:
-                        self._draining.discard(eid)  # 失败：清标记下轮重试幂等
-                        continue
-                    except Exception:  # noqa: BLE001 — reaper 面不外抛
-                        self._draining.discard(eid)
-                        continue
-                    # stop 成功：_forget_runtime_counters 已清账并解除 draining
-                    stopped.append(eid)
+                if cancelled is not None and cancelled.is_set():
+                    break  # S9b-5：置位与 stop 之间取消（finally 清标记）
+                self.stop(eid, spec)  # 慢操作在原子转移锁外；互斥由 stop 自取
+                stopped.append(eid)
             except EngineOpError:
-                continue  # 互斥被持等：本轮跳过（下轮重试）
+                continue  # 到期 stop 失败：记账下轮重试幂等
             except Exception:  # noqa: BLE001 — reaper 面不外抛
                 continue
+            finally:
+                # stop 完成（成/败）或取消：解除改道（成功时 _forget 已先清）
+                with self._inflight_lock:
+                    self._draining.discard(eid)
         return stopped
 
     def _idle_elapsed_exceeds(self, eid: str, now: float,
@@ -1194,9 +1252,16 @@ class EngineHealthMonitor:
         self._prober = prober if prober is not None else self._probe_engine
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._cursor = 0  # S7b-1：轮转游标（预算耗尽不永久跳过同一批）
 
     def start(self) -> None:
         self._stop.clear()
+        # S7b-1：启动即首轮扫描（同步、有界）——boot 时 owned 引擎立即入账，
+        # 池就绪门不因「尚未扫到」长期放空
+        try:
+            self.tick()
+        except Exception:  # noqa: BLE001 — 首轮失败交周期拍重试
+            pass
         self._thread = threading.Thread(target=self._run, daemon=True,
                                         name="engine-health")
         self._thread.start()
@@ -1221,32 +1286,53 @@ class EngineHealthMonitor:
         return self.probe_once(config.read_engines(self.mgr.root)["engines"])
 
     def probe_once(self, engines_cfg: dict) -> dict[str, str]:
-        """单拍扫描：逐引擎 classify → owned 才探（budget=单拍剩余窗）。
-        返回本拍记入的健康态（不读 mgr 内部缓存——FakeMgr 亦可用）。"""
+        """单拍扫描：逐引擎 classify → owned 才探（budget=单拍绝对 deadline，
+        S7b-4：超时后到达的结果不入账；S7b-1：轮转游标——预算耗尽不得永久
+        跳过同一批引擎）。返回本拍记入的健康态（不读 mgr 内部缓存）。"""
+        items = [(eid, s) for eid, s in engines_cfg.items()
+                 if isinstance(s, dict)]
         noted: dict[str, str] = {}
+        if not items:
+            return noted
         deadline = time.monotonic() + self.budget_s
-        for eid, spec in engines_cfg.items():
-            if not isinstance(spec, dict):
-                continue
+        start_idx = self._cursor % len(items)
+        for offset in range(len(items)):
+            eid, spec = items[(start_idx + offset) % len(items)]
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                break  # 单拍预算耗尽：余下引擎下拍再采（绝不拖穿节拍）
+                break  # 单拍预算耗尽：游标已指向下一拍起点
             try:
                 kind, _ = self.mgr.classify(eid, spec)
             except EngineOpError:
                 # 不可观测（探针/docker 不可用）→ 不吸流（F-A② fail-safe）
-                self.mgr.note_health(eid, "unhealthy")
+                self.mgr.note_health(eid, "unhealthy", spec=spec)
                 noted[eid] = "unhealthy"
+                self._cursor = (start_idx + offset + 1) % len(items)
                 continue
             if kind != "owned":
+                self._cursor = (start_idx + offset + 1) % len(items)
                 continue
+            # S7b-3：docker 形态先核验容器实际发布端口映射 == spec 端口——
+            # 不可核验/不符 → 跳过 HTTP 探测记 not-ready
+            if spec.get("type") == "docker":
+                ports = self.mgr.docker_published_ports(
+                    eid, spec, timeout=max(0.5, min(10.0, remaining)))
+                if ports is None or f"{spec.get('port')}/tcp" not in ports:
+                    self.mgr.note_health(eid, "unhealthy", spec=spec)
+                    noted[eid] = "unhealthy"
+                    self._cursor = (start_idx + offset + 1) % len(items)
+                    continue
             try:
-                state = self._prober(eid, spec, remaining)
+                state = self._prober(eid, spec, deadline - time.monotonic())
             except Exception:  # noqa: BLE001 — 探活异常按非就绪收口
                 state = "unhealthy"
+            late = time.monotonic() >= deadline
+            self._cursor = (start_idx + offset + 1) % len(items)
+            if late:
+                break  # S7b-4：超时后到达的结果不入账（游标已推进）
             if state not in ("healthy", "starting"):
                 state = "unhealthy"  # unreachable/未知形 → 统一非就绪词汇
-            self.mgr.note_health(eid, state)
+            self.mgr.note_health(eid, state, spec=spec)
             noted[eid] = state
         return noted
 
