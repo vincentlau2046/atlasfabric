@@ -287,6 +287,50 @@ for (const e of entries) {
     if (b.test(e)) fail(`tar 含禁入条目 ${e}`);
   }
 }
+// 块12 O6（REV-O6-3 钉3，Mac 方案评审）：原生二进制 magic-byte 审计——
+// 扫 staging 树文件头（Mach-O 双字节序+fat/ELF/PE），非白名单原生即败。
+// N-O6-1「无扩展名原生后门」当块封死：nativeExt 按扩展名只拦
+// .so/.dylib/.pyd，拦不住无扩展名 Mach-O/ELF（R-O6-1 助手制品形态）。
+// 白名单=唯一事实源 scripts/native-allowlist.json（{staging 相对路径:
+// sha256hex}）；文件缺席=空白名单——本块（#106）任何原生 magic 即败；
+// 工件 PR 填条目（binary+checksum 同放 contrib/，独立 staging 仅入
+// darwin 树——cpSync 全树拷贝会把它带进 linux 运行时树，REV-O6-3 钉2）。
+const NATIVE_ALLOWLIST_PATH = path.join(ROOT, "scripts", "native-allowlist.json");
+const nativeAllowlist = fs.existsSync(NATIVE_ALLOWLIST_PATH)
+  ? JSON.parse(fs.readFileSync(NATIVE_ALLOWLIST_PATH, "utf8"))
+  : {};
+const NATIVE_MAGIC = new Set([
+  "feedface", "cefaedfe", // Mach-O 32（双字节序）
+  "feedfacf", "cffaedfe", // Mach-O 64（双字节序）
+  "cafebabe", "bebafeca", // Mach-O universal/fat
+  "7f454c46",             // ELF
+  "4d5a",                 // PE（MZ）
+]);
+function* walkAll(p) {
+  const st = fs.lstatSync(p);
+  if (st.isDirectory()) {
+    for (const name of fs.readdirSync(p)) yield* walkAll(path.join(p, name));
+  } else if (st.isFile()) {
+    yield p;
+  }
+}
+for (const f of walkAll(PRODUCT)) {
+  const fd = fs.openSync(f, "r");
+  let head;
+  try {
+    head = Buffer.alloc(4);
+    fs.readSync(fd, head, 0, 4, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (!NATIVE_MAGIC.has(head.toString("hex"))) continue;
+  const rel = path.relative(PRODUCT, f);
+  const expected = nativeAllowlist[rel];
+  if (!expected) fail(`staging 含非白名单原生二进制（magic-byte，N-O6-1 封门）: ${rel}`);
+  const actualNative = createHash("sha256").update(fs.readFileSync(f)).digest("hex");
+  if (actualNative !== expected) fail(`原生二进制 sha256 与白名单不符: ${rel}`);
+  if (!(fs.statSync(f).mode & 0o111)) fail(`白名单原生二进制缺 exec 位（静默丢 mode 封门）: ${rel}`);
+}
 // 密钥形态扫描（自有源：bin/gateway/console/README/CHANGELOG——不含 vendored python）
 const scanDirs = ["bin", "gateway", "console"].map((d) => path.join(PRODUCT, d));
 const scanFiles = ["README.md", "CHANGELOG.md"].map((d) => path.join(PRODUCT, d));

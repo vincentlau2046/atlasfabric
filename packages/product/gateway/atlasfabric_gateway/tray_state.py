@@ -22,6 +22,13 @@ STATE_RUNNING = "running"
 STATE_DEGRADED = "degraded"
 STATE_STOPPED = "stopped"
 
+# REV-O6-2（Mac 方案评审）：401/403 ≠ 不可达——读面被门控（今日无门控为
+# 潜伏态；读面门控落地或 key 轮换后即现形）→ auth-rejected 哨兵（常量串，
+# 非异常对象——异常文本永不出境）。按「无法确认全绿即亮警示」既有原则
+# 映射 degraded（网关 HTTP 层活着应答 401=非「已停止」）；其余 HTTP 错误
+# 与连接不可达仍 None（=「已停止」证据）。
+AUTH_REJECTED = "auth-rejected"
+
 # ---------- 轮询节拍 ----------
 
 POLL_INTERVAL_S = 5       # 轮询间隔常量（规划钉值）
@@ -60,9 +67,13 @@ def pool_degraded(entry) -> bool:
 def map_state(gateway, pools) -> str:
     """三态判定纯函数（RED 主战场，表驱动钉死）。
 
-    gateway: /api/status 解析体（name=="atlasfabric" 才认）或 None=不可达；
-    pools: /admin/pools/status 解析体或 None=不可得。
-    网关 ok 但池面不可得 → 降级（保守：无法确认全绿即亮警示，下一拍自愈）。"""
+    gateway: /api/status 解析体（name=="atlasfabric" 才认）或 None=不可达
+    或 AUTH_REJECTED=读面被门控（REV-O6-2）；pools: /admin/pools/status
+    解析体或 None=不可得或 AUTH_REJECTED。
+    门控哨兵 → 降级（无法确认全绿即亮警示，下一拍自愈）；网关 ok 但池面
+    不可得 → 降级（保守同则）。"""
+    if gateway == AUTH_REJECTED or pools == AUTH_REJECTED:
+        return STATE_DEGRADED
     if not isinstance(gateway, dict) or gateway.get("name") != "atlasfabric":
         return STATE_STOPPED
     pools_map = pools.get("pools") if isinstance(pools, dict) else None
@@ -154,17 +165,26 @@ def _fetch_json(url: str, *, opener=None, timeout: float = FETCH_TIMEOUT_S):
                 if time.monotonic() > deadline:
                     return None
             return json.loads(b"".join(chunks).decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # REV-O6-2：401/403 单独分型（读面被门控≠服务不可达）→ 哨兵；
+        # 其余 HTTP 错误码照旧 None。code 为 int，无异常文本外泄面。
+        if exc.code in (401, 403):
+            return AUTH_REJECTED
+        return None
     except (OSError, ValueError):
-        # URLError/HTTPError/socket 超时（⊂OSError）与 JSON 解析失败——
+        # URLError/socket 超时（⊂OSError）与 JSON 解析失败——
         # 一律 None（不可达态），异常文本不外泄（脱敏：可能夹带请求面信息）
         return None
 
 
 def poll_gateway(base_url: str, *, opener=None,
                  timeout: float = FETCH_TIMEOUT_S):
-    """/api/status → 解析体；不可达/非本产品响应 → None（=「已停止」证据）。"""
+    """/api/status → 解析体；不可达/非本产品响应 → None（=「已停止」证据）；
+    读面被门控（401/403）→ AUTH_REJECTED 哨兵（REV-O6-2）。"""
     data = _fetch_json(f"{base_url}/api/status", opener=opener,
                        timeout=timeout)
+    if data == AUTH_REJECTED:
+        return AUTH_REJECTED
     if isinstance(data, dict) and data.get("name") == "atlasfabric":
         return data
     return None
@@ -172,9 +192,12 @@ def poll_gateway(base_url: str, *, opener=None,
 
 def poll_pools(base_url: str, *, opener=None,
                timeout: float = FETCH_TIMEOUT_S):
-    """/admin/pools/status → 解析体；不可达/形态不符 → None。"""
+    """/admin/pools/status → 解析体；不可达/形态不符 → None；
+    读面被门控（401/403）→ AUTH_REJECTED 哨兵（REV-O6-2）。"""
     data = _fetch_json(f"{base_url}/admin/pools/status",
                        opener=opener, timeout=timeout)
+    if data == AUTH_REJECTED:
+        return AUTH_REJECTED
     if isinstance(data, dict) and isinstance(data.get("pools"), dict):
         return data
     return None

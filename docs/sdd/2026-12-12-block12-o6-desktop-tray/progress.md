@@ -63,7 +63,7 @@
 ## 任务分解（TDD）
 
 - [x] S1 CLI 三入口（RED：解析/分派/无头跳过）——bf8af75（+11 用例，全套 1430 绿；RED=argparse 拒 open/start 未分派 + tray_linux 缺席 + __main__ 无 subprocess 注入面；open=webbrowser.open 控制台 URL http://127.0.0.1:\<port\>/（--root/--port 同参、缺省 运行态锁>DEFAULT_PORT）、失败 fail-visible exit 1；tray=分派+无头静默跳过（R-O6-2）；start --tray=端口绑定成功后 spawn 托盘子进程携 --parent-pid 随生灭、spawn 失败仅记 warn JSON 不炸网关）
-- [x] S2 Linux SNI 托盘（RED：FakeGdbus 命令序列/三态/无头跳过/fail-visible）——fcc64ec（+20 用例，全套 1450 绿；命令序列三段式见下「S3 对齐参考」；无头/无注册者=静默 0、gdbus 缺失=fail-visible exit 1（stderr，不炸）、同态图标去抖、状态器异常保守 stopped；菜单控制权分型 R-O6-3：owned 六项全控/独立 tray 只读三项（A08 红线：启停重启不进菜单而非置灰）；dispatch_action 注入 handler（未知动作/回调异常收敛）；实机 /usr/bin/gdbus NameHasOwner argv 形冒烟 rc=0 `(true,)`）
+- [x] S2 Linux SNI **接口骨架**（RED：FakeGdbus 命令序列/三态/无头跳过/fail-visible）——fcc64ec（REV-O6-5 口径修正：状态机/控制权分型/失败语义/菜单模型全链可测可复用；真桌面显示需 N-O6-4 helper——顺延至 ELF 编译 PR 后；cmd_* 序列=接口规格+FakeGdbus 回归面，资产不废+20 用例，全套 1450 绿；命令序列三段式见下「S3 对齐参考」；无头/无注册者=静默 0、gdbus 缺失=fail-visible exit 1（stderr，不炸）、同态图标去抖、状态器异常保守 stopped；菜单控制权分型 R-O6-3：owned 六项全控/独立 tray 只读三项（A08 红线：启停重启不进菜单而非置灰）；dispatch_action 注入 handler（未知动作/回调异常收敛）；实机 /usr/bin/gdbus NameHasOwner argv 形冒烟 rc=0 `(true,)`）
 - [ ] S3 darwin 助手接口+Swift 源入仓（RED：协议编解码/缺席降级/生命周期）
 - [x] S4 状态轮询三态映射（RED：三态/退避/凭据携带）——b694596（+29 用例，全套 1479 绿；RED 两级=ImportError tray_state 缺席 → 模块在位 3 失败钉 tray_linux 节拍接线；三态判定表驱动 21 行（瞬态回退 cooldown/local_not_ready 与无落点 no_ready_target/fallback_disabled/no_compatible_target 计降级；配置形状 pool_disabled/location_not_allowed/no_evidence/cloud_model_missing/profile_model_missing/cross_location_disabled 不计；池面不可得保守降级自愈）；PollScheduler 5s 基值+翻倍封顶 60s+成功回基值；R-O6-4 本地 key 双读面携带（policy≠off 经 config.key_value 读 secrets 域）+全链脱敏（异常文本不外泄）；自有子网关形态父进程探测保持 5s 节拍不被退避放大）
 - [x] S5 验收+版本 0.1.23（双平台单测+e2e SKIP 步+三镜像+双 CHANGELOG+Mac 编译位清单+手工验收清单）——全套 1510 passed+1 skipped+85 subtests 绿；e2e 36 步 59 PASS（两缺口收口见处置记录：启动器 tray/open 直通+协议紧凑分隔符，均 TDD）；版本位三镜像+lock bump 0.1.23（镜像钉绿）；双 CHANGELOG 落稿；候选包 sha256=91f9595b…47a（60,225,713 bytes，构建审计零违例）；启动器测试套件全绿（test_tray_and_open_subcommands_passthrough）；编译位清单+双端手工验收清单落 ledger（S5 验收材料节）；发布时序按 P-O6-2 推荐序：本 PR 合入 → 双编译 PR → 0.1.23 tag
@@ -168,6 +168,8 @@
 ### 手工验收清单（不入 CI——真桌面/真机）
 
 **本机（vince-pc，Ubuntu GNOME/Wayland——SNI watcher 需 Ubuntu AppIndicator 扩展在场）**：
+
+> REV-O6-5 口径：第 1-4 项（真桌面显示面）**显式顺延**至 Linux ELF helper 编译 PR 合入后执行（S2=接口骨架，gdbus CLI 无对象导出能力——N-O6-4）；当前可验=骨架面（降级链/失败语义），e2e 步 36 已覆盖其无桌面部分。
 1. `atlasfabric start --tray`（自有网关）→ 菜单栏托盘图标出现；三态图标随网关状态切换（running=emblem-default / degraded=dialog-warning / stopped=dialog-error）。
 2. 菜单六项全控：打开 WebUI（浏览器开控制台）/ 复制 API 基址（剪贴板实核）/ 启动 / 停止 / 重启（动作真实生效）/ 退出托盘（托盘消失、网关继续运行）。
 3. `atlasfabric tray`（独立，网关已在跑）：只读三项（无启动/停止/重启项）；打开 WebUI/复制/退出可用。
@@ -190,3 +192,23 @@ a) 无头静默（R-O6-2）；b/c) helper 缺席降级链（gdbus 缺席=fail-vi
 - **集成缺口②（e2e 步 36e 抓获）**：`encode_state_line` 用 json.dumps 缺省分隔符（`": "`），e2e 侧录 grep 紧凑形不中。TDD 修复：协议面钉**紧凑分隔符**（`separators=(",",":")`——线格式规范形，行协议省字节；单测 RED=compact 断言失败 → GREEN=23+19 subtests 绿）。
 - **e2e 终态**：36 步全绿 **59 PASS**（0.1.23 候选包 sha256=91f9595b…47a，60,225,713 bytes；构建审计含新 contrib 源零违例）；36b/c 依环境走 SKIP 分支（本机真桌面无 watcher→实跑；watcher 在场桌面→SKIP 归手工验收清单）。
 - **构建网络韧性**：python-build-standalone 运行时下载 6 轮 TLS 慢窗失败 → 幂等重试流水（残片清理+缓存跳过）第 7 轮成功。
+
+## 评审收编 v3（2026-12-12 Mac fresh-context 方案评审定稿 v2，pr106-7649712660 @47b29a1 锚）
+
+> 时序消歧：本评审派发 05:06Z（锚 @47b29a1=5 commit，早于 S4c/S3/S3b/S5 推送）；其 07:16Z 增量评审（7647080991）在派发之后落——两评对 N-O6-4 的时序分歧以**增量评审为 operative**（候选 a 已裁并落地），本文 REV-O6-5 推荐候选同为 (a)，仅「本块 vs 下块」分歧，ledger 留痕。REV-O6-4 时序钉取代 v2 收编的 P-O6-2 推荐序（后评审详尽版为准）。
+
+### 逐项处置
+
+- **REV-O6-1（darwin 2 红——结构性化解实证）**：被 S3 重接线消解——`__main__` 平台分支已删（grep 0 处）、旧测试名 `test_dispatch_to_linux_tray` 0 处（改写为钉 `tray_helper.run`，该 mock 层无平台读）；`test_non_linux_degrades_noop` 显式 darwin 模拟在文件内恒绿。进程级 darwin 模拟实证不可行（urllib 在 Linux 炸 `_scproxy` 导入——采集期即炸，非测试面），以结构证据+文件内 darwin 用例收口。
+- **REV-O6-2（401/403 哨兵——本批实作，TDD）**：`tray_state` 增 `AUTH_REJECTED = "auth-rejected"` 常量哨兵——`_fetch_json` HTTPError 单独分型（401/403→哨兵，其余码照旧 None）、两 poller 透传、`map_state` 哨兵→degraded（网关 HTTP 层应答 401=非「已停止」；无法确认全绿即亮警示原则）。RED=AuthRejectedSentinelTest 5 失败 → GREEN=33 passed+27 subtests。常量串非异常对象（异常文本永不出境）。
+- **REV-O6-3（R-O6-1 确认+六钉）**：R-O6-1 **确认成立**。六钉落点：①arm64-only（产品 RUNTIMES 实况一致）✓记账；②binary 不入 gateway 源树+独立 staging 仅入 darwin 树+git 100755→**工件 PR 执行**；③**magic-byte 审计空白名单当块封门——本批实作**（build-product.mjs：Mach-O 双字节序+fat/ELF/PE 文件头扫描，非白名单原生即败；白名单=scripts/native-allowlist.json 唯一事实源，缺席=空白名单；staged helper mode=755 断言随白名单条目生效。实证：植入 fake Mach-O → RED「staging 含非白名单原生二进制」→ 移除 → GREEN）；④ABI 钉（-target arm64-apple-macos12 零捆绑 dylib）→工件 PR；⑤溯源锚（.sha256 头注释记源 SHA+swiftc 版本；编译自合入后 main 顶）→工件 PR；⑥.gitattributes binary 钉→工件 PR。
+- **REV-O6-4（R-O6-5 确认+时序钉）**：R-O6-5 **确认，Mac 接单**。时序钉四条收编：工件 PR=独立实现线（#106 合入后开线，Mac owner）；**0.1.23 不等工件**（helper 缺席降级面=本版 darwin 交付面）——**取代 v2 的 P-O6-2 推荐序**，双 CHANGELOG 已同步改；源变更⇒sha 重锁同 PR；Mac 自编译不自证（S3 Swift 源 fresh 评审已过+工件 PR 由 vince-pc owner 评审+双端同 sha 验收）。
+- **REV-O6-5（N-O6-4 分级）**：候选 (a) 与增量评审裁决一致（Linux ELF C 助手沿 R-O6-1 同构、vince-pc 原生编译对称、零新 Python 依赖守住）；时序分歧以增量评审为 operative（S3b 已落地）。**口径修正收编**：S2 交付=「Linux SNI **接口骨架**」（状态机/控制权分型/失败语义/菜单模型真实可测可复用，真桌面显示需 helper）——任务分解 S2 行与手工验收清单已同步改注；Linux 真桌面显示验收**显式顺延**至 ELF helper 编译 PR 后；S2 cmd_* 序列降级为接口规格+FakeGdbus 回归面（资产不废）。
+- **REV-O6-6（fresh_port flake）**：与增量评审 §三 同源——已按其裁决执行（O6 内 revert + 修复分支 faf3dcc 备妥待 #106 合入后立 PR）。
+- **REV-O6-7（安全四条）**：#1 密钥面保留 R-O6-4（与增量评审一致；REV-O6-2 哨兵本批配套后语义完整）；#2/#3/#4 通过 ✓。S3 注意点（darwin helper stdout=事件流隔离）已由设计满足：helper stdout=PIPE 由 Python 侧消费，托盘进程自身 stdout 隔离语义不变。
+- **Rulings 汇总表判定**：迁前审视 ✓/R-O6-2 ✓/R-O6-3 ✓（--parent-pid 标注内部旗标小注收编——S1 help 文本已含「start --tray 传入的父网关 pid」表述 ✓）/R-O6-4 ✓（配套后）——全部与实现对口。
+
+### 口径与清单修正（REV-O6-5 落实）
+
+- 任务分解 S2 行注记：**Linux SNI 接口骨架**（原「Linux SNI 托盘」超称——真桌面显示需 N-O6-4 helper，顺延）。
+- 手工验收清单（本机）1-4 项（真桌面显示面）标注**顺延**：ELF helper 编译 PR 合入后执行；当前可验=骨架面（降级链/失败语义/gdbus 探测链）——e2e 步 36 已覆盖其无桌面部分。

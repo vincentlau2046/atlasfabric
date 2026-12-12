@@ -232,6 +232,59 @@ class FetchTest(unittest.TestCase):
         self.assertIsNone(seen["auth"])
 
 
+class AuthRejectedSentinelTest(unittest.TestCase):
+    """REV-O6-2（Mac 方案评审）：401/403 ≠ 不可达——HTTPError 单独分型，
+    auth-rejected 哨兵 → degraded（无法确认全绿即亮警示）；其余 HTTP
+    错误码与连接不可达仍 None（=「已停止」证据）。"""
+
+    @staticmethod
+    def _http_error_opener(code):
+        def opener(req, timeout=None):
+            raise urllib.error.HTTPError(
+                "http://127.0.0.1:9200/x", code, "err", None, None)
+        return opener
+
+    def test_401_403_return_sentinel(self):
+        for code in (401, 403):
+            with self.subTest(code=code):
+                self.assertEqual(
+                    tray_state._fetch_json("http://127.0.0.1:9200/x",
+                                           opener=self._http_error_opener(code)),
+                    tray_state.AUTH_REJECTED)
+
+    def test_other_http_errors_stay_none(self):
+        for code in (404, 429, 500, 503):
+            with self.subTest(code=code):
+                self.assertIsNone(
+                    tray_state._fetch_json("http://127.0.0.1:9200/x",
+                                           opener=self._http_error_opener(code)))
+
+    def test_sentinel_propagates_through_pollers(self):
+        self.assertEqual(
+            tray_state.poll_gateway("http://127.0.0.1:9200",
+                                    opener=self._http_error_opener(401)),
+            tray_state.AUTH_REJECTED)
+        self.assertEqual(
+            tray_state.poll_pools("http://127.0.0.1:9200",
+                                  opener=self._http_error_opener(403)),
+            tray_state.AUTH_REJECTED)
+
+    def test_map_state_sentinel_is_degraded(self):
+        # 网关应答 401=进程活着但读面被门控 → 降级（不是「已停止」）
+        self.assertEqual(
+            tray_state.map_state(tray_state.AUTH_REJECTED, None),
+            tray_state.STATE_DEGRADED)
+        self.assertEqual(
+            tray_state.map_state({"name": "atlasfabric"},
+                                 tray_state.AUTH_REJECTED),
+            tray_state.STATE_DEGRADED)
+
+    def test_poller_end_to_end_401_is_degraded(self):
+        poller = tray_state.make_state_poller(
+            Path("/nonexistent"), 9200, opener=self._http_error_opener(401))
+        self.assertEqual(poller(), tray_state.STATE_DEGRADED)
+
+
 class RedactionTest(unittest.TestCase):
     """R-O6-4 脱敏（S4b-1 收紧）：key 不进请求头，绝不进响应/状态/异常文本。"""
 
