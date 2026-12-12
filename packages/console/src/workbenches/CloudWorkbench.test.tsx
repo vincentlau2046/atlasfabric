@@ -142,6 +142,26 @@ describe("S7-④ 右侧编辑区（api_key 形）", () => {
       && (p.body as Record<string, unknown>).expected_config_fingerprint === "fp-1")).toBe(true));
   });
 
+  it("块13 #1：保存体永不携带 enabled（单写口——开关为唯一写口）", async () => {
+    const posts: { path: string; body: unknown }[] = [];
+    stubAll(posts);
+    const user = userEvent.setup();
+    renderBench();
+    await user.click(await screen.findByTestId("cloud-item-prov-a"));
+    await screen.findByTestId("cloud-detail-prov-a");
+    // 开关翻转（立即路径——合法 enabled 写口，cas=latest）
+    await user.click(screen.getByTestId("cloud-enabled-prov-a"));
+    await waitFor(() => expect(posts.some((p) => (p.body as Record<string, unknown>).enabled === false)).toBe(true));
+    // 编辑 base 后保存——保存体禁带 enabled（开关翻转后的草稿镜像不得骑
+    // 重锚 fp 覆盖服务端 enabled 态：O5 已知限制①双写口收敛）
+    await user.type(screen.getByTestId("cloud-openai-base-prov-a"), "9");
+    await user.click(screen.getByTestId("cloud-save-prov-a"));
+    await waitFor(() => expect(posts.filter((p) => p.path === "/admin/cloud/provider-update").length).toBeGreaterThanOrEqual(2));
+    const savePost = posts.filter((p) => p.path === "/admin/cloud/provider-update").at(-1)!;
+    expect((savePost.body as Record<string, unknown>).openai_base).toBeDefined();
+    expect((savePost.body as Record<string, unknown>).enabled).toBeUndefined();
+  });
+
   it("手输新增可路由模型（add 动作）", async () => {
     const posts: { path: string; body: unknown }[] = [];
     stubAll(posts);
