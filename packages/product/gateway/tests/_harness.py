@@ -12,8 +12,22 @@ from atlasfabric_gateway import config, server as server_mod
 
 STUB_ENGINE = str(Path(__file__).parent / "_stub_engine.py")
 
+
+def port_base_for(pid: int) -> int:
+    """每套件端口段基址派生（Errno 98 flake 根因修复）。
+
+    旧式 `28900 + (pid % 2000) * 3` 可达 ~36400，与内核临时端口段
+    32768-60999 重叠（实机 ip_local_port_range 实测）——测试自身的活跃
+    回环连接可占住 stub 引擎待绑端口 → `OSError: [Errno 98] Address
+    already in use`（块12 O6 实施期 4/5 轮偶发，失败用例逐轮漂移）。
+    新式 `20000 + (pid % 8000)` ∈ [20000, 27999]：恒在临时段下方，
+    每套件端口计数器增量（实测量级数百）不足以触入临时段；8000 段槽
+    保跨套件分散（旧式 2000 槽）。"""
+    return 20000 + (pid % 8000)
+
+
 # 每测独立端口基址（含 pid 派生偏移）：防跨测/跨轮残留进程占用固定端口。
-_PORT_BASE = 28900 + (os.getpid() % 2000) * 3
+_PORT_BASE = port_base_for(os.getpid())
 _counter = iter(range(1, 10 ** 6))
 
 
