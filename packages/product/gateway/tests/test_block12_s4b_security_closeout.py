@@ -245,26 +245,5 @@ class ParentCheckIndependenceTest(unittest.TestCase):
         self.assertEqual(len(rec), 1)
 
 
-# ---------- S4b-4：fresh_port 端口段修复 ----------
-
-class PortSegmentTest(unittest.TestCase):
-    def test_port_base_below_ephemeral_zone_for_any_pid(self):
-        # 内核临时端口段 32768-60999：派生段必须恒在其下方
-        # （Errno 98 根因：旧式 28900+(pid%2000)*3 可达 ~36400 与临时段重叠）
-        for pid in (0, 1, 2, 32767, 32768, 65535, 1 << 20, (1 << 31) + 7,
-                    123456789, 2 ** 63 - 1, os.getpid()):
-            with self.subTest(pid=pid):
-                self.assertLess(_harness.port_base_for(pid), 32768)
-
-    def test_imported_base_below_ephemeral_zone(self):
-        self.assertLess(_harness._PORT_BASE, 32768)
-
-    def test_segment_keeps_cross_suite_spread(self):
-        # 抽样 pid 派生值分散（不同套件不同段起点，降低跨套件撞段概率）
-        bases = {_harness.port_base_for(0), _harness.port_base_for(1),
-                 _harness.port_base_for(16384), _harness.port_base_for(9)}
-        self.assertGreaterEqual(len(bases), 3)
-
-
 if __name__ == "__main__":
     unittest.main()

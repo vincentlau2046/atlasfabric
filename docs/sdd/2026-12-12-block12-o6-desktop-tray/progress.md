@@ -106,3 +106,37 @@
 - **S4b-2（#2 专用 opener 禁代理拒重定向）**：prod_opener()=build_opener(ProxyHandler({}), _RefuseRedirectHandler)——环境代理（http_proxy/https_proxy/all_proxy）绝不被咨询（build_opener 惯用法：空 dict 跳过默认 env-ProxyHandler、自身无 \*_open 方法不入 handlers ⇒ opener 内零代理处理面）、3xx 一律 HTTPError 拒跟跳。生产面回归测试（非注入面）：真回环 stub + http_proxy 死端口（先实证清 no_proxy 后默认 urlopen 必走代理的 RED 前提）+ 302 不跟跳（跳转目标零请求）+ handler 形态断言。
 - **S4b-3（#3 硬截止+字节预算）**：READ_BUDGET_BYTES=1MB 超限截断失败不解析（超大合法 JSON/永 EOF 病态响应均拒收）；deadline=monotonic 覆盖连接+头（socket timeout 逐操作）+体（分块读累计计时）——取舍如实：比「单次 read(预算)」多 ~10 行，换滴流响应体总时长上界（逐块超时叠加无法绕过总预算）。父进程活性监测耦合确认：父检查本在每拍顶部先于 poll，poll 经预算+deadline 后单次最坏有界，`--parent-pid` 死亡最迟一拍内检出（结构 pin + deadline pin 双测试钉）。
 - **S4b-4（自察 fresh_port 根因修复）**：port_base_for(pid)=10000+(pid%16384) ∈ [10000,26383] 恒在内核临时段 32768-60999 下方（旧式 28900+(pid%2000)*3 可达 ~36400 与临时段重叠 → Errno 98 stub 绑定冲突 flake，根因注释落 harness；择派生段下移而非 bind 重试——代价最小且消冲突源）。RED=任意 pid 派生值恒 <32768 单元断言 + 段槽分散断言（16384 槽 > 旧 2000 槽）。修复后全套首轮即绿（临时段冲突源消除，旁证上节根因判定）。
+
+## 评审收编 v2（2026-12-12 Mac 双回线：方案评审 05:53Z pr106-7645787445 + 增量评审 07:16Z pr106-7647080991）
+
+### 回线 1（方案评审，@4f162d9）
+
+- **R-O6-1 确认**：Swift 助手=入库预编译制品流程成立（swiftc 6.4.2 / SDK 27.2 实锚在位）。
+- **R-O6-5 确认（Mac 承接）**：Mac 独立 PR=binary+sha256+build-info，目标 main，0.1.23 tag 前合入。
+
+### 回线 2（增量评审，@47b29a1）
+
+- **S1/S2/S4 实施核读通过**（S2 控制权分型评语：「启停重启不进菜单而非置灰」比预想置灰方案更干净；S4 三态判定/退避/脱敏分型清晰）。
+- **N-O6-4 裁决=候选 a**（拒候选 b 跨平台单 helper——双 UI 后端耦合不划算；两小 helper + **共享 JSON 行协议**=Python 侧单实现）。五落地条件：
+  1. 源码入仓：glib2 **libgio** C 源（GMainLoop + GDBusConnection 导出 `org.kde.StatusNotifierItem` + `com.canonical.dbusmenu`；glib2=既定桌面标准件，零新运行时依赖）；
+  2. vince-pc 编译 → binary + sha256 + **build-info manifest**（gcc 版本+完整编译命令+源文件 sha256）→ 独立 PR；
+  3. build 审计白名单扩**双树双锁**：darwin 唯一 Mach-O `af-tray-helper` + linux 唯一 ELF `af-tray-helper`，各锁 sha，其余原生二进制即败；
+  4. 缺席语义：linux helper 缺席=降级骨架态可发布（同 R-O6-5 darwin 缺席），绝不阻塞；
+  5. 双端验收：vince-pc 构建 ELF，Mac artifact-accept 验 sha256（与 tgz 三方对账同链）。
+- **P-O6-3 随此裁决关闭**（gdbus CLI 驱动菜单树不可行被实施证实；helper 内 libgio 原生导出面天然解决）。
+- **flake 分级**：同意定性（非 O6 引入）；**裁决=独立小 PR 修（段下移+可选 bind 重试双保险），不混入 O6 diff（块纯度）**；优先级中。处置：S4b-4 已先落 O6 分支 → **抽出**（O6 内 revert harness 改动 + 独立分支携修复走独立 PR；独立 PR 采评审建议段 [20000,28000] + 保留 pid 派生分散 20000+(pid%8000)∈[20000,27999]——段下移本质不变、分散 8000 槽；bind 重试为「可选」不采纳，冲突源已消除）。
+- **安全分级**：#1 托盘内存态 key 携带**保留可接受**（同用户同信任域无特权增量；三处钉测试已在案；收官审计若求最小化，`read_bearer_key` 单点回收）；#2/#3/#4 **采纳现状** ✓。
+- **S3/S5 放行**（按本裁决推进）。
+
+### v2 钉死项（评审「待收编清单」逐条落定）
+
+- **P-O6-1（build-info manifest）**：写入 R-O6-1/N-O6-4 落地条款——**双 helper 各一份**（darwin=swiftc 版本+完整编译命令+源文件 sha256；linux=gcc 版本+完整编译命令+源文件 sha256），随各自编译 PR 提交。
+- **P-O6-2（助手入库时序）**：**采评审推荐序钉死**——本 PR（仅源码：swift + C）合入 → 双编译 PR（Mac darwin binary / vince-pc linux ELF，各携 binary+sha256+build-info manifest）先后合入 → 0.1.23 tag。**双 helper 到位发布**：两编译 PR 未合前不打 0.1.23 tag（absent-OK/present-must-match 两态语义仍随代码实现，但发布时序按推荐序收紧）。
+- **N-O6-4 五条件**：上节全文收录，任务分解新增 **S3b（Linux libgio C helper 源入仓）**。
+
+### 任务分解增补
+
+- [ ] S3 darwin 助手接口+Swift 源入仓（RED：JSON 行协议编解码/缺席降级/生命周期）——协议面 darwin/linux 共享（评审钉：单 Python 实现）
+- [ ] S3b Linux libgio C helper 源入仓（同 S3 协议面；本端仅源+本地 gcc 构建验证，binary 走合入后独立编译 PR）
+- [x] S4c fresh_port 修复抽出（O6 revert + 独立 PR）——O6 内 revert 完成（harness 还原 47b29a1 + PortSegmentTest 移出，S4b 文件 9 passed 绿）；**独立 PR 延后至本 PR 合入后立开**（gate 判定实证：`packages/**` 含 `packages/product/gateway/tests/` 一律计 impl 线，现在开线即与 #106 冲突、若 PR 号更小还会反卡 O6——机制观察记收官审计候选）；修复分支 fix/fresh-port-ephemeral-overlap 本地 TDD 备妥（见下）
+- [ ] S5 验收+版本 0.1.23（按 P-O6-2 推荐序：双编译 PR 合入后才 tag）
