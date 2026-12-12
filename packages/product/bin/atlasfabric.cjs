@@ -88,7 +88,7 @@ async function cmdStart(args) {
   const child = spawn(py.path, buildStartArgs({ root, host: HOST, port, console: consoleIndexPath({ binDir: __dirname }) }), {
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PYTHONPATH: gwDir },
+    env: { ...process.env, PYTHONPATH: gwDir, PYTHONSAFEPATH: '1' },
   });
   let out = '';
   let errOut = '';
@@ -243,7 +243,7 @@ function cmdPythonPassthrough(pythonArgs, rest) {
   const gwDir = gatewaySourceDir({ binDir: __dirname, runtime });
   const r = spawnSync(py.path, pythonArgs, {
     stdio: 'inherit',
-    env: { ...process.env, PYTHONPATH: gwDir },
+    env: { ...process.env, PYTHONPATH: gwDir, PYTHONSAFEPATH: '1' },
   });
   process.exit(r.status ?? 1);
 }

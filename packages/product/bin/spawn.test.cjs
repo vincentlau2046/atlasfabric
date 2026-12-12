@@ -183,3 +183,33 @@ test('test_tray_and_open_subcommands_passthrough', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// 安全评审波第十二批 #2（HIGH）：`python -m` 默认前置 CWD 至 sys.path[0]——
+// 用户在含阴影 atlasfabric_gateway/ 包的目录调 CLI ⇒ 阴影包胜出（任意代码
+// 执行）。硬化=spawn env 增 PYTHONSAFEPATH: '1'（Python ≥3.11 去 CWD 前置；
+// PYTHONPATH=gwDir 注入不受影响）。测试：阴影包带 canary（真包被加载则
+// canary 不现身）；红=阴影胜出（rc 42+canary），绿=真包加载（无头 rc 0）。
+test('test_shadow_cwd_package_never_wins', () => {
+  const py = resolveDevPython();
+  assert.ok(py, 'dev python not found (ATLASFABRIC_PYTHON or uv 3.11)');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-shadow-'));
+  const shadowDir = path.join(tmp, 'shadow', 'atlasfabric_gateway');
+  fs.mkdirSync(shadowDir, { recursive: true });
+  const canary = path.join(tmp, 'canary.txt');
+  fs.writeFileSync(path.join(shadowDir, '__init__.py'),
+                   `open(${JSON.stringify(canary)}, 'w').write('SHADOW-RAN')\n`);
+  const env = { ATLASFABRIC_PYTHON: py,
+                ATLASFABRIC_GATEWAY_DIR: path.join(__dirname, '..', 'gateway'),
+                DISPLAY: '', WAYLAND_DISPLAY: '' };
+  try {
+    const r = spawnSync(process.execPath, [CLI, 'tray',
+                        '--root', path.join(tmp, 'root')],
+                        { encoding: 'utf8', timeout: 40000,
+                          cwd: path.join(tmp, 'shadow'), env: { ...process.env, ...env } });
+    assert.equal(r.status, 0, `stderr=${r.stderr} stdout=${r.stdout}`);
+    assert.ok(!fs.existsSync(canary),
+              `阴影包被执行（canary 在场）——PYTHONSAFEPATH 未生效: stderr=${r.stderr}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
