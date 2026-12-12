@@ -66,7 +66,7 @@
 - [x] S2 Linux SNI **接口骨架**（RED：FakeGdbus 命令序列/三态/无头跳过/fail-visible）——fcc64ec（REV-O6-5 口径修正：状态机/控制权分型/失败语义/菜单模型全链可测可复用；真桌面显示需 N-O6-4 helper——顺延至 ELF 编译 PR 后；cmd_* 序列=接口规格+FakeGdbus 回归面，资产不废+20 用例，全套 1450 绿；命令序列三段式见下「S3 对齐参考」；无头/无注册者=静默 0、gdbus 缺失=fail-visible exit 1（stderr，不炸）、同态图标去抖、状态器异常保守 stopped；菜单控制权分型 R-O6-3：owned 六项全控/独立 tray 只读三项（A08 红线：启停重启不进菜单而非置灰）；dispatch_action 注入 handler（未知动作/回调异常收敛）；实机 /usr/bin/gdbus NameHasOwner argv 形冒烟 rc=0 `(true,)`）
 - [ ] S3 darwin 助手接口+Swift 源入仓（RED：协议编解码/缺席降级/生命周期）
 - [x] S4 状态轮询三态映射（RED：三态/退避/凭据携带）——b694596（+29 用例，全套 1479 绿；RED 两级=ImportError tray_state 缺席 → 模块在位 3 失败钉 tray_linux 节拍接线；三态判定表驱动 21 行（瞬态回退 cooldown/local_not_ready 与无落点 no_ready_target/fallback_disabled/no_compatible_target 计降级；配置形状 pool_disabled/location_not_allowed/no_evidence/cloud_model_missing/profile_model_missing/cross_location_disabled 不计；池面不可得保守降级自愈）；PollScheduler 5s 基值+翻倍封顶 60s+成功回基值；R-O6-4 本地 key 双读面携带（policy≠off 经 config.key_value 读 secrets 域）+全链脱敏（异常文本不外泄）；自有子网关形态父进程探测保持 5s 节拍不被退避放大）
-- [x] S5 验收+版本 0.1.23（双平台单测+e2e SKIP 步+三镜像+双 CHANGELOG+Mac 编译位清单+手工验收清单）——全套 1510 passed+1 skipped+85 subtests 绿；e2e 36 步 59 PASS（两缺口收口见处置记录：启动器 tray/open 直通+协议紧凑分隔符，均 TDD）；版本位三镜像+lock bump 0.1.23（镜像钉绿）；双 CHANGELOG 落稿；候选包 sha256=91f9595b…47a（60,225,713 bytes，构建审计零违例）；启动器测试套件全绿（test_tray_and_open_subcommands_passthrough）；编译位清单+双端手工验收清单落 ledger（S5 验收材料节）；发布时序按 P-O6-2 推荐序：本 PR 合入 → 双编译 PR → 0.1.23 tag
+- [x] S5 验收+版本 0.1.23（双平台单测+e2e SKIP 步+三镜像+双 CHANGELOG+Mac 编译位清单+手工验收清单）——全套 1510 passed+1 skipped+85 subtests 绿；e2e 36 步 59 PASS（两缺口收口见处置记录：启动器 tray/open 直通+协议紧凑分隔符，均 TDD）；版本位三镜像+lock bump 0.1.23（镜像钉绿）；双 CHANGELOG 落稿；候选包 sha256=af181051…746b（60,227,816 bytes——Mac 终审勘误后真头候选；91f9595b=旧头 0973151 物作废）；启动器测试套件全绿（test_tray_and_open_subcommands_passthrough）；编译位清单+双端手工验收清单落 ledger（S5 验收材料节）；发布时序按 REV-O6-4 时序钉（取代 P-O6-2）：本 PR 合入 → 0.1.23 tag（不等工件）；双编译 PR 独立线随后
 
 ## 进入实现的最小记录（migration-review.md §2）
 
@@ -190,7 +190,7 @@ a) 无头静默（R-O6-2）；b/c) helper 缺席降级链（gdbus 缺席=fail-vi
 
 - **集成缺口①（e2e 步 36a 抓获，单测盲区实证）**：产品 JS 启动器 `bin/atlasfabric.cjs` 子命令白名单无 `tray`/`open`——S1 CLI 只落 Python 面（`__main__`），打包启动器拒识 rc 2。TDD 修复：spawn.test.cjs 增 `test_tray_and_open_subcommands_passthrough`（RED=rc 2 → GREEN）——启动器加两子命令 python 直通（stdio 继承/退出码透传，与 init/config 同形）+ 用法行更新。教训落点：CLI 面变更必须过打包启动器直通测试（单测 in-process `__main__` 不覆盖 JS 分派层）。
 - **集成缺口②（e2e 步 36e 抓获）**：`encode_state_line` 用 json.dumps 缺省分隔符（`": "`），e2e 侧录 grep 紧凑形不中。TDD 修复：协议面钉**紧凑分隔符**（`separators=(",",":")`——线格式规范形，行协议省字节；单测 RED=compact 断言失败 → GREEN=23+19 subtests 绿）。
-- **e2e 终态**：36 步全绿 **59 PASS**（0.1.23 候选包 sha256=91f9595b…47a，60,225,713 bytes；构建审计含新 contrib 源零违例）；36b/c 依环境走 SKIP 分支（本机真桌面无 watcher→实跑；watcher 在场桌面→SKIP 归手工验收清单）。
+- **e2e 终态**：36 步全绿 **59 PASS**（0.1.23 候选包当轮 sha=91f9595b…47a——旧头物，勘误后真头候选=af181051…746b；构建审计含新 contrib 源零违例）；36b/c 依环境走 SKIP 分支（本机真桌面无 watcher→实跑；watcher 在场桌面→SKIP 归手工验收清单）。
 - **构建网络韧性**：python-build-standalone 运行时下载 6 轮 TLS 慢窗失败 → 幂等重试流水（残片清理+缓存跳过）第 7 轮成功。
 
 ## 评审收编 v3（2026-12-12 Mac fresh-context 方案评审定稿 v2，pr106-7649712660 @47b29a1 锚）
@@ -212,3 +212,10 @@ a) 无头静默（R-O6-2）；b/c) helper 缺席降级链（gdbus 缺席=fail-vi
 
 - 任务分解 S2 行注记：**Linux SNI 接口骨架**（原「Linux SNI 托盘」超称——真桌面显示需 N-O6-4 helper，顺延）。
 - 手工验收清单（本机）1-4 项（真桌面显示面）标注**顺延**：ELF helper 编译 PR 合入后执行；当前可验=骨架面（降级链/失败语义/gdbus 探测链）——e2e 步 36 已覆盖其无桌面部分。
+
+## 终审收编（2026-12-12 Mac 终审新头 pr106-7650258183 @489e59e + 双端验收）
+
+- **终审通过（含 v3）**：v3 增量复核过（哨兵/magic-byte 封门/时序钉全 ✓）；代码面结论延续 0973151 终审（协议逐行过、双 helper 源审计零危险模式、包内零 _native 零 contrib=源码-only 发布形正确）。
+- **双端验收过——候选勘误收编**：真头 489e59e 候选=**af181051…746b**（60,227,816 B）；28488a5c…a7e=CHANGELOG 终稿前中间树产物**作废勿引用**（Mac 回滚重建逐字节复得根因确证）；91f9595b=旧头 0973151 物作废。vince-pc 重建 489e59e 逐字节复得 af181051…746b（双端同 sha 三数据点同判：Mac 构建两次恒等+回滚重建+vince-pc 独立重建）。
+- **Mac 全套件本机复跑**：1507 passed+4 skipped+91 subtests（5 failed=darwin 预存五例与 O6 无关）——与 vince-pc 1515+1 skipped+91 subtests 及 CI 四绿合流。
+- **发布链授权**：用户「终审过了就继续发版」→ 合入 → 0.1.23 tag（以 main 构建为准）→ Release → publish.yml → 三验；双编译 PR=合入后独立线（REV-O6-4 时序钉）。
