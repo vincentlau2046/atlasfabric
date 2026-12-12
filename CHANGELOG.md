@@ -4,7 +4,7 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
-## [0.1.31] - 2026-12-12
+## [0.1.31] - 2026-12-12（正式发布） - 2026-12-12
 
 - 产品包 0.1.23（块12 O6 桌面托盘伴侣）：CLI 三入口（`atlasfabric open` 打开控制台 / `atlasfabric tray` 独立只读托盘 / `start --tray` 自有子网关全控随生灭）+ Linux SNI gdbus 驱动骨架（无头静默跳过不炸网关、三态图标推送、控制权分型——非自有网关启停重启不进菜单而非置灰）+ JSON 行协议双平台原生助手后端（协议单 Python 实现，darwin Swift / linux libgio C 同线格式；helper 缺席降级：linux gdbus 骨架回退、darwin 降级 no-op，绝不阻塞；在场即坏 fail-visible）+ 状态轮询三态映射（running/degraded/stopped 判定表驱动、5s 基值退避封顶 60s 成功回基值、状态读面零凭据、1MB 字节预算+读体硬截止、专用 opener 禁环境代理拒重定向）+ 助手源码入仓（contrib/macos/af-tray-helper.swift、contrib/linux/af-tray-helper.c——接口签名自运行时库内嵌 introspection 实证；二进制经双端编译 PR 锁 sha 入库，构建审计新增 magic-byte 白名单（空白名单当块封 N-O6-1 后门），发布时序=源码先行、0.1.23 不等工件（helper 缺席降级面即本版 darwin/linux 交付面，REV-O6-4 时序钉）、工件 PR 于本 PR 合入后独立线跟进）+ e2e 步 36（托盘协议链零桌面依赖：无头 SKIP/缺席降级链/在场即坏/假 helper 全链对真实网关）+ 本轮安全评审收口（状态请求零凭据、代理禁用、字节预算与 deadline、fresh_port 端口段修复抽出独立 PR）。
 

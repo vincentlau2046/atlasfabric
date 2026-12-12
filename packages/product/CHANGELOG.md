@@ -2,7 +2,7 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## [0.1.23] - 2026-12-12（块12 O6 桌面托盘伴侣）
+## [0.1.23] - 2026-12-12（正式发布） — 2026-12-12（块12 O6 桌面托盘伴侣）
 
 ### CLI 三入口
 - `atlasfabric open`：打开控制台 WebUI（缺省解析运行态端口，`--root/--port` 同参；失败 fail-visible exit 1）。
