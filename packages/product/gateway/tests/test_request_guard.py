@@ -120,7 +120,8 @@ class KeyNameFreshnessTest(unittest.TestCase):
         deadline = time.time() + 3
         rows = []
         while time.time() < deadline:
-            _, rows = call(f"{self.base}/api/requests?limit=2")
+            _, rows = call(f"{self.base}/api/requests?limit=2",
+                           headers={"Authorization": "Bearer gw-key-live"})
             if rows.get("requests"):
                 break
             time.sleep(0.1)

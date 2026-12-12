@@ -55,7 +55,8 @@ class RequestLogTest(unittest.TestCase):
         allowed = {"ts", "route", "model", "upstream", "status", "duration_ms", "request_bytes", "response_bytes", "error",
                    "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out",
                    "key_name",  # v4（P2 D5）：审计列——标识名/ID，绝非 key 明文
-                   "pool_summary"}  # v5（块4 T5/N7）：池摘要（C1 固定码，无上游原文）
+                   "pool_summary",  # v5（块4 T5/N7）：池摘要（C1 固定码，无上游原文）
+                   "provider"}  # v6（块10 O4 S6）：provider 归属列（云端转发记账）
         for row in rows:
             self.assertTrue(set(row) <= allowed)
             self.assertNotIn("body", row)

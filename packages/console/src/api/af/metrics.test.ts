@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchMetrics, resolveWindowName } from "./metrics";
+import { fetchMetrics, fetchMetricsWithKey, resolveWindowName } from "./metrics";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -41,11 +41,37 @@ describe("fetchMetrics", () => {
 });
 
 describe("resolveWindowName", () => {
-  it("合法窗口原样返回", () => {
+  it("合法窗口原样返回（S7-⑦a 补 day|month 自然边界窗）", () => {
     expect(resolveWindowName("1h")).toBe("1h");
     expect(resolveWindowName("all")).toBe("all");
+    expect(resolveWindowName("day")).toBe("day");
+    expect(resolveWindowName("month")).toBe("month");
   });
   it("非法值回退 24h", () => {
     expect(resolveWindowName("bogus")).toBe("24h");
+  });
+});
+
+describe("fetchMetricsWithKey（S7-⑦ 钥匙面）", () => {
+  it("key 在场 → Authorization: Bearer 头携带", async () => {
+    let auth: string | null = null;
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      auth = headers.get("Authorization");
+      return new Response(JSON.stringify(SAMPLE), { status: 200 });
+    }));
+    await fetchMetricsWithKey("day", "sk-af-test");
+    expect(auth).toBe("Bearer sk-af-test");
+  });
+
+  it("key 缺席 → 不带凭据头（降级形由响应 restricted_sections 表达）", async () => {
+    let auth: string | null = null;
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      auth = headers.get("Authorization");
+      return new Response(JSON.stringify(SAMPLE), { status: 200 });
+    }));
+    await fetchMetricsWithKey("day", null);
+    expect(auth).toBeNull();
   });
 });

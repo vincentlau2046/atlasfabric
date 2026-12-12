@@ -2,6 +2,7 @@
 # 采集失败不扰数据面：解析失败一律记 0/忽略，绝不向推理路径抛异常。
 from __future__ import annotations
 
+import calendar
 import json
 import math
 import threading
@@ -10,17 +11,40 @@ from collections import deque
 from dataclasses import dataclass
 from itertools import count as _counter
 
-WINDOW_SECONDS = {"1h": 3600, "24h": 86400, "7d": 604800, "all": None}
+# 窗口表（块11 O5 S3）：1h|24h|7d 为 now-秒窗，all 为全历史（None）；
+# day|month 为「自然边界窗」——from_ts 取本地日界/月界而非 now-秒（时区锚
+# =网关本地时区，R-O5-7），值以 "boundary" 标记（计算分支见
+# resolve_window/_boundary_epoch）。
+WINDOW_SECONDS = {"1h": 3600, "24h": 86400, "7d": 604800, "all": None,
+                  "day": "boundary", "month": "boundary"}
+
+
+def _boundary_epoch(name: str, now: float) -> float:
+    """边界窗 from_epoch（R-O5-7，P-O5-1 收编——本裁决推翻 S3 初版 UTC 锚）：
+    day=本地当日零点、month=本地当月一日起。时区锚=网关本地时区（用户
+    「今日/本月」直觉，单机本地网关产品语义）。本地边界 → epoch → 由
+    resolve_window 既有 gmtime 路径格式化为 UTC ISO cutoff（与存储同字节轴，
+    _sql_cutoff 再归一 +00:00 形比较）。DST：mktime tm_isdst=-1 交由本机
+    时区规则解析（不存在/重复的本地零点取近拟值——单机产品可接受）。"""
+    lt = time.localtime(now)
+    if name == "day":
+        return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday,
+                            0, 0, 0, 0, 0, -1))
+    return time.mktime((lt.tm_year, lt.tm_mon, 1, 0, 0, 0, 0, 0, -1))
 
 
 def resolve_window(window: str | None, now: float | None = None) -> tuple[str, str | None]:
-    """窗口名 → (规范名, from_iso)；非法值回退 24h；all → None（全历史）。"""
+    """窗口名 → (规范名, from_iso)；非法值回退 24h；all → None（全历史）；
+    day|month → 本地日界/月界（自然边界窗，R-O5-7），cutoff 以 UTC ISO 呈现。"""
     now = time.time() if now is None else now
     seconds = WINDOW_SECONDS.get(window or "", WINDOW_SECONDS["24h"])
     name = window if window in WINDOW_SECONDS else "24h"
-    if seconds is None:
+    if seconds == "boundary":
+        from_epoch = _boundary_epoch(name, now)
+    elif seconds is None:
         return (name, None)
-    from_epoch = now - seconds
+    else:
+        from_epoch = now - seconds
     return (name, time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(from_epoch)) + "Z")
 
 
@@ -92,27 +116,95 @@ def aggregate_metrics(rows: list[dict], window: str, from_ts: str, to_ts: str) -
             "totals": totals, "by_model": by_model, "by_status": by_status}
 
 
+def aggregate_by_pool(rows: list[dict]) -> list[dict]:
+    """by_pool 池聚合（块11 O5 缺口3，R-O5-6）：pool_summary 行 → 每池
+    总请求/端到端成功率/主力直达 vs 自动兜底次数/耗时 p50/p95/TTFT p50/
+    Tokens 入出。
+
+    独立性红线：本表数据源 = pool_summary 列（池路由请求），与 by_model
+    （model 列 = 物理落点）各自独立计算，严禁合并视图——同一请求两表归置
+    维度不同（走池兜底的请求 by_pool 归池、by_model 归物理落点），数字可
+    不同且必须可不同。口径：
+    - successes/outcome == "ok"（端到端成功）；success_rate = successes/requests；
+    - primary_direct = 未换目标且确有上游调用的请求（fallback_count == 0 且
+      attempt_count > 0）；fallbacks = Σ fallback_count（自动兜底次数）；
+    - 无 admitted 候选的 pool_unavailable 行不计直达也不计兜底；
+    - TTFT 只对有值行取分位（缺失不伪造 0）。
+    纯函数；空输入 → 空表。"""
+    acc: dict[str, dict] = {}
+    for r in rows:
+        ps = r.get("pool_summary")
+        if not isinstance(ps, dict):
+            continue
+        pool = ps.get("pool") or "(unknown)"
+        a = acc.setdefault(pool, {
+            "requests": 0, "successes": 0, "primary_direct": 0, "fallbacks": 0,
+            "durations": [], "ttfts": [], "tokens_in": 0, "tokens_out": 0})
+        a["requests"] += 1
+        if ps.get("outcome") == "ok":
+            a["successes"] += 1
+        fallback_count = _num(ps.get("fallback_count"))
+        a["fallbacks"] += fallback_count
+        if fallback_count == 0 and _num(ps.get("attempt_count")) > 0:
+            a["primary_direct"] += 1
+        a["durations"].append(_num(r.get("duration_ms")))
+        if r.get("ttft_ms") is not None:
+            a["ttfts"].append(int(r["ttft_ms"]))
+        a["tokens_in"] += _num(r.get("tokens_in"))
+        a["tokens_out"] += _num(r.get("tokens_out"))
+    out = []
+    for pool, a in acc.items():
+        out.append({
+            "pool": pool, "requests": a["requests"], "successes": a["successes"],
+            "success_rate": (round(a["successes"] / a["requests"], 6)
+                             if a["requests"] else 0.0),
+            "primary_direct": a["primary_direct"], "fallbacks": a["fallbacks"],
+            "duration_p50_ms": quantile(a["durations"], 0.50),
+            "duration_p95_ms": quantile(a["durations"], 0.95),
+            "ttft_p50_ms": quantile(a["ttfts"], 0.50),
+            "tokens_in": a["tokens_in"], "tokens_out": a["tokens_out"],
+        })
+    out.sort(key=lambda p: (-p["requests"], p["pool"]))
+    return out
+
+
+# R-O5-8（P-O5-3 收编）：by_pool 口径固定说明——存量 NULL pool_summary 行
+# （选择失败入账前的直连/存量行）不计入；不做 (direct) 组（避免直连/池路由
+# 混淆）。响应以 by_pool_note 固定字段呈现。
+BY_POOL_NOTE = ("by_pool 仅统计 pool_summary 在场的池路由请求；存量 NULL "
+                "pool_summary 行不计入口径（不做 (direct) 组，R-O5-8）。")
+
+
 def _escape_label(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
 def render_prometheus(stats: dict, anomalies_count: int, anomalies_by: dict[str, int],
-                      engines_owned: int, version: str) -> str:
-    """Prometheus 文本 0.0.4 导出（指标族见测试）。"""
+                      engines_owned: int, version: str, *,
+                      include_model_series: bool = True) -> str:
+    """Prometheus 文本 0.0.4 导出（指标族见测试）。
+
+    S3c-3（安全评审五批 #1）：include_model_series=False → 模型标签序列
+    （by_model 计数/错误族）剔除，核心无标签序列保留（scrape 兼容面）——
+    受限面由调用方按共享观测授权策略判定；剔除时附固定注释行说明。"""
     lines: list[str] = []
     totals = stats["totals"]
 
     lines.append("# TYPE atlasfabric_requests_total counter")
     lines.append(f"atlasfabric_requests_total {totals['requests']}")
-    lines.append("# TYPE atlasfabric_requests_by_model_total counter")
-    for m in stats["by_model"]:
-        esc = _escape_label(str(m["model"]))
-        lines.append(f'atlasfabric_requests_by_model_total{{model="{esc}"}} {m["requests"]}')
-    lines.append("# TYPE atlasfabric_request_errors_by_model_total counter")
-    for m in stats["by_model"]:
-        if m["errors"]:
+    if include_model_series:
+        lines.append("# TYPE atlasfabric_requests_by_model_total counter")
+        for m in stats["by_model"]:
             esc = _escape_label(str(m["model"]))
-            lines.append(f'atlasfabric_request_errors_by_model_total{{model="{esc}"}} {m["errors"]}')
+            lines.append(f'atlasfabric_requests_by_model_total{{model="{esc}"}} {m["requests"]}')
+        lines.append("# TYPE atlasfabric_request_errors_by_model_total counter")
+        for m in stats["by_model"]:
+            if m["errors"]:
+                esc = _escape_label(str(m["model"]))
+                lines.append(f'atlasfabric_request_errors_by_model_total{{model="{esc}"}} {m["errors"]}')
+    else:
+        lines.append("# restricted: model-labeled series omitted "
+                     "(no valid credential)")
     lines.append("# TYPE atlasfabric_request_duration_ms summary")
     dur_sum = sum(m.get("duration_sum_ms", 0) for m in stats["by_model"])
     lines.append(f"atlasfabric_request_duration_ms_sum {dur_sum}")

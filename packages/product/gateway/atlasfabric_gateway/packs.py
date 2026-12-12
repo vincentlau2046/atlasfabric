@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -41,8 +42,58 @@ def load_catalog() -> list[dict[str, Any]]:
     if not isinstance(packs, list):
         raise ValueError("packs_catalog.json 形态非法（缺 packs 数组）")
     for p in packs:
+        _validate_entry(p)  # S5：条目层白名单/平台键/占位旗标
         validate_manifest(p.get("manifest") or {})
     return packs
+
+
+# ---------- 目录条目层校验（块9 O3 S5；F-4 条目层补强） ----------
+
+# 条目层平台键（粗粒度 OS 族——容器镜像按 OS 表达）；manifest 层 PLATFORM_KEYS
+# 仍为硬件细分词汇，两层各管各的门（条目层拒装在 install handler）。
+_ENTRY_ALLOWED = {"pack_id", "display_name", "summary", "tags", "capability",
+                  "builtin", "risk_level", "platforms", "synthetic_placeholder",
+                  "manifest"}
+_ENTRY_PLATFORM_KEYS = frozenset({"linux", "darwin"})
+
+
+def _validate_entry(entry: dict[str, Any]) -> None:
+    if not isinstance(entry, dict):
+        raise ManifestError("pack entry", "必须是对象")
+    _reject_unknown(entry, _ENTRY_ALLOWED, "pack entry")
+    pid = entry.get("pack_id")
+    if not isinstance(pid, str) or not pid:
+        raise ManifestError("pack entry.pack_id", "必须是非空字符串")
+    manifest = entry.get("manifest")
+    if not isinstance(manifest, dict):
+        raise ManifestError("pack entry.manifest", "必须是对象")
+    if manifest.get("pack_id") != pid:
+        raise ManifestError("pack entry.pack_id", "与 manifest.pack_id 不一致")
+    platforms = entry.get("platforms")
+    if platforms is not None:
+        # platforms（可选）：缺省 = 条目层不做 OS 族门禁（manifest 层仍在）
+        if (not isinstance(platforms, list) or not platforms
+                or not all(isinstance(p, str) and p for p in platforms)):
+            raise ManifestError("pack entry.platforms", "必须是非空字符串数组")
+        if len(set(platforms)) != len(platforms):
+            raise ManifestError("pack entry.platforms", "平台键重复")
+        unknown = set(platforms) - _ENTRY_PLATFORM_KEYS
+        if unknown:
+            raise ManifestError("pack entry.platforms",
+                                f"{sorted(unknown)} 不在条目平台键白名单 "
+                                f"{sorted(_ENTRY_PLATFORM_KEYS)} 内")
+    flag = entry.get("synthetic_placeholder")
+    if flag is not None and not isinstance(flag, bool):
+        raise ManifestError("pack entry.synthetic_placeholder", "必须是布尔值")
+
+
+# S3c-4：docker env 键文法（严格标识符，\Z 全串匹配天然拒空/含 =/NUL/
+# 非 ASCII/前后空白）——直接 spec 与 manifest 派生 spec 同一边界。
+_ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+def env_key_valid(key) -> bool:
+    return isinstance(key, str) and bool(_ENV_KEY_RE.match(key))
 
 
 # ---------- manifest 严格解析（AF 子集，E2；未知键任何层级拒绝） ----------
@@ -51,8 +102,12 @@ _ALLOWED = {
     "pack_id": str, "pack_version": str, "capability": str, "platforms": list,
     "model": dict, "runtime": dict, "resources": dict, "lifecycle": dict,
 }
-_MODEL_ALLOWED = {"id", "parameter_count_b"}
-_RUNTIME_ALLOWED = {"engine", "launch_argv"}
+# 块9 O3 S6：model.path = 宿主权重目录原地引用（挂载不复制）；绝对路径在
+# manifest 校验收敛，在场性在安装门禁 fail-closed（缺失带 cause）。
+_MODEL_ALLOWED = {"id", "parameter_count_b", "path"}
+# 块9 O3 S3（F-1 收编）：docker 形态放行所需字段（image/volumes/env）——
+# runtime.engine=="docker" 走容器字段校验，其余形态仍要求 launch_argv。
+_RUNTIME_ALLOWED = {"engine", "launch_argv", "image", "volumes", "env"}
 _RESOURCES_ALLOWED = {"gpu_role", "disk_mb", "peak_memory_mb"}
 _LIFECYCLE_ALLOWED = {"mode"}
 
@@ -100,16 +155,65 @@ def validate_manifest(m: dict[str, Any]) -> None:
     pcb = model.get("parameter_count_b")
     if not isinstance(pcb, (int, float)) or isinstance(pcb, bool) or pcb <= 0:
         raise ManifestError("model.parameter_count_b", "必须是正数")
+    mpath = model.get("path")  # S6：可选——宿主权重目录原地引用
+    if mpath is not None:
+        if not isinstance(mpath, str) or not mpath:
+            raise ManifestError("model.path", "必须是非空字符串")
+        if not os.path.isabs(mpath):
+            raise ManifestError("model.path", "必须是绝对路径")
     runtime = m.get("runtime")
     if not isinstance(runtime, dict):
         raise ManifestError("runtime", "必须是对象")
     _reject_unknown(runtime, _RUNTIME_ALLOWED, "runtime")
     if not isinstance(runtime.get("engine"), str) or not runtime["engine"]:
         raise ManifestError("runtime.engine", "必须是非空字符串")
-    argv = runtime.get("launch_argv")
-    if (not isinstance(argv, list) or not argv
-            or not all(isinstance(a, str) and a for a in argv)):
-        raise ManifestError("runtime.launch_argv", "必须是非空字符串数组")
+    if runtime["engine"] == "docker":
+        # 块9 O3 S3（5b T1/F-1）：容器形态——launch_argv 互斥（同 spec 层），
+        # image 必填，volumes 条目 host/container 非空且 host 绝对路径
+        if "launch_argv" in runtime:
+            raise ManifestError("runtime.launch_argv",
+                                "docker 形态与 launch_argv 互斥")
+        image = runtime.get("image")
+        if not isinstance(image, str) or not image:
+            raise ManifestError("runtime.image", "docker 形态必须是非空字符串镜像")
+        volumes = runtime.get("volumes")
+        if volumes is not None:
+            if not isinstance(volumes, list):
+                raise ManifestError("runtime.volumes", "必须是数组")
+            for i, vol in enumerate(volumes):
+                if not isinstance(vol, dict):
+                    raise ManifestError(f"runtime.volumes[{i}]", "必须是对象")
+                host, container = vol.get("host"), vol.get("container")
+                if not isinstance(host, str) or not host:
+                    raise ManifestError(f"runtime.volumes[{i}].host",
+                                        "必须是非空字符串")
+                if not os.path.isabs(host):
+                    raise ManifestError(f"runtime.volumes[{i}].host",
+                                        "必须是绝对路径")
+                if not isinstance(container, str) or not container:
+                    raise ManifestError(f"runtime.volumes[{i}].container",
+                                        "必须是非空字符串")
+                if "ro" in vol and not isinstance(vol["ro"], bool):
+                    raise ManifestError(f"runtime.volumes[{i}].ro",
+                                        "必须是布尔值")
+        env = runtime.get("env")
+        if env is not None:
+            if not isinstance(env, dict) or not all(
+                    isinstance(k, str) and isinstance(v, str)
+                    for k, v in env.items()):
+                raise ManifestError("runtime.env", "必须是字符串到字符串的对象")
+            bad_keys = [k for k in env if not env_key_valid(k)]
+            if bad_keys:  # S3c-4 + S3d-5：键文法——不回显原始键串（日志
+                # 注入/泄漏面），只报字段名 + 坏键计数 + 期望文法
+                raise ManifestError(
+                    "runtime.env",
+                    f"{len(bad_keys)} 个键不符合 [A-Za-z_][A-Za-z0-9_]* "
+                    f"文法（键内容不予回显）")
+    else:
+        argv = runtime.get("launch_argv")
+        if (not isinstance(argv, list) or not argv
+                or not all(isinstance(a, str) and a for a in argv)):
+            raise ManifestError("runtime.launch_argv", "必须是非空字符串数组")
     resources = m.get("resources")
     if not isinstance(resources, dict):
         raise ManifestError("resources", "必须是对象")
@@ -393,7 +497,43 @@ def admit(manifest: dict[str, Any], policy: dict[str, int],
 # ---------- 引擎 spec 生成（E6 桥；端口/argv 由调用方解析注入） ----------
 
 def build_engine_spec(manifest: dict[str, Any], *, engine_id: str, port: int,
-                      argv: list[str], ready_timeout: int = 10) -> dict[str, Any]:
+                      argv: list[str] | None = None, ready_timeout: int = 10,
+                      image_override: str | None = None,
+                      synthetic_placeholder: bool = False) -> dict[str, Any]:
+    runtime = manifest.get("runtime") or {}
+    if runtime.get("engine") == "docker":
+        # 块9 O3 S5：容器形态 spec——image 取 override 优先（R-O3-2：真镜像
+        # 走安装请求，catalog 公开文件永不写真名/永不回写）。S3b-2：manifest
+        # env 通道随桥携带，边界由 install worker 的 _validate_engines 同一
+        # 校验收口（保护键拒绝）。S3b-3：占位条目旗标随桥落 spec——发射期
+        # 据此加 --pull=never（合成镜像永不外拉公共 registry）。
+        spec: dict[str, Any] = {
+            "type": "docker",
+            "image": image_override or runtime.get("image"),
+            "models": [(manifest.get("model") or {}).get("id")],
+            "port": port,
+            "gpu_role": (manifest.get("resources") or {}).get("gpu_role", "none"),
+            "ready_timeout": ready_timeout,
+        }
+        if runtime.get("env"):
+            spec["env"] = dict(runtime["env"])
+        # 块9 O3 S6（B5-17）：原地模型引用——manifest 声明的宿主权重目录只读
+        # 挂载进容器（不复制权重）；runtime.volumes 一并随桥携带（spec 层同一
+        # 校验器复查 host 绝对路径与 denylist）。容器挂点 = /models/<model-id>。
+        model = manifest.get("model") or {}
+        volumes = [dict(v) for v in (runtime.get("volumes") or [])]
+        mpath = model.get("path")
+        if isinstance(mpath, str) and mpath:
+            volumes.append({"host": mpath,
+                            "container": f"/models/{model.get('id') or 'model'}",
+                            "ro": True})
+        if volumes:
+            spec["volumes"] = volumes
+        if synthetic_placeholder:
+            spec["synthetic_placeholder"] = True
+            # S3e-2(a)：no-pull 政策持久化——旧 spec 缺旗标/镜像换名仍受保护
+            spec["pull_policy"] = "never"
+        return spec
     return {
         "type": "generic",
         "models": [(manifest.get("model") or {}).get("id")],

@@ -8,6 +8,7 @@ import json
 import os
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -68,6 +69,116 @@ class StartFailed(EngineOpError):
 class ProbeError(EngineOpError):
     code = "probe_failed"
     http = 500
+
+
+class DockerUnavailable(EngineOpError):
+    """B5-15：docker CLI/daemon 缺失 fail-visible（不重试；管理面 502 同族）。"""
+    code = "docker_unavailable"
+    http = 502
+
+
+_DOCKER_NAME_PREFIX = "af-"  # 自有容器名空间红线：AF 只处置 af-<engine_id>
+_DOCKER_CMD_TIMEOUT_S = 10   # inspect/version/rm 有界；run 不限时（拉取镜像合法耗时）
+# docker stop 专属预算：grace -t 10 吃满（PID 1 未装 SIGTERM 处理的容器——
+# python http.server 等——SIGTERM 被内核对 PID 1 的默认忽略语义吞掉，实测
+# 10.17s 才收场）+ 守护进程开销余量；预算 ≤ grace 时停止恒超时误报
+# docker_stop_failed（S10 隔离 docker e2e @docker 29.1.3 实证）
+_DOCKER_STOP_TIMEOUT_S = 30
+SYNTHETIC_IMAGE_PREFIX = "af-synthetic/"  # S3c-5：合成镜像保留命名空间（永不外拉）
+
+
+def resolve_launch_argv(argv: list[str], params: dict | None) -> list[str]:
+    """launch.argv 参数占位符替换（块11 O5 缺口4，R-O5-3）：
+    spec.params:{ctx_size, batch_size} → 模板 {ctx}/{batch_size}。
+
+    三态：有 params 有占位符 → 替换；有 params 无占位符 → argv 原样；
+    无 params → argv 原样（逐字节不变）。params 由写路径 _validate_engines
+    把关（结构化两键齐备、正 int）；此处防御性取值——仅正值 int 参与替换
+    （手改 engines.json 的半形 params 不产生 "None"/异常串注入 argv，缺值
+    占位符原样保留、引擎侧 fail-visible），且不原地改写入参。"""
+    if not isinstance(params, dict):
+        return list(argv)
+    out = list(argv)
+    ctx = params.get("ctx_size")
+    batch = params.get("batch_size")
+    if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
+        out = [a.replace("{ctx}", str(ctx)) for a in out]
+    if isinstance(batch, int) and not isinstance(batch, bool) and batch > 0:
+        out = [a.replace("{batch_size}", str(batch)) for a in out]
+    return out
+
+
+def normalize_image_ref(image) -> str:
+    """S3d-4 + S3e-2(b)：Docker 引用归一——剥 @digest（repo 段取 @ 前）、
+    registry-1.docker.io/、index.docker.io/、docker.io/ 前缀并小写（结果仅
+    用于保留命名空间比较，发射仍用原文）。"""
+    ref = str(image or "").strip().lower()
+    ref = ref.split("@", 1)[0]  # digest 形式：repo 段取 @ 前
+    for prefix in ("registry-1.docker.io/", "index.docker.io/", "docker.io/"):
+        if ref.startswith(prefix):
+            ref = ref[len(prefix):]
+            break
+    return ref
+
+# S3b-1/S3c-3（R-O3-7 v1 口径）：bind-mount 宿主路径 denylist——spec 写入者
+# 本就持有 launch.argv=宿主任意执行（可写挂载对其不构成提权），本门封的是
+# 「容器内工作负载（外部镜像，信任面不同）触达宿主密钥/容器运行时」：根路径、
+# socket 文件、docker/containerd/podman 运行时 socket 名、系统目录（运行时
+# socket/凭据聚集地）。denylist 宁可误拒不可漏放；`..` 不做字符串特判——
+# 统一 realpath 归一后过检查；完整 operator-owned allowlist 重审窗口=收官
+# 审计（评审三批 #2：目录型 socket 暴露=同窗口重审）。
+_RUNTIME_SOCKET_MARKS = ("docker", "containerd", "podman")
+_SYSTEM_DIR_DENYLIST = ("/proc", "/sys", "/dev", "/run", "/var/run", "/etc")
+
+
+def _container_name(engine_id: str) -> str:
+    return f"{_DOCKER_NAME_PREFIX}{engine_id}"
+
+
+def mount_field_issue(value: str) -> str | None:
+    """S3c-1：--mount 结构化语法字段文法——host/container 含 `:` `,` 或空白
+    会被 Docker 另行切分（校验串≠实际挂载的解析歧义），一律拒绝。"""
+    if any(c in value for c in (":", ",")) or any(c.isspace() for c in value):
+        return (f"must not contain ':', ',' or whitespace"
+                f"（结构化 --mount 字段文法：{value!r}）")
+    return None
+
+
+def bind_mount_host_issues(host: str) -> list[str]:
+    """docker volumes host 路径 v1 安全检查（S3b-1/S3c-3/S3d-3；写路径校验
+    与发射重检共用同一实现）；返回 issue 片段列表。denylist 条目比较前各自
+    realpath（平台无谓——macOS 别名 /var/run→/private/var/run 同族）。"""
+    issues: list[str] = []
+    real = os.path.realpath(host)  # 归一（含 ..、symlink 解析；缺失路径按词法）
+    if real == os.sep:
+        issues.append("must not be the filesystem root（/）")
+    for d in _SYSTEM_DIR_DENYLIST:
+        d_real = os.path.realpath(d)  # S3d-3：条目亦归一
+        if real == d_real or real.startswith(d_real + os.sep):
+            issues.append(f"must not bind a system directory（{d_real}/ 之下）")
+            break
+    for p in dict.fromkeys((host, real)):
+        try:
+            if stat.S_ISSOCK(os.stat(p).st_mode):
+                issues.append(f"must not be a socket file（{p}）")
+                break
+        except OSError:
+            pass  # 不存在/不可 stat：交由发射期与 manifest 派生面处置
+    for p in dict.fromkeys((host, real)):
+        base = os.path.basename(p).lower()
+        if base.endswith(".sock") and any(m in base
+                                          for m in _RUNTIME_SOCKET_MARKS):
+            issues.append(f"must not reference a container runtime socket（{p}）")
+            break
+    return issues
+
+
+def bind_mount_launch_issues(host: str) -> list[str]:
+    """S3c-2（TOCTOU）：发射时重检——写路径校验与发射之间路径可被替换
+    （symlink/swap）；缺省/不可解析即拒。"""
+    if not os.path.exists(host):
+        return [f"path does not exist at launch（{host}）"]
+    return bind_mount_host_issues(host)
 
 
 def _now() -> str:
@@ -202,7 +313,7 @@ class _LifecycleMutex:
 
 
 class EngineManager:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, runner=None, clock=None):
         self.root = Path(root)
         self.store = StateStore(root)
         self.lock = _LifecycleMutex()  # 生命周期互斥（R4/F4）；跨进程由 gateway.lock 保证
@@ -210,18 +321,209 @@ class EngineManager:
         self._health_fail: dict[str, int] = {}
         self.anomaly_sink = None  # ③-3：健康断连事件回调（make_server 注入）
         self._error_notified: set[str] = set()
+        # S4：docker CLI 子进程调用面（可注入；默认 subprocess.run）——仅容器
+        # 发射路径使用，进程发射路径 subprocess.Popen 零改动（R-O3-5）
+        self._runner = runner if runner is not None else subprocess.run
+        # S9：idle reaper 时基（epoch 秒，与账本 started_at 同一时间基）与
+        # 数据面在途/活动记账（内存态，重启归零=重新计时）
+        self._clock = clock if clock is not None else time.time
+        self._inflight_lock = threading.Lock()
+        self._inflight: dict[str, int] = {}
+        self._last_activity: dict[str, float] = {}
+        # S9b-4：代际绑定——换代（停止/ forget）+1，旧请求 end 自动 no-op；
+        # S9b-3：draining 标记（reaper 判停后、stop 完成前新请求按未就绪改道）
+        self._generation: dict[str, int] = {}
+        self._draining: set[str] = set()
+        # S7：引擎健康快照缓存（EngineHealthMonitor 独立节拍写入；数据面/
+        # 池就绪门快照读，不在此现做探活）。S7b-2：观测绑运行实例代 + 探活
+        # 目标身份（端口+health 路径）；S7b-1：新鲜度窗口（过期=未观测）。
+        self._health_cache: dict[str, dict] = {}
+        self.health_ttl_s: float = 90.0  # make_server 按 2×采集节拍覆写
+
+    # ---- 数据面在途/活动记账（S9；mgr 由 server 数据面喂给） ----
+    def current_generation(self, engine_id: str) -> int:
+        """当前运行实例代（S9b-加2：数据面在所有权门捕获，准入时复核）。"""
+        with self._inflight_lock:
+            return self._generation.get(engine_id, 1)
+
+    def request_begin(self, engine_id: str,
+                      expected_generation: int | None = None) -> int | None:
+        """占额并返回代际令牌（S9b-4）；draining 中（S9b-3：idle 归还判停
+        与 stop 完成之间）→ None——调用方按未就绪处置（池面换候选/直连
+        local_not_ready），被拒请求不占额不刷 idle 计时（S9b-2 同口径）。
+        S9b-加2：expected_generation（所有权门捕获代）≠ 当前代 → None——
+        引擎在门与准入之间换代（停后再启/收编）按未就绪处置；已停代的代际
+        不可用直至新 start/adopt 发布新运行时。"""
+        with self._inflight_lock:
+            if engine_id in self._draining:
+                return None
+            gen = self._generation.setdefault(engine_id, 1)
+            if expected_generation is not None and gen != expected_generation:
+                return None  # 门后代际已变：按未就绪处置（重验由下次准入承担）
+            self._inflight[engine_id] = self._inflight.get(engine_id, 0) + 1
+            self._last_activity[engine_id] = self._clock()
+            return gen
+
+    def request_end(self, engine_id: str, token: int | None = None) -> None:
+        """释放一次在途；token 与当前代不匹配（S9b-4：引擎换代后旧请求的
+        end）→ no-op。token=None 为兼容形态（无条件递减）。"""
+        with self._inflight_lock:
+            if token is not None and token != self._generation.get(engine_id):
+                return  # 旧代请求：计数已随换代清零，不得递减新代
+            self._inflight[engine_id] = max(0, self._inflight.get(engine_id, 0) - 1)
+            self._last_activity[engine_id] = self._clock()
+
+    def note_activity(self, engine_id: str) -> None:
+        with self._inflight_lock:
+            self._last_activity[engine_id] = self._clock()
+
+    def inflight_count(self, engine_id: str) -> int:
+        with self._inflight_lock:
+            return self._inflight.get(engine_id, 0)
+
+    def last_activity(self, engine_id: str) -> float | None:
+        with self._inflight_lock:
+            return self._last_activity.get(engine_id)
+
+    def _forget_runtime_counters(self, engine_id: str) -> None:
+        # 引擎停止即清零（重启后自 started_at 重新起算——F-B 零流量口径）；
+        # S9b-4：换代 +1——旧代在途请求的 end 自动 no-op
+        with self._inflight_lock:
+            self._inflight.pop(engine_id, None)
+            self._last_activity.pop(engine_id, None)
+            self._generation[engine_id] = self._generation.get(engine_id, 1) + 1
+            self._draining.discard(engine_id)  # S9b-3：账目已清，解除改道
+        self._health_cache.pop(engine_id, None)  # S7：停止即出健康账
+
+    # ---- 引擎健康快照（S7；EngineHealthMonitor 独立节拍写入） ----
+    def note_health(self, engine_id: str, state: str, spec: dict | None = None,
+                    generation: int | None = None) -> bool:
+        """健康采集节拍写入快照（healthy/starting/unhealthy）；调用方 =
+        EngineHealthMonitor 节拍与 start 就绪门播种——绝不逐请求探活。
+        S7b-2：观测绑发布时的运行实例代（generation ≠ 当前代 = 迟到发布，
+        拒收不覆盖）与探活目标身份（spec 端口 + health 路径）。"""
+        with self._inflight_lock:
+            current = self._generation.get(engine_id, 1)
+            gen = current if generation is None else generation
+            if gen != current:
+                return False  # 旧代观测：不入账（引擎已重启/换代）
+            entry = {"state": state, "ts": self._clock(), "gen": gen}
+            if isinstance(spec, dict):
+                entry["port"] = spec.get("port")
+                entry["health_url"] = spec.get("health_url")
+            self._health_cache[engine_id] = entry
+            return True
+
+    def cached_health(self, engine_id: str, spec: dict | None = None) -> str | None:
+        """快照读（S7b-1 新鲜度 + S7b-2 代际/身份核验）：entry 过期、代际
+        不符、或身份（spec 给出时：端口+health 路径）与当前不符 → None
+        （not-ready——fail-closed，不放行无凭据观测）。"""
+        entry = self._health_cache.get(engine_id)
+        if not isinstance(entry, dict):
+            return None
+        if self._clock() - entry.get("ts", 0) > self.health_ttl_s:
+            return None  # 过期观测 = 未观测（F-A：缺失/过期不吸流）
+        with self._inflight_lock:
+            if entry.get("gen") != self._generation.get(engine_id, 1):
+                return None  # 旧代观测
+        if spec is not None:
+            if entry.get("port") != spec.get("port") or \
+                    entry.get("health_url") != spec.get("health_url"):
+                return None  # 探活目标身份与当前 spec 不符
+        return entry.get("state")
+
+    def docker_published_ports(self, engine_id: str, spec: dict,
+                               timeout: float = _DOCKER_CMD_TIMEOUT_S) -> set | None:
+        """S7b-3：docker 形态容器实际发布端口（{"<port>/tcp"} 集）；
+        不可核验（解析失败/无映射）→ None（调用方跳过 HTTP 探测记
+        not-ready）。timeout 由调用方按剩余预算钳制（S7b-4）。"""
+        r = self._docker(["docker", "inspect", "--format",
+                          "{{json .NetworkSettings.Ports}}",
+                          _container_name(engine_id)], timeout=timeout)
+        if r is None or getattr(r, "returncode", 1) != 0:
+            return None
+        try:
+            ports = json.loads(r.stdout)
+            out = set()
+            for key, bindings in (ports or {}).items():
+                if bindings:
+                    out.add(key)
+            return out or None
+        except (ValueError, AttributeError):
+            return None
 
     # ---- 分类 ----
     def classify(self, engine_id: str, spec: dict) -> tuple[str, int | None]:
         """→ ("owned"|"foreign"|"stopped", pid_or_owner)。探针失败抛 ProbeError。
         纯读（评审 F1）：不做账本清理写副作用——view/推理/derive 并发调用本方法，
         写副作用会在 start 就绪窗内误清在途账本 → 慢启动引擎降级 foreign 不可管理。
-        清理职责归 stop（本就清账本）与 reconcile（cleared_stale_ledger）。"""
+        清理职责归 stop（本就清账本）与 reconcile（cleared_stale_ledger）。
+        S4：docker 形态走 `docker inspect` 按容器名三态（running→owned /
+        名存非 running→stopped / 端口被非 AF 持有→foreign）——归属边界是
+        af-<engine_id> 名空间（红线），不按账本 pid。"""
+        if spec.get("type") == "docker":
+            return self._classify_docker(engine_id, spec)
         port = spec["port"]
         entry = self.store.read()["engines"].get(engine_id)
         owner = port_owner(port)
         if entry and pid_alive(entry.get("pid")) and owner == entry.get("pid"):
             return "owned", entry["pid"]
+        if owner is not None:
+            return "foreign", owner
+        return "stopped", None
+
+    # ---- docker 容器形态（块9 O3 S4；5b T2 收编） ----
+    def _docker(self, argv: list[str], *, timeout: int | None = _DOCKER_CMD_TIMEOUT_S):
+        """有界 docker CLI 调用；CLI 缺失/超时 → DockerUnavailable（B5-15
+        fail-visible，不重试）。非零退出按调用方语义处置（run→StartFailed（F-C）、
+        inspect→对象三态、stop→docker_stop_failed），不在此处吞并。"""
+        try:
+            return self._runner(argv, capture_output=True, text=True,
+                                timeout=timeout)
+        except FileNotFoundError as exc:
+            raise DockerUnavailable(f"docker CLI 缺失（{argv[0]}）") from exc
+        except subprocess.SubprocessError as exc:
+            raise DockerUnavailable(f"docker 调用失败（{' '.join(argv[:2])}）: "
+                                    f"{exc}") from exc
+
+    def _docker_alive(self) -> None:
+        """daemon 可达性门（管理操作前）；不可达 → DockerUnavailable。"""
+        r = self._docker(["docker", "version", "--format",
+                          "{{.Server.Version}}"])
+        if getattr(r, "returncode", 1) != 0:
+            raise DockerUnavailable("docker daemon 不可达："
+                                    f"{(r.stderr or '').strip()[:300]}")
+
+    def _docker_inspect_running(self, name: str) -> bool | None:
+        """容器按名三态查询：True=running / False=存在非 running /
+        None=名不存在。daemon 不可用 → DockerUnavailable。"""
+        r = self._docker(["docker", "inspect", "--format",
+                          "{{json .State}}", name])
+        if getattr(r, "returncode", 1) != 0:
+            # 「对象不存在」按小写匹配：旧版 stderr「Error: No such object: …」、
+            # docker 29.x 起「error: no such object: …」——大小写漂移不得误判
+            # docker_unavailable（S10 隔离 docker e2e @docker 29.1.3 实证）
+            if "no such object" in (r.stderr or "").lower():
+                return None
+            raise DockerUnavailable(f"docker inspect 失败（exit={r.returncode}）："
+                                    f"{(r.stderr or '').strip()[:300]}")
+        try:
+            state = json.loads(r.stdout)
+            return bool(state.get("Running"))
+        except (ValueError, AttributeError) as exc:
+            raise ProbeError(f"docker inspect 输出不可解析: {exc}") from exc
+
+    def _docker_container_id(self, name: str) -> str:
+        r = self._docker(["docker", "inspect", "--format", "{{.Id}}", name])
+        return (r.stdout or "").strip()
+
+    def _classify_docker(self, engine_id: str, spec: dict) -> tuple[str, str | None]:
+        running = self._docker_inspect_running(_container_name(engine_id))
+        if running:
+            return "owned", _container_name(engine_id)
+        if running is False:
+            return "stopped", None
+        owner = port_owner(spec["port"])
         if owner is not None:
             return "foreign", owner
         return "stopped", None
@@ -235,7 +537,11 @@ class EngineManager:
             if kind == "foreign":
                 raise ForeignPort(f"端口 {spec['port']} 已被 PID {owner} 持有（非 AF 账本）",
                                   owner_pid=owner)
-            argv = spec["launch"]["argv"]
+            if spec.get("type") == "docker":
+                return self._start_docker(engine_id, spec)  # 锁内（RLock 重入面同 switch）
+            # 块11 O5 缺口4（S4）：params 占位符替换在发射沿生效——改 params
+            # 不打断在途流，下次 start 才传导（声明≠运行值契约同向）。
+            argv = resolve_launch_argv(spec["launch"]["argv"], spec.get("params"))
             env = {**os.environ, **spec["launch"].get("env", {})}
             log_dir = self.root / "logs" / "engines"
             log_dir.mkdir(parents=True, exist_ok=True)
@@ -258,8 +564,11 @@ class EngineManager:
                 self._kill_process_group(proc.pid, grace=3)
                 self.store.set_engine(engine_id, None)
                 raise
+            health = self.probe_health(spec)
+            # S7：启动即播种健康快照（S7b-2：绑 spec 身份与当前代）
+            self.note_health(engine_id, health, spec=spec)
             return {"status": "started", "pid": proc.pid, "port": spec["port"],
-                    "health": self.probe_health(spec)}
+                    "health": health}
 
     def _wait_ready(self, engine_id: str, spec: dict,
                     proc: subprocess.Popen | None = None) -> None:
@@ -286,6 +595,95 @@ class EngineManager:
                   else f"端口 {spec['port']} 已监听但 HTTP 健康未就绪")
         raise StartFailed(f"引擎 {timeout}s 内未就绪（{reason}）"
                           f"{self._log_tail_block(engine_id)}")
+
+    def _start_docker(self, engine_id: str, spec: dict) -> dict:
+        """容器发射（块9 O3 S4；调用方持锁）。发射命令形（R-O3-1 gpu_role 映射、
+        S3c-1 结构化挂载）：
+        docker run -d --name af-<engine_id> -p <port>:<port>
+          [--mount type=bind,source=<host>,target=<container>[,readonly]]
+          [-e K=V] [--gpus all] [--pull=never] <image>。
+        F-C：run 中途失败（拉取失败/端口竞态/daemon 掉线）→ StartFailed 族收场
+        + docker stderr 摘要 + 账本不落 container_id（不落半态）；run 成功后
+        就绪门失败同样回滚（rm 容器 + 清账本）。红线：只以 af-<engine_id> 名
+        寻址自有容器。"""
+        self._docker_alive()  # B5-15：CLI/daemon 缺失 fail-visible，不重试
+        port = spec["port"]
+        name = _container_name(engine_id)
+        for vol in spec.get("volumes") or []:
+            # S3d-1：发射前两字段全量校验（分隔符/空白 + container 绝对路径）
+            # ——持久化 spec（升级前旧形态）绕过写侧校验也在发射面被拒
+            for field in ("host", "container"):
+                value = vol.get(field)
+                if not isinstance(value, str) or not value \
+                        or not os.path.isabs(value):
+                    raise StartFailed(
+                        f"bind-mount {field} 必须是非空绝对路径"
+                        f"（{value!r}）")
+                field_issue = mount_field_issue(value)
+                if field_issue:
+                    raise StartFailed(
+                        f"bind-mount {field} {field_issue}")
+            # S3c-2（TOCTOU）：发射时重跑同一 bind-mount denylist（写路径
+            # 校验与发射之间路径可被替换）；缺省/不可解析即拒（StartFailed
+            # 族收场，账本不落半态）
+            issues = bind_mount_launch_issues(vol["host"])
+            if issues:
+                raise StartFailed(
+                    f"bind-mount 安全检查未通过（{vol['host']}）："
+                    f"{'；'.join(issues)}")
+        argv = ["docker", "run", "-d", "--name", name, "-p", f"{port}:{port}"]
+        for vol in spec.get("volumes") or []:
+            # S3c-1 + S3d-2 + S3e-1：结构化 --mount，source 传 realpath 结果
+            # （校验对象=挂载对象）；mount_field_issue 对最终序列化的 source
+            # 与 target 各跑一遍（realpath 解析名含分隔符同样拒）
+            source = os.path.realpath(vol["host"])
+            for field, value in (("source", source),
+                                 ("target", vol["container"])):
+                field_issue = mount_field_issue(value)
+                if field_issue:
+                    raise StartFailed(
+                        f"bind-mount {field} {field_issue}")
+            mount = (f"type=bind,source={source},"
+                     f"target={vol['container']}")
+            if vol.get("ro"):
+                mount += ",readonly"
+            argv += ["--mount", mount]
+        env = spec.get("env") or {}
+        for key in sorted(env):  # 序稳定：同 spec 同命令形
+            argv += ["-e", f"{key}={env[key]}"]
+        if spec.get("gpu_role") in ("exclusive", "shared"):  # R-O3-1
+            argv += ["--gpus", "all"]
+        if spec.get("synthetic_placeholder") or \
+                spec.get("pull_policy") == "never" or \
+                normalize_image_ref(spec.get("image")).startswith(
+                    SYNTHETIC_IMAGE_PREFIX):
+            # S3b-3 + S3c-5 + S3d-4 + S3e-2(a)（R-O3-2 供应链面收口）：
+            # no-pull = 占位旗标 OR 持久字段 OR 归一后落保留命名空间——缺
+            # 镜像时绝不外拉公共 registry 同名镜像
+            argv += ["--pull=never"]
+        argv.append(spec["image"])
+        try:
+            run = self._docker(argv, timeout=None)  # 拉取镜像合法耗时，不限时
+        except DockerUnavailable as exc:
+            raise StartFailed(f"docker run 失败：{exc.detail}") from exc
+        if run.returncode != 0:
+            raise StartFailed(f"docker run 失败（exit={run.returncode}）："
+                              f"{(run.stderr or '').strip()[:500]}")
+        container_id = (run.stdout or "").strip()
+        self.store.set_engine(engine_id, {"container_id": container_id,
+                                          "port": port, "started_at": _now()})
+        try:
+            self._wait_ready(engine_id, spec)
+        except EngineOpError:
+            self._docker(["docker", "rm", "-f", name])  # 尽力回滚（rm 失败不吞异常——
+            # _docker 只对 CLI 缺失/超时抛；对象不存在按 no-op 返回）
+            self.store.set_engine(engine_id, None)
+            self._forget_runtime_counters(engine_id)  # S9：计数清零
+            raise
+        health = self.probe_health(spec)
+        self.note_health(engine_id, health, spec=spec)  # S7b-2：绑身份/代
+        return {"status": "started", "container_id": container_id,
+                "port": port, "health": health}
 
     def _log_tail_block(self, engine_id: str, lines: int = 20,
                         max_chars: int = 2000) -> str:
@@ -350,11 +748,14 @@ class EngineManager:
             if kind == "foreign":
                 raise ForeignPort(f"端口 {spec['port']} 由 PID {owner} 持有，非 AF 自有，拒绝停止",
                                   owner_pid=owner)
+            if spec.get("type") == "docker":
+                return self._stop_docker(engine_id, spec)  # 锁内
             entry = self.store.read()["engines"].get(engine_id)
             pid = entry.get("pid") if entry else None
             if not pid or not pid_alive(pid):
                 # 账本无在跑进程 → 已停（含声明被改后端口失配但进程已死的形态）
                 self.store.set_engine(engine_id, None)
+                self._forget_runtime_counters(engine_id)  # S9：计数清零
                 if self.store.get_sleeping() == engine_id:
                     self.store.set_sleeping(None)
                 return {"status": "already_stopped"}
@@ -363,6 +764,7 @@ class EngineManager:
             # 不得使运行进程失控——只清账本不杀进程会孤儿化引擎。
             self._kill_process_group(pid, grace=10)
             self.store.set_engine(engine_id, None)
+            self._forget_runtime_counters(engine_id)  # S9：计数清零
             if self.store.get_sleeping() == engine_id:
                 self.store.set_sleeping(None)
             note = None
@@ -373,6 +775,32 @@ class EngineManager:
             except ProbeError:
                 note = "port release unverified (probe failed)"
             return {"status": "stopped", **({"note": note} if note else {})}
+
+    def _stop_docker(self, engine_id: str, spec: dict) -> dict:
+        """容器停止（调用方持锁）：docker stop（grace 10s，与进程停同宽限）→
+        docker rm；容器不在跑 → already_stopped（只清账本，不发容器处置命令）。
+        红线：docker 命令恒以 af-<engine_id> 名寻址自有容器。"""
+        self._docker_alive()  # B5-15：CLI/daemon 缺失 fail-visible，不重试
+        name = _container_name(engine_id)
+        running = self._docker_inspect_running(name)
+        if not running:
+            self.store.set_engine(engine_id, None)
+            self._forget_runtime_counters(engine_id)  # S9：计数清零
+            if self.store.get_sleeping() == engine_id:
+                self.store.set_sleeping(None)
+            return {"status": "already_stopped"}
+        r = self._docker(["docker", "stop", "-t", "10", name],
+                         timeout=_DOCKER_STOP_TIMEOUT_S)
+        if r.returncode != 0:
+            raise EngineOpError(f"docker stop 失败（exit={r.returncode}）："
+                                f"{(r.stderr or '').strip()[:300]}",
+                                code="docker_stop_failed", http=502)
+        self._docker(["docker", "rm", name])
+        self.store.set_engine(engine_id, None)
+        self._forget_runtime_counters(engine_id)  # S9：计数清零
+        if self.store.get_sleeping() == engine_id:
+            self.store.set_sleeping(None)
+        return {"status": "stopped"}
 
     def _kill_process_group(self, pid: int, grace: float) -> None:
         for sig, wait_s in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
@@ -433,6 +861,12 @@ class EngineManager:
     # ---- 显式收编（R2 修订：不自动收养；等价所有权交接的人工动作） ----
     def adopt(self, engine_id: str, spec: dict) -> dict:
         with self.lock:
+            if spec.get("type") == "docker":
+                # 容器归属边界 = af-<id> 名空间（classify 三态直接判定），
+                # 无「外部进程收编」语义；孤儿容器由 reconcile 收敛
+                raise EngineOpError("docker 引擎不支持 adopt（容器归属由名空间判定，"
+                                    "孤儿容器经 reconcile 收敛）",
+                                    code="adopt_not_supported_for_docker", http=400)
             kind, owner = self.classify(engine_id, spec)
             if kind == "owned":
                 raise EngineOpError("already owned", code="engine_already_running", http=409)
@@ -447,6 +881,9 @@ class EngineManager:
         actions: list[str] = []
         with self.lock:
             for eid, spec in engines_cfg.items():
+                if spec.get("type") == "docker":
+                    actions.extend(self._reconcile_docker(eid, spec))
+                    continue
                 entry = self.store.read()["engines"].get(eid)
                 if entry and not pid_alive(entry.get("pid")):
                     owner = port_owner(spec["port"])
@@ -461,6 +898,29 @@ class EngineManager:
                 else:
                     actions.append(f"untracked: {eid} (未启动)")
         return {"actions": actions}
+
+    def _reconcile_docker(self, eid: str, spec: dict) -> list[str]:
+        """docker 形态 reconcile（S4）：af-<eid> 容器三态对账——running 而账本
+        无 container_id = 孤儿容器（run 与账本写之间进程亡/写失败），按名空间
+        红线收编（container_id 落账、容器在跑）；账本有而容器不在跑 = 陈旧账
+        清除；其余 confirmed/untracked。"""
+        try:
+            running = self._docker_inspect_running(_container_name(eid))
+        except DockerUnavailable:
+            return [f"docker_unavailable: {eid} (reconcile skipped)"]
+        entry = self.store.read()["engines"].get(eid)
+        if running:
+            if entry and entry.get("container_id"):
+                return [f"confirmed: {eid} "
+                        f"(container {str(entry.get('container_id'))[:12]})"]
+            cid = self._docker_container_id(_container_name(eid))
+            self.store.set_engine(eid, {"container_id": cid, "port": spec["port"],
+                                        "started_at": _now(), "adopted": True})
+            return [f"adopted_orphan_container: {eid} (container {cid[:12]})"]
+        if entry and entry.get("container_id"):
+            self.store.set_engine(eid, None)
+            return [f"cleared_stale_container_ledger: {eid} (container not running)"]
+        return [f"untracked: {eid} (未启动)"]
 
     # ---- sleep/wake（R6：wake = 停 + 重部署，IF vLLM 同语义） ----
     def sleep(self, engine_id: str, spec: dict) -> dict:
@@ -581,19 +1041,25 @@ class EngineManager:
                     rolled.append(old)
                 try:
                     out = self.start(target, spec)
-                except EngineOpError as exc:
+                except (EngineOpError, OSError) as exc:
+                    # S8（D7②）：裸 OSError（可执行文件缺失等 Popen 形失败）与
+                    # EngineOpError 同归回滚路径——已停的 rolled 引擎先回拉再以
+                    # StartFailed（带回滚明细）收场，不得逃逸 switch；回滚重启
+                    # 自身的 OSError 同样记 failed 明细而非穿出。
+                    detail = getattr(exc, "detail", None) or str(exc)
                     rollback = []
                     for old in rolled:
                         try:
                             self.start(old, engines_cfg[old])
                             rollback.append({"engine": old, "status": "succeeded"})
-                        except EngineOpError as exc2:
+                        except (EngineOpError, OSError) as exc2:
                             rollback.append({"engine": old, "status": "failed",
                                              "detail": str(exc2)})
-                    raise StartFailed(f"切换失败: {exc.detail}",
+                    raise StartFailed(f"切换失败: {detail}",
                                       rollback=rollback) from exc
                 return {"status": "started", "engine": target, "stopped": rolled,
-                        "pid": out["pid"]}
+                        **({"pid": out["pid"]} if "pid" in out else
+                           {"container_id": out["container_id"]})}
             finally:
                 self.switch_target = None
         finally:
@@ -611,13 +1077,93 @@ class EngineManager:
             self.store.set_sleeping(None)
             return {"status": "reset", "stopped": stopped}
 
+    # ---- idle 到期归还（S9，D7②；F-B 采入） ----
+    def reap_idle_once(self, engines_cfg: dict, *, now=None,
+                       cancelled=None) -> list[str]:
+        """扫描一轮 idle_timeout_s 到期的 owned 引擎并走既有 stop（显存/内存
+        全归还）。到期条件 = owned ∧ 无在途请求 ∧ 距 last_activity（F-B 零
+        流量口径：无记账自 started_at 起算）超时。
+        S9b-加1：在途复查 + last_activity 复查 + draining 置位 = _inflight_lock
+        单次原子转移（「查空→新请求进入→仍被 stop」竞态闭合）；锁释放后才做
+        慢操作（stop）。S9b-3：draining 期间新请求按未就绪改道；stop 失败清
+        标记下轮重试幂等。S9b-5：cancelled（Event）置位后扫描即收手，不再
+        发起破坏性 stop。"""
+        stopped: list[str] = []
+        now = self._clock() if now is None else now
+        for eid, spec in engines_cfg.items():
+            if cancelled is not None and cancelled.is_set():
+                break  # S9b-5：协作式取消
+            if not isinstance(spec, dict):
+                continue
+            timeout = spec.get("idle_timeout_s")
+            if not isinstance(timeout, int) or isinstance(timeout, bool) \
+                    or timeout < 1:
+                continue  # 未声明/非法 → 不参与到期归还
+            try:
+                kind, _ = self.classify(eid, spec)
+            except EngineOpError:
+                continue  # 不可观测（探针/docker 不可用）：本轮跳过
+            if kind != "owned":
+                continue
+            started_epoch = self._started_epoch(eid)  # 锁外预读 fallback 起点
+            if cancelled is not None and cancelled.is_set():
+                break  # S9b-5：破坏性动作前最后一查
+            # S9b-加1：原子转移——在途计数 + last_activity 复查与 draining
+            # 置位在同一 _inflight_lock 临界区内完成
+            with self._inflight_lock:
+                if self._inflight.get(eid, 0) > 0:
+                    continue  # F-B ①：在途增量 → 本轮放弃
+                last = self._last_activity.get(eid)
+                if last is None:
+                    last = started_epoch
+                if last is None or (now - last) < timeout:
+                    continue  # 未到期（无起点证据保守不归还）
+                self._draining.add(eid)  # S9b-3：判停即改道新请求
+            try:
+                if cancelled is not None and cancelled.is_set():
+                    break  # S9b-5：置位与 stop 之间取消（finally 清标记）
+                self.stop(eid, spec)  # 慢操作在原子转移锁外；互斥由 stop 自取
+                stopped.append(eid)
+            except EngineOpError:
+                continue  # 到期 stop 失败：记账下轮重试幂等
+            except Exception:  # noqa: BLE001 — reaper 面不外抛
+                continue
+            finally:
+                # stop 完成（成/败）或取消：解除改道（成功时 _forget 已先清）
+                with self._inflight_lock:
+                    self._draining.discard(eid)
+        return stopped
+
+    def _idle_elapsed_exceeds(self, eid: str, now: float,
+                              timeout_s: int) -> bool:
+        last = self._last_activity.get(eid)
+        if last is None:
+            # F-B 零流量口径：无 last_activity 自账本 started_at 起算
+            started = self._started_epoch(eid)
+            if started is None:
+                return False  # 无起点证据：保守不归还（不猜）
+            last = started
+        return (now - last) >= timeout_s
+
+    def _started_epoch(self, eid: str) -> float | None:
+        entry = self.store.read()["engines"].get(eid)
+        raw = (entry or {}).get("started_at")
+        if not isinstance(raw, str):
+            return None
+        try:
+            return datetime.fromisoformat(raw).timestamp()
+        except ValueError:
+            return None
+
     # ---- 视图 ----
     def view(self, engines_cfg: dict) -> dict:
         engines = {}
         for eid, spec in engines_cfg.items():
             try:
                 kind, pid = self.classify(eid, spec)
-            except ProbeError:
+            except EngineOpError:
+                # S4：docker CLI/daemon 缺失（DockerUnavailable）与探针失败
+                #（ProbeError）同面——视图不可观测 ≠ 判 stopped，按 unknown 呈现
                 kind, pid = "unknown", None
             health = None
             if kind == "owned":
@@ -663,8 +1209,8 @@ class EngineManager:
         for eid, spec in engines_cfg.items():
             try:
                 kind, _ = self.classify(eid, spec)
-            except ProbeError:
-                continue
+            except EngineOpError:
+                continue  # docker 不可用/探针失败：不可观测不进 GPU 派生
             if kind != "owned":
                 continue
             if eid == sleeping:
@@ -687,6 +1233,155 @@ class EngineManager:
         if mode == "idle" and isinstance(used, int) and used > 1024:
             view["external_hint"] = True  # AF idle 但显存显著占用：外部进程可能占用
         return view
+
+
+IDLE_REAPER_INTERVAL_S = 30.0  # S9：到期扫描间隔常量（轻量定时线程）
+
+
+class IdleReaper:
+    """idle_timeout_s 到期归还 reaper（S9，D7②）。轻量定时线程——随
+    GatewayServer 生命周期启停（make_server 启动、server_close 停止）；拍间
+    不假设既有周期循环。扫描逻辑在 EngineManager.reap_idle_once（测试可直驱
+    + 注入时钟）；本类只负责节拍与异常收口（探测线程绝不带崩网关）。"""
+
+    def __init__(self, mgr: "EngineManager",
+                 interval_s: float = IDLE_REAPER_INTERVAL_S):
+        self.mgr = mgr
+        self.interval_s = interval_s
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name="engine-idle-reaper")
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval_s):
+            try:
+                self.tick()
+            except Exception:  # noqa: BLE001 — 扫描线程绝不带崩网关
+                pass
+
+    def tick(self) -> list[str]:
+        """手动驱动一拍（测试/诊断入口）：读 engines 配置快照后扫描。"""
+        return self.mgr.reap_idle_once(
+            config.read_engines(self.mgr.root)["engines"],
+            cancelled=self._stop)  # S9b-5：协作式取消贯穿扫描
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+
+    def is_running(self) -> bool:
+        return bool(self._thread is not None and self._thread.is_alive())
+
+
+class EngineHealthMonitor:
+    """引擎健康周期采集（S7，F-A 定稿三条）：独立节拍线程——绝不在数据面/
+    build_runtime_view 调用点现做探活（I13 同纪律：热路径不得逐请求同步支付；
+    本类 tick/probe_once 为节拍面，测试可手动驱动）。只探 owned 引擎（非自有
+    端口上的外来服务不进健康账）；probe 复用既有 budget 语义（单拍总预算
+    分摊到逐引擎剩余窗）；探活不可达/超时/异常 → unhealthy（F-A②，fail-safe
+    不吸流）。engine_states.health 为快照读（mgr 缓存）——路由决策容忍一个
+    采集节拍的时滞（F-A③）。prober 可注入（测试）。"""
+
+    def __init__(self, mgr: "EngineManager", *, interval_s: float = 30.0,
+                 budget_s: float = 5.0, prober=None):
+        self.mgr = mgr
+        self.interval_s = interval_s
+        self.budget_s = budget_s
+        self._prober = prober if prober is not None else self._probe_engine
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._cursor = 0  # S7b-1：轮转游标（预算耗尽不永久跳过同一批）
+
+    def start(self) -> None:
+        self._stop.clear()
+        # S7b-1：启动即首轮扫描（同步、有界）——boot 时 owned 引擎立即入账，
+        # 池就绪门不因「尚未扫到」长期放空
+        try:
+            self.tick()
+        except Exception:  # noqa: BLE001 — 首轮失败交周期拍重试
+            pass
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name="engine-health")
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval_s):
+            try:
+                self.tick()
+            except Exception:  # noqa: BLE001 — 采集线程绝不带崩网关
+                pass
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+
+    def is_running(self) -> bool:
+        return bool(self._thread is not None and self._thread.is_alive())
+
+    def tick(self) -> dict[str, str]:
+        """采集一拍（配置读取 + 扫描；测试/诊断可手动驱动）。"""
+        return self.probe_once(config.read_engines(self.mgr.root)["engines"])
+
+    def probe_once(self, engines_cfg: dict) -> dict[str, str]:
+        """单拍扫描：逐引擎 classify → owned 才探（budget=单拍绝对 deadline，
+        S7b-4：超时后到达的结果不入账；S7b-1：轮转游标——预算耗尽不得永久
+        跳过同一批引擎）。返回本拍记入的健康态（不读 mgr 内部缓存）。"""
+        items = [(eid, s) for eid, s in engines_cfg.items()
+                 if isinstance(s, dict)]
+        noted: dict[str, str] = {}
+        if not items:
+            return noted
+        deadline = time.monotonic() + self.budget_s
+        start_idx = self._cursor % len(items)
+        for offset in range(len(items)):
+            eid, spec = items[(start_idx + offset) % len(items)]
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break  # 单拍预算耗尽：游标已指向下一拍起点
+            try:
+                kind, _ = self.mgr.classify(eid, spec)
+            except EngineOpError:
+                # 不可观测（探针/docker 不可用）→ 不吸流（F-A② fail-safe）
+                self.mgr.note_health(eid, "unhealthy", spec=spec)
+                noted[eid] = "unhealthy"
+                self._cursor = (start_idx + offset + 1) % len(items)
+                continue
+            if kind != "owned":
+                self._cursor = (start_idx + offset + 1) % len(items)
+                continue
+            # S7b-3：docker 形态先核验容器实际发布端口映射 == spec 端口——
+            # 不可核验/不符 → 跳过 HTTP 探测记 not-ready
+            if spec.get("type") == "docker":
+                ports = self.mgr.docker_published_ports(
+                    eid, spec, timeout=max(0.5, min(10.0, remaining)))
+                if ports is None or f"{spec.get('port')}/tcp" not in ports:
+                    self.mgr.note_health(eid, "unhealthy", spec=spec)
+                    noted[eid] = "unhealthy"
+                    self._cursor = (start_idx + offset + 1) % len(items)
+                    continue
+            try:
+                state = self._prober(eid, spec, deadline - time.monotonic())
+            except Exception:  # noqa: BLE001 — 探活异常按非就绪收口
+                state = "unhealthy"
+            late = time.monotonic() >= deadline
+            self._cursor = (start_idx + offset + 1) % len(items)
+            if late:
+                break  # S7b-4：超时后到达的结果不入账（游标已推进）
+            if state not in ("healthy", "starting"):
+                state = "unhealthy"  # unreachable/未知形 → 统一非就绪词汇
+            self.mgr.note_health(eid, state, spec=spec)
+            noted[eid] = state
+        return noted
+
+    def _probe_engine(self, eid: str, spec: dict, budget: float) -> str:
+        return self.mgr.probe_health(spec, budget=budget)
 
 
 def read_nvidia_smi(timeout: float = 5.0) -> dict:

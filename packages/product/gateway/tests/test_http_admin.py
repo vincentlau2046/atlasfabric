@@ -144,6 +144,39 @@ class AdminApiTest(unittest.TestCase):
         self.assertIs(hp["hot_reload"], False)
         self.assertIn("重启", hp["note"])
 
+    def test_engine_domain_darwin_arm64_zero_instances_capable(self):
+        # S2（D7②）：darwin-arm64 零实例也是引擎域可能宿主——engine_domain
+        # 不再仅 Linux 系；全新 Mac 零实例即见装机向导，不再「无实例→无面板→
+        # 无法经 UI 注册首实例」。旧实现（仅 linux 系）在本用例恒 False。
+        with mock.patch("sys.platform", "darwin"), \
+                mock.patch("platform.machine", return_value="arm64"):
+            code, status = call(f"{self.gw.base_url}/api/status")
+        self.assertEqual(code, 200)
+        self.assertIs(status["capabilities"]["engine_domain"], True)
+
+    def test_engine_domain_non_host_platform_folds(self):
+        # S2 守护面：非宿主平台（intel Mac / Windows）零实例仍折叠。
+        for plat, mach in (("darwin", "x86_64"), ("win32", "AMD64")):
+            with self.subTest(platform=plat, machine=mach), \
+                    mock.patch("sys.platform", plat), \
+                    mock.patch("platform.machine", return_value=mach):
+                _, status = call(f"{self.gw.base_url}/api/status")
+            self.assertIs(status["capabilities"]["engine_domain"], False)
+
+    def test_engine_host_capable_platform_matrix(self):
+        # S2 单元面：_engine_host_capable 平台判定（linux 系全量 True /
+        # darwin-arm64 True / 其余 False——D7② 双平台依据；Apple 包实装归
+        # M1 窗口，判定与实装解耦）。
+        from atlasfabric_gateway.server import _engine_host_capable
+        cases = [("linux", "x86_64", True), ("linux", "aarch64", True),
+                 ("darwin", "arm64", True), ("darwin", "x86_64", False),
+                 ("win32", "AMD64", False)]
+        for plat, mach, want in cases:
+            with self.subTest(platform=plat, machine=mach), \
+                    mock.patch("sys.platform", plat), \
+                    mock.patch("platform.machine", return_value=mach):
+                self.assertIs(_engine_host_capable(), want)
+
     def test_put_revision_conflict_409(self):
         ok_body = {"expected_revision": 0, "profiles": {"u1": {
             "kind": "cloud", "models": ["demo-model"], "credential_ref": None,

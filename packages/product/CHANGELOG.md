@@ -2,6 +2,119 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.23] - 2026-12-12（正式发布） — 2026-12-12（块12 O6 桌面托盘伴侣）
+
+### CLI 三入口
+- `atlasfabric open`：打开控制台 WebUI（缺省解析运行态端口，`--root/--port` 同参；失败 fail-visible exit 1）。
+- `atlasfabric tray`：独立系统托盘伴侣（只读控制权分型——不控制非自有网关，A08 红线以「启停重启不进菜单而非置灰」实现）；无头环境（无 DISPLAY 且无 WAYLAND_DISPLAY）静默跳过，绝不阻塞网关。
+- `atlasfabric start --tray`：网关启动后 spawn 托盘子进程（自有子网关全控六项菜单，`--parent-pid` 随网关生灭；spawn 失败仅记 warn 不炸网关）。
+
+### 托盘后端：JSON 行协议双平台助手
+- 协议单 Python 实现（`tray_protocol`）：状态推送行（三态闭合集 + 菜单模型整体推送）/ 事件行（动作闭合集校验；畸形、越集、超预算（64KiB）行 fail-soft 丢弃）。
+- 后端选择（`tray_helper`）：助手制品在场（`_native/af-tray-helper`；`ATLASFABRIC_TRAY_HELPER` 可覆盖）= 协议循环（同态去抖、select 兼节拍事件排水、quit_tray 干净退出、stdin EOF 管道耦合生命周期——Python 侧退出助手随行；在场即坏 fail-visible exit 1）；缺席：linux 回退 gdbus 骨架（gdbus 缺失 fail-visible 如实报错）、darwin/其他降级 no-op——缺席≠故障，绝不阻塞。
+- 助手源码入仓（`contrib/macos/af-tray-helper.swift` AppKit 哑渲染 + `contrib/linux/af-tray-helper.c` libgio SNI+dbusmenu 导出；接口签名自运行时库内嵌 introspection 实证）；二进制经双端编译 PR 锁定 sha256 入库（构建审计 magic-byte 白名单，空白名单当块封无扩展名原生后门）；本版发布时序=源码先行、**0.1.23 不等工件**（REV-O6-4 时序钉——helper 缺席降级面即本版 darwin/linux 交付面；工件 PR 于本版合入后独立线跟进）。
+
+### 状态轮询三态映射
+- running/degraded/stopped 判定表驱动（瞬态回退 cooldown/local_not_ready 与无落点计降级；配置形状类不计；池面不可得保守降级自愈）；节拍 5s 基值、连续失败翻倍封顶 60s、成功回基值；自有子网关形态父进程探测保持 5s 节拍不被退避放大。
+- 安全收口：状态读面零凭据（回环免认证）、专用 opener 禁环境代理拒重定向（本地遥测不出机）、响应 1MB 字节预算超限拒收 + 读体硬截止（滴流响应总时长有界）、全链脱敏（异常文本不外泄、菜单永不展示密钥）。
+
+## [0.1.22] - 2026-12-12（正式发布） — 2026-12-12（块11 O5 Console 工作台重塑）
+
+### 六区四字工作台（12 岛收敛）
+- 信息架构收敛为六区：网关总览 / 模型池控 / 本地推理 / 云端接入 / 用量观测 / 系统设置；旧 Hash 路由自动重定向（旧链接全可达，映射表逐条测试钉死）；旧 islands 暂留不删（旧宿主兼容，删除归档后置裁决）。
+- 网关总览：平台自适应双硬件遥测条（darwin 统一内存分段推理预算 / linux GPU 型号+显存+利用率，工具缺失降级 unknown 如实呈现）+ 一键接入卡（多客户端接入片段同源模板 + 真实剪贴板复制，绝不改宿主外部配置文件）+ 近 1h 流量卡 + 趋势四窗柱状 + 今日活跃模型分布（凭据门内段，无钥匙降级引导）。
+- 模型池控：Switchboard 池总览 + 行内切主（CAS 409 如实提示，绝不静默覆盖）+ 编排抽屉（候选 ↑/↓/移除/添加、双接入复制、三协议 dry-run——responses 复用 openai 形选择并标注桥语义）。
+- 本地推理：Master-Detail 生命周期（启动/停止/切换/睡眠全映射既有 API，零新生命周期语义）+ 参数表单 + 需重启徽标（声明≠运行值契约）+ 重启 fail-closed（停止确认成功才启动，失败保留警示不强行拉起）+ argv/env 结构化 JSON 编辑（非法 JSON 阻断保存）+ 草稿 CAS 纪律（提交恒用草稿创建时 revision）+ 平台过滤能力包目录。
+- 云端接入：Master-Detail + 预设快添 + 双凭据表单；凭据轮转如实回执（外部托管 key 报错浮出不清输入、服务端确认成功才清空）、per-preset 键控凭据隔离、草稿指纹纪律（仅提交显式编辑字段，409 保留编辑 + 显式重锚重试）、探测结果绑定配置代际（不匹配即丢弃）、显式清除端点提交显式 null、声明面模型锁定呈现（恒可路由，不给无效勾选）。
+- 用量观测：三窗联动（近 24H 滚动窗 | 今日天窗 | 本月月窗——自然窗本地锚注记）+ 余量卡片矩阵 + by_pool/by_model 双独立统计表（严禁混同）+ 异常清单与请求轨迹展开。
+- 系统设置：密钥合一管理（签发一次性回显 / 按 id 吊销 / 掩码清单——明文不落浏览器持久层，续 0.1.7 纪律）+ 观测钥匙内存会话（持钥匙观测面自动携带，未持保持降级引导）+ 三协议试验台（Chat/Messages/Responses 免摩擦试验，结果与错误如实呈现）+ 高级折叠诊断。
+
+### 视觉系统：暖炭黑/暖瓷白双主题贯通
+- tokens.css 令牌双主题贯通（默认暖炭黑；localStorage + dataset.theme 持久化，侧栏切换）+ 硬编码色清扫 + 标准控件补齐（input/select/switch/drawer Esc 关闭）+ tabular-nums 数字对齐 + 主宽 1280px；CSS 括号平衡机械门随改扩展。
+
+### 观测：metrics 分窗与双独立统计
+- `/api/metrics` 增 `day|month` 自然窗（网关本地时区锚：本地午夜/月首 → epoch → UTC ISO cutoff 与存储同轴，跨日/跨月边界单测钉死；既有 1h|7d|24h|all 兼容保留）+ `by_pool` 池聚合（存量 NULL pool_summary 行排除并以 `by_pool_note` 注明口径，不做 (direct) 组）+ `by_model` 物理落点聚合（调用/错误/Token 三桶 / p50 / p95 / TTFT p50）——两表独立统计，同请求下数字可不同，严禁合并视图。
+
+### 能力包目录双平台感知与部署向导宿主自适应
+- catalog 增 darwin 原生进程形态合成占位条目（MLX / llama.cpp Metal 形：platforms darwin + 内存预算；实装归 M1 窗口；合成名脱敏）与 linux CUDA 条目区隔标注；控制台默认本机兼容过滤 + 「显示非当前平台」复选。
+- 部署向导接宿主画像（device.host_profile）：darwin 突出原生推荐、屏蔽仅 Linux CUDA 的容器框架（不误伤非 CUDA docker 形态）；linux 维持现状 + 适配性标注。
+
+### engines params 结构化参数透传
+- 引擎 spec 可选 `params:{ctx_size,batch_size}`（int>0 结构化校验，失败 400 不落半态，走既有 PUT /admin/engines 校验链）+ 启动器 argv 模板占位符 `{ctx}/{batch_size}` 替换（无占位符/无 params → argv 逐字节不变；argv 硬值与 params 并存不碰硬值，本地推理台对硬值并存给「需检查」标注）。
+
+### 安全收口（第四–十三批）
+- 观测面共享授权策略（`_telemetry_detail_allowed`）：/api/metrics 双表段、/api/requests 明细、/metrics 模型标签序列、/api/anomalies 与 /api/metrics/providers 同批纳入；policy 非 off 无有效凭据 → `restricted_sections` 差异化降级（非 401，兼容面保留）；差异化响应全部 `Cache-Control: no-store`。
+- pool_summary 全链路收口：写入脱敏同规则（requested_model/目标身份同走密文集净化）、读取沿 v1 形白名单三层投影、损坏行 fail-closed 置 null 不透传存储原文、存储 ts 与窗口 cutoff 同轴归一、全历史窗行上限 20000 + truncated 诚实降级。
+- 接入片段按目标格式序列化（POSIX shell 单引号 / TOML 基本字符串 / Python repr——三格式往返测试钉死；凭据恒占位符）+ 池段规范映射（剥恰好一层 `fabric-` 前缀，两端契约对齐）。
+- 工作台纪律：重启 fail-closed、草稿/凭据/探测代际 CAS 纪律、引擎动作与池段 URL 规范化、安装面 override 拒收；第十三批起 CloudWorkbench 同面终态令——后续同面发现只记账，归收官审计统一复核（已知限制见 ledger「已知限制与设计适配」节）。
+
+### 验收
+- console vitest 697 绿（78 文件，含 cssIntegrity 机械门）+ tsc 0 错 + eslint 0 错（2 条既有 react-hooks warning 在案）；gateway pytest 1419 passed + 1 skipped + 45 subtests（版本三镜像钉同值）；product-e2e 全步 PASS（53 PASS 行，含无凭据降级 pin——S3e-2 契约 product 级钉住）；Playwright 四视口×双主题视觉交互门禁归 Mac 接力（验收位 ledger 留空表，视口尺寸按 P-O5-7 与 Mac 钉死）。
+
+## [0.1.21] - 2026-12-12（正式发布） — 2026-12-12（块10 O4 OAuth 与 Provider 余量）
+
+### OAuth 账号池（D2）
+- 合规公开 Codex 协议接入：PKCE（RFC 7636 S256）+ Device 授权流（RFC 8628）；账号凭据落 `secrets/oauth/<account_id>.json`（目录 0700、文件 0600，锁内临时件 + 原子 rename，写前 fsync 文件、写后 fsync 目录）。
+- 单飞刷新：进程内双检锁 + 距过期 120s 阈值——刷新响应先原子落盘新凭据再启用（写先于用，crash 于轮转窗口不至账号永久失效）；传输型失败（响应未达/5xx/429）凭据原样保留待重试，端点终态拒绝原子落 expired 标记（重新授权即恢复）；异常面已脱敏（只含账号 ID 与异常类型名，不透传上游错误文本）。
+- 管理面：`POST /admin/oauth/login`（返回设备码与确认 URL）、`GET /admin/oauth/login/<flow_id>`（轮询授权态，流态收进单飞锁——并发轮询同流恰一次 token 请求）、`GET /admin/oauth/accounts`（掩码清单，绝无 token 明文）、`DELETE /admin/oauth/<account_id>`（注销删档 + 撤销尽力而为）。
+- `ATLASFABRIC_OAUTH_ENDPOINTS` 环境变量可整体注入端点组（JSON 对象，端点键 → URL；离线验收/自托管注入点；不设 = 内置常量原样；非法配置 fail-closed 不静默回退）。
+
+### 账号级余量选号与 429 冷却
+- 注入层按余量降序选号（余量未知排后、字典序稳定），仅未冷却未过期账号入候选；无号可用回退既有静态 api_key 语义（不制造新错误码；fail-open 回退发射可观测异常账，detail 仅异常类型名）。
+- 429 → 账号级冷却账本：TTL 取 Retry-After 原值（无 3600 钳——5h 配额窗语义下超 1h 合法）或缺省 5h 窗，冷却后切号重试一次。既有池冷却语义（端点级双指纹/阶梯熔断）不变，两套冷却各服务各的决策面。
+
+### 余量三层可见（D6）
+- 第一层·声明式探针：`cloud_presets.json` 可选 `quota_probe`（请求路径 + 点号字段路径映射 total/used/remaining/currency，`[A-Za-z0-9_.]` 白名单文法禁 dunder/空段——纯字典下钻零 eval 零动态执行）；探针目标出站守卫与既有管理面探针同口径（云元数据地址直接拒绝，零出站尝试）。
+- 第一层·Codex 原生窗口：OAuth 账号 5h/周配额窗口查询（经单飞刷新取有效凭据；失败 = 该账号无数据，不误报 0）。
+- 第二层·响应头捕获：上游限流响应头白名单入账（`anthropic-ratelimit-*` / `x-ratelimit-*` 两族映射同规范字段、anthropic 族优先；非数值头值丢弃不崩；原始头值不落日志不存状态）。
+- 第三层·Provider 用量账本：requests.db v6 增 provider 归属列——启动前 migration_pending → 整代备份 → 顺序迁移，失败 fail-closed 整体回滚（DDL 显式事务）；既有列/读面零破坏（只增列）；备份面排除 `secrets/oauth/`（回退后重新 device 授权即可，备份文件不携带活凭据）。
+- 视图：`GET /admin/quota`（60s TTL，探针/窗口/头捕获并位；任一源失败 = 该源无数据）+ `POST /admin/quota/refresh`（强制刷）。
+
+### Provider 用量聚合与预算警戒线
+- `GET /api/metrics/providers?window=24h|7d|30d`：按 provider 聚合请求数/Token 三桶/429 计数（SQL 直聚；存量行归 `(unknown)` 组；非法窗口回退 24h）。
+- cloud.json provider 级可选 `budget_warning`：窗口 token 观测值越线仅在 metrics 响应标注 `{threshold, observed}`——只标注不熔断。
+
+### 安全收口（S6b 自察四项）
+- quota 探针出站守卫（元数据地址拒绝，零出站尝试）；Device 授权流轮询收进单飞锁；选号 fail-open 回退发射既有异常账；upgrade restore 目录树重建逐级显式 0700（中间级不再被 umask 侵蚀）。
+
+### 验收
+- e2e 步 35（CI 必跑非 SKIP）：离线合成 OAuth 端点桩（随机端口 device flow/refresh/quota-window）+ 合成限流响应头 + `/admin/quota` 视图与 `/api/metrics/providers` 聚合断言，全程回环不外连；步 28/28b 迁移门禁随 v6 追平。真实 Codex OAuth 登录、真实 provider 探针、预算警戒线实测为手工验收清单（ledger 在案；不入 CI、不入仓、凭据永不落盘仓内）。
+
+## [0.1.20] — 2026-12-11（块9 O3 双硬件工作台）（正式发布）
+
+### 双硬件画像（D7①）
+- `/api/gpu` 并入宿主平台画像：Linux→NVIDIA（`nvidia-smi` 型号/显存/利用率）、darwin-arm64→Apple Silicon（芯片型号 + 统一内存压力推算推理可用预算）；工具缺失/解析失败降级 `unknown` 不抛（只读采集零写状态）。
+- `engine_domain` 平台化：darwin-arm64 零实例不再折叠引擎域（全新 Mac 同见装机入口）。
+
+### Docker 容器引擎（块5b 收编）
+- engines.json 新容器形态 `type:"docker"`：必填 image/port/models、volumes host 绝对路径、`launch` 与 docker 互斥（写侧 400）；旧进程形态 spec 校验与发射行为零改动。
+- 容器生命周期：`docker run -d`（-p 端口映射 / --mount 只读挂载 / -e env / --gpus 按 gpu_role）→ classify 按 `af-<engine_id>` 容器名三态（running/stopped/foreign）→ stop = stop + rm → reconcile 孤儿容器收敛；红线 = 只处置 `af-*` 自有容器；docker CLI/daemon 缺失 fail-visible（`docker_unavailable`，不重试不拖垮网关）。
+- 发射中途失败以 StartFailed 收场且账本不落半态；no-pull 政策持久化（`pull_policy:"never"`——合成镜像永不外拉公共 registry）。
+
+### catalog 平台门禁与占位镜像通道
+- 条目层 `platforms` 字段 + 安装门禁：宿主平台不符拒装 fail-visible（`platform_unsupported`）；目录列表全集可见（跨平台条目按声明标注，门禁在安装面）。
+- `synthetic_placeholder` 占位条目无 override 拒装（`catalog_placeholder_requires_override`）；安装请求 `image_override` 通道——真镜像经安装请求注入，公开 catalog 永不写真名/永不回写；部署向导增 docker 条目。
+
+### 原地模型引用
+- manifest 声明的宿主权重目录以只读 bind-mount 进容器（`/models/<model-id>`），不复制权重；安装校验路径在场（缺失 fail-closed 带 cause）；卸载不动模型引用。
+
+### 模型池 healthy 联动
+- 池候选 local 就绪门 = owned ∧ 非过渡态 ∧ `health=="healthy"`：starting/unhealthy 不吸池流量，池自动落云备用；健康采集走独立节拍（快照读，数据面热路径零逐请求探活）；非默认 `health_url` 引擎探活 healthy 即吸流。直连路径语义不变。
+
+### 生命周期补漏
+- switch 回滚捕获面补裸 `OSError`（可执行文件缺失等此前逃逸致已停引擎不回滚）。
+- 引擎 spec 新可选 `idle_timeout_s`：空闲到期（无在途请求；零流量自 started_at 起算）自动 stop 全归还资源；到期与手动 stop 同锁同路径，失败记账下轮重试幂等。
+
+### 安全评审收口（八批）
+- bind-mount 安全面（root/socket/运行时 socket/系统目录 denylist + realpath 归一 + 发射时重检）、docker 记账语义（在途计数/draining/代际绑定）、健康门 fail-open 闭合（须新鲜 healthy 观测 + 观测代际绑定）等八批逐项处置；延窗家族归并 R-O3-7 待收官审计。
+
+## [0.1.19] — 2026-12-10（正式发布）
+
+### 协议全桥（块8 O2）
+- OpenAI Chat→Anthropic `/v1/messages` 反向桥：原生直通短路 + 相邻同角色合并 + thinking 映射 + usage 三桶恒等。
+- 无状态 `POST /v1/responses`：input items/扁平 tools 双向映射 + 标准 SSE 事件流；`previous_response_id` 400 fail-closed。
+- 官方 openai/anthropic SDK 契约门禁（dev 依赖不进产物）；只读 `atlasfabric connect` 三目标接入片段。
+
 ## [0.1.18] — 2026-12-10（正式发布）
 
 ### 传输层（D1：纯 Python httpx 供应商化）

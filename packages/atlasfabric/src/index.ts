@@ -7,6 +7,8 @@ export { Badge } from "./components/Badge";
 export type { BadgeProps, BadgeTone } from "./components/Badge";
 export { Card } from "./components/Card";
 export type { CardProps } from "./components/Card";
+export { Drawer } from "./components/Drawer";
+export type { DrawerProps } from "./components/Drawer";
 export { EChart } from "./charts/EChart";
 export type { EChartProps, EChartTheme } from "./charts/EChart";
 

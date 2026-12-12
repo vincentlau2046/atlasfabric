@@ -15,6 +15,15 @@ export interface EngineSpec {
   ready_timeout?: number;
   sleep?: { enabled: boolean };
   api_key?: string;
+  /** S4（R-O5-3）：结构化推理参数——两键齐备、正 int；docker 形态不消费
+   * （惰性字段，工作台编辑禁用）。 */
+  params?: { ctx_size?: number; batch_size?: number };
+  /** O3（D7②）：空闲自动释放秒数（owned 引擎 reaper 扫描）。 */
+  idle_timeout_s?: number;
+  /** anthropic /v1/messages verbatim 直通开关。 */
+  anthropic_native?: boolean;
+  /** docker 形态镜像（af-synthetic/ 前缀 = 合成保留命名空间）。 */
+  image?: string;
 }
 
 export interface EnginesConfigView {
@@ -51,6 +60,26 @@ export interface GpuView {
   external_hint?: boolean;
 }
 
+/** 宿主双硬件画像（块9 O3 S1 并入 /api/gpu 的 host 键；device.host_profile 形）：
+ * darwin-arm64 = chip + 统一内存分段；linux = gpus 数组；降级 = state unknown。 */
+export interface HostGpuRow {
+  name: string;
+  used_mb: number;
+  total_mb: number;
+  util_pct: number;
+}
+
+export interface HostProfile {
+  source: string;
+  state: "ok" | "unknown";
+  chip?: string;
+  mem_total_bytes?: number;
+  mem_used_bytes?: number;
+  inference_budget_bytes?: number;
+  gpus?: HostGpuRow[];
+  external_hint?: boolean;
+}
+
 export type EngineActionName = "start" | "stop" | "sleep" | "wake" | "adopt";
 
 export type EngineActionVerdict =
@@ -69,8 +98,8 @@ export async function fetchEnginesRuntime(): Promise<EnginesRuntimeView> {
   return data;
 }
 
-export async function fetchGpuView(): Promise<GpuView> {
-  const { data } = await apiFetch<GpuView>("/api/gpu");
+export async function fetchGpuView(): Promise<GpuView & { host?: HostProfile }> {
+  const { data } = await apiFetch<GpuView & { host?: HostProfile }>("/api/gpu");
   return data;
 }
 

@@ -88,7 +88,7 @@ async function cmdStart(args) {
   const child = spawn(py.path, buildStartArgs({ root, host: HOST, port, console: consoleIndexPath({ binDir: __dirname }) }), {
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PYTHONPATH: gwDir },
+    env: { ...process.env, PYTHONPATH: gwDir, PYTHONSAFEPATH: '1' },
   });
   let out = '';
   let errOut = '';
@@ -243,7 +243,7 @@ function cmdPythonPassthrough(pythonArgs, rest) {
   const gwDir = gatewaySourceDir({ binDir: __dirname, runtime });
   const r = spawnSync(py.path, pythonArgs, {
     stdio: 'inherit',
-    env: { ...process.env, PYTHONPATH: gwDir },
+    env: { ...process.env, PYTHONPATH: gwDir, PYTHONSAFEPATH: '1' },
   });
   process.exit(r.status ?? 1);
 }
@@ -258,7 +258,11 @@ async function main() {
   if (cmd === 'doctor') return cmdDoctor(args);
   if (cmd === 'init') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'init', ...raw], raw);
   if (cmd === 'config') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'config', ...raw], raw);
-  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config> [--port N] [--root R]');
+  // 块12 O6 S3：托盘伴侣 CLI（tray=独立托盘/open=打开控制台）——python 侧
+  // 同名子命令直通（stdio 继承、退出码透传，与 init/config 同形）。
+  if (cmd === 'tray') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'tray', ...raw], raw);
+  if (cmd === 'open') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'open', ...raw], raw);
+  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|tray|open> [--port N] [--root R]');
 }
 
 main().catch((e) => fail(1, `启动器内部错误：${e && e.stack ? e.stack : e}`));

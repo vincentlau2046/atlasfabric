@@ -2,12 +2,71 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import threading
 from pathlib import Path
 
 from .config import now_iso
+
+# S3f（安全评审第七批 #1）：损坏摘要置空的日志计数面——固定无内容文案，
+# 绝不携带存储原文（诊断不外泄）。
+_log = logging.getLogger(__name__)
+
+
+def _sql_cutoff(from_ts: str | None) -> str | None:
+    """窗口 cutoff 与存储 ts 同轴规范化（S3b-2，安全评审四批 #4）：存储形态
+    = now_iso() 的 +00:00 后缀，展示/入参形态 = Z 后缀——'+'(0x2B) < 'Z'(0x5A)
+    使恰在边界秒写入的存储行被字典序排除（day/month 边界窗放大该既有瑕疵）。
+    SQL 比较前把 Z 形 cutoff 归一为 +00:00 形（与存储同字节轴）；展示时间戳
+    （from_ts 响应字段）不经本函数，保持 Z 形不变。"""
+    if from_ts is None or not from_ts.endswith("Z"):
+        return from_ts
+    return from_ts[:-1] + "+00:00"
+
+
+# by_pool 窗读行上限（S3b-3，安全评审四批 #1 轻缓解）：写锁内物化 + 逐行
+# JSON 解析的成本界——超限按 rowid 取最近 N 行（诚实降级，truncated 标志入
+# /api/metrics 响应）；独立读连接重构延后（ledger 记账，重审窗口 = O5 用量
+# 观测实测负载）。
+POOL_ROWS_MAX = 20000
+
+# pool_summary v1 形白名单（S3e-3，安全评审六批 #4）：读取沿收口——写入面
+# record() 不过滤（json.dumps 透传 writer 给定形态），手改 DB / writer 版本
+# 漂移的遗留键不得经 /api/requests 响应外泄。三层：顶层 / 目标身份 / 逐
+# attempt 记录（build_pool_summary v1 全字段）。
+_POOL_SUMMARY_V1_KEYS = frozenset({
+    "v", "pool", "protocol", "config_revision", "requested_model",
+    "first_attempted", "final_target", "attempt_count", "retry_count",
+    "fallback_count", "outcome", "attempts"})
+_POOL_SUMMARY_TARGET_KEYS = frozenset({
+    "candidate_id", "provider", "requested_model_id", "actual_model_id"})
+_POOL_SUMMARY_ATTEMPT_KEYS = frozenset({
+    "ordinal", "candidate_id", "route", "status", "error", "committed",
+    "ok", "admitted", "duration_ms", "stream", "ttft_ms", "tokens_in",
+    "tokens_out", "usage_known"})
+
+
+def _pool_summary_read_shape(summary):
+    """读取沿 v1 形白名单（S3f 类型化投影）：输入必须是 v1 dict——非 dict
+    或 v != 1 返回 None（fail-closed，recent 摘要位置置空，不透传原始存储
+    值）；已知键逐层保留、未知键剥离（遗留 caller-supplied 字段不外泄）；
+    嵌套 attempts 非 dict 条目置 None（不透传原始标量）。"""
+    if not isinstance(summary, dict) or summary.get("v") != 1:
+        return None
+    out = {k: v for k, v in summary.items() if k in _POOL_SUMMARY_V1_KEYS}
+    for key in ("first_attempted", "final_target"):
+        target = out.get(key)
+        if isinstance(target, dict):
+            out[key] = {k: v for k, v in target.items()
+                        if k in _POOL_SUMMARY_TARGET_KEYS}
+    attempts = out.get("attempts")
+    if isinstance(attempts, list):
+        out["attempts"] = [
+            {k: v for k, v in a.items() if k in _POOL_SUMMARY_ATTEMPT_KEYS}
+            if isinstance(a, dict) else None for a in attempts]
+    return out
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests (
@@ -39,6 +98,10 @@ _MIGRATION_COLUMNS: list[tuple[int, str, str]] = [
     # v5（块4 T5/N7）：pool_summary v1（JSON：动作表计数/目标身份/固定码，
     # C1 纪律无上游原文）——池请求一行一摘要
     (5, "pool_summary", "TEXT"),
+    # v6（块10 O4 S6）：provider 归属列——云端转发的 provider 记账（直路
+    # cloud 分支与池云候选 outcome 同面写入，S3 注入点同面顺手落）。存量行
+    # NULL → 聚合面归 (unknown) 组（/api/metrics/providers）。
+    (6, "provider", "TEXT"),
 ]
 
 # v3：窗口查询时间索引（终审 Important——/metrics 抓取在写锁内，全表 SCAN 实测
@@ -49,7 +112,7 @@ _MIGRATION_INDEXES: list[tuple[int, str]] = [
 
 
 class RequestLog:
-    SCHEMA_VERSION = 5
+    SCHEMA_VERSION = 6
 
     def __init__(self, db_path: Path):
         # mode 0700：RequestLog 早于根布局初始化构造时父目录仍受控（正常流 data/ 已由
@@ -70,12 +133,23 @@ class RequestLog:
         if version >= self.SCHEMA_VERSION:
             return
         existing = {r[1] for r in self._conn.execute("PRAGMA table_info(requests)").fetchall()}
-        for target, column, decltype in _MIGRATION_COLUMNS:
-            if column not in existing:
-                self._conn.execute(f"ALTER TABLE requests ADD COLUMN {column} {decltype}")
-        for target, stmt in _MIGRATION_INDEXES:
-            self._conn.execute(stmt)
-        self._conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
+        # R-O4-4（块10 O4 S6）：迁移原子化——DDL 显式事务包裹，中途失败
+        # 整体回滚（库不被半写：旧行/列/user_version 原样保留，fail-closed
+        # 重开即收敛重迁移）。sqlite3 legacy 模式下 DDL 走 autocommit，
+        # 逐条 ALTER 半途失败会留下已提交的半列——显式 BEGIN IMMEDIATE
+        # 消除该窗口；PRAGMA user_version 同事务推进（库头写事务性回滚）。
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            for target, column, decltype in _MIGRATION_COLUMNS:
+                if column not in existing:
+                    self._conn.execute(f"ALTER TABLE requests ADD COLUMN {column} {decltype}")
+            for target, stmt in _MIGRATION_INDEXES:
+                self._conn.execute(stmt)
+            self._conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
+        except BaseException:
+            self._conn.rollback()
+            raise
+        self._conn.commit()
 
     @staticmethod
     def _clamp_token(value) -> int:
@@ -95,19 +169,21 @@ class RequestLog:
                ttft_ms: int | None = None, tokens_in: int = 0,
                tokens_in_cached: int = 0, tokens_out: int = 0,
                key_name: str | None = None,
-               pool_summary: dict | None = None) -> None:
+               pool_summary: dict | None = None,
+               provider: str | None = None) -> None:
         with self._write_lock:
             self._conn.execute(
                 "INSERT INTO requests (ts, route, model, upstream, status, duration_ms, request_bytes, response_bytes, error,"
-                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary, provider) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (now_iso(), route, model, upstream, int(status), int(duration_ms),
                  int(request_bytes), int(response_bytes), error,
                  None if ttft_ms is None else self._clamp_token(ttft_ms),
                  self._clamp_token(tokens_in), self._clamp_token(tokens_in_cached),
                  self._clamp_token(tokens_out), key_name,
                  json.dumps(pool_summary, ensure_ascii=False)
-                 if pool_summary is not None else None),
+                 if pool_summary is not None else None,
+                 provider),
             )
             self._conn.commit()
 
@@ -123,20 +199,29 @@ class RequestLog:
         with self._write_lock:
             cur = self._conn.execute(
                 "SELECT ts, route, model, upstream, status, duration_ms, request_bytes, response_bytes, error,"
-                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary "
+                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary, provider "
                 "FROM requests ORDER BY rowid DESC LIMIT ?",
                 (int(limit),),
             )
             cols = ["ts", "route", "model", "upstream", "status", "duration_ms", "request_bytes", "response_bytes", "error",
-                    "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out", "key_name", "pool_summary"]
+                    "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out", "key_name", "pool_summary", "provider"]
             rows = []
             for row in cur.fetchall():
                 d = dict(zip(cols, row))
                 if d.get("pool_summary"):
                     try:
-                        d["pool_summary"] = json.loads(d["pool_summary"])
+                        # S3e-3（安全评审六批 #4）+ S3f（七批 #1 类型化投影
+                        # fail-closed）：读取沿 v1 形白名单——遗留/漂移键在
+                        # 响应沿剥离；解析失败/形态越界（非 dict / v != 1 /
+                        # attempts 非法条目）→ 摘要位置置 None，不透传原始
+                        # 存储值（落盘迁移延窗记账）
+                        d["pool_summary"] = _pool_summary_read_shape(
+                            json.loads(d["pool_summary"]))
                     except ValueError:
-                        pass  # 损坏摘要原样透出（诊断面不炸）
+                        # S3f：损坏摘要不再原样透出——置空 + 无内容日志计数
+                        d["pool_summary"] = None
+                        _log.warning(
+                            "pool_summary 损坏已置空（读取沿 fail-closed）")
                 rows.append(d)
             return rows
 
@@ -150,7 +235,8 @@ class RequestLog:
             else:
                 cur = self._conn.execute(
                     "SELECT ts, model, status, duration_ms, ttft_ms, tokens_in, tokens_in_cached, tokens_out, error "
-                    "FROM requests WHERE ts >= ? ORDER BY rowid ASC", (from_ts,))
+                    "FROM requests WHERE ts >= ? ORDER BY rowid ASC",
+                    (_sql_cutoff(from_ts),))
             cols = ["ts", "model", "status", "duration_ms", "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out", "error"]
             return [dict(zip(cols, row)) for row in cur.fetchall()]
 
@@ -159,7 +245,7 @@ class RequestLog:
         不算不导出的分位数——形状与 aggregate_metrics 输出对齐（by_model 无分位字段）。"""
         with self._write_lock:
             where = "" if from_ts is None else "WHERE ts >= ?"
-            params = () if from_ts is None else (from_ts,)
+            params = () if from_ts is None else (_sql_cutoff(from_ts),)
             err = "CASE WHEN status >= 400 OR error IS NOT NULL THEN 1 ELSE 0 END"
             cur = self._conn.execute(
                 "SELECT COUNT(*),"
@@ -192,3 +278,57 @@ class RequestLog:
                 "by_model": by_model,
                 "by_status": by_status,
             }
+
+    # by_pool 窗读行上限（S3b-3，安全评审四批 #1 轻缓解）：行上限常量
+    # POOL_ROWS_MAX（模块级）；本方法超限取最近 N 行 + truncated 标志，
+    # 独立读连接重构延后（ledger 记账）。
+    def window_pool_rows(self, from_ts: str | None) -> tuple[list[dict], bool]:
+        """pool_summary 行窗读（块11 O5 缺口3 by_pool 数据源）：仅取池摘要
+        非空行；pool_summary 解析为 dict，损坏行跳过（recent 同纪律，诊断面
+        不炸）。与 by_model 的 window_rows 数据源分离（R-O5-6 双表独立）。
+
+        S3b-3：行数上限 POOL_ROWS_MAX——超限按 rowid 取最近 N 行并返回
+        truncated=True（诚实降级；恰 N 行经 LIMIT N+1 探测不误标）；出参
+        保持 rowid ASC（时间序）。返回 (rows, truncated)。"""
+        with self._write_lock:
+            where = ("WHERE pool_summary IS NOT NULL" if from_ts is None
+                     else "WHERE ts >= ? AND pool_summary IS NOT NULL")
+            params = () if from_ts is None else (_sql_cutoff(from_ts),)
+            cur = self._conn.execute(
+                "SELECT pool_summary, duration_ms, ttft_ms, tokens_in, tokens_out "
+                f"FROM requests {where} ORDER BY rowid DESC LIMIT ?",
+                (*params, POOL_ROWS_MAX + 1))
+            rows: list[dict] = []
+            for ps, dur, ttft, tin, tout in cur.fetchall():
+                try:
+                    summary = json.loads(ps)
+                except ValueError:
+                    continue
+                if not isinstance(summary, dict):
+                    continue
+                rows.append({"pool_summary": summary, "duration_ms": dur,
+                             "ttft_ms": ttft, "tokens_in": tin,
+                             "tokens_out": tout})
+        truncated = len(rows) > POOL_ROWS_MAX
+        if truncated:
+            rows = rows[:POOL_ROWS_MAX]
+        rows.reverse()  # rowid DESC 取最近 → 出参还原时间序（ASC）
+        return rows, truncated
+
+    def window_provider_stats(self, from_ts: str | None) -> list[dict]:
+        """provider 归属聚合（块10 O4 S6）：/api/metrics/providers 窗口直聚
+        （SQL 直聚不物化全史行——window_stats 同纪律）。provider 列 v6 起
+        记账；存量行 NULL → (unknown) 组。429 计数单列（rate_limited）。"""
+        with self._write_lock:
+            where = "" if from_ts is None else "WHERE ts >= ?"
+            params = () if from_ts is None else (_sql_cutoff(from_ts),)
+            cur = self._conn.execute(
+                "SELECT COALESCE(provider, '(unknown)'), COUNT(*),"
+                " COALESCE(SUM(CASE WHEN status = 429 THEN 1 ELSE 0 END), 0),"
+                " COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_in_cached), 0),"
+                " COALESCE(SUM(tokens_out), 0)"
+                f" FROM requests {where} GROUP BY provider"
+                " ORDER BY COUNT(*) DESC, 1 ASC", params)
+            cols = ["provider", "requests", "rate_limited", "tokens_in",
+                    "tokens_in_cached", "tokens_out"]
+            return [dict(zip(cols, row)) for row in cur.fetchall()]

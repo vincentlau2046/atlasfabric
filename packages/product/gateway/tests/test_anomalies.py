@@ -89,7 +89,12 @@ class AnomalyHttpTest(unittest.TestCase):
         return status
 
     def _events(self, query=""):
-        with urllib.request.urlopen(f"{self.gw.base_url}/api/anomalies{query}", timeout=5) as r:
+        # S7 钥匙面同批：/api/anomalies 自由文本面在 detail 门内——断言 full
+        # detail 的读取带已 seed 凭据（读者=操作者语义不变，S3e 批同先例）
+        req = urllib.request.Request(
+            f"{self.gw.base_url}/api/anomalies{query}",
+            headers={"Authorization": f"Bearer {KEY}"})
+        with urllib.request.urlopen(req, timeout=5) as r:
             return json.loads(r.read())
 
     def test_401_emits_auth_warning(self):
@@ -177,7 +182,9 @@ class AnomalyHttpTest(unittest.TestCase):
         self._post(model=KEY)  # 404 no_route，model = 访问密钥本身
         out = self._events()
         self.assertNotIn(KEY, json.dumps(out))
-        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=10", timeout=5) as r:
+        with urllib.request.urlopen(urllib.request.Request(
+             f"{self.gw.base_url}/api/requests?limit=10",
+             headers={"Authorization": f"Bearer {KEY}"}), timeout=5) as r:
             reqs = json.loads(r.read())
         row = next(x for x in reqs["requests"] if x["status"] == 404)
         self.assertEqual(row["model"], "[redacted]")
@@ -196,7 +203,9 @@ class AnomalyHttpTest(unittest.TestCase):
         }, config.read_profiles(self.gw.root)["revision"])
         config.write_secret(self.gw.root, "upstreams/u-dis", "sk-disabled-secret-9")
         self._post(model="sk-disabled-secret-9")  # 404 no_route（disabled 不参与路由）
-        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=10", timeout=5) as r:
+        with urllib.request.urlopen(urllib.request.Request(
+             f"{self.gw.base_url}/api/requests?limit=10",
+             headers={"Authorization": f"Bearer {KEY}"}), timeout=5) as r:
             reqs = json.loads(r.read())
         row = next(x for x in reqs["requests"] if x["status"] == 404)
         self.assertEqual(row["model"], "[redacted]")
@@ -220,8 +229,9 @@ class AnomalyHttpTest(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=5) as r:
             self.assertEqual(r.status, 200)
         self._post(model="sk-profile-secret-9")  # 404 no_route（模型未声明）
-        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=10",
-                                    timeout=5) as r:
+        with urllib.request.urlopen(urllib.request.Request(
+             f"{self.gw.base_url}/api/requests?limit=10",
+             headers={"Authorization": f"Bearer {KEY}"}), timeout=5) as r:
             reqs = json.loads(r.read())
         row = next(x for x in reqs["requests"] if x["status"] == 404)
         self.assertEqual(row["model"], "[redacted]")
@@ -239,8 +249,9 @@ class AnomalyHttpTest(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=5) as r:
             self.assertEqual(r.status, 200)
         self._post(model="sk-keys-secret-9")  # 404 no_route（模型未声明）
-        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=10",
-                                    timeout=5) as r:
+        with urllib.request.urlopen(urllib.request.Request(
+             f"{self.gw.base_url}/api/requests?limit=10",
+             headers={"Authorization": f"Bearer {KEY}"}), timeout=5) as r:
             reqs = json.loads(r.read())
         row = next(x for x in reqs["requests"] if x["status"] == 404)
         self.assertEqual(row["model"], "[redacted]")
@@ -253,8 +264,9 @@ class AnomalyHttpTest(unittest.TestCase):
         from atlasfabric_gateway import cloud as cloud_mod
         cloud_mod.secrets_set(self.gw.root, "CLOUD_KEY", "sk-cloud-secret-8")
         self._post(model="sk-cloud-secret-8")  # 404 no_route——首轮健康集建成
-        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=1",
-                                    timeout=5) as r:
+        with urllib.request.urlopen(urllib.request.Request(
+             f"{self.gw.base_url}/api/requests?limit=1",
+             headers={"Authorization": f"Bearer {KEY}"}), timeout=5) as r:
             first = json.loads(r.read())["requests"][0]
         self.assertEqual(first["model"], "[redacted]")
         # cloud secrets 文件 → 同名目录（读取必炸）：源失败但请求路径无感
@@ -265,8 +277,9 @@ class AnomalyHttpTest(unittest.TestCase):
         self._post(model="sk-cloud-secret-8")
         deadline = _time.monotonic() + 2.0
         while True:
-            with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=1",
-                                        timeout=5) as r:
+            with urllib.request.urlopen(urllib.request.Request(
+                f"{self.gw.base_url}/api/requests?limit=1",
+                headers={"Authorization": f"Bearer {KEY}"}), timeout=5) as r:
                 row = json.loads(r.read())["requests"][0]
             if row["ts"] > first["ts"]:  # 记账行无 id，以 ts 区分第二笔
                 break

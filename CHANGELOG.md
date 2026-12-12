@@ -4,6 +4,22 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.31] - 2026-12-12（正式发布） - 2026-12-12
+
+- 产品包 0.1.23（块12 O6 桌面托盘伴侣）：CLI 三入口（`atlasfabric open` 打开控制台 / `atlasfabric tray` 独立只读托盘 / `start --tray` 自有子网关全控随生灭）+ Linux SNI gdbus 驱动骨架（无头静默跳过不炸网关、三态图标推送、控制权分型——非自有网关启停重启不进菜单而非置灰）+ JSON 行协议双平台原生助手后端（协议单 Python 实现，darwin Swift / linux libgio C 同线格式；helper 缺席降级：linux gdbus 骨架回退、darwin 降级 no-op，绝不阻塞；在场即坏 fail-visible）+ 状态轮询三态映射（running/degraded/stopped 判定表驱动、5s 基值退避封顶 60s 成功回基值、状态读面零凭据、1MB 字节预算+读体硬截止、专用 opener 禁环境代理拒重定向）+ 助手源码入仓（contrib/macos/af-tray-helper.swift、contrib/linux/af-tray-helper.c——接口签名自运行时库内嵌 introspection 实证；二进制经双端编译 PR 锁 sha 入库，构建审计新增 magic-byte 白名单（空白名单当块封 N-O6-1 后门），发布时序=源码先行、0.1.23 不等工件（helper 缺席降级面即本版 darwin/linux 交付面，REV-O6-4 时序钉）、工件 PR 于本 PR 合入后独立线跟进）+ e2e 步 36（托盘协议链零桌面依赖：无头 SKIP/缺席降级链/在场即坏/假 helper 全链对真实网关）+ 本轮安全评审收口（状态请求零凭据、代理禁用、字节预算与 deadline、fresh_port 端口段修复抽出独立 PR）。
+
+## [0.1.30] - 2026-12-12（正式发布） - 2026-12-12
+
+- 产品包 0.1.22（块11 O5 Console 工作台重塑）：控制台 12 岛收敛为六区四字工作台（网关总览：双硬件遥测条 + 一键接入 + 趋势分布；模型池控：Switchboard 行内切主 + 编排抽屉三协议 dry-run；本地推理：Master-Detail 生命周期 + 参数表单 + 平台过滤目录；云端接入：Master-Detail + 预设快添 + 双凭据表单；用量观测：近24H/今日/本月三窗联动 + by_pool/by_model 双独立表；系统设置：密钥合一 + 三协议试验台）+ 暖炭黑/暖瓷白双主题贯通与侧栏主题切换 + 旧 Hash 路由自动重定向（旧链接全可达）+ metrics 分窗 day|month（网关本地时区自然窗）与 by_pool/by_model 双独立统计 + 能力包目录双平台感知（darwin 原生合成占位条目/Linux CUDA 区隔）与部署向导宿主自适应 + engines params 结构化参数透传（ctx_size/batch_size 校验 + argv 占位符替换，无 params 行为不变）+ 本轮安全评审收口（观测面共享钥匙门差异化降级与 no-store、pool_summary 写读全链脱敏与 fail-closed 投影、接入片段按目标格式序列化、工作台 CAS/生命周期纪律；终态批起同面发现只记账归收官审计）。
+
+## [0.1.29] - 2026-12-12（正式发布） - 2026-12-12
+
+- 产品包 0.1.21（块10 O4 OAuth 与 Provider 余量）：OAuth 账号池（合规公开 Codex 协议——PKCE/Device 授权、单飞刷新写先于用、传输型失败保留凭据待重试、端点终态拒绝落 expired 可重授权恢复；`secrets/oauth` 0600 目录/0600 文件锁内原子落盘；`/admin/oauth*` 掩码管理面绝无 token 明文）+ 账号级余量选号与 429 冷却切号（按余量降序、冷却 TTL 取 Retry-After 原值或缺省 5h 窗——与既有池冷却语义分立不变；无号可用回退静态 api_key）+ 余量三层可见（声明式探针零 eval 点号路径白名单 + Codex 原生 5h/周窗口查询 + 上游限流响应头白名单捕获，原始头值不落日志）+ requests.db v6 增 provider 归属列（启动前整代备份迁移、失败 fail-closed，备份面排除 oauth 凭据域）+ `/admin/quota*`、`/api/metrics/providers` 窗口聚合与 provider 级预算警戒线越线标注（仅标注不熔断）+ e2e 步 35（离线合成 OAuth 端点/限流响应头/聚合断言，CI 必跑非 SKIP）。
+
+## [0.1.28] - 2026-12-11（正式发布）
+
+- 产品包 0.1.20（块9 O3 双硬件工作台）：/api/gpu 双硬件画像并入（NVIDIA/Apple Silicon，工具缺失降级 unknown 不抛）+ engine_domain 平台化（darwin-arm64 零实例不再折叠引擎域）+ Docker 容器引擎形态（type:"docker" spec 校验/发射/classify/停止/清理/孤儿收敛，只处置 af-* 自有容器，docker 缺失 fail-visible）+ catalog 条目层平台门禁（platforms 不符拒装、synthetic_placeholder 占位镜像须 image_override、no-pull 政策持久化）+ 原地模型引用（宿主权重只读挂载不复制）+ 模型池 healthy 就绪联动（未就绪/不健康不吸池流量自动落云备用，非默认 health_url 支持）+ switch 裸 OSError 回滚补漏 + 引擎 idle_timeout_s 空闲自动归还 + 八批 commit 安全评审收口（bind-mount denylist/记账语义/健康门 fail-open 闭合等）。
+
 ## [0.1.27] - 2026-12-10
 
 - 产品包 0.1.19（块8 O2 协议全桥）：OpenAI Chat→Anthropic /v1/messages 反向桥（原生直通短路+相邻同角色合并+thinking 映射+usage 三桶恒等）+ 无状态 POST /v1/responses（input items/扁平 tools 双向映射+标准 SSE 事件流；previous_response_id 400 fail-closed）+ 官方 openai/anthropic SDK 契约门禁（dev 依赖不进产物）+ 只读 atlasfabric connect 三目标接入片段；CI 测试 job 权限收敛 contents: read。

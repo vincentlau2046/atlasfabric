@@ -15,8 +15,12 @@ STUB_PORT=9186
 PF_PORT=9190   # 块4 步 30：池首选桩（模式可注入）
 FO_PORT=9191   # 块4 步 30：池次选桩
 DUAL_PORT=9192 # 块7 O1 步 32：/pool 路径入口桩（S4 双入口冒烟）
+RL_PORT=9193   # 块10 O4 步 35：限流响应头桩（ratelimit 模式）
 GW_ROOT=""   # trap 里要用，启动后填
 STUB_PID=""
+RL_PID=""        # 步 35：限流头桩 PID
+OAUTH_STUB_PID="" # 步 35：合成 OAuth 端点桩 PID
+OAUTH_PORT=""    # 步 35：合成 OAuth 桩实际端口（随机端口 stdout 取）
 
 pass() { echo "PASS: $*"; }
 fail_exit() { echo "FAIL: $*" >&2; exit 1; }
@@ -44,7 +48,7 @@ seed_secret() { # seed_secret <id> <value> —— secrets/upstreams/<id>（0600�
 [ -f "$TGZ" ] || fail_exit "tarball 不存在: $TGZ"
 
 T="$(mktemp -d)"
-trap 'kill "$STUB_PID" 2>/dev/null || true
+trap 'kill "$STUB_PID" "$RL_PID" "$OAUTH_STUB_PID" 2>/dev/null || true
       if [ -n "$GW_ROOT" ]; then "$T/prefix/bin/atlasfabric" stop --root "$GW_ROOT" >/dev/null 2>&1 || true; fi
       # 兜底：按临时 root 特征清理残留网关/桩进程（不影响任何其他实例）
       pkill -f "atlasfabric_gateway --root $GW_ROOT" 2>/dev/null || true
@@ -52,7 +56,13 @@ trap 'kill "$STUB_PID" 2>/dev/null || true
       pkill -f "stub-upstream.py --port $PF_PORT" 2>/dev/null || true
       pkill -f "stub-upstream.py --port $FO_PORT" 2>/dev/null || true
       pkill -f "stub-upstream.py --port $DUAL_PORT" 2>/dev/null || true
-      pkill -f "stub-engine.py" 2>/dev/null || true
+      # 包引擎子进程为 -m 形态（packs_catalog launch_argv）；按本次临时 home
+      # 作用域清理（不误伤宿主其他网关实例）
+      pkill -f "$T/home.*atlasfabric_gateway._stub_engine" 2>/dev/null || true
+      if command -v docker >/dev/null 2>&1; then
+        docker rm -f af-llm.stub-docker >/dev/null 2>&1 || true
+        docker rmi -f af-synthetic/stub-engine:0.1.20 >/dev/null 2>&1 || true
+      fi
       rm -rf "$T"' EXIT
 
 echo "== e2e root: $T"
@@ -348,7 +358,10 @@ CODE_CLOUD="$(curl -s -o "$T/cloud_body" -w '%{http_code}' -X POST "http://127.0
   -d '{"model":"cloud-model-1","messages":[]}')"
 expect_eq "$CODE_CLOUD" "200" "云路由推理期望 200"
 grep -q "atlasfabric-e2e-ok" "$T/cloud_body" || fail_exit "云路由响应体异常"
-REQ_ROW="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=5" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).requests[0];console.log([r.model,r.upstream].join(' '))})")"
+# S3e-2 契约（块11 O5 第七批 #2）：无凭据读 → 身份列（model/upstream）不透出 + requests.detail 降级标注（两态差异化 no-store）
+REQ_ROW_NC="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=5" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const r=j.requests[0];console.log([r.model===undefined&&r.upstream===undefined?'masked':'leaked',(j.restricted_sections||[]).join(',')].join(' '))})")"
+expect_eq "$REQ_ROW_NC" "masked requests.detail" "无凭据 requests 身份列应降级（S3e-2）"
+REQ_ROW="$(curl -sf -H "$AUTH" "http://127.0.0.1:$GW_PORT/api/requests?limit=5" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).requests[0];console.log([r.model,r.upstream].join(' '))})")"
 expect_eq "$REQ_ROW" "cloud-model-1 cloud:relay-e2e" "云路由记账行（upstream=cloud:relay-e2e）缺项"
 # upstream 同模型双声明 → upstream 优先
 curl -sf "http://127.0.0.1:$GW_PORT/admin/profiles" > "$T/prof19.json"
@@ -360,7 +373,7 @@ seed_secret u-cloud 'up-e2e-key'
 curl -s -o /dev/null -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
   -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
   -d '{"model":"cloud-model-1","messages":[]}'
-REQ_ROW2="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).requests[0].upstream)})")"
+REQ_ROW2="$(curl -sf -H "$AUTH" "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).requests[0].upstream)})")"
 expect_eq "$REQ_ROW2" "u-cloud" "upstream 应优先于云路由"
 # 移除 upstream → 回落云路由（块1 F1b 契约：删 profile 前须先摘 binding——
 # 0.1.10 后首跑全量 e2e 补齐该迁移；先 bindings 后 profiles）
@@ -373,7 +386,7 @@ rm -f "$GW_ROOT/secrets/upstreams/u-cloud"
 curl -s -o /dev/null -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
   -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
   -d '{"model":"cloud-model-1","messages":[]}'
-REQ_ROW3="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).requests[0].upstream)})")"
+REQ_ROW3="$(curl -sf -H "$AUTH" "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).requests[0].upstream)})")"
 expect_eq "$REQ_ROW3" "cloud:relay-e2e" "upstream 移除后应回落云路由"
 pass "19 第三路由类（云命中 / upstream 优先 / 回落）"
 
@@ -387,7 +400,7 @@ curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/provider-alias" \
 curl -s -o /dev/null -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
   -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
   -d '{"model":"cm1","messages":[]}'
-ALIAS_ROW="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).requests[0];console.log([r.model,r.upstream].join(' '))})")"
+ALIAS_ROW="$(curl -sf -H "$AUTH" "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).requests[0];console.log([r.model,r.upstream].join(' '))})")"
 expect_eq "$ALIAS_ROW" "cm1 cloud:relay-e2e" "别名路由（记账用原名 cm1）缺项"
 DISC="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/discover" -H 'Content-Type: application/json' -d '{"provider":"relay-e2e"}' | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const row=j.models.find(m=>m.id==='discovered-e2e-model');console.log([j.status,typeof j.cloud_models,row&&row.provider==='relay-e2e'].join(' '))})")"
 expect_eq "$DISC" "ok number true" "discover（provider 过滤 + cloud_models 计数 + 行 id/provider）缺项"
@@ -432,7 +445,11 @@ curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/security/keys/revoke" \
 RR="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/admin/security/keys/revoke" \
   -H 'Content-Type: application/json' -d '{"id":"e2e"}')"
 expect_eq "$RR" "404" "重复 revoke 应 404"
-# 过期 key fail-closed：PUT 带 expires 过去时间 → 401
+# 审计列：最近一行的 key_name 应为生成 key 的名（e2e-ops 之前的生成行）或 401 行 null
+# （S3e-2 起 /api/requests 身份列须凭据读——须在过期 key 整份替换 PUT 清库前取）
+KN="$(curl -sf -H "Authorization: Bearer $GEN_KEY" "http://127.0.0.1:$GW_PORT/api/requests?limit=10" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const rows=JSON.parse(s).requests;const ok=rows.find(r=>r.status===200&&r.route.includes('chat'));console.log(ok?key_name_of(ok):'none');function key_name_of(r){return r.key_name}})")"
+expect_eq "$KN" "e2e-ops" "审计列 key_name 缺项"
+# 过期 key fail-closed：PUT 带 expires 过去时间 → 401（整份替换清库，须在审计列读取之后）
 KEYREV="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/keys" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).revision)})")"
 PAST="$(node -e "console.log(new Date(Date.now()-86400000).toISOString())")"
 curl -s -o /dev/null -X PUT "http://127.0.0.1:$GW_PORT/admin/keys" -H 'Content-Type: application/json' \
@@ -441,17 +458,20 @@ CODE_EXP="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW
   -H "Authorization: Bearer sk-exp-test" -H 'Content-Type: application/json' \
   -d '{"model":"demo-model","messages":[]}')"
 expect_eq "$CODE_EXP" "401" "过期 key 应 401"
-# 审计列：最近一行的 key_name 应为生成 key 的名（e2e-ops 之前的生成行）或 401 行 null
-KN="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=10" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const rows=JSON.parse(s).requests;const ok=rows.find(r=>r.status===200&&r.route.includes('chat'));console.log(ok?key_name_of(ok):'none');function key_name_of(r){return r.key_name}})")"
-expect_eq "$KN" "e2e-ops" "审计列 key_name 缺项"
 curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/security/enable" \
   -H 'Content-Type: application/json' -d '{"enforce":false}' >/dev/null  # 还原 off，避免影响后续步骤
 pass "21 安全深化（初态/off 放行/首把一次性/revoke/过期拒/审计列）"
 
 # 22. 能力包（0.1.5 P3）：目录 → 安装（桥写 engines.json）→ 引擎启动 → 数据面 → 卸载序列 → 重装 → 收尾
 PACKS_JQ() { node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(($1)(j))})"; }
-CAT_N="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/catalog" | PACKS_JQ "j=>{const p=j.packs;return [p.length,p[0].pack_id,p[0].manifest.model.id].join(' ')}")"
-expect_eq "$CAT_N" "1 llm.stub-echo stub-pack-model" "目录缺项"
+# 块9 O3 S5：目录增三个容器条目（stub-docker/ninfer=linux、darwin-stub=darwin）；
+# 块11 O5 S1：增两 darwin 原生进程形态合成占位（mlx-synth/llama-cpp-metal-synth，实装归 M1）。
+# 列表面全集可见（平台门禁在安装面 409，不隐藏条目）——按 pack_id 集合断言
+# （宿主无关），首条仍为 stub-echo（对齐 CI 首跑「目录缺项」过期期望）。
+CAT_SET="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/catalog" | PACKS_JQ "j=>j.packs.map(p=>p.pack_id).sort().join(' ')")"
+expect_eq "$CAT_SET" "llm.darwin-stub llm.llama-cpp-metal-synth llm.mlx-synth llm.ninfer llm.stub-docker llm.stub-echo" "目录条目集缺项"
+CAT_0="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/catalog" | PACKS_JQ "j=>[j.packs[0].pack_id,j.packs[0].manifest.model.id].join(' ')")"
+expect_eq "$CAT_0" "llm.stub-echo stub-pack-model" "目录首条缺项"
 POL0="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/policy" | PACKS_JQ "j=>[j.max_model_parameters_b,j.system_reserved_memory_mb].join(' ')")"
 expect_eq "$POL0" "4 8192" "策略默认缺项"
 INST="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/packs/install" -H 'Content-Type: application/json' \
@@ -506,7 +526,7 @@ pass "22 能力包（目录/策略/安装桥/引擎数据面/卸载序列/重装
 # 23. 部署向导（0.1.5 P4）：options 形状（平台自适应断言）+ search 错误契约（不出网）
 OSL="$(uname -s | tr '[:upper:]' '[:lower:]')"
 OPT="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/deploy/options" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log([j.capabilities.length,j.engines.map(e=>e.id).join(','),j.platform.os,j.engines.every(e=>typeof e.available==='boolean'),Object.values(j.deployment_modes).every(m=>m.length===1&&m[0]==='packs-catalog')].join(' '))})")"
-expect_eq "$OPT" "5 llama_cpp,vllm,sglang $OSL true true" "向导 options 缺项"
+expect_eq "$OPT" "5 llama_cpp,vllm,sglang,docker $OSL true true" "向导 options 缺项"
 SR="$(curl -s -D "$T/wiz_hdr" -o "$T/wiz_body" -w '%{http_code}' "http://127.0.0.1:$GW_PORT/admin/deploy/search")"
 expect_eq "$SR" "400" "search 缺 q 应 400"
 grep -qi "no-store" "$T/wiz_hdr" || fail_exit "search 响应缺 Cache-Control: no-store"
@@ -737,7 +757,7 @@ con.close()
 print(n, v, rows)
 PY
 )"
-expect_eq "$S28" "1 5 1" "28 备份保留旧形态（1 行）/ 现库迁移 v5（块4 T5 pool_summary 列）/ 原行保留"
+expect_eq "$S28" "1 6 1" "28 备份保留旧形态（1 行）/ 现库迁移 v6（块4 T5 pool_summary 列 + 块10 O4 S6 provider 归属列）/ 原行保留"
 pass "28 升级演练（启动钩子整代备份 + schema 迁移 + 原行保留）"
 
 # 28b 回滚演练（终审 C1）：打包态 vendored python + vendored gateway 调
@@ -798,7 +818,7 @@ con.close()
 print(v, n)
 PY
 )"
-expect_eq "$S28B" "5 1" "28b 回退后重启应再迁移 v5（块4 T5 pool_summary 列）且原行保留"
+expect_eq "$S28B" "6 1" "28b 回退后重启应再迁移 v6（块4 T5 pool_summary 列 + 块10 O4 S6 provider 归属列）且原行保留"
 pass "28b 回滚演练（打包态 restore_data_root 整代对账 + 重启再迁移）"
 
 # 29. 块2 版本同步与编辑安全（0.1.12）：双编辑者代契约 + 外部坏候选门禁 +
@@ -1192,5 +1212,366 @@ CODE33="$(curl -s -o "$T/resp33c" -w '%{http_code}' -X POST "http://127.0.0.1:$G
 expect_eq "$CODE33" "400" "33c 有状态 responses 请求应 400"
 node -e "const j=JSON.parse(require('fs').readFileSync('$T/resp33c','utf8'));if(!j.error||j.error.code!=='unsupported_stateful_response')process.exit(1)" || fail_exit "33c 错误码应为 unsupported_stateful_response"
 pass "33c 状态门禁 fail-closed（previous_response_id → 400 unsupported_stateful_response）"
+
+# ── 块9 O3 S10 隔离 docker e2e（0.1.20：步 34）──
+# 34. 容器引擎全链 happy path（A09 延续 docker 缺失 SKIP 先例）：安装
+#     llm.stub-docker（synthetic_placeholder 占位条目必须带 image_override，
+#     R-O3-2）→ 桥写 type:"docker" spec（pull_policy=never 持久化）→
+#     start（docker run -d -p P:P）→ 数据面命中 → stop（容器删除）→ 卸载。
+#     镜像在测试环境本地构建打标 af-synthetic/ 保留命名空间（合成占位、
+#     脱敏红线；发射 --pull=never 永不外拉公共 registry）。SKIP 一律如实
+#     标注（docker 缺失 / daemon 不可达 / 非 linux 宿主 / 本地无 python
+#     基础镜像——离线约束不外拉）。取舍：最小单步版——端口在安装期由网关
+#     动态指派且发射命令无端口 env 通道，镜像在安装后、发射前按 spec 端口
+#     本地构建（ledger 顺带观察 c）。
+if ! command -v docker >/dev/null 2>&1; then
+  echo "SKIP 34 docker 容器引擎全链（docker 不在场——无 docker 环境，按 A09 记录）"
+elif ! docker version >/dev/null 2>&1; then
+  echo "SKIP 34 docker 容器引擎全链（docker daemon 不可达）"
+elif [ "$(uname -s | tr '[:upper:]' '[:lower:]')" != "linux" ]; then
+  echo "SKIP 34 docker 容器引擎全链（条目 platforms 门禁限 linux；darwin 全链归 M1 实装窗口）"
+else
+  BASE_IMG=""
+  for cand in python:3-alpine python:3.11-alpine python:3.12-alpine python:3.13-alpine \
+              python:3-slim python:3.11-slim python:3.12-slim python:3.13-slim \
+              python:alpine python:3; do
+    if docker image inspect "$cand" >/dev/null 2>&1; then BASE_IMG="$cand"; break; fi
+  done
+  if [ -z "$BASE_IMG" ]; then
+    echo "SKIP 34 docker 容器引擎全链（docker 在场但本地无 python 基础镜像；离线约束不外拉——预拉 python:3-alpine 后可跑）"
+  else
+    INST34="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/packs/install" -H 'Content-Type: application/json' \
+      -d '{"pack_id":"llm.stub-docker","image_override":"af-synthetic/stub-engine:0.1.20"}' | PACKS_JQ "j=>[j.pack_id,j.status].join(' ')")"
+    expect_eq "$INST34" "llm.stub-docker preflight" "34 安装受理缺项"
+    STAGE34=""
+    for _ in $(seq 1 60); do
+      STAGE34="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/status" | PACKS_JQ "j=>{const r=j.packs.find(x=>x.pack_id==='llm.stub-docker');return r?r.stage:'none'}")"
+      [ "$STAGE34" = "installed" ] && break
+      [ "$STAGE34" = "failed" ] && fail_exit "34 安装落 failed（查 status error 行）"
+      sleep 0.5
+    done
+    expect_eq "$STAGE34" "installed" "34 安装未达 installed"
+    SPEC34="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/engines" | PACKS_JQ "j=>{const e=j.engines['llm.stub-docker'];return e?[e.type,e.image,e.pull_policy].join(' '):'missing'}")"
+    expect_eq "$SPEC34" "docker af-synthetic/stub-engine:0.1.20 never" "34 桥写 docker spec 缺项"
+    PORT34="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/engines" | PACKS_JQ "j=>j.engines['llm.stub-docker'].port")"
+    case "$PORT34" in ''|*[!0-9]*) fail_exit "34 spec 端口异常: $PORT34";; esac
+    # 合成镜像本地构建（Base 取本机已存在的 python 基础镜像；端口按 spec 烘焙）
+    CTX34="$T/dockerctx"
+    mkdir -p "$CTX34"
+    cat > "$CTX34/Dockerfile" <<'DOCKERFILE'
+ARG BASE_IMG
+FROM ${BASE_IMG}
+COPY stub_server.py /srv/stub_server.py
+ARG LISTEN_PORT
+ENV AF_STUB_PORT=${LISTEN_PORT}
+CMD ["python3", "/srv/stub_server.py"]
+DOCKERFILE
+    cat > "$CTX34/stub_server.py" <<'PYEOF'
+# 合成容器桩（e2e 专用；stdlib；绑定 0.0.0.0 供 -p 发布；脱敏合成值）
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ.get("AF_STUB_PORT", "0"))
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def _json(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        self._json(200, {"ok": True, "stub": "docker-engine"})
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        self.rfile.read(n)
+        self._json(200, {
+            "id": "chatcmpl-docker-stub",
+            "choices": [{"message": {"role": "assistant",
+                                     "content": "atlasfabric-docker-ok"}}],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 3},
+        })
+
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+PYEOF
+    docker build --pull=false --build-arg BASE_IMG="$BASE_IMG" \
+      --build-arg LISTEN_PORT="$PORT34" \
+      -t af-synthetic/stub-engine:0.1.20 "$CTX34" >/dev/null \
+      || fail_exit "34 合成镜像构建失败（BASE=$BASE_IMG）"
+    START34="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/llm.stub-docker/start" \
+      | PACKS_JQ "j=>[j.status,String(j.container_id||'').length>0].join(' ')")"
+    expect_eq "$START34" "started true" "34 容器启动缺项"
+    CTN34="$(docker ps --filter "name=^af-llm.stub-docker$" --format '{{.Names}}')"
+    expect_eq "$CTN34" "af-llm.stub-docker" "34 自有容器名缺项（af-<id> 红线）"
+    CHAT34="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+      -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
+      -d '{"model":"stub-docker-model","messages":[]}' | PACKS_JQ "j=>j.choices[0].message.content")"
+    expect_eq "$CHAT34" "atlasfabric-docker-ok" "34 容器数据面缺项"
+    STOP34="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/llm.stub-docker/stop" | PACKS_JQ "j=>j.status")"
+    expect_eq "$STOP34" "stopped" "34 容器停止缺项"
+    CODE34="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+      -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
+      -d '{"model":"stub-docker-model","messages":[]}')"
+    expect_eq "$CODE34" "503" "34 容器停止后数据面应 503"
+    CTN34B="$(docker ps -a --filter "name=^af-llm.stub-docker$" --format '{{.Names}}')"
+    expect_eq "$CTN34B" "" "34 停止后容器应已删除"
+    REM34="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/packs/uninstall" \
+      -H 'Content-Type: application/json' -d '{"pack_id":"llm.stub-docker","confirmed":true}' | PACKS_JQ "j=>[j.pack_id,j.status].join(' ')")"
+    expect_eq "$REM34" "llm.stub-docker removed" "34 卸载缺项"
+    ENG34="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/engines" | PACKS_JQ "j=>String('llm.stub-docker' in j.engines)")"
+    expect_eq "$ENG34" "false" "34 卸载后桥条目应消失"
+    pass "34 docker 容器引擎全链（安装 override→桥写 spec→start→数据面→stop→卸载；镜像本地合成不外拉，BASE=$BASE_IMG）"
+  fi
+fi
+
+# ── 块10 O4 S7 离线 OAuth/余量 e2e（0.1.21：步 35）──
+# 35. 全程离线合成（A09：真实授权流归用户手工验收清单——不入 CI/不入仓，
+#     凭据永不落盘仓内）：本地随机端口合成 OAuth 端点桩（device flow/
+#     refresh/quota-window + /_approve 控制面）经 ATLASFABRIC_OAUTH_ENDPOINTS
+#     注入网关（oauth.py endpoints_with 单点合并——重启后生效，生产不设零
+#     影响）；合成限流响应头（第二层白名单捕获：anthropic 族优先、非数值
+#     丢弃）→ /admin/quota captures；Codex 原生窗口（合成 access 寿命 1s
+#     → 窗口查询必然走单飞刷新）→ /admin/quota providers.codex；掩码管理
+#     面断言（流视图/账号清单绝无 token、账号文件 0600）；/api/metrics/
+#     providers 聚合；注销删档（撤销尽力而为）收尾。CI 必跑（非 SKIP，
+#     docker 无关）。
+pkill -f "stub-upstream.py --port $RL_PORT" 2>/dev/null || true
+python3 "$SCRIPT_DIR/stub-upstream.py" --port $RL_PORT --mode ratelimit &
+RL_PID=$!
+OAUTH_LOG="$T/oauth-stub.log"
+python3 "$SCRIPT_DIR/stub-oauth.py" --port 0 >"$OAUTH_LOG" &
+OAUTH_STUB_PID=$!
+for _ in $(seq 1 50); do
+  [ -n "$OAUTH_PORT" ] || OAUTH_PORT="$(awk '/listening-port/{print $2}' "$OAUTH_LOG" 2>/dev/null || true)"
+  if [ -n "$OAUTH_PORT" ] \
+     && curl -sf -o /dev/null "http://127.0.0.1:$OAUTH_PORT/" 2>/dev/null \
+     && curl -sf -o /dev/null "http://127.0.0.1:$RL_PORT/" 2>/dev/null; then break; fi
+  sleep 0.1
+done
+case "$OAUTH_PORT" in ''|*[!0-9]*) fail_exit "35 合成 OAuth 桩未就绪（无端口）";; esac
+echo "== 35 合成桩就绪（OAuth 随机端口 :$OAUTH_PORT + 限流头桩 :$RL_PORT）"
+
+# 35a provider + 数据面一击（合成限流响应头经直路云转发）
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/providers" \
+  -H 'Content-Type: application/json' \
+  -d "{\"name\":\"quota-relay-f\",\"api_key\":\"sk-quota-fake-f\",\"openai_base\":\"http://127.0.0.1:$RL_PORT/v1\"}" | grep -q '"added"' || fail_exit "35a provider 创建失败"
+curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/provider-models" \
+  -H 'Content-Type: application/json' \
+  -d '{"provider":"quota-relay-f","action":"enable","model":"rl-model-a"}' >/dev/null
+RESP35="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
+  -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"model":"rl-model-a","messages":[{"role":"user","content":"hi"}]}')"
+echo "$RESP35" | grep -q "atlasfabric-e2e-ok" || fail_exit "35a 数据面响应缺标记"
+
+# 35b /admin/quota 头捕获并位（第二层）：白名单五字段恰集（anthropic 族
+#     优先遮蔽 x 族同规范字段；anthropic reset 非数值丢弃、x reset 数值兜
+#     底）+ 无探针声明 = probe null 不误报 0
+QUOTA35="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/quota")"
+echo "$QUOTA35" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+  const j=JSON.parse(s);
+  const cap=(j.captures||[]).find(c=>c.provider==='quota-relay-f');
+  if(!cap)process.exit(1);
+  const f=cap.fields||{};
+  const want={requests_limit:50,requests_remaining:49,requests_reset:60,
+              tokens_limit:30000,tokens_remaining:29500};
+  for(const k in want)if(f[k]!==want[k])process.exit(2);
+  if(Object.keys(f).length!==5)process.exit(3);
+  const p=(j.providers||{})['quota-relay-f'];
+  if(!p||p.probe!==null)process.exit(4);
+})" || fail_exit "35b /admin/quota 头捕获断言失败"
+
+# 35c 重启注入端点组（网关进程 env 在 spawn 固化——stop/start 同根同口）
+"$T/prefix/bin/atlasfabric" stop --root "$GW_ROOT" >/dev/null
+export ATLASFABRIC_OAUTH_ENDPOINTS="{\"device_code\":\"http://127.0.0.1:$OAUTH_PORT/oauth/device/code\",\"token\":\"http://127.0.0.1:$OAUTH_PORT/oauth/token\",\"refresh\":\"http://127.0.0.1:$OAUTH_PORT/oauth/token\",\"revoke\":\"http://127.0.0.1:$OAUTH_PORT/oauth/revoke\",\"quota_window\":\"http://127.0.0.1:$OAUTH_PORT/api/codex/quota_window\"}"
+"$T/prefix/bin/atlasfabric" start --port $GW_PORT --root "$GW_ROOT" >/dev/null
+curl -sf "http://127.0.0.1:$GW_PORT/healthz" | grep -q '"ok": true' || fail_exit "35c 重启后 healthz 异常"
+
+# 35d Device 授权流：发起（掩码流视图）→ 桩面审批 → 轮询完成落档
+FLOW35="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/oauth/login" \
+  -H 'Content-Type: application/json' -d '{}')"
+echo "$FLOW35" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+  const j=JSON.parse(s);
+  if(j.status!=='pending'||j.provider!=='codex')process.exit(1);
+  if(!/^SYN-/.test(j.user_code||''))process.exit(2);
+  if(!String(j.verification_uri||'').startsWith('http://127.0.0.1:$OAUTH_PORT/'))process.exit(3);
+  if('device_code' in j||'verifier' in j)process.exit(4);
+})" || fail_exit "35d login 掩码流视图断言失败"
+FLOW_ID35="$(echo "$FLOW35" | json_field flow_id)"
+curl -sf -X POST "http://127.0.0.1:$OAUTH_PORT/_approve" >/dev/null
+ST35=""
+for _ in $(seq 1 20); do
+  ST35="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/oauth/login/$FLOW_ID35" | json_field status)"
+  [ "$ST35" = "done" ] && break
+  sleep 0.2
+done
+expect_eq "$ST35" "done" "35d device flow 未完成（轮询态 $ST35）"
+
+# 35e 掩码账号清单 + 账号文件 0600（不读不印文件内容——脱敏红线）
+ACCTS35="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/oauth/accounts")"
+echo "$ACCTS35" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+  const j=JSON.parse(s);
+  if((j.accounts||[]).length!==1)process.exit(1);
+  const a=j.accounts[0];
+  if(a.provider!=='codex'||a.expired!==false||a.has_refresh!==true)process.exit(2);
+  if(s.includes('synthetic-access')||s.includes('synthetic-refresh'))process.exit(3);
+  console.log(a.account_id);
+})" > "$T/acct35" || fail_exit "35e 掩码账号清单断言失败"
+ACCT35="$(cat "$T/acct35")"
+MODE35="$(stat -c '%a' "$GW_ROOT/secrets/oauth/$ACCT35.json")"
+expect_eq "$MODE35" "600" "35e oauth 账号文件权限应 600"
+
+# 35f Codex 原生窗口（合成 access 寿命 1s → 强制刷余量必然走单飞刷新）+
+#     桩计数恰一次（device 流 1 发 1 轮询、refresh 1 次、窗口 1 查）
+sleep 1.2
+QREF35="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/quota/refresh")"
+echo "$QREF35" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+  const j=JSON.parse(s);
+  const accs=((j.providers||{}).codex||{}).accounts||[];
+  if(accs.length!==1)process.exit(1);
+  const w=accs[0].window;
+  if(!w||w.five_hour.used_percent!==20||w.weekly.used_percent!==5)process.exit(2);
+  if(accs[0].expired!==false)process.exit(3);
+})" || fail_exit "35f /admin/quota Codex 窗口断言失败"
+curl -sf "http://127.0.0.1:$OAUTH_PORT/_stats" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+  const j=JSON.parse(s);
+  if(j.device_seq!==1||j.device_token_calls!==1||j.refresh_calls!==1
+     ||j.window_auths!==1)process.exit(1);
+})" || fail_exit "35f 合成桩计数断言失败（device/refresh/window 应恰一次）"
+
+# 35g /api/metrics/providers 聚合（v6 provider 归属列；token 三桶对齐桩
+#     usage 11/3/7；429 计数 0）+ 三窗口同形
+MP35="$(curl -sf "http://127.0.0.1:$GW_PORT/api/metrics/providers?window=24h")"
+echo "$MP35" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+  const j=JSON.parse(s);
+  if(j.window!=='24h')process.exit(1);
+  const row=(j.providers||[]).find(r=>r.provider==='quota-relay-f');
+  if(!row)process.exit(2);
+  if(row.requests!==1||row.rate_limited!==0)process.exit(3);
+  if(row.tokens_in!==11||row.tokens_in_cached!==3||row.tokens_out!==7)process.exit(4);
+})" || fail_exit "35g /api/metrics/providers 聚合断言失败"
+for W35 in 7d 30d; do
+  WV35="$(curl -sf "http://127.0.0.1:$GW_PORT/api/metrics/providers?window=$W35" | json_field window)"
+  expect_eq "$WV35" "$W35" "35g 窗口 $W35 应答"
+done
+
+# 35h 注销删档收尾（撤销尽力而为恰一次；清单与目录收敛）
+DEL35="$(curl -sf -X DELETE "http://127.0.0.1:$GW_PORT/admin/oauth/$ACCT35" | json_field status)"
+expect_eq "$DEL35" "deleted" "35h 注销删档应 deleted"
+LEFT35="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/oauth/accounts" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).accounts.length))")"
+expect_eq "$LEFT35" "0" "35h 注销后账号清单应空"
+[ -z "$(ls "$GW_ROOT/secrets/oauth/" 2>/dev/null)" ] || fail_exit "35h 注销后 oauth 目录应无账号文件"
+REVOKE35="$(curl -sf "http://127.0.0.1:$OAUTH_PORT/_stats" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).revokes))")"
+expect_eq "$REVOKE35" "1" "35h 撤销端点应恰一次"
+kill "$RL_PID" "$OAUTH_STUB_PID" 2>/dev/null || true
+wait "$RL_PID" 2>/dev/null || true
+wait "$OAUTH_STUB_PID" 2>/dev/null || true
+unset ATLASFABRIC_OAUTH_ENDPOINTS
+pass "35 离线 OAuth/余量全链（合成桩 device flow/单飞刷新/Codex 窗口 + 掩码面与 0600 + 限流头捕获五字段 + /admin/quota 并位 + providers 聚合三窗口 + 注销删档；OAuth 桩 :$OAUTH_PORT 随机端口全程回环不外连）"
+
+# 36. 托盘伴侣协议链（块12 O6 S5）：JSON 行协议端到端零桌面依赖
+#     a) 无头静默跳过（R-O6-2）；b/c) helper 缺席降级链（helper 解析
+#     None → linux gdbus 骨架回退——有 SNI watcher 的真桌面会真正注册
+#     并常驻循环，故 watcher 在场时 SKIP 此两小步归手工验收；d) 在场
+#     即坏 fail-visible rc 1；e) 在场可用——假 helper 读状态行断言线形
+#     （v1/state/三态/只读菜单三项=A08 分型钉）后回 quit_tray，对真实
+#     运行态网关全链 rc 0；f) open 经 BROWSER=/bin/true 消费 URL。
+TH36="$(mktemp -d)"
+GATEWAY_BIN="$T/prefix/bin/atlasfabric"
+
+# 36a 无头：无 DISPLAY/WAYLAND_DISPLAY → rc 0 零输出
+OUT36A="$(env -u DISPLAY -u WAYLAND_DISPLAY "$GATEWAY_BIN" tray \
+  --root "$GW_ROOT" --port "$GW_PORT" 2>&1)" || fail_exit "36a 无头 tray 应 rc 0"
+[ -z "$OUT36A" ] || fail_exit "36a 无头 tray 应零输出（实得: $OUT36A）"
+pass "36a tray 无头静默跳过（R-O6-2）"
+
+WATCHER36="$(gdbus call --session --dest org.freedesktop.DBus --object-path \
+  /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner \
+  org.kde.StatusNotifierWatcher 2>/dev/null | grep -c '(true' || true)"
+if ! command -v gdbus >/dev/null 2>&1; then
+  # gdbus 缺席环境：降级链终点=fail-visible rc 1（S2 契约：gdbus 不在
+  # PATH=托盘不可用如实报错，不静默假装成功）
+  ERR36B="$(env -u ATLASFABRIC_TRAY_HELPER -u WAYLAND_DISPLAY DISPLAY=:1 \
+    "$GATEWAY_BIN" tray --root "$GW_ROOT" --port "$GW_PORT" 2>&1 >/dev/null)" \
+    && fail_exit "36b gdbus 缺席应 fail-visible rc 1"
+  echo "$ERR36B" | grep -q 'tray_unavailable' || fail_exit "36b 应报 tray_unavailable"
+  pass "36b tray helper 缺席 + gdbus 缺席 → fail-visible rc 1（S2 契约）"
+  echo "SKIP 36c 覆盖路径降级（与 36b 同链，gdbus 缺席环境已覆盖终点语义）"
+elif [ "$WATCHER36" != "0" ]; then
+  echo "SKIP 36b/36c helper 缺席降级链（真桌面 SNI watcher 在场——会真实注册常驻，归手工验收清单）"
+else
+  # 36b helper 缺席（缺省解析无 _native/af-tray-helper）→ gdbus 骨架回退静默 0
+  OUT36B="$(env -u ATLASFABRIC_TRAY_HELPER -u WAYLAND_DISPLAY DISPLAY=:1 "$GATEWAY_BIN" tray \
+    --root "$GW_ROOT" --port "$GW_PORT" 2>&1)" || fail_exit "36b helper 缺席降级应 rc 0"
+  [ -z "$OUT36B" ] || fail_exit "36b 降级链应静默（实得: $OUT36B）"
+  pass "36b tray helper 缺席 → linux gdbus 骨架回退静默 0（无 watcher 环境）"
+  # 36c 覆盖路径显式不存在 → 同一降级语义
+  OUT36C="$(env -u WAYLAND_DISPLAY ATLASFABRIC_TRAY_HELPER=/nonexistent/af-tray-helper DISPLAY=:1 \
+    "$GATEWAY_BIN" tray --root "$GW_ROOT" --port "$GW_PORT" 2>&1)" \
+    || fail_exit "36c 覆盖路径不存在降级应 rc 0"
+  [ -z "$OUT36C" ] || fail_exit "36c 降级链应静默（实得: $OUT36C）"
+  pass "36c tray ATLASFABRIC_TRAY_HELPER 指向缺席制品 → 同一降级语义"
+fi
+
+# 36d helper 在场即坏：spawn 成功 → 立即 EOF → fail-visible rc 1
+printf '#!/bin/sh\nexit 1\n' > "$TH36/broken-helper"
+chmod +x "$TH36/broken-helper"
+ERR36D="$(env ATLASFABRIC_TRAY_HELPER="$TH36/broken-helper" DISPLAY=:1 \
+  "$GATEWAY_BIN" tray --root "$GW_ROOT" --port "$GW_PORT" 2>&1 >/dev/null)" \
+  && fail_exit "36d 在场即坏 helper 应 fail-visible rc 1"
+echo "$ERR36D" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+  const j=JSON.parse(s.trim().split('\n').pop());
+  if(j.error!=='tray_unavailable')process.exit(1);
+})" || fail_exit "36d fail-visible 应 stderr JSON tray_unavailable"
+pass "36d tray helper 在场即坏 → fail-visible rc 1（stderr JSON）"
+
+# 36e helper 在场可用：读首行状态断言线形 → 回 quit_tray → 对真实网关全链 0
+cat > "$TH36/fake-helper" <<'SH36E'
+#!/bin/sh
+# 假助手：读首行状态 → node 断言线形 → 侧录留证 → 回 quit_tray 事件行
+# （sidecar 路径经 FAKE_TRAY_SIDECAR 环境变量——tray CLI 无位参面）
+sidecar="$FAKE_TRAY_SIDECAR"
+IFS= read -r line
+printf '%s\n' "$line" >> "$sidecar"
+printf '%s' "$line" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+  const j=JSON.parse(s);
+  if(j.v!==1||j.type!=='state')process.exit(1);
+  if(!['running','degraded','stopped'].includes(j.state))process.exit(2);
+  if(j.owned!==false)process.exit(3);           // 独立 tray 只读分型
+  if(!Array.isArray(j.menu)||j.menu.length!==3)process.exit(4); // A08：三项只读
+  if(!j.menu.every(m=>m.id&&m.label&&m.action))process.exit(5);
+})" || exit 9
+printf '{"v":1,"type":"event","action":"quit_tray"}\n'
+# 退出托盘动作后仍读尽 stdin（Python 侧关管道 → 本进程 EOF 退出）
+cat > /dev/null
+SH36E
+chmod +x "$TH36/fake-helper"
+SC36="$TH36/sidecar.jsonl"
+env -u WAYLAND_DISPLAY ATLASFABRIC_TRAY_HELPER="$TH36/fake-helper" \
+  FAKE_TRAY_SIDECAR="$SC36" DISPLAY=:1 \
+  "$GATEWAY_BIN" tray --root "$GW_ROOT" --port "$GW_PORT" \
+  > /dev/null 2>&1 || fail_exit "36e 协议链全链应 rc 0"
+[ -s "$SC36" ] || fail_exit "36e 侧录应含状态行"
+grep -q '"type":"state"' "$SC36" || fail_exit "36e 侧录应为状态推送行"
+pass "36e tray 协议链端到端（真实网关状态 → JSON 行 → quit_tray 干净退出；只读菜单三项=A08 分型钉）"
+
+# 36f open：BROWSER=/bin/true 消费 URL（无头 CI 零副作用）
+env -u DISPLAY -u WAYLAND_DISPLAY BROWSER=/bin/true "$GATEWAY_BIN" open \
+  --root "$GW_ROOT" --port "$GW_PORT" > /dev/null 2>&1 \
+  || fail_exit "36f open 应 rc 0（BROWSER=/bin/true）"
+pass "36f open 打开控制台 URL（BROWSER 覆盖零副作用）"
+
+rm -rf "$TH36"
 
 echo "PRODUCT-E2E PASS"

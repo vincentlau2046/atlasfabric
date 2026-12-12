@@ -47,8 +47,9 @@ class StreamAccountingTest(unittest.TestCase):
     def _latest_row(self):
         deadline = time.time() + 2.0
         while True:
-            with urllib.request.urlopen(
-                    f"{self.gw.base_url}/api/requests?limit=1", timeout=5) as r:
+            with urllib.request.urlopen(urllib.request.Request(
+             f"{self.gw.base_url}/api/requests?limit=1",
+             headers={"Authorization": f"Bearer {KEY}"}), timeout=5) as r:
                 rows = json.loads(r.read())["requests"]
             if rows:
                 return rows[0]
