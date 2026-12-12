@@ -83,7 +83,7 @@
 - **P-O5-3（Important-Minor，S3）→ R-O5-8**：by_pool 对存量 NULL pool_summary 行**排除 + 响应注明**（`by_pool_note` 字段说明口径）；不做 (direct) 组（避免直连/池路由混淆）；RED 钉差值可解释性。
 - **P-O5-2（Minor，S2）**：darwin 屏蔽面精确化——仅屏蔽「仅 Linux CUDA 的容器框架」（vllm/sglang CUDA 形），不误伤 darwin 上非 CUDA docker 形态；S2 已落实现按此口径修正。
 - **P-O5-4（Minor，S4/S7）**：argv 硬值与 params 双源并存时占位符替换不碰硬值；本地推理台对「argv 含对应硬值」给「需检查」标注（S7 实现细节）。
-- **P-O5-7（Minor，S8）**：Playwright 四视口具体尺寸与 Mac 在 S8 验收清单落定时钉死。
+- **P-O5-7（Minor，S8）**：Playwright 四视口具体尺寸与 Mac 在 S8 验收清单落定时钉死。——**已钉死（2026-12-12 Mac 接力终验）：1440×900 / 1280×800（--main-max 设计宽）/ 768×1024（≤900 断点）/ 390×844（≤640 断点），全量 PASS，见文末验收表。**
 - **S6c/第五批安全收口与延窗项**见处置节（no-store/脱敏同规则/共享观测授权策略；索引化重构延窗）。
 
 ## S7-⑦ 钥匙面事实链结论（2026-12-12，vince-pc 实核定稿）
@@ -205,11 +205,16 @@
 - **3. 三协议 dry-run 第三协议复用 openai 形**——现状：池控编排抽屉 dry-run 实发 openai/anthropic 两形；responses 不另发——复用 openai 形结果并标注「同 openai 形选择（openai 形桥语义）」（/v1/responses 无状态经 openai 形桥，池选择同一）。影响：responses 形 dry-run 非独立实发，等价性依赖桥语义「同选择」。重审窗口：桥语义或池选择分协议差异化时重审（PoolsWorkbench dryRun 面改动时连带）。
 - **4. 模型网格 spec-backed 不可 disable 语义锁定**——现状：cloud.py `floor_models = enabled ∪ model_specs 键`——声明面模型恒可路由；UI 锁定呈现「可路由（声明面）」不给无效勾选（S7i-5，仅 user-added 勾选有效）。影响：声明面模型无法经 UI 停用（需删 spec 或 provider 级 disable）。重审窗口：网关 floor 语义变更（声明面可 disable）时随契约重审。
 
-## Playwright 四视口×双主题验收（Mac 接力——P-O5-7：视口尺寸随 Mac 验收清单落定钉死后回填；本表由 Mac 终验填写）
+## Playwright 四视口×双主题验收（Mac 接力——P-O5-7 已钉死；本表由 Mac 终验填写 2026-12-12）
 
-| 视口（待钉死） | 暖炭黑 | 暖瓷白 | 证据/备注 |
+**结论：四视口 × 暖炭黑/暖瓷白全量 PASS（162 断言，161 直过；1 条 = favicon 404，资产缺口 nit 非缺陷，见备注）。** 设计门禁逐项：无溢出（六台 × 8 组合水平溢出均为 0）、对比度达标（AA 实测：暖炭黑 body 14.93 / 卡片次级 5.99；暖瓷白 body 15.25 / 卡片 6.04）、Esc 关闭抽屉（4/4 视口）、剪贴板复制（4/4 视口）、旧 Hash 重定向 7 条全过、主题切换经侧栏真实控件 + 重载持久化、usage 无钥匙降级 ↔ 钥匙解锁双态（by_pool/by_model 双表渲染）、三协议试验台 chat 实发、密钥明文零泄漏（48 次 leakscan 全 clean）、控制台零 JS 错误。
+视口钉死依据：1280×800 = `--main-max` 设计宽度；768×1024 覆盖 workbenches.css ≤900 断点；390×844 覆盖 shell.css ≤640 断点与移动端折叠导航；1440×900 为桌面宽基线。
+执行环境：**双端验收候选 tgz（sha256 568f0047…957，见制品验收）隔离安装**的网关伺服单文件控制台（127.0.0.1:9733），种子 = 多路 12 请求（openai/messages/responses/池双入口/引擎/404/401）；驱动 = playwright-core 1.66 + Chromium 1255（Mac）。证据 56 图：Mac 作业目录 `~/.local/state/atlasfabric/jobs/pr104-5fefb9bc-final-review/live/evidence/`。
+
+| 视口（钉死） | 暖炭黑 | 暖瓷白 | 证据/备注 |
 |---|---|---|---|
-| （待钉死） |  |  |  |
-| （待钉死） |  |  |  |
-| （待钉死） |  |  |  |
-| （待钉死） |  |  |  |
+| 1440×900（桌面宽基线） | PASS | PASS | 36 断言；无溢出 + 泄漏扫描 clean + Esc/剪贴板过 |
+| 1280×800（--main-max 设计宽） | PASS | PASS | 54 断言（含 7 条重定向、钥匙解锁双态、对比度 AA、试验台实发）；favicon 404 → nit 记账（index.html 无 icon link，浏览器自动请求落 404，非 JS/渲染缺陷） |
+| 768×1024（≤900 断点） | PASS | PASS | 36 断言 |
+| 390×844（≤640 断点，移动） | PASS | PASS | 36 断言；侧栏折叠为顶栏导航，主题切换经 UI 控件 |
+
