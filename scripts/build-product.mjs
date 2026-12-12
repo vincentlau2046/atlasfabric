@@ -83,6 +83,33 @@ for (const rt of RUNTIMES) {
     path.join(dest, "gateway", "atlasfabric_gateway"),
     { recursive: true },
   );
+  // 块13 #11（R-O6-5 Mac 编译位）：darwin 托盘助手独立 staging——仅入 darwin
+  // 运行时树（REV-O6-3 钉2：cpSync 全树会漏进 linux 树）；**内容即锁**：
+  // allowlist 引用而制品缺席=fail（防删源静默）、制品在=先验 regular file
+  // （拒符号链接）+sha256 与白名单条目一致才落位（fail-fast 于 staging 点，
+  // 与审计双保险）；制品在而无白名单条目=fail（防未审计原生入包）；staging
+  // 保留 exec 位（审计断言面）。linux 侧 ELF 由 vince-pc 对称贡献，同机制。
+  if (rt.name === "darwin-arm64") {
+    const helperSrc = path.join(ROOT, "contrib", "macos", "af-tray-helper");
+    const allowlistPath = path.join(ROOT, "scripts", "native-allowlist.json");
+    const allow = fs.existsSync(allowlistPath)
+      ? JSON.parse(fs.readFileSync(allowlistPath, "utf8")) : {};
+    const allowKey = Object.keys(allow).find((k) => k.includes("_native/af-tray-helper"));
+    const helperRel = "vendor/atlasfabric-runtime-darwin-arm64/gateway/atlasfabric_gateway/_native/af-tray-helper";
+    if (fs.existsSync(helperSrc)) {
+      if (!allowKey) fail("contrib/macos/af-tray-helper 在场但 native-allowlist 无对应条目（未审计原生入包封门）");
+      const st = fs.lstatSync(helperSrc);
+      if (!st.isFile()) fail("af-tray-helper 制品须 regular file（拒符号链接/目录）");
+      const staged = createHash("sha256").update(fs.readFileSync(helperSrc)).digest("hex");
+      if (staged !== allow[allowKey].sha256) fail(`af-tray-helper sha256 与白名单不符: ${staged}`);
+      const helperDst = path.join(dest, "gateway", "atlasfabric_gateway", "_native", "af-tray-helper");
+      fs.mkdirSync(path.dirname(helperDst), { recursive: true });
+      fs.copyFileSync(helperSrc, helperDst);
+      fs.chmodSync(helperDst, 0o755);
+    } else if (allowKey) {
+      fail("native-allowlist 已引用 af-tray-helper 但 contrib/macos 制品缺席（编译位回退未收编）");
+    }
+  }
   // 版本戳派生（0.1.1 缺陷修复）：vendored 网关 __version__ 与 package.json 同步，
   // 否则运行时 status/控制台显示陈旧版本串（0.1.1 实测漂移为 0.1.1rc1）。
   const initPy = path.join(dest, "gateway", "atlasfabric_gateway", "__init__.py");
