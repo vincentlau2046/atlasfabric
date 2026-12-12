@@ -218,3 +218,11 @@
 | 768×1024（≤900 断点） | PASS | PASS | 36 断言 |
 | 390×844（≤640 断点，移动） | PASS | PASS | 36 断言；侧栏折叠为顶栏导航，主题切换经 UI 控件 |
 
+
+## 发版收口（2026-12-12，vince-pc 发版主责端）
+
+- **合入**：PR #104 merge → main `67a9d1f`（CI 四检查全绿 @5fefb9b：af-mainline / impl-line-gate / product-e2e 1m13s / test-build 10m48s；Mac e629208 Playwright 回填随分支并入）。
+- **tag/Release**：`v0.1.22`（annotated）落在已验收构建提交 `5fefb9b`；Release 资产 = 验收原件 tgz + sidecar .sha256（568f0047…fa957，60,171,503 B）。创建过程遇网络慢窗：draft 中断一次删除重建（gh 孤儿 draft 三个待清）。
+- **publish**：run 48914525612——发布本体成功（`+ @atlaswork/atlasfabric@0.1.22`、provenance sigstore logIndex=4358368473）；复核步第三连例传播超窗判红，「勿直接重发（409）」纪律执行。**三连例固化：publish.yml 复核步窗加长/退出码专门化 = 门禁基建专项首位候选。**
+- **三验（发版端 vince-pc 独自完成）**：①integrity 逐字符 MATCH；②attestations SLSA v1；③`dist-tags.latest=0.1.22`；④registry tarball 下载对账 = 验收原件**逐字节同**（568f0047…）。四项全过，0.1.22 发布完整闭环。
+- **已知限制四项随收官审计复核**（Mac 终审意见）：①enabled 双写口收敛方向（0.1.23+ 裁决队列）；②凭据 generation 网关字段；③外部托管 key 移除路径放行裁决；④近 7 天趋势口径随读面演进。Minor：console `__APP_VERSION__` 未随产品位 bump（footer 显示滞后），纳入收官审计 bump 清单。
