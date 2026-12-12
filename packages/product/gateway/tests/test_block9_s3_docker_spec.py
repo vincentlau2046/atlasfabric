@@ -471,3 +471,39 @@ class DockerManifestValidationTest(unittest.TestCase):
                                        "env": {"K": 1}})
         with self.assertRaises(ManifestError):
             packs.validate_manifest(bad)
+
+
+class ContainerPortValidationTest(unittest.TestCase):
+    """块13 #8：container_port 写路径校验（可选；int∈[1,65535]；bool 拒；
+    容器侧端口不入宿主冲突表）。"""
+
+    def _issues(self, spec_over):
+        from atlasfabric_gateway.server import _validate_engines
+        spec = {"type": "docker", "image": "img:1", "models": ["m"],
+                "port": 20001, "gpu_role": "none"}
+        spec.update(spec_over)
+        return _validate_engines({"e1": spec})
+
+    def test_valid_container_port_accepted(self):
+        self.assertEqual(self._issues({"container_port": 9000}), [])
+
+    def test_out_of_range_and_bool_rejected(self):
+        for bad in (0, 65536, -1, True, "9000"):
+            with self.subTest(bad=bad):
+                issues = self._issues({"container_port": bad})
+                self.assertTrue(any("container_port" in x for x in issues))
+
+    def test_container_port_not_in_host_conflict_table(self):
+        # 两引擎同 container_port、宿主 port 不同 → 无冲突（容器内侧独立）
+        from atlasfabric_gateway.server import _validate_engines
+        engines = {
+            "a": {"type": "docker", "image": "img:1", "models": ["ma"],
+                  "port": 20001, "gpu_role": "none", "container_port": 9000},
+            "b": {"type": "docker", "image": "img:2", "models": ["mb"],
+                  "port": 20002, "gpu_role": "none", "container_port": 9000},
+        }
+        self.assertEqual(_validate_engines(engines), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
