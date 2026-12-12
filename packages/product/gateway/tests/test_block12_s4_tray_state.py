@@ -182,8 +182,12 @@ class _Resp:
     def __exit__(self, *exc):
         return False
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        if size is None or size < 0:
+            out, self._body = self._body, b""
+        else:
+            out, self._body = self._body[:size], self._body[size:]
+        return out
 
 
 class FetchTest(unittest.TestCase):
@@ -216,18 +220,8 @@ class FetchTest(unittest.TestCase):
         self.assertIsNone(
             tray_state.poll_pools("http://127.0.0.1:9200", opener=opener))
 
-    def test_bearer_header_carried_when_key(self):
-        seen = {}
-
-        def opener(req, timeout=None):
-            seen["auth"] = req.get_header("Authorization")
-            return _Resp(b'{"pools": {}}')
-
-        tray_state.poll_pools("http://127.0.0.1:9200", key="sk-af-k",
-                              opener=opener)
-        self.assertEqual(seen["auth"], "Bearer sk-af-k")
-
-    def test_no_key_no_auth_header(self):
+    def test_status_requests_carry_no_authorization(self):
+        # S4b-1：状态读面零凭据（原「携带」断言随安全评审第十批撤回）
         seen = {}
 
         def opener(req, timeout=None):
@@ -239,7 +233,7 @@ class FetchTest(unittest.TestCase):
 
 
 class RedactionTest(unittest.TestCase):
-    """R-O6-4 脱敏：key 只进请求头，绝不进响应/状态/异常文本。"""
+    """R-O6-4 脱敏（S4b-1 收紧）：key 不进请求头，绝不进响应/状态/异常文本。"""
 
     KEY = "sk-af-redact-check-9be4c1d0"
 
@@ -262,7 +256,8 @@ class RedactionTest(unittest.TestCase):
             tray_state.poll_gateway("http://127.0.0.1:9200", opener=opener))
 
     def test_state_output_carries_no_key(self):
-        # 全链路：key 携带进请求头，三态结果与一切返回值不含 key
+        # 全链路（S4b-1）：本地 key 在场（policy=all）也不进请求头；
+        # 三态结果与一切返回值不含 key
         root = Path(tempfile.mkdtemp()) / "afroot"
         config.load_root(root)
         config.write_security(root, {"policy": "all"}, 0)
@@ -284,7 +279,7 @@ class RedactionTest(unittest.TestCase):
         poller = tray_state.make_state_poller(root, 9200, opener=opener)
         state = poller()
         self.assertEqual(state, tray_state.STATE_RUNNING)
-        self.assertEqual(seen["auths"], [f"Bearer {self.KEY}"] * 2)
+        self.assertEqual(seen["auths"], [None, None])
         self.assertNotIn(self.KEY, state)
 
 

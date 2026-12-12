@@ -166,9 +166,11 @@ def run(*, root: Path, port: int, parent_pid: int | None = None,
 
     退出码：0=正常/无头静默跳过/无 SNI 注册者；1=gdbus 缺失（fail-visible）。
     parent_pid 非空 = `start --tray` 自有子网关形态：父进程消失即退出
-    （随网关生灭）。state_poller 缺省 = tray_state.make_state_poller（S4
-    实时轮询面：/api/status + /admin/pools/status 三态映射 + R-O6-4 本地
-    凭据携带）；节拍 = PollScheduler（5s 基值、连续失败翻倍封顶 60s；
+    （随网关生灭）——父检查位于每拍顶部先于轮询，单次轮询受字节预算+
+    deadline 有界（S4b-3），父进程死亡最迟一拍内检出、不被停滞轮询拖延。
+    state_poller 缺省 = tray_state.make_state_poller（S4 实时轮询面：
+    /api/status + /admin/pools/status 三态映射；S4b-1 起状态读面零凭据）；
+    节拍 = PollScheduler（5s 基值、连续失败翻倍封顶 60s；
     自有子网关形态父进程探测保持 5s 节拍不被退避放大）；状态器异常按
     「已停止」保守处理（不炸）。"""
     env = os.environ if env is None else env

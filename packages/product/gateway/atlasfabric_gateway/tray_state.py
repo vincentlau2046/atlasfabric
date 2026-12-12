@@ -2,11 +2,14 @@
 #
 # 三态（规划 §3.7）：运行中 = 网关状态 ok 且无池降级；池降级 = 网关 ok 但
 # 任一池 fallback/降级；已停止 = 网关不可达。
-# R-O6-4：auth≠off 时从数据根本地读 key 携带（既有 secrets 域，同信任域；
-# 菜单/状态面永不展示密钥）；轮询间隔常量 5s + 失败退避（翻倍封顶 60s）。
+# S4b-1（安全评审第十批）：状态读面零凭据——两读面 0.1.x 回环免认证，
+# 不携带任何 Authorization（本地 key 不进请求头）；read_bearer_key 保留
+# 为未来 admin 面专用凭据接入位。菜单/状态面永不展示密钥。
+# 轮询间隔常量 5s + 失败退避（翻倍封顶 60s）。
 from __future__ import annotations
 
 import json
+import time
 import urllib.request
 from pathlib import Path
 from typing import Callable
@@ -74,10 +77,14 @@ def map_state(gateway, pools) -> str:
 # ---------- 凭据面（R-O6-4：同信任域本地读，只携不显） ----------
 
 def read_bearer_key(root: Path) -> str | None:
-    """托盘轮询凭据：security policy≠off 时读 keys.json 首个启用条目的
-    secrets 明文（config.key_value 同解析，服务端语义为准；不做过期复判）。
-    policy=off / 无可用 key / 配置域损坏 → None（读面 0.1.x 本就不门控，
-    携带仅为受限遥测面降级沿 O4/O5 语义）。托盘零炸点：异常收敛为 None。"""
+    """凭据接入位（S4b-1 保留函数体，状态读面已不再调用）。
+
+    security policy≠off 时读 keys.json 首个启用条目的 secrets 明文
+    （config.key_value 同解析，服务端语义为准；不做过期复判）。
+    policy=off / 无可用 key / 配置域损坏 → None。
+    复用前须先验证目的地（安全评审第十批：若未来引入认证态读面，用
+    专用 status-only 凭据并先验证目的地——本函数不直达数据面）。托盘
+    零炸点：异常收敛为 None。"""
     try:
         policy = (config.read_security(root)["security"] or {}).get("policy")
         if policy == "off":
@@ -93,39 +100,80 @@ def read_bearer_key(root: Path) -> str | None:
     return None
 
 
-# ---------- 轮询取面（stdlib urllib，注入 opener 供测试/代理面） ----------
+# ---------- 轮询取面（stdlib urllib，注入 opener 供测试） ----------
+#
+# S4b-2：生产 opener 专用构建——ProxyHandler({}) 禁环境代理（http_proxy/
+# https_proxy/all_proxy 等：本地流量与任何凭据面绝不经代理出境）+
+# 重定向一律拒绝（只认回环直答，跟跳可能离域/被导流）。
+READ_BUDGET_BYTES = 1 << 20   # S4b-3：响应体字节预算（超限=截断失败不解析）
+READ_CHUNK_BYTES = 65536
 
-def _fetch_json(url: str, *, key: str | None = None, opener=None,
-                timeout: float = FETCH_TIMEOUT_S):
-    req = urllib.request.Request(url)
-    if key:
-        req.add_header("Authorization", f"Bearer {key}")
-    opener = opener if opener is not None else urllib.request.urlopen
+
+class _RefuseRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """3xx 一律不跟跳：redirect_request 返回 None → 交默认错误处理器
+    抛 HTTPError → 上层按不可达处置。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def prod_opener() -> urllib.request.OpenerDirector:
+    """生产 opener 工厂（每次新建，测试可断言 handler 形态；运行面用单例）。"""
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _RefuseRedirectHandler())
+
+
+_PROD_OPENER = prod_opener()
+
+
+def _fetch_json(url: str, *, opener=None, timeout: float = FETCH_TIMEOUT_S):
+    req = urllib.request.Request(url)  # S4b-1：状态读面零凭据，不加 Authorization
+    opener = opener if opener is not None else _PROD_OPENER
+    # 注入面=裸 callable(req, timeout)；生产面=OpenerDirector（.open 语义）
+    open_fn = opener.open if hasattr(opener, "open") else opener
     try:
-        with opener(req, timeout=timeout) as resp:
+        with open_fn(req, timeout=timeout) as resp:
             if getattr(resp, "status", 200) != 200:
                 return None
-            return json.loads(resp.read().decode("utf-8"))
+            # S4b-3：deadline 覆盖连接+头（socket timeout，逐操作有界）+体
+            #（分块读累计计时——逐块超时叠加无法绕过总预算）；字节预算
+            # 兜底永 EOF/超大响应，截断即失败不解析。取舍：分块+monotonic
+            # 比「单次 read(预算)」多 ~10 行，换取滴流响应体也有总时长上界。
+            chunks: list[bytes] = []
+            total = 0
+            deadline = time.monotonic() + timeout
+            while True:
+                if total >= READ_BUDGET_BYTES:
+                    return None
+                chunk = resp.read(min(READ_CHUNK_BYTES,
+                                      READ_BUDGET_BYTES - total))
+                if not chunk:
+                    break
+                total += len(chunk)
+                chunks.append(chunk)
+                if time.monotonic() > deadline:
+                    return None
+            return json.loads(b"".join(chunks).decode("utf-8"))
     except (OSError, ValueError):
         # URLError/HTTPError/socket 超时（⊂OSError）与 JSON 解析失败——
         # 一律 None（不可达态），异常文本不外泄（脱敏：可能夹带请求面信息）
         return None
 
 
-def poll_gateway(base_url: str, *, key: str | None = None, opener=None,
+def poll_gateway(base_url: str, *, opener=None,
                  timeout: float = FETCH_TIMEOUT_S):
     """/api/status → 解析体；不可达/非本产品响应 → None（=「已停止」证据）。"""
-    data = _fetch_json(f"{base_url}/api/status", key=key, opener=opener,
+    data = _fetch_json(f"{base_url}/api/status", opener=opener,
                        timeout=timeout)
     if isinstance(data, dict) and data.get("name") == "atlasfabric":
         return data
     return None
 
 
-def poll_pools(base_url: str, *, key: str | None = None, opener=None,
+def poll_pools(base_url: str, *, opener=None,
                timeout: float = FETCH_TIMEOUT_S):
     """/admin/pools/status → 解析体；不可达/形态不符 → None。"""
-    data = _fetch_json(f"{base_url}/admin/pools/status", key=key,
+    data = _fetch_json(f"{base_url}/admin/pools/status",
                        opener=opener, timeout=timeout)
     if isinstance(data, dict) and isinstance(data.get("pools"), dict):
         return data
@@ -134,16 +182,17 @@ def poll_pools(base_url: str, *, key: str | None = None, opener=None,
 
 def make_state_poller(root: Path, port: int,
                       opener=None) -> Callable[[], str]:
-    """托盘状态器组装：读面轮询 + 本地凭据携带 → 三态字面量。
+    """托盘状态器组装：回环读面轮询 → 三态字面量。
+    S4b-1：状态读面零凭据（两读面 0.1.x 回环免认证）；root 预留为
+    admin 面专用凭据接入位（启用前先验证目的地，见 read_bearer_key）。
     零炸点：任何获取/解析异常（含 opener 奇异形态）→「已停止」，异常对象
     与其文本（可能夹带请求面信息）绝不出境。"""
     base_url = f"http://127.0.0.1:{int(port)}"
 
     def poll() -> str:
         try:
-            key = read_bearer_key(root)
-            gateway = poll_gateway(base_url, key=key, opener=opener)
-            pools = poll_pools(base_url, key=key, opener=opener)
+            gateway = poll_gateway(base_url, opener=opener)
+            pools = poll_pools(base_url, opener=opener)
         except Exception:  # noqa: BLE001 — 托盘状态面零炸点（见 docstring）
             return STATE_STOPPED
         return map_state(gateway, pools)
