@@ -66,7 +66,7 @@
 - [x] S2 Linux SNI 托盘（RED：FakeGdbus 命令序列/三态/无头跳过/fail-visible）——fcc64ec（+20 用例，全套 1450 绿；命令序列三段式见下「S3 对齐参考」；无头/无注册者=静默 0、gdbus 缺失=fail-visible exit 1（stderr，不炸）、同态图标去抖、状态器异常保守 stopped；菜单控制权分型 R-O6-3：owned 六项全控/独立 tray 只读三项（A08 红线：启停重启不进菜单而非置灰）；dispatch_action 注入 handler（未知动作/回调异常收敛）；实机 /usr/bin/gdbus NameHasOwner argv 形冒烟 rc=0 `(true,)`）
 - [ ] S3 darwin 助手接口+Swift 源入仓（RED：协议编解码/缺席降级/生命周期）
 - [x] S4 状态轮询三态映射（RED：三态/退避/凭据携带）——b694596（+29 用例，全套 1479 绿；RED 两级=ImportError tray_state 缺席 → 模块在位 3 失败钉 tray_linux 节拍接线；三态判定表驱动 21 行（瞬态回退 cooldown/local_not_ready 与无落点 no_ready_target/fallback_disabled/no_compatible_target 计降级；配置形状 pool_disabled/location_not_allowed/no_evidence/cloud_model_missing/profile_model_missing/cross_location_disabled 不计；池面不可得保守降级自愈）；PollScheduler 5s 基值+翻倍封顶 60s+成功回基值；R-O6-4 本地 key 双读面携带（policy≠off 经 config.key_value 读 secrets 域）+全链脱敏（异常文本不外泄）；自有子网关形态父进程探测保持 5s 节拍不被退避放大）
-- [ ] S5 验收+版本 0.1.23（双平台单测+e2e SKIP 步+三镜像+双 CHANGELOG+Mac 编译位清单+手工验收清单）
+- [x] S5 验收+版本 0.1.23（双平台单测+e2e SKIP 步+三镜像+双 CHANGELOG+Mac 编译位清单+手工验收清单）——全套 1510 passed+1 skipped+85 subtests 绿；e2e 36 步 59 PASS（两缺口收口见处置记录：启动器 tray/open 直通+协议紧凑分隔符，均 TDD）；版本位三镜像+lock bump 0.1.23（镜像钉绿）；双 CHANGELOG 落稿；候选包 sha256=91f9595b…47a（60,225,713 bytes，构建审计零违例）；启动器测试套件全绿（test_tray_and_open_subcommands_passthrough）；编译位清单+双端手工验收清单落 ledger（S5 验收材料节）；发布时序按 P-O6-2 推荐序：本 PR 合入 → 双编译 PR → 0.1.23 tag
 
 ## 进入实现的最小记录（migration-review.md §2）
 
@@ -148,3 +148,45 @@
 - c) ATLASFABRIC_TRAY_HELPER=/nonexistent + 伪 DISPLAY：解析 None → 同 b 降级 → 0。
 - d) helper 在场即坏（e2e 写 shebang 脚本 exit 1）：spawn 成功 → 立刻 EOF → fail-visible rc 1（「在场即坏=响亮失败」钉）。
 - e) helper 在场可用（e2e 写 bash 假 helper：读首行状态 JSON 断言 `"type":"state"` 形 → 回 quit_tray 事件行）：对**真实运行态网关**全链 rc 0——JSON 行协议端到端，无桌面依赖（真桌面渲染归手工验收清单）。
+
+## S5 验收材料（2026-12-12 vince-pc）
+
+### Mac 编译位清单（R-O6-5 承接——独立 PR 内容契约）
+
+- **制品**：`swiftc -O contrib/macos/af-tray-helper.swift -o af-tray-helper` 产物（darwin-arm64 Mach-O），落 `packages/product/gateway/atlasfabric_gateway/_native/af-tray-helper`（运行时树唯一 Mach-O）。
+- **PR 三件套**：binary + sha256（`shasum -a 256` 输出全文落 `packages/product/gateway/atlasfabric_gateway/_native/af-tray-helper.sha256`）+ **build-info manifest**（`_native/af-tray-helper.build-info.json`：swiftc 版本 + 完整编译命令 + 源文件 sha256——P-O6-1 条款）。
+- **审计白名单激活**：build-product.mjs 审计扩展（darwin 运行时树唯一 Mach-O `af-tray-helper` + sha 锁定匹配；linux 侧同构归 vince-pc 编译 PR）——双树双锁，其余任何原生二进制即败（N-O6-4 条件 3）。
+- **验收链**：vince-pc 构建 ELF/Mach-O 双包后 Mac artifact-accept 验 sha256（与 tgz 三方对账同链——N-O6-4 条件 5）。
+
+### vince-pc 编译位清单（N-O6-4 条件 2——独立 PR 内容契约）
+
+- **制品**：`gcc -O2 -Wall -Wextra -o af-tray-helper contrib/linux/af-tray-helper.c $(pkg-config --cflags --libs gio-2.0)` 产物（linux-x64 ELF），同路径落 `_native/af-tray-helper`。
+- **PR 三件套**：binary + sha256 + build-info manifest（gcc 版本+完整编译命令+源文件 sha256）。
+- **前置**：`libglib2.0-dev`（本机缺 dev 头文件——需用户一次交互 sudo 安装；编译验证与 binary 生成在此之后）。
+- **本地构建验证**（编译 PR 前）：编译零警告 + 真桌面（本机 GNOME/Wayland）手工冒烟。
+
+### 手工验收清单（不入 CI——真桌面/真机）
+
+**本机（vince-pc，Ubuntu GNOME/Wayland——SNI watcher 需 Ubuntu AppIndicator 扩展在场）**：
+1. `atlasfabric start --tray`（自有网关）→ 菜单栏托盘图标出现；三态图标随网关状态切换（running=emblem-default / degraded=dialog-warning / stopped=dialog-error）。
+2. 菜单六项全控：打开 WebUI（浏览器开控制台）/ 复制 API 基址（剪贴板实核）/ 启动 / 停止 / 重启（动作真实生效）/ 退出托盘（托盘消失、网关继续运行）。
+3. `atlasfabric tray`（独立，网关已在跑）：只读三项（无启动/停止/重启项）；打开 WebUI/复制/退出可用。
+4. 网关停止态托盘常驻：「已停止」图标照常轮询；重启网关后图标回 running。
+5. 托盘进程 kill 后网关不受影响（companion 解耦）；网关 kill 后托盘 ≤ 一拍内随行退出（--parent-pid 形态）。
+6. 菜单文案核查：无 URL、无密钥（R-O6-4 脱敏钉）。
+
+**Mac（darwin-arm64，M1 族，编译 PR 合入后）**：
+1. 同 1-5（图标=SF Symbols：network/exclamationmark.triangle/power；菜单栏 NSStatusItem 形态）。
+2. App accessory 模式核查（Dock 无图标残留）。
+3. stdin EOF 随行退出核查（Python 侧 Ctrl-C / kill 后 Swift 助手退场）。
+
+### e2e 步 36（已入 product-e2e.sh——CI 必跑部分）
+
+a) 无头静默（R-O6-2）；b/c) helper 缺席降级链（gdbus 缺席=fail-visible 契约分支 / watcher 在场=SKIP 归手工）；d) 在场即坏 fail-visible rc 1（stderr JSON tray_unavailable）；e) 假 helper 协议链端到端（读状态行断言 v1/type/三态/只读菜单三项=A08 分型钉 → 回 quit_tray → 真实网关全链 rc 0）；f) open 经 BROWSER=/bin/true 零副作用。
+
+### S5 处置记录（e2e 两轮迭代收口）
+
+- **集成缺口①（e2e 步 36a 抓获，单测盲区实证）**：产品 JS 启动器 `bin/atlasfabric.cjs` 子命令白名单无 `tray`/`open`——S1 CLI 只落 Python 面（`__main__`），打包启动器拒识 rc 2。TDD 修复：spawn.test.cjs 增 `test_tray_and_open_subcommands_passthrough`（RED=rc 2 → GREEN）——启动器加两子命令 python 直通（stdio 继承/退出码透传，与 init/config 同形）+ 用法行更新。教训落点：CLI 面变更必须过打包启动器直通测试（单测 in-process `__main__` 不覆盖 JS 分派层）。
+- **集成缺口②（e2e 步 36e 抓获）**：`encode_state_line` 用 json.dumps 缺省分隔符（`": "`），e2e 侧录 grep 紧凑形不中。TDD 修复：协议面钉**紧凑分隔符**（`separators=(",",":")`——线格式规范形，行协议省字节；单测 RED=compact 断言失败 → GREEN=23+19 subtests 绿）。
+- **e2e 终态**：36 步全绿 **59 PASS**（0.1.23 候选包 sha256=91f9595b…47a，60,225,713 bytes；构建审计含新 contrib 源零违例）；36b/c 依环境走 SKIP 分支（本机真桌面无 watcher→实跑；watcher 在场桌面→SKIP 归手工验收清单）。
+- **构建网络韧性**：python-build-standalone 运行时下载 6 轮 TLS 慢窗失败 → 幂等重试流水（残片清理+缓存跳过）第 7 轮成功。
