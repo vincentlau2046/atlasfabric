@@ -160,3 +160,26 @@ test('test_version_alignment_package_gateway', () => {
   // 硬规则：0.1.x 只升 patch 位（次/主位冻结）
   assert.match(pkg.version, /^0\.1\.\d+$/);
 });
+
+// 块12 O6 S5：出货 bin 必须放行 tray 与 open 子命令（S3 托盘伴侣 CLI 面——
+// python 侧同名子命令直通）。tray 无头（DISPLAY/WAYLAND_DISPLAY 空串=falsy）
+// 静默 rc 0 零输出；open 经 BROWSER=/bin/true 消费 URL rc 0（零副作用）。
+test('test_tray_and_open_subcommands_passthrough', () => {
+  const py = resolveDevPython();
+  assert.ok(py, 'dev python not found (ATLASFABRIC_PYTHON or uv 3.11)');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-tray-'));
+  const env = { ATLASFABRIC_PYTHON: py,
+                ATLASFABRIC_GATEWAY_DIR: path.join(__dirname, '..', 'gateway'),
+                DISPLAY: '', WAYLAND_DISPLAY: '' };
+  try {
+    const tray = runCli(['tray', '--root', path.join(tmp, 'root')], env);
+    assert.equal(tray.status, 0, `stderr=${tray.stderr} stdout=${tray.stdout}`);
+    assert.equal(tray.stdout.trim(), '', '无头 tray 应零输出');
+
+    const open = runCli(['open', '--root', path.join(tmp, 'root'), '--port', '59999'],
+                        { ...env, BROWSER: '/bin/true' });
+    assert.equal(open.status, 0, `stderr=${open.stderr} stdout=${open.stdout}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

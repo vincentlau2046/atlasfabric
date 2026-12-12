@@ -5,8 +5,10 @@ import argparse
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
+import webbrowser
 from pathlib import Path
 
 
@@ -24,6 +26,89 @@ def _bootstrap_vendor() -> None:
 _bootstrap_vendor()
 
 from . import __version__, config, connect, locking, server  # noqa: E402
+from . import tray_helper, tray_linux  # noqa: E402
+
+
+# ---------- 块12 O6 S1：桌面托盘伴侣 CLI 三入口 ----------
+
+def _resolve_gateway_port(root: Path, explicit: int | None) -> int:
+    """tray/open 共用端口缺省解析：显式 --port > root 运行态（gateway.lock
+    pid 存活）> 缺省端口（与 connect 同参，单一事实源 connect.DEFAULT_PORT）。"""
+    return explicit or connect.read_running_port(root) or connect.DEFAULT_PORT
+
+
+def _cmd_open(argv: list[str], root: Path) -> int:
+    """`atlasfabric open`（块12 O6 S1）：默认浏览器打开控制台。
+
+    控制台 URL = http://127.0.0.1:<port>/（网关根路径伺服 index.html）；
+    --port 显式参数优先，缺省读 root 运行态端口（gateway.lock 存活）、未运行
+    回落缺省端口（与 connect 同参）。webbrowser.open 失败 → fail-visible
+    打印 URL（退出码 1，不炸——用户可手动访问）。"""
+    parser = argparse.ArgumentParser(
+        prog="atlasfabric open",
+        description="在默认浏览器打开 AtlasFabric 控制台"
+                    "（http://127.0.0.1:<port>/）")
+    parser.add_argument("--port", type=int, default=None,
+                        help="网关端口（缺省：运行态端口 > %d）"
+                             % connect.DEFAULT_PORT)
+    a = parser.parse_args(argv)
+    port = _resolve_gateway_port(root, a.port)
+    url = f"http://127.0.0.1:{port}/"
+    detail = ""
+    try:
+        opened = webbrowser.open(url)
+    except Exception as exc:  # noqa: BLE001 — 平台浏览器启动异常形态各异，统一 fail-visible
+        opened, detail = False, str(exc)
+    if not opened:
+        print(json.dumps({"error": "browser_open_failed", "url": url,
+                          "detail": detail or "请手动访问上述 URL"},
+                         ensure_ascii=False), flush=True)
+        return 1
+    print(json.dumps({"ok": True, "url": url}, ensure_ascii=False), flush=True)
+    return 0
+
+
+def _cmd_tray(argv: list[str], root: Path) -> int:
+    """`atlasfabric tray`（块12 O6 S1）：独立托盘伴侣入口。
+
+    分派与无头静默跳过（R-O6-2）；后端选择归一 tray_helper.run（S3）：
+    helper 在场 = JSON 行协议循环（darwin Swift / linux libgio C 同协议），
+    缺席 = linux gdbus 骨架回退（S2）/ darwin 等降级 no-op 不炸（R-O6-5/
+    N-O6-4 条件 4）。独立 tray = 只读控制权分型（R-O6-3/A08 红线：不控制
+    非自有网关）；`start --tray` 自有子网关全控形态经 --parent-pid 透传
+    （随网关生灭）。"""
+    parser = argparse.ArgumentParser(
+        prog="atlasfabric tray",
+        description="独立系统托盘伴侣（Linux SNI；无图形环境静默跳过）")
+    parser.add_argument("--port", type=int, default=None,
+                        help="网关端口（缺省：运行态端口 > %d）"
+                             % connect.DEFAULT_PORT)
+    parser.add_argument("--parent-pid", type=int, default=None,
+                        help="`start --tray` 传入的父网关 pid"
+                             "（父进程消失即退出，随网关生灭）")
+    a = parser.parse_args(argv)
+    if tray_linux.is_headless(os.environ):
+        return 0  # R-O6-2：无头环境静默跳过（exit 0、零输出、不炸）
+    port = _resolve_gateway_port(root, a.port)
+    # S3 后端选择归一 tray_helper.run：helper 在场 → JSON 行协议循环
+    # （darwin Swift / linux libgio C 同协议）；缺席 → linux gdbus 骨架
+    # 回退（S2 语义）/ darwin 等降级 no-op（R-O6-5/N-O6-4 条件 4）。
+    return tray_helper.run(root=root, port=port, parent_pid=a.parent_pid)
+
+
+def _spawn_tray_companion(root: Path, port: int) -> None:
+    """`start --tray`（块12 O6 S1）：网关起后 spawn 托盘子进程，随网关生灭
+    （子进程携 --parent-pid，父进程消失即退出）。spawn 失败仅记日志不炸网关
+    （R-O6-2）；无头环境由托盘子进程自检静默跳过。子进程 stdout 隔离
+    （托盘零 stdout 输出），stderr 继承（fail-visible 提示可达启动终端）。"""
+    argv = [sys.executable, "-m", "atlasfabric_gateway", "tray",
+            "--root", str(root), "--port", str(port),
+            "--parent-pid", str(os.getpid())]
+    try:
+        subprocess.Popen(argv, stdout=subprocess.DEVNULL)
+    except OSError as exc:
+        print(json.dumps({"warn": "tray_spawn_failed", "detail": str(exc)},
+                         ensure_ascii=False), flush=True)
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -225,9 +310,23 @@ def main(argv=None) -> int:
         # 零写盘纯 stdout（D3④：绝不越界写 ~/.atlasfabric 之外的宿主文件）。
         root_arg, rest = _extract_root(argv[1:])
         return connect.cmd_connect(rest, config.resolve_root(root_arg, os.environ))
+    if argv and argv[0] == "open":
+        # 块12 O6 S1：默认浏览器打开控制台（自带 --root/--port 同参）。
+        root_arg, rest = _extract_root(argv[1:])
+        return _cmd_open(rest, config.resolve_root(root_arg, os.environ))
+    if argv and argv[0] == "tray":
+        # 块12 O6 S1：独立托盘伴侣（无头静默跳过；S2 落 gdbus 驱动实现）。
+        root_arg, rest = _extract_root(argv[1:])
+        return _cmd_tray(rest, config.resolve_root(root_arg, os.environ))
     parser = argparse.ArgumentParser(prog="atlasfabric-gateway")
-    parser.add_argument("command", nargs="?", choices=("init",), default=None,
-                        help="init：生成零起点配置脚手架后退出（缺省启动网关）")
+    parser.add_argument("command", nargs="?", choices=("init", "start"),
+                        default=None,
+                        help="init：生成零起点配置脚手架后退出；"
+                             "start：启动网关（与缺省无命令同义）"
+                             "（缺省启动网关）")
+    parser.add_argument("--tray", action="store_true",
+                        help="网关起后 spawn 托盘伴侣子进程（随网关生灭；"
+                             "spawn 失败仅记日志不炸网关）")
     parser.add_argument("--root", default=None, help="数据根目录（默认 ~/.atlasfabric）")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=connect.DEFAULT_PORT)
@@ -274,6 +373,11 @@ def main(argv=None) -> int:
         locking.release(lock)
         print(json.dumps({"error": "port_unavailable", "detail": str(exc)}), flush=True)
         return 3
+
+    # 块12 O6 S1：--tray 旗标——网关端口绑定成功后 spawn 托盘伴侣
+    # （子进程自检无头静默跳过；spawn 失败仅记日志不炸网关，R-O6-2）。
+    if args.tray:
+        _spawn_tray_companion(root, args.port)
 
     def _shutdown(signum, frame):
         threading.Thread(target=srv.shutdown, daemon=True).start()

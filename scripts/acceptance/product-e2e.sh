@@ -1480,4 +1480,98 @@ wait "$OAUTH_STUB_PID" 2>/dev/null || true
 unset ATLASFABRIC_OAUTH_ENDPOINTS
 pass "35 离线 OAuth/余量全链（合成桩 device flow/单飞刷新/Codex 窗口 + 掩码面与 0600 + 限流头捕获五字段 + /admin/quota 并位 + providers 聚合三窗口 + 注销删档；OAuth 桩 :$OAUTH_PORT 随机端口全程回环不外连）"
 
+# 36. 托盘伴侣协议链（块12 O6 S5）：JSON 行协议端到端零桌面依赖
+#     a) 无头静默跳过（R-O6-2）；b/c) helper 缺席降级链（helper 解析
+#     None → linux gdbus 骨架回退——有 SNI watcher 的真桌面会真正注册
+#     并常驻循环，故 watcher 在场时 SKIP 此两小步归手工验收；d) 在场
+#     即坏 fail-visible rc 1；e) 在场可用——假 helper 读状态行断言线形
+#     （v1/state/三态/只读菜单三项=A08 分型钉）后回 quit_tray，对真实
+#     运行态网关全链 rc 0；f) open 经 BROWSER=/bin/true 消费 URL。
+TH36="$(mktemp -d)"
+GATEWAY_BIN="$T/prefix/bin/atlasfabric"
+
+# 36a 无头：无 DISPLAY/WAYLAND_DISPLAY → rc 0 零输出
+OUT36A="$(env -u DISPLAY -u WAYLAND_DISPLAY "$GATEWAY_BIN" tray \
+  --root "$GW_ROOT" --port "$GW_PORT" 2>&1)" || fail_exit "36a 无头 tray 应 rc 0"
+[ -z "$OUT36A" ] || fail_exit "36a 无头 tray 应零输出（实得: $OUT36A）"
+pass "36a tray 无头静默跳过（R-O6-2）"
+
+WATCHER36="$(gdbus call --session --dest org.freedesktop.DBus --object-path \
+  /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner \
+  org.kde.StatusNotifierWatcher 2>/dev/null | grep -c '(true' || true)"
+if ! command -v gdbus >/dev/null 2>&1; then
+  # gdbus 缺席环境：降级链终点=fail-visible rc 1（S2 契约：gdbus 不在
+  # PATH=托盘不可用如实报错，不静默假装成功）
+  ERR36B="$(env -u ATLASFABRIC_TRAY_HELPER -u WAYLAND_DISPLAY DISPLAY=:1 \
+    "$GATEWAY_BIN" tray --root "$GW_ROOT" --port "$GW_PORT" 2>&1 >/dev/null)" \
+    && fail_exit "36b gdbus 缺席应 fail-visible rc 1"
+  echo "$ERR36B" | grep -q 'tray_unavailable' || fail_exit "36b 应报 tray_unavailable"
+  pass "36b tray helper 缺席 + gdbus 缺席 → fail-visible rc 1（S2 契约）"
+  echo "SKIP 36c 覆盖路径降级（与 36b 同链，gdbus 缺席环境已覆盖终点语义）"
+elif [ "$WATCHER36" != "0" ]; then
+  echo "SKIP 36b/36c helper 缺席降级链（真桌面 SNI watcher 在场——会真实注册常驻，归手工验收清单）"
+else
+  # 36b helper 缺席（缺省解析无 _native/af-tray-helper）→ gdbus 骨架回退静默 0
+  OUT36B="$(env -u ATLASFABRIC_TRAY_HELPER -u WAYLAND_DISPLAY DISPLAY=:1 "$GATEWAY_BIN" tray \
+    --root "$GW_ROOT" --port "$GW_PORT" 2>&1)" || fail_exit "36b helper 缺席降级应 rc 0"
+  [ -z "$OUT36B" ] || fail_exit "36b 降级链应静默（实得: $OUT36B）"
+  pass "36b tray helper 缺席 → linux gdbus 骨架回退静默 0（无 watcher 环境）"
+  # 36c 覆盖路径显式不存在 → 同一降级语义
+  OUT36C="$(env -u WAYLAND_DISPLAY ATLASFABRIC_TRAY_HELPER=/nonexistent/af-tray-helper DISPLAY=:1 \
+    "$GATEWAY_BIN" tray --root "$GW_ROOT" --port "$GW_PORT" 2>&1)" \
+    || fail_exit "36c 覆盖路径不存在降级应 rc 0"
+  [ -z "$OUT36C" ] || fail_exit "36c 降级链应静默（实得: $OUT36C）"
+  pass "36c tray ATLASFABRIC_TRAY_HELPER 指向缺席制品 → 同一降级语义"
+fi
+
+# 36d helper 在场即坏：spawn 成功 → 立即 EOF → fail-visible rc 1
+printf '#!/bin/sh\nexit 1\n' > "$TH36/broken-helper"
+chmod +x "$TH36/broken-helper"
+ERR36D="$(env ATLASFABRIC_TRAY_HELPER="$TH36/broken-helper" DISPLAY=:1 \
+  "$GATEWAY_BIN" tray --root "$GW_ROOT" --port "$GW_PORT" 2>&1 >/dev/null)" \
+  && fail_exit "36d 在场即坏 helper 应 fail-visible rc 1"
+echo "$ERR36D" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+  const j=JSON.parse(s.trim().split('\n').pop());
+  if(j.error!=='tray_unavailable')process.exit(1);
+})" || fail_exit "36d fail-visible 应 stderr JSON tray_unavailable"
+pass "36d tray helper 在场即坏 → fail-visible rc 1（stderr JSON）"
+
+# 36e helper 在场可用：读首行状态断言线形 → 回 quit_tray → 对真实网关全链 0
+cat > "$TH36/fake-helper" <<'SH36E'
+#!/bin/sh
+# 假助手：读首行状态 → node 断言线形 → 侧录留证 → 回 quit_tray 事件行
+# （sidecar 路径经 FAKE_TRAY_SIDECAR 环境变量——tray CLI 无位参面）
+sidecar="$FAKE_TRAY_SIDECAR"
+IFS= read -r line
+printf '%s\n' "$line" >> "$sidecar"
+printf '%s' "$line" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+  const j=JSON.parse(s);
+  if(j.v!==1||j.type!=='state')process.exit(1);
+  if(!['running','degraded','stopped'].includes(j.state))process.exit(2);
+  if(j.owned!==false)process.exit(3);           // 独立 tray 只读分型
+  if(!Array.isArray(j.menu)||j.menu.length!==3)process.exit(4); // A08：三项只读
+  if(!j.menu.every(m=>m.id&&m.label&&m.action))process.exit(5);
+})" || exit 9
+printf '{"v":1,"type":"event","action":"quit_tray"}\n'
+# 退出托盘动作后仍读尽 stdin（Python 侧关管道 → 本进程 EOF 退出）
+cat > /dev/null
+SH36E
+chmod +x "$TH36/fake-helper"
+SC36="$TH36/sidecar.jsonl"
+env -u WAYLAND_DISPLAY ATLASFABRIC_TRAY_HELPER="$TH36/fake-helper" \
+  FAKE_TRAY_SIDECAR="$SC36" DISPLAY=:1 \
+  "$GATEWAY_BIN" tray --root "$GW_ROOT" --port "$GW_PORT" \
+  > /dev/null 2>&1 || fail_exit "36e 协议链全链应 rc 0"
+[ -s "$SC36" ] || fail_exit "36e 侧录应含状态行"
+grep -q '"type":"state"' "$SC36" || fail_exit "36e 侧录应为状态推送行"
+pass "36e tray 协议链端到端（真实网关状态 → JSON 行 → quit_tray 干净退出；只读菜单三项=A08 分型钉）"
+
+# 36f open：BROWSER=/bin/true 消费 URL（无头 CI 零副作用）
+env -u DISPLAY -u WAYLAND_DISPLAY BROWSER=/bin/true "$GATEWAY_BIN" open \
+  --root "$GW_ROOT" --port "$GW_PORT" > /dev/null 2>&1 \
+  || fail_exit "36f open 应 rc 0（BROWSER=/bin/true）"
+pass "36f open 打开控制台 URL（BROWSER 覆盖零副作用）"
+
+rm -rf "$TH36"
+
 echo "PRODUCT-E2E PASS"
