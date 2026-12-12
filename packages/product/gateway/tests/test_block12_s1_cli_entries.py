@@ -1,0 +1,184 @@
+# 块12 O6 S1：CLI 三入口（open / tray / start --tray）——参数解析、分派、
+# 无头静默跳过（R-O6-2）、spawn 失败不炸网关。控制权分型 R-O6-3/A08：
+# 独立 tray=只读分派；start --tray 子进程带 --parent-pid（随网关生灭）。
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+
+from atlasfabric_gateway.__main__ import main
+
+
+def _run_main(argv, env=None):
+    """main() 于 stdout 捕获下运行；env 给定时以 clear+patch 方式替换 os.environ。"""
+    buf = io.StringIO()
+    context = (unittest.mock.patch.dict(os.environ, env, clear=True)
+               if env is not None else contextlib.nullcontext())
+    with context, contextlib.redirect_stdout(buf):
+        code = main(list(argv))
+    return code, buf.getvalue()
+
+
+class _FakeServer:
+    def __init__(self):
+        self.serve_calls = 0
+        self.closed = 0
+
+    def serve_forever(self):
+        self.serve_calls += 1
+
+    def server_close(self):
+        self.closed += 1
+
+
+class OpenCommandTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_open_explicit_port(self):
+        with unittest.mock.patch("webbrowser.open", return_value=True) as wob:
+            code, out = _run_main(["open", "--root", str(self.root),
+                                   "--port", "9310"])
+        self.assertEqual(code, 0)
+        wob.assert_called_once_with("http://127.0.0.1:9310/")
+        self.assertIn('"ok"', out)
+
+    def test_open_prefers_running_lock_port(self):
+        # 缺省端口解析与 connect 同参：root 运行态（gateway.lock pid 存活）> 缺省
+        (self.root / "gateway.lock").write_text(
+            json.dumps({"pid": os.getpid(), "port": 9311}), encoding="utf-8")
+        with unittest.mock.patch("webbrowser.open", return_value=True) as wob:
+            code, _ = _run_main(["open", "--root", str(self.root)])
+        self.assertEqual(code, 0)
+        wob.assert_called_once_with("http://127.0.0.1:9311/")
+
+    def test_open_browser_failure_fail_visible(self):
+        # webbrowser.open 失败（无浏览器/启动异常）→ 打印 URL fail-visible、退出码 1、不炸
+        with unittest.mock.patch("webbrowser.open", return_value=False):
+            code, out = _run_main(["open", "--root", str(self.root),
+                                   "--port", "9312"])
+        self.assertEqual(code, 1)
+        self.assertIn("browser_open_failed", out)
+        self.assertIn("http://127.0.0.1:9312/", out)
+
+    def test_open_browser_exception_fail_visible(self):
+        with unittest.mock.patch("webbrowser.open",
+                                 side_effect=RuntimeError("no browser")):
+            code, out = _run_main(["open", "--root", str(self.root),
+                                   "--port", "9312"])
+        self.assertEqual(code, 1)
+        self.assertIn("browser_open_failed", out)
+        self.assertIn("http://127.0.0.1:9312/", out)
+
+
+class TrayCommandTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_headless_silent_skip(self):
+        # R-O6-2：无 DISPLAY 且无 WAYLAND_DISPLAY → 静默 exit 0、零输出
+        with unittest.mock.patch(
+                "atlasfabric_gateway.tray_linux.run",
+                side_effect=AssertionError("无头环境不得进入托盘运行")):
+            code, out = _run_main(["tray", "--root", str(self.root)], env={})
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "")
+
+    def test_dispatch_to_linux_tray(self):
+        with unittest.mock.patch.dict(os.environ, {"DISPLAY": ":0"},
+                                      clear=True), \
+             unittest.mock.patch("atlasfabric_gateway.tray_linux.run",
+                                 return_value=7) as trun:
+            code, _ = _run_main(["tray", "--root", str(self.root),
+                                 "--port", "9313"])
+        self.assertEqual(code, 7)
+        trun.assert_called_once_with(root=self.root, port=9313, parent_pid=None)
+
+    def test_dispatch_parent_pid_passthrough(self):
+        with unittest.mock.patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-0"},
+                                      clear=True), \
+             unittest.mock.patch("atlasfabric_gateway.tray_linux.run",
+                                 return_value=0) as trun:
+            code, _ = _run_main(["tray", "--root", str(self.root),
+                                 "--parent-pid", "4242"])
+        self.assertEqual(code, 0)
+        trun.assert_called_once_with(root=self.root, port=9200, parent_pid=4242)
+
+    def test_non_linux_degrades_noop(self):
+        # S3 darwin 助手未接入前：非 linux 平台优雅降级 no-op（不炸、不进 linux 托盘）
+        with unittest.mock.patch.dict(os.environ, {"DISPLAY": ":0"},
+                                      clear=True), \
+             unittest.mock.patch("atlasfabric_gateway.__main__.sys.platform",
+                                 "darwin"), \
+             unittest.mock.patch("atlasfabric_gateway.tray_linux.run") as trun:
+            code, out = _run_main(["tray", "--root", str(self.root)])
+        self.assertEqual(code, 0)
+        trun.assert_not_called()
+        self.assertIn("降级", out)
+
+
+class StartTrayTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _start(self, extra):
+        fake = _FakeServer()
+        with unittest.mock.patch("atlasfabric_gateway.server.make_server",
+                                 return_value=fake):
+            code, out = _run_main(["start", "--root", str(self.root),
+                                   "--port", "9315", *extra])
+        return code, out, fake
+
+    def test_start_tray_spawns_companion(self):
+        with unittest.mock.patch(
+                "atlasfabric_gateway.__main__.subprocess.Popen") as popen:
+            code, out, fake = self._start(["--tray"])
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.serve_calls, 1)
+        popen.assert_called_once()
+        argv = popen.call_args.args[0]
+        # 托盘子进程：同解释器 -m 入口 + root/port 回传 + --parent-pid（随网关生灭）
+        self.assertEqual(argv[:4],
+                         [sys.executable, "-m", "atlasfabric_gateway", "tray"])
+        self.assertIn(str(self.root), argv)
+        self.assertIn("9315", argv)
+        self.assertIn(str(os.getpid()), argv)
+
+    def test_start_tray_spawn_failure_not_fatal(self):
+        # spawn 失败仅记日志，网关照常伺服（R-O6-2：绝不阻塞网关启动）
+        with unittest.mock.patch(
+                "atlasfabric_gateway.__main__.subprocess.Popen",
+                side_effect=OSError("spawn boom")):
+            code, out, fake = self._start(["--tray"])
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.serve_calls, 1)
+        self.assertIn("tray_spawn_failed", out)
+
+    def test_start_without_tray_no_spawn(self):
+        with unittest.mock.patch(
+                "atlasfabric_gateway.__main__.subprocess.Popen") as popen:
+            code, _, fake = self._start([])
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.serve_calls, 1)
+        popen.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
