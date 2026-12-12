@@ -73,7 +73,7 @@
 - [x] S5 视觉系统贯通（RED：主题切换/持久化/机械门 7 断言）——fbaa105
 - [x] S6 骨架+路由重定向（RED：六区/深链/7 条重定向 10 断言）——2acd725
 - [x] S7 六工作台（每台一 commit）：①d937c65（+覆盖补全 c11b149）②fc747f2 ③8f064fa ④92a18da ⑤e752e27 ⑥2d2c8d7；插单收口：S3f ed76ebb、并办 7e4f0ee、S7g 23738de、S7h 032e791、S7i 14844af、S7j 447881f
-- [ ] S8 验收+版本 0.1.22（vitest/tsc/eslint/cssIntegrity + e2e 双端 + Mac Playwright 接力）
+- [x] S8 验收+版本 0.1.22（vitest/tsc/eslint/cssIntegrity + e2e 双端 + Mac Playwright 接力）——版本位三镜像 bump 0.1.21→0.1.22（packages/product/package.json、gateway/pyproject.toml、atlasfabric_gateway/__init__.py；test_version_mirror 钉同值；lock packages/product 记录随版本位对齐 0.1.22）+ 双 CHANGELOG（根 [0.1.30]/product [0.1.22]，按先例 bump 不标（正式发布））；console vitest 697 绿（78 文件，含 cssIntegrity 机械门）+ tsc 0 错 + eslint 0 错（2 条既有 react-hooks warning 在案）；gateway pytest 1419 passed + 1 skipped + 45 subtests（8m39s）；product-e2e 全步 PASS（53 PASS 行；e2e 门禁追平 commit d7397d6：S3e-2 身份列凭据读 + 无凭据降级 pin + 目录集含 S1 合成条目 + 审计列读取移到清库 PUT 前）；Playwright 四视口×双主题归 Mac 接力（空表见「Playwright 四视口×双主题验收」节）
 
 ## 评审收编（Mac fabric-reviewer @81f4fa7 方案评审，2026-12-12；PR#104 评论 7630920123）
 
@@ -197,3 +197,19 @@
 | 1 | provider 安全态 lost update（HIGH）：enabled 双写口（草稿保存路径与立即开关路径）与 reanchor/freshFp 交织——并发窗口下 enabled 态可能被另一路径以重锚后 fp 覆盖 | **记账（终态令）**：终审可见项——两写口的 CAS 基收敛语义需收官审计统一复核 | console ProviderDetail（enabled 双写口） |
 | 2 | 凭据轮转不覆盖 fp（MEDIUM）：fp 只反映配置形状，不含凭据秘密本身——轮转同形不同密不推进代际 | **记账 + 跨层设计项**：需网关暴露 opaque credential generation 并与配置版本原子提交——**跨层设计项（网关新字段），非 UI 可修** | console + gateway（新字段设计） |
 | 3 | 移除端点被网关凭据确认门拒绝（MEDIUM）：S7j-1 显式 null 与网关探测门冲突——removal-only 更新在外部托管 key 下被 probe 门拒绝，无法持久化 | **记账 + 已知功能限制**：外部托管 key 的移除路径暂不可持久化——UI 已诚实提交（显式 null）但网关拒绝；**Mac 终审必须知悉此项**（终审请求点名） | console S7j-1 ↔ server provider-update 探测门 |
+
+## 已知限制与设计适配（S8 收口汇总——每项现状/影响/重审窗口一行）
+
+- **1. CloudWorkbench 第十三批安全评审三项（终态令：只记账不派修）**——现状：①enabled 双写口（草稿保存路径 × 立即开关路径）CAS 基未收敛，并发窗口下 enabled 态可能被重锚后 fp 覆盖（HIGH）；②凭据轮转不推进 fp——无 opaque credential generation 面（跨层设计项，需网关新字段与配置版本原子提交，非 UI 可修）；③外部托管 key 下移除端点（显式 null）被网关探测门拒绝、不可持久化【**终审必点名**】。影响：①并发下 enabled 态覆盖风险；②轮换同形不同密后代际不可见（UI 回执如实但无代际区分）；③外部托管 key 用户无法经 UI 摘除端点（UI 已诚实提交，网关拒绝）。重审窗口：三项统一归收官审计统一复核（②需网关字段设计裁决；③需网关探测门对 removal-only 放行或替代摘除路径裁决）。
+- **2. 近 7 天趋势 = 四窗柱状条口径**——现状：总览台「近 7 天调用趋势」卡实为四窗（近1h/近24H/今日/近7天）累计请求柱状对比，非逐日时间序列（StatusWorkbench TREND_WINDOWS）。影响：趋势粒度为窗累计对比，读不出逐日起伏。重审窗口：O5 用量观测实测负载后随 metrics 读面演进裁决是否升级逐日序列（与第四批 #1 独立读连接延窗同族）。
+- **3. 三协议 dry-run 第三协议复用 openai 形**——现状：池控编排抽屉 dry-run 实发 openai/anthropic 两形；responses 不另发——复用 openai 形结果并标注「同 openai 形选择（openai 形桥语义）」（/v1/responses 无状态经 openai 形桥，池选择同一）。影响：responses 形 dry-run 非独立实发，等价性依赖桥语义「同选择」。重审窗口：桥语义或池选择分协议差异化时重审（PoolsWorkbench dryRun 面改动时连带）。
+- **4. 模型网格 spec-backed 不可 disable 语义锁定**——现状：cloud.py `floor_models = enabled ∪ model_specs 键`——声明面模型恒可路由；UI 锁定呈现「可路由（声明面）」不给无效勾选（S7i-5，仅 user-added 勾选有效）。影响：声明面模型无法经 UI 停用（需删 spec 或 provider 级 disable）。重审窗口：网关 floor 语义变更（声明面可 disable）时随契约重审。
+
+## Playwright 四视口×双主题验收（Mac 接力——P-O5-7：视口尺寸随 Mac 验收清单落定钉死后回填；本表由 Mac 终验填写）
+
+| 视口（待钉死） | 暖炭黑 | 暖瓷白 | 证据/备注 |
+|---|---|---|---|
+| （待钉死） |  |  |  |
+| （待钉死） |  |  |  |
+| （待钉死） |  |  |  |
+| （待钉死） |  |  |  |
