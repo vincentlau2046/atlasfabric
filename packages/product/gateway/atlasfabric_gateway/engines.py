@@ -87,6 +87,27 @@ _DOCKER_STOP_TIMEOUT_S = 30
 SYNTHETIC_IMAGE_PREFIX = "af-synthetic/"  # S3c-5：合成镜像保留命名空间（永不外拉）
 
 
+def resolve_launch_argv(argv: list[str], params: dict | None) -> list[str]:
+    """launch.argv 参数占位符替换（块11 O5 缺口4，R-O5-3）：
+    spec.params:{ctx_size, batch_size} → 模板 {ctx}/{batch_size}。
+
+    三态：有 params 有占位符 → 替换；有 params 无占位符 → argv 原样；
+    无 params → argv 原样（逐字节不变）。params 由写路径 _validate_engines
+    把关（结构化两键齐备、正 int）；此处防御性取值——仅正值 int 参与替换
+    （手改 engines.json 的半形 params 不产生 "None"/异常串注入 argv，缺值
+    占位符原样保留、引擎侧 fail-visible），且不原地改写入参。"""
+    if not isinstance(params, dict):
+        return list(argv)
+    out = list(argv)
+    ctx = params.get("ctx_size")
+    batch = params.get("batch_size")
+    if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
+        out = [a.replace("{ctx}", str(ctx)) for a in out]
+    if isinstance(batch, int) and not isinstance(batch, bool) and batch > 0:
+        out = [a.replace("{batch_size}", str(batch)) for a in out]
+    return out
+
+
 def normalize_image_ref(image) -> str:
     """S3d-4 + S3e-2(b)：Docker 引用归一——剥 @digest（repo 段取 @ 前）、
     registry-1.docker.io/、index.docker.io/、docker.io/ 前缀并小写（结果仅
@@ -518,7 +539,9 @@ class EngineManager:
                                   owner_pid=owner)
             if spec.get("type") == "docker":
                 return self._start_docker(engine_id, spec)  # 锁内（RLock 重入面同 switch）
-            argv = spec["launch"]["argv"]
+            # 块11 O5 缺口4（S4）：params 占位符替换在发射沿生效——改 params
+            # 不打断在途流，下次 start 才传导（声明≠运行值契约同向）。
+            argv = resolve_launch_argv(spec["launch"]["argv"], spec.get("params"))
             env = {**os.environ, **spec["launch"].get("env", {})}
             log_dir = self.root / "logs" / "engines"
             log_dir.mkdir(parents=True, exist_ok=True)

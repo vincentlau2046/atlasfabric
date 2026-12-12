@@ -15,6 +15,8 @@ import re
 import subprocess
 import urllib.request
 
+from . import device as device_mod
+
 # 块9 O3 S5（R-O3-6）：容器形态引擎 id 入列——available 按 engines.json 声明的
 # type 派生（type:"docker" 在场即 available），与进程三框架同一判定面。
 ENGINE_LABELS = {"llama_cpp": "llama.cpp", "vllm": "vLLM", "sglang": "SGLang",
@@ -37,9 +39,47 @@ def _probe_nvidia() -> bool:
                for ln in (r.stdout or "").splitlines())
 
 
+def _gpu_present(profile: dict) -> bool:
+    """host_profile → GPU 在场布尔（块11 O5 缺口2）：仅 state=ok 且 gpus 非空
+    算在场；降级/缺卡不猜——事实不足按不在场标注（device.py 同纪律）。"""
+    return isinstance(profile, dict) and profile.get("state") == "ok" \
+        and bool(profile.get("gpus"))
+
+
+def _darwin_native_pack_ids() -> list[str]:
+    """darwin 原生「进程形态」能力包 id（catalog 派生，块11 O5 缺口1/2 联动）：
+    platforms 含 darwin 且 runtime 非 docker——docker 占位条目（darwin-stub）
+    不属原生进程推荐。catalog 读失败降级空表（推荐面不阻塞向导）。"""
+    try:
+        from . import packs as packs_mod
+        out: list[str] = []
+        for e in packs_mod.load_catalog():
+            if not isinstance(e, dict) or e.get("capability") != "llm":
+                continue
+            if "darwin" not in (e.get("platforms") or []):
+                continue
+            runtime = (e.get("manifest") or {}).get("runtime") or {}
+            if runtime.get("engine") == "docker":
+                continue
+            out.append(e["pack_id"])
+        return out
+    except Exception:  # noqa: BLE001 — 推荐面降级，不阻塞向导首屏
+        return []
+
+
 def deploy_options(engines: dict, *, has_nvidia: bool | None = None,
-                   os_name: str | None = None, arch: str | None = None) -> dict:
-    """向导首屏选项；engines/has_nvidia/平台参数注入供测试（默认真实探测）。"""
+                   os_name: str | None = None, arch: str | None = None,
+                   host_profile: dict | None = None) -> dict:
+    """向导首屏选项；engines/has_nvidia/平台参数/host_profile 注入供测试
+    （默认真实探测）。
+
+    块11 O5 缺口2（S2）宿主感知：host_profile 缺省调 device.host_profile()
+    （O3 双硬件画像）。darwin 分支：推荐 llama.cpp 原生进程 + darwin 原生
+    catalog 条目（native_packs），屏蔽 vllm/sglang/docker-CUDA 推荐
+    （recommended 标注——id 恒列语义不变，屏蔽经推荐面表达）；platform_note
+    携带屏蔽说明与统一内存可用预算（画像 ok 时）。linux 分支：现状行为 +
+    按 host_profile.gpu 在场与否标注各框架适配性（recommended）。既有
+    HTTP 契约零破坏（新增字段为增量；available/engines 语义不变）。"""
     declared = {s.get("type") for s in engines.values() if isinstance(s, dict)}
     if has_nvidia is None:
         has_nvidia = _probe_nvidia()
@@ -47,12 +87,48 @@ def deploy_options(engines: dict, *, has_nvidia: bool | None = None,
         os_name = platform.system().lower()
     if arch is None:
         arch = platform.machine().lower()
+    if host_profile is None:
+        host_profile = device_mod.host_profile()
+    profile = host_profile if isinstance(host_profile, dict) else {}
+    extra: dict = {}
+    if os_name == "darwin":
+        # P-O5-2（R-O5-8 同批收编）：屏蔽面收窄为「仅 Linux CUDA 的容器框架」
+        # ——vllm/sglang（CUDA 形）屏蔽；docker 形态不限 CUDA，不误伤
+        # （darwin 上用户自装非 CUDA docker 引擎仍可推荐/标注）。
+        recommended = {"llama_cpp": True, "vllm": False,
+                       "sglang": False, "docker": True}
+        native = _darwin_native_pack_ids()
+        note = ("darwin 宿主：推荐 llama.cpp（Metal）原生进程与 darwin 原生"
+                "能力包")
+        if native:
+            note += "（" + "、".join(native) + "）"
+        note += ("；vLLM/SGLang 为 Linux CUDA 容器框架（CUDA 形），"
+                 "已从推荐屏蔽；Docker 形态不限 CUDA（自装非 CUDA 引擎"
+                 "可自行评估）")
+        if profile.get("state") == "ok" and \
+                isinstance(profile.get("inference_budget_bytes"), int):
+            note += ("；统一内存可用推理预算 "
+                     f"{profile['inference_budget_bytes'] // 1024 ** 3} GB")
+        extra["native_packs"] = native
+    else:
+        gpu = _gpu_present(profile)
+        recommended = {"llama_cpp": True, "vllm": gpu,
+                       "sglang": gpu, "docker": gpu}
+        if gpu:
+            note = ("Linux 宿主：检测到 NVIDIA GPU——vLLM/SGLang/Docker CUDA "
+                    "容器框架与 llama.cpp 均适配")
+        else:
+            note = ("Linux 宿主：未检测到可用 NVIDIA GPU——vLLM/SGLang/Docker "
+                    "CUDA 容器框架不适配（不推荐），llama.cpp CPU 形态可行")
     return {
         "capabilities": list(CAPABILITIES),
         "engines": [{"id": eid, "label": ENGINE_LABELS[eid],
-                     "available": eid in declared} for eid in ENGINE_IDS],
+                     "available": eid in declared,
+                     "recommended": recommended[eid]} for eid in ENGINE_IDS],
         "platform": {"os": os_name, "arch": arch, "nvidia": bool(has_nvidia)},
         "deployment_modes": {k: list(v) for k, v in DEPLOYMENT_MODES.items()},
+        "platform_note": note,
+        **extra,
     }
 
 

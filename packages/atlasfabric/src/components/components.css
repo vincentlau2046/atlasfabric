@@ -70,3 +70,181 @@
   color: var(--ink);
 }
 .af-card__actions { display: inline-flex; gap: var(--sp-1); }
+
+/* ── S5 标准基础控件（O5 设计 §2）：全 token 驱动，控制台六工作台共用 ── */
+
+/* 输入框 / 下拉：surface 底 + border 描边 + focus 铜琥珀环（accent）。 */
+.af-input,
+.af-select {
+  font: inherit;
+  font-size: var(--fs-body);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--sp-0) var(--sp-1);
+  min-width: 0;
+}
+.af-input::placeholder { color: var(--ink-3); }
+.af-input:focus-visible,
+.af-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+.af-input:disabled,
+.af-select:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* 开关：checkbox 语义 + 轨道滑块形态（键盘可达：原生 input 承载焦点）。 */
+.af-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 34px;
+  height: 19px;
+  flex: none;
+  cursor: pointer;
+}
+.af-switch input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.af-switch__track {
+  width: 34px;
+  height: 19px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.af-switch__thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: var(--radius-pill);
+  background: var(--ink-3);
+  transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.af-switch input:checked + .af-switch__track { background: var(--accent); border-color: var(--accent); }
+.af-switch input:checked + .af-switch__track .af-switch__thumb {
+  transform: translateX(15px);
+  background: var(--accent-ink);
+}
+.af-switch input:focus-visible + .af-switch__track {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.af-switch input:disabled { cursor: not-allowed; }
+.af-switch input:disabled + .af-switch__track { opacity: 0.55; }
+
+/* 抽屉：遮罩 + 右侧滑入面板（Esc/遮罩关闭行为在 Drawer 组件）。 */
+.af-drawer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  justify-content: flex-end;
+}
+.af-drawer__overlay {
+  position: absolute;
+  inset: 0;
+  background: var(--overlay);
+}
+.af-drawer__panel {
+  position: relative;
+  width: min(460px, 92vw);
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.25);
+  animation: af-drawer-in var(--dur) var(--ease);
+}
+@keyframes af-drawer-in {
+  from { transform: translateX(24px); opacity: 0; }
+  to   { transform: translateX(0);    opacity: 1; }
+}
+.af-drawer__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  border-bottom: 1px solid var(--border);
+}
+.af-drawer__title {
+  margin: 0;
+  font-size: var(--fs-title);
+  font-weight: 600;
+  color: var(--ink);
+}
+.af-drawer__close {
+  font: inherit;
+  font-size: var(--fs-lg);
+  line-height: 1;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  padding: var(--sp-0);
+  border-radius: var(--radius-sm);
+}
+.af-drawer__close:hover { background: var(--surface-2); color: var(--ink); }
+.af-drawer__close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.af-drawer__body {
+  padding: var(--sp-2);
+  overflow: auto;
+  flex: 1;
+}
+
+/* 统一表格：细边线 + 表头弱化 + 数字等宽（tabular-nums 对齐所有读数）。 */
+.af-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-table);
+}
+.af-table th {
+  text-align: left;
+  color: var(--ink-2);
+  font-weight: 500;
+  padding: var(--sp-0) var(--sp-1);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.af-table td {
+  padding: var(--sp-0) var(--sp-1);
+  border-bottom: 1px solid var(--surface-2);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* 进度条：分段占用条（内存/显存/余量共用）；刻线经 --af-progress-mark 定位。 */
+.af-progress {
+  position: relative;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.af-progress__bar {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transition: width var(--dur-slow) var(--ease);
+}
+.af-progress__bar.is-ok   { background: var(--ok); }
+.af-progress__bar.is-warn { background: var(--warn); }
+.af-progress__bar.is-crit { background: var(--crit); }
+
+/* 数字读数等宽（延迟/Token/显存/内存/配额对齐）。 */
+.af-num {
+  font-variant-numeric: tabular-nums;
+}

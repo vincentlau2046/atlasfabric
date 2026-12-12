@@ -19,9 +19,12 @@ from atlasfabric_gateway import __version__ as gw_version
 from atlasfabric_gateway import server as server_mod
 
 
-def call(url: str, method: str = "GET", body: dict | None = None):
+def call(url: str, method: str = "GET", body: dict | None = None,
+         headers: dict | None = None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
+    for _k, _v in (headers or {}).items():
+        req.add_header(_k, _v)
     if data:
         req.add_header("Content-Type", "application/json")
     try:
@@ -454,7 +457,8 @@ class CloudHttpTest(unittest.TestCase):
         self.assertEqual(out["choices"][0]["message"]["content"], "cloud-stub-ok")
         self.assertIn("cloud-key-9", out["echo_auth"])
         self.assertEqual(out["seen_path"], "/v1/chat/completions")  # base 含 /v1，转发不得双前缀
-        code, rows = call(f"{self.gw.base_url}/api/requests?limit=5")
+        code, rows = call(f"{self.gw.base_url}/api/requests?limit=5",
+         headers={"Authorization": "Bearer gw-test-key"})
         self.assertEqual(rows["requests"][0]["upstream"], "cloud:relay1")
         # upstream 优先于 cloud：同名模型双声明 → upstream 赢
         seed_upstreams(self.gw.root,
@@ -480,7 +484,8 @@ class CloudHttpTest(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=10) as r:
             out = json.loads(r.read())
         self.assertEqual(out["choices"][0]["message"]["content"], "cloud-stub-ok")
-        code, rows = call(f"{self.gw.base_url}/api/requests?limit=3")
+        code, rows = call(f"{self.gw.base_url}/api/requests?limit=3",
+         headers={"Authorization": "Bearer gw-test-key"})
         self.assertEqual(rows["requests"][0]["model"], "cm1")  # 记账用原名
 
     def test_no_route_when_not_declared_anywhere(self):
@@ -781,7 +786,10 @@ class CloudHttpTest(unittest.TestCase):
         self._add_cloud_provider("relay-retry-acc", base, "retry-model")
         status, out = self._post_retry("retry-model")
         self.assertEqual(status, 200, out)
-        _, events = call(f"{self.gw.base_url}/api/anomalies")
+        # S7 钥匙面同批：异常 message 在 detail 门内——带已 seed 凭据读
+        # （读者=操作者语义不变，S3e 批同先例）
+        _, events = call(f"{self.gw.base_url}/api/anomalies",
+                         headers={"Authorization": "Bearer gw-test-key"})
         retry_ev = [e for e in events["events"] if e["message"] == "cloud_retry"]
         self.assertEqual(len(retry_ev), 1)
         self.assertEqual(retry_ev[0]["status_code"], 429)
@@ -790,7 +798,8 @@ class CloudHttpTest(unittest.TestCase):
         self.assertEqual(row["status"], 200)          # 终局与尝试分离
 
     def _latest_request(self):
-        code, out = call(f"{self.gw.base_url}/api/requests?limit=1")
+        code, out = call(f"{self.gw.base_url}/api/requests?limit=1",
+         headers={"Authorization": "Bearer gw-test-key"})
         return out["requests"][0]
 
     # ---------- A-B3 安全评审二轮处置（5 MEDIUM，与前 3 项一套语义） ----------
@@ -1052,7 +1061,8 @@ class CloudHttpTest(unittest.TestCase):
             urllib.request.urlopen(req, timeout=10)  # 未声明模型 → 预期 404
         except urllib.error.HTTPError:
             pass
-        code, rows = call(f"{self.gw.base_url}/api/requests?limit=3")
+        code, rows = call(f"{self.gw.base_url}/api/requests?limit=3",
+         headers={"Authorization": "Bearer gw-test-key"})
         body = json.dumps(rows)
         self.assertNotIn("sk-cloud-secret-77", body)
 

@@ -207,7 +207,8 @@ class SecurityHttpTest(unittest.TestCase):
     def test_requestlog_carries_key_name(self):
         self.assertEqual(self._chat("gw-sec-key"), 404)   # 有效 key：行带其名
         self.assertEqual(self._chat("bogus"), 401)        # 无效：无身份 → None
-        rows = call(f"{self.base}/api/requests?limit=5")[1]["requests"]
+        rows = call(f"{self.base}/api/requests?limit=5",
+             headers={"Authorization": "Bearer gw-sec-key"})[1]["requests"]
         by_status = {r["status"]: r for r in rows}
         self.assertEqual(by_status[404]["key_name"], "t")
         self.assertIsNone(by_status[401]["key_name"])
@@ -215,11 +216,13 @@ class SecurityHttpTest(unittest.TestCase):
     def test_requestlog_key_name_created_key_and_off(self):
         _, body, _ = call(f"{self.base}/admin/security/keys", "POST", {"name": "ops"})
         self.assertEqual(self._chat(body["key"]), 404)
-        rows = call(f"{self.base}/api/requests?limit=3")[1]["requests"]
+        rows = call(f"{self.base}/api/requests?limit=3",
+             headers={"Authorization": "Bearer gw-sec-key"})[1]["requests"]
         self.assertEqual(rows[0]["key_name"], "ops")
         call(f"{self.base}/admin/security/enable", "POST", {"enforce": False})
         self.assertEqual(self._chat(None), 404)
-        rows = call(f"{self.base}/api/requests?limit=2")[1]["requests"]
+        rows = call(f"{self.base}/api/requests?limit=2",
+             headers={"Authorization": "Bearer gw-sec-key"})[1]["requests"]
         self.assertIsNone(rows[0]["key_name"])
 
 
@@ -388,7 +391,8 @@ class XApiKeyAuthTest(unittest.TestCase):
             return e.code
 
     def _latest_key_name(self):
-        rows = call(f"{self.base}/api/requests?limit=1")[1]["requests"]
+        rows = call(f"{self.base}/api/requests?limit=1",
+             headers={"Authorization": "Bearer gw-sec-key"})[1]["requests"]
         return rows[0]["key_name"]
 
     def test_x_api_key_alone_passes_both_inference_paths(self):
@@ -412,7 +416,8 @@ class XApiKeyAuthTest(unittest.TestCase):
         headers = {"Authorization": "Bearer gw-sec-key", "x-api-key": XKEY}
         self.assertEqual(self._post("/v1/chat/completions", headers), 404)
         self.assertEqual(self._post("/v1/messages", headers), 404)
-        rows = call(f"{self.base}/api/requests?limit=2")[1]["requests"]
+        rows = call(f"{self.base}/api/requests?limit=2",
+             headers={"Authorization": "Bearer gw-sec-key"})[1]["requests"]
         self.assertEqual([r["key_name"] for r in rows], ["t", "t"])  # 两行均记 Bearer 身份
 
     def test_authorization_present_never_falls_back(self):

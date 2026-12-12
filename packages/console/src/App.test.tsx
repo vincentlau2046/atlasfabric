@@ -43,25 +43,27 @@ describe("App", () => {
     expect(screen.getByTestId("dist-version")).toHaveTextContent(/dist \d+\.\d+\.\d+/);
   });
 
-  it("未知 hash 落状态页（默认区，不白屏）", () => {
+  it("未知 hash 落网关总览（默认区，不白屏；S6 六区 IA）", () => {
     stubGateway();
     window.location.hash = "#/no-such";
     renderWithProviders(<App />);
-    expect(screen.getByRole("button", { name: "状态" })).toHaveClass("is-active");
+    expect(screen.getByRole("button", { name: "网关总览" })).toHaveClass("is-active");
   });
 
-  it("深链 #/models 直接渲染模型页", () => {
+  it("深链 #/models 重定向本地推理（S6 旧路由兼容）", async () => {
     stubGateway();
     window.location.hash = "#/models";
     renderWithProviders(<App />);
-    expect(screen.getByRole("button", { name: "模型" })).toHaveClass("is-active");
+    expect(await screen.findByTestId("workbench-local")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "本地推理" })).toHaveClass("is-active");
+    expect(window.location.hash).toBe("#/local");
   });
 
   it("点击导航切换 zone（hash 变更）", async () => {
     stubGateway();
     const user = userEvent.setup();
     renderWithProviders(<App />);
-    await user.click(screen.getByRole("button", { name: "请求" }));
-    expect(window.location.hash).toBe("#/requests");
+    await user.click(screen.getByRole("button", { name: "用量观测" }));
+    expect(window.location.hash).toBe("#/usage");
   });
 });

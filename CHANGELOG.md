@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.30] - 2026-12-12
+
+- 产品包 0.1.22（块11 O5 Console 工作台重塑）：控制台 12 岛收敛为六区四字工作台（网关总览：双硬件遥测条 + 一键接入 + 趋势分布；模型池控：Switchboard 行内切主 + 编排抽屉三协议 dry-run；本地推理：Master-Detail 生命周期 + 参数表单 + 平台过滤目录；云端接入：Master-Detail + 预设快添 + 双凭据表单；用量观测：近24H/今日/本月三窗联动 + by_pool/by_model 双独立表；系统设置：密钥合一 + 三协议试验台）+ 暖炭黑/暖瓷白双主题贯通与侧栏主题切换 + 旧 Hash 路由自动重定向（旧链接全可达）+ metrics 分窗 day|month（网关本地时区自然窗）与 by_pool/by_model 双独立统计 + 能力包目录双平台感知（darwin 原生合成占位条目/Linux CUDA 区隔）与部署向导宿主自适应 + engines params 结构化参数透传（ctx_size/batch_size 校验 + argv 占位符替换，无 params 行为不变）+ 本轮安全评审收口（观测面共享钥匙门差异化降级与 no-store、pool_summary 写读全链脱敏与 fail-closed 投影、接入片段按目标格式序列化、工作台 CAS/生命周期纪律；终态批起同面发现只记账归收官审计）。
+
 ## [0.1.29] - 2026-12-12（正式发布） - 2026-12-12
 
 - 产品包 0.1.21（块10 O4 OAuth 与 Provider 余量）：OAuth 账号池（合规公开 Codex 协议——PKCE/Device 授权、单飞刷新写先于用、传输型失败保留凭据待重试、端点终态拒绝落 expired 可重授权恢复；`secrets/oauth` 0600 目录/0600 文件锁内原子落盘；`/admin/oauth*` 掩码管理面绝无 token 明文）+ 账号级余量选号与 429 冷却切号（按余量降序、冷却 TTL 取 Retry-After 原值或缺省 5h 窗——与既有池冷却语义分立不变；无号可用回退静态 api_key）+ 余量三层可见（声明式探针零 eval 点号路径白名单 + Codex 原生 5h/周窗口查询 + 上游限流响应头白名单捕获，原始头值不落日志）+ requests.db v6 增 provider 归属列（启动前整代备份迁移、失败 fail-closed，备份面排除 oauth 凭据域）+ `/admin/quota*`、`/api/metrics/providers` 窗口聚合与 provider 级预算警戒线越线标注（仅标注不熔断）+ e2e 步 35（离线合成 OAuth 端点/限流响应头/聚合断言，CI 必跑非 SKIP）。

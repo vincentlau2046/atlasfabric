@@ -1,4 +1,6 @@
-/* 六区导航壳（③-1）：侧边栏 + 内容区；窄屏侧栏收为顶栏。 */
+/* 六区导航壳（③-1）：侧边栏 + 内容区；窄屏侧栏收为顶栏。
+   S5（O5 设计 §2）：硬编码浅色色值全数清扫——全 token 驱动（ui-kit
+   tokens.css 单一源）；主内容宽 860px → var(--main-max) 1280px。 */
 .af-shell {
   display: flex;
   min-height: 100vh;
@@ -11,7 +13,7 @@
   width: 180px;
   flex: 0 0 180px;
   padding: 16px 12px;
-  border-right: 1px solid #e5e7eb;
+  border-right: 1px solid var(--border);
   box-sizing: border-box;
 }
 
@@ -41,31 +43,42 @@
 }
 
 .af-shell__navbtn:hover {
-  background: #f3f4f6;
+  background: var(--surface-2);
 }
 
 .af-shell__navbtn.is-active {
-  background: #eef2ff;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
   font-weight: 600;
 }
 
 .af-shell__navsep {
   height: 1px;
-  background: #e5e7eb;
+  background: var(--border);
   margin: 6px 4px;
 }
 
 .af-shell__foot {
   margin-top: auto;
-  color: #6b7280;
+  color: var(--ink-2);
   font-size: 11px;
   padding: 0 10px;
+}
+
+/* S5 主题切换（R-O5-5）：暖炭黑/暖瓷白；绝无平台切换按钮（宿主感知自动）。 */
+.af-shell__theme {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: calc(100% - 20px);
+  margin-left: 10px;
+  justify-content: center;
 }
 
 .af-shell__main {
   flex: 1;
   padding: 20px 24px;
-  max-width: 860px;
+  max-width: var(--main-max);
 }
 
 @media (max-width: 640px) {
@@ -77,7 +90,7 @@
     width: 100%;
     flex: none;
     border-right: 0;
-    border-bottom: 1px solid #e5e7eb;
+    border-bottom: 1px solid var(--border);
     flex-direction: row;
     flex-wrap: wrap;
     align-items: center;
@@ -99,33 +112,19 @@
     margin-left: auto;
   }
 
+  .af-shell__theme {
+    margin-left: 8px;
+    margin-top: 0;
+    width: auto;
+  }
+
   .af-shell__main {
     padding: 16px;
   }
 }
 
-/* 数据表（③-1 首批页共用）：细边线、表头弱化、数字等宽。 */
-.af-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
-.af-table th {
-  text-align: left;
-  color: #6b7280;
-  font-weight: 500;
-  padding: 6px 10px;
-  border-bottom: 1px solid #e5e7eb;
-}
-
-.af-table td {
-  padding: 6px 10px;
-  border-bottom: 1px solid #f3f4f6;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-/* 产品单页布局（Task 5）：复用 ui-kit 卡片壳，仅补表单/键值排版。 */
+/* 产品单页布局（Task 5）：复用 ui-kit 卡片壳，仅补表单/键值排版。
+   （.af-table 统一表样式 S5 起由 ui-kit components.css 提供，此处不再重复。） */
 .af-product {
   display: grid;
   gap: 16px;
@@ -140,7 +139,7 @@
 }
 
 .af-product__kv dt {
-  color: #6b7280;
+  color: var(--ink-2);
   font-size: 12px;
 }
 
@@ -172,19 +171,19 @@
 }
 
 .af-product__muted {
-  color: #6b7280;
+  color: var(--ink-2);
   font-size: 13px;
 }
 
 .af-product__warn {
-  color: #b45309;
+  color: var(--warn-ink);
   font-size: 13px;
 }
 
 .af-product__output {
   margin: 8px 0 0;
   padding: 8px;
-  background: rgba(127, 127, 127, 0.08);
+  background: var(--surface-2);
   border-radius: 6px;
   font-size: 12px;
   white-space: pre-wrap;
@@ -193,8 +192,8 @@
 
 .af-try-output {
   white-space: pre-wrap;
-  background: #f9fafb;
-  border: 1px solid #e5e7eb;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px 10px;
   font-size: 12px;

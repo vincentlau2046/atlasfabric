@@ -57,6 +57,15 @@ INFERENCE_PATHS = (CHAT_COMPLETIONS, ANTHROPIC_MESSAGES, RESPONSES)
 _POOL_ENTRY_RE = re.compile(
     r"^/pool/([^/]+)/v1/(chat/completions|messages|models)$")
 
+# S3e-2（安全评审六批 #2）：/api/requests 受限行显式白名单——身份字段
+# （model/upstream/provider/key_name）与原始 pool_summary 留在 detail 门内；
+# 保留面 = 行骨架计数（ts/route/status/耗时/字节/TTFT/tokens；error 为
+# C1 固定码面，不含身份标签）。
+_REQUESTS_ROW_SAFE_FIELDS = frozenset({
+    "ts", "route", "status", "duration_ms", "request_bytes",
+    "response_bytes", "error", "ttft_ms", "tokens_in",
+    "tokens_in_cached", "tokens_out"})
+
 # A-B1（块6 T9，bridge-packs D3-6）：云出站显式 User-Agent（IF
 # forwarder.py:33-36 同构——缺 UA 被云入口边缘 CDN 判客户端签名封禁
 # 403/1010，urllib/http.client 缺省不发 UA 或发解释器签名）。仅云分支携带
@@ -993,6 +1002,30 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
         """telemetry 入账统一口：先既有已知凭据精确脱敏，再有界净化。"""
         return _sanitize_acct_text(_scrub_model(model))
 
+    def _scrub_pool_summary_models(summary):
+        """S3c-2（安全评审五批 #2）：pool_summary 落库模型名字段与顶层
+        model 列同一脱敏规则（_acct_safe_model = 已知凭据精确匹配 +
+        形态净化）——客户端可控 requested_model（/pool 入口 2 原请求名）
+        不得绕过已知密文集；选择失败（sel_summary）与正常尝试
+        （build_pool_summary）经 _record 单一收口同规。字段面：
+        requested_model + first/final_target 的 requested_model_id/
+        actual_model_id（v1 形态全部模型名字段）。"""
+        if not isinstance(summary, dict):
+            return summary
+        scrubbed = dict(summary)
+        if "requested_model" in scrubbed:
+            scrubbed["requested_model"] = _acct_safe_model(
+                scrubbed["requested_model"])
+        for key in ("first_attempted", "final_target"):
+            target = scrubbed.get(key)
+            if isinstance(target, dict):
+                target = dict(target)
+                for field in ("requested_model_id", "actual_model_id"):
+                    if field in target:
+                        target[field] = _acct_safe_model(target[field])
+                scrubbed[key] = target
+        return scrubbed
+
     # 观测面 GPU 能力缓存（终审 I13）：/api/status 是 launcher 启动探测与 UI
     # 5s 轮询的热路径，nvidia-smi 子进程（正常数十 ms，驱动挂死可拖满超时）
     # 不得逐请求同步支付——TTL 5s；能力探测用短预算（launcher fetchOk 1s 窗口
@@ -1115,7 +1148,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                        tokens_in=tokens_in, tokens_in_cached=tokens_in_cached,
                        tokens_out=tokens_out,
                        key_name=getattr(self, "_req_key_name", None),
-                       pool_summary=pool_summary,
+                       pool_summary=(None if pool_summary is None
+                                     else _scrub_pool_summary_models(pool_summary)),
                        provider=provider)
 
         def _emit(self, category: str, severity: str, model, status_code,
@@ -1323,14 +1357,52 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 severity = (q.get("severity") or [None])[0]
                 events = anomalies.query(since=since, limit=max(0, min(limit, 500)),
                                          category=category, severity=severity)
-                self._json(200, {"events": [e.as_dict() for e in events],
-                                 "count": len(events)})
+                # S7 钥匙面同批（S3c-3 候选收编，共享观测授权策略）：message/
+                # possible_cause/detail 为自由文本面、model 为身份列——受限态
+                # 只留事件骨架（id/ts/category/severity/status_code）。本路由
+                # 自本批起为凭据差异化响应，两态同加 no-store（S3c-1 同据由）。
+                if self._telemetry_detail_allowed():
+                    self._json(200, {"events": [e.as_dict() for e in events],
+                                     "count": len(events)},
+                               headers={"Cache-Control": "no-store"})
+                else:
+                    skeleton = [{"id": e.id, "ts": e.ts, "category": e.category,
+                                 "severity": e.severity,
+                                 "status_code": e.status_code}
+                                for e in events]
+                    self._json(200, {"events": skeleton,
+                                     "count": len(skeleton),
+                                     "restricted_sections":
+                                         ["anomalies.detail"]},
+                               headers={"Cache-Control": "no-store"})
             elif path == "/api/metrics":
                 q = parse_qs(urlsplit(self.path).query)
                 window, from_ts = obs.resolve_window((q.get("window") or [None])[0])
                 to_ts = config.now_iso()
                 stats = obs.aggregate_metrics(log.window_rows(from_ts), window, from_ts, to_ts)
-                self._json(200, stats)
+                # 块11 O5 缺口3（S3）：by_pool 增量键——数据源 pool_summary 列，
+                # 与 by_model（model 列 = 物理落点）独立聚合（R-O5-6：双表
+                # 严禁合并视图，同一请求数据两表数字可不同）。
+                # S3b-3（安全评审四批 #1）：window_pool_rows 行上限，超限
+                # truncated 诚实降级标志。
+                # S3b-4/S3c-3（安全评审四批 #2 → 五批 #1 共享化）：双表段凭据
+                # 门——policy 非 off 且无有效凭据 → 段降级不返回
+                #（restricted_sections 标注，非 401，既有 totals/by_status
+                # 消费面零破坏）。
+                # S3c-1（安全评审五批 #3）：响应 no-store——凭据判定的差异化
+                # 响应不可被缓存旁路（privileged 与 restricted 两态同加）。
+                if self._telemetry_detail_allowed():
+                    pool_rows, pool_truncated = log.window_pool_rows(from_ts)
+                    stats["by_pool"] = obs.aggregate_by_pool(pool_rows)
+                    stats["by_pool_truncated"] = pool_truncated
+                    # R-O5-8（P-O5-3 收编）：口径固定说明（存量 NULL 摘要行
+                    # 不计入；不做 (direct) 组）
+                    stats["by_pool_note"] = obs.BY_POOL_NOTE
+                else:
+                    stats.pop("by_model", None)
+                    stats["restricted_sections"] = ["by_pool", "by_model"]
+                self._json(200, stats,
+                           headers={"Cache-Control": "no-store"})
             elif path == "/api/metrics/providers":
                 # 块10 O4 S6：provider 归属聚合（v6 provider 记账列；窗口
                 # 24h|7d|30d，非法回退 24h——obs.resolve_window 同则）+
@@ -1344,6 +1416,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     window, seconds = "24h", 86400
                 from_ts = time.strftime("%Y-%m-%dT%H:%M:%S",
                                         time.gmtime(time.time() - seconds)) + "Z"
+                # S7 钥匙面同批（S3c-3 候选收编）：行=provider 身份聚合，无
+                # 骨架可保留——受限态空表 + restricted_sections 标注；两态
+                # no-store（差异化响应同据由）。
+                if not self._telemetry_detail_allowed():
+                    self._json(200, {"window": window, "from_ts": from_ts,
+                                     "providers": [],
+                                     "restricted_sections": ["providers"]},
+                               headers={"Cache-Control": "no-store"})
+                    return
                 rows = log.window_provider_stats(from_ts)
                 try:
                     providers_cfg = cloud_mod.read_cloud(root)["providers"]
@@ -1359,7 +1440,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             row["budget_warning"] = {"threshold": int(bw),
                                                      "observed": observed}
                 self._json(200, {"window": window, "from_ts": from_ts,
-                                 "providers": rows})
+                                 "providers": rows},
+                           headers={"Cache-Control": "no-store"})
             elif path == "/metrics":
                 # 抓取快路径（终审 Important）：SQL 直聚不物化全史行、不算不导出的分位数，
                 # 避免在写锁内长读阻塞记账；anomalies_total 用生命周期累计（counter 语义）
@@ -1367,11 +1449,20 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 engines_cfg = config.read_engines(root)["engines"]
                 owned = sum(1 for e in mgr.view(engines_cfg)["engines"].values()
                             if e.get("ownership") == "owned")
+                # S3c-3（安全评审五批 #1，共享观测授权策略）：scrape 受限面
+                # 剔除模型标签序列（by_model 计数/错误族），核心无标签序列
+                # 保留（totals/时长/token/anomalies/build_info）——scrape 面
+                # 无 console 消费者，纯收敛。
                 text = obs.render_prometheus(stats, anomalies.count(), anomalies.totals_by(),
-                                             owned, __version__)
+                                             owned, __version__,
+                                             include_model_series=self._telemetry_detail_allowed())
                 body = text.encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+                # S3e-1（安全评审六批 #1）：抓取面两态 no-store——认证形态
+                # （Bearer/x-api-key 经 _telemetry_detail_allowed 判定）与
+                # restricted 同加，差异化响应不可被缓存旁路。
+                self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -2184,6 +2275,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(400, {"error": "invalid_request", "pack_id": pid,
                                  "message": "image_override 必须是非空字符串"})
                 return
+            # S7 并办 (b)：进程形态条目（runtime 非 docker）无镜像可覆盖——
+            # 一律 400 不受理（原实现被静默接受，覆盖语义在进程形态上无意义）
+            if override is not None and \
+                    ((entry.get("manifest") or {}).get("runtime") or {}).get(
+                        "engine") != "docker":
+                self._json(400, {"error": "image_override_unsupported",
+                                 "pack_id": pid,
+                                 "message": "进程形态条目（runtime 非 docker）"
+                                            "无镜像可覆盖——image_override "
+                                            "不受理"})
+                return
             host_key = _host_platform_key()
             entry_platforms = entry.get("platforms")
             if entry_platforms and host_key not in entry_platforms:
@@ -2558,6 +2660,44 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._emit("auth", "warning", anomaly_model, 401,
                            "invalid_api_key 拒绝", reject)
                 self._json(401, {"error": "invalid_api_key"})
+                return False
+            return True
+
+        def _telemetry_detail_allowed(self) -> bool:
+            """S3c-3（安全评审五批 #1）：暴露池/模型遥测明细读面的**共享授权
+            策略**。事实链（已核实）：/api 读面 0.1.x 本就不门控——回环绑定即
+            边界（__main__ 拒非回环绑定："admin API 未鉴权"），_guard_local 的
+            Origin/Host 回环守卫仅覆盖写面；console 同源 fetch 不带凭据，且
+            常规路径渲染 /api/requests 的 model/upstream 身份列。路由清单：
+            /api/metrics（by_pool/by_model 双表段）、/api/requests（原始
+            pool_summary 逐跳轨迹）、/metrics scrape（模型标签序列）。
+
+            判定：policy off 恒放行；非 off 按数据面同一钥匙库校验
+            （Bearer/x-api-key、enabled、expires_at 同规——与 _guard_api_key
+            同判据，但不发 401/异常账：调用方降级为受限面——兼容面保留
+            （totals/行骨架/核心序列 + 身份列），受保护明细（双表/原始
+            summary/模型标签序列）剔除；console 常规路径不锁死。"""
+            auth = self.headers.get("Authorization")
+            key = ""
+            if auth is not None:
+                if auth.startswith("Bearer "):
+                    key = auth[len("Bearer "):].strip()
+            else:
+                xkey = self.headers.get_all("x-api-key") or []
+                key = (xkey[0] if xkey else "").strip()
+            with _ADMIN_WRITE_LOCK:
+                sec_policy = (config.read_security(root)["security"] or {}).get("policy")
+                kentries = config.read_keys(root).get("keys", [])
+                kmatch = next((e for e in kentries
+                               if key and config.key_value(root, e) == key), None)
+            if sec_policy == "off":
+                return True
+            if kmatch is None or kmatch.get("enabled") is False:
+                return False
+            exp = _parse_expires_at(kmatch.get("expires_at"))
+            if exp is None and kmatch.get("expires_at") is not None:
+                return False  # expires_at 非法 fail-closed（数据面同规）
+            if exp is not None and exp <= datetime.now(timezone.utc):
                 return False
             return True
 
@@ -3224,8 +3364,25 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # A-PS1/A-PS2：状态按契约归位（no_compatible_target=400）、
                 # 信封按入站协议成形、503 类附 Retry-After: 10
                 status = _POOL_ERROR_STATUS.get(sel.error, 503)
+                # S3b-1（安全评审四批 #3）：选择失败（池已命中但无就绪目标）
+                # 入账——既有路径只记请求行、无 pool_summary → by_pool 可用性
+                # 虚高。最小 v1 摘要（零 attempts/retries/fallbacks + failed
+                # outcome）计入可用性、不计上游活动；与 build_pool_summary v1
+                # 同形（first/final 明确 null 不冒认；C1 固定码纪律不变，
+                # sel.error 细节走异常账既有 _emit 行）。
+                sel_summary = {
+                    "v": 1, "pool": model, "protocol": protocol,
+                    "config_revision": pools_revision,
+                    "requested_model": (acct_requested_display
+                                        if acct_original_model
+                                        else _sanitize_acct_text(model)),
+                    "first_attempted": None, "final_target": None,
+                    "attempt_count": 0, "retry_count": 0, "fallback_count": 0,
+                    "outcome": "pool_unavailable", "attempts": [],
+                }
                 self._record(acct_route, _acct_model(model), f"pool:{model}",
-                             status, _ms(t0), len(body), 0, sel.error)
+                             status, _ms(t0), len(body), 0, sel.error,
+                             pool_summary=sel_summary)
                 self._emit("routing", "warning", model, status, sel.error,
                            "池选择无就绪目标（/admin/pools/dry-run 可诊断逐候选排除原因）")
                 self._pool_error_json(path, status, sel.error, model,
@@ -3503,7 +3660,23 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             except ValueError:
                 limit = 50
             limit = max(1, min(limit, 500))
-            self._json(200, {"requests": log.recent(limit)})
+            rows = log.recent(limit)
+            # S3e-2（安全评审六批 #2，收窄 S3c-3 初版）：受限行改**显式白
+            # 名单**——身份字段（model/upstream/provider/key_name）与原始
+            # pool_summary 一律留在 detail 门内（含 console：无凭据明细为
+            # 降级态，接钥匙面=S7 事项）；行骨架（ts/route/status/耗时/
+            # 字节/tokens 计数面）保留。
+            if not self._telemetry_detail_allowed():
+                rows = [{k: v for k, v in row.items()
+                         if k in _REQUESTS_ROW_SAFE_FIELDS} for row in rows]
+                self._json(200, {"requests": rows,
+                                 "restricted_sections": ["requests.detail"]},
+                           headers={"Cache-Control": "no-store"})
+                return
+            # S3c-1 同理据：本路由自 S3c-3 起为凭据差异化响应——两态同加
+            # no-store（privileged 响应可缓存即旁路面）。
+            self._json(200, {"requests": rows},
+                       headers={"Cache-Control": "no-store"})
 
         # ---------- 云端块（0.1.5 P1）：/admin/cloud IF 契约原样 ----------
         def _cloud_body(self) -> dict:
@@ -5474,6 +5647,24 @@ def _validate_engines(engines) -> list[str]:
             ports[port] = eid
         if spec.get("gpu_role") not in _VALID_GPU_ROLES:
             issues.append(f"{eid}: gpu_role must be one of exclusive/shared/none")
+        # 块11 O5 缺口4（S4，R-O5-3）：可选结构化 params——ctx_size/batch_size
+        # 两键齐备、各为正 int（bool 拒），未知键拒；params 缺省校验面零改动
+        #（无 params 行为逐字节不变，既有全量回归守护）。启动器消费见
+        # engines.resolve_launch_argv（docker 形态本版本不消费 params——
+        # 容器发射参数由 image/volumes/env 表达）。
+        params = spec.get("params")
+        if params is not None:
+            if not isinstance(params, dict):
+                issues.append(f"{eid}: params must be an object")
+            else:
+                unknown = sorted(set(params) - {"ctx_size", "batch_size"})
+                if unknown:
+                    issues.append(f"{eid}: params has unknown keys {unknown} "
+                                  "(allowed: ctx_size, batch_size)")
+                for key in ("ctx_size", "batch_size"):
+                    v = params.get(key)
+                    if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+                        issues.append(f"{eid}: params.{key} must be an integer > 0")
         # 块9 O3 S3（5b T1 + F-1/F-2 收编）：按类型条件必填——type:"docker" 走
         # 容器字段校验（image 必填、launch 互斥、volumes host 绝对路径）；进程
         # 形态校验行为零改动（R-O3-5：解析面按类型分派）。port/models 校验在

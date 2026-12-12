@@ -53,6 +53,35 @@ class BundledCatalogTest(unittest.TestCase):
             self.assertEqual(runtime["engine"], "docker")
             self.assertTrue(runtime["image"])
 
+    def test_darwin_native_process_entries_present(self):
+        """块11 O5 缺口1（R-O5-4，B5-14 同族）：darwin 原生「进程形态」合成
+        占位条目入目录——platforms=["darwin"]、非 docker 形态、launch_argv
+        既有进程模板占位符、内存预算合成值在场；与 Linux CUDA 容器家族区隔。"""
+        for pid in ("llm.mlx-synth", "llm.llama-cpp-metal-synth"):
+            e = _entry(pid)
+            self.assertIsNotNone(e, pid)
+            self.assertEqual(e["platforms"], ["darwin"], pid)
+            self.assertIs(e["synthetic_placeholder"], True, pid)
+            self.assertEqual(e["capability"], "llm", pid)
+            m = e["manifest"]
+            self.assertEqual(m["pack_id"], pid, pid)
+            runtime = m["runtime"]
+            self.assertNotEqual(runtime["engine"], "docker", pid)  # 进程形态
+            self.assertTrue(runtime["launch_argv"], pid)
+            self.assertIn("{port}", " ".join(runtime["launch_argv"]), pid)
+            res = m["resources"]
+            self.assertIsInstance(res["peak_memory_mb"], int, pid)
+            self.assertGreater(res["peak_memory_mb"], 0, pid)  # 合成内存预算
+
+    def test_linux_container_entries_carry_platform_distinction_note(self):
+        """块11 O5 缺口1：既有 Linux 容器条目描述补「Linux CUDA 容器」区隔字样
+        （不改变校验面——仅 summary 文案）。"""
+        for pid in ("llm.ninfer", "llm.stub-docker"):
+            e = _entry(pid)
+            self.assertIsNotNone(e, pid)
+            self.assertIn("Linux CUDA 容器", e["summary"], pid)
+            self.assertIn("darwin", e["summary"], pid)
+
     def test_bundle_catalog_still_loads(self):
         self.assertTrue(packs_mod.load_catalog())
 
@@ -177,18 +206,25 @@ class InstallPlatformGateTest(unittest.TestCase):
 
     def test_platform_mismatch_refused(self):
         host = _host_platform_key()
-        refused_id = "llm.darwin-stub" if host == "linux" else (
-            "llm.ninfer" if host == "darwin" else None)
-        if refused_id is None:
+        # 块11 O5 缺口1：darwin 原生进程条目同走条目层平台门禁（linux 宿主拒装）
+        if host == "linux":
+            refused_ids = ["llm.darwin-stub", "llm.mlx-synth",
+                           "llm.llama-cpp-metal-synth"]
+        elif host == "darwin":
+            refused_ids = ["llm.ninfer", "llm.stub-docker"]
+        else:
+            refused_ids = []
+        if not refused_ids:
             self.skipTest("宿主平台非 linux/darwin（词汇外）")
-        code, out = call(f"{self.base}/admin/packs/install", "POST",
-                         {"pack_id": refused_id})
-        self.assertEqual(code, 409, out)
-        self.assertEqual(out["error"], "platform_unsupported")
-        # 拒装不落半态：无 installing 记录
-        _, status = call(f"{self.base}/admin/packs/status")
-        self.assertFalse(any(r["pack_id"] == refused_id
-                             for r in status["packs"]))
+        for refused_id in refused_ids:
+            code, out = call(f"{self.base}/admin/packs/install", "POST",
+                             {"pack_id": refused_id})
+            self.assertEqual(code, 409, (refused_id, out))
+            self.assertEqual(out["error"], "platform_unsupported", refused_id)
+            # 拒装不落半态：无 installing 记录
+            _, status = call(f"{self.base}/admin/packs/status")
+            self.assertFalse(any(r["pack_id"] == refused_id
+                                 for r in status["packs"]), refused_id)
 
     def test_platform_match_passes_gate(self):
         host = _host_platform_key()

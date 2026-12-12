@@ -138,6 +138,19 @@ class PacksHttpTest(unittest.TestCase):
                           {"pack_id": "llm.stub-echo", "gpu_devices": "0,1"})
         self.assertEqual(code, 400)
 
+    def test_install_native_form_rejects_image_override(self):
+        # S7 并办 (b)：进程形态条目（manifest.runtime.engine != "docker"）
+        # 无镜像可覆盖——image_override 一律 400（现状被静默受理，RED）
+        code, body = call(f"{self.base}/admin/packs/install", "POST",
+                          {"pack_id": "llm.stub-echo",
+                           "image_override": "af-synthetic/never:1"})
+        self.assertEqual(code, 400, body)
+        self.assertEqual(body["error"], "image_override_unsupported", body)
+        # 拒收零半态：无 installing 记录
+        _, status = call(f"{self.base}/admin/packs/status")
+        self.assertFalse(any(r["pack_id"] == "llm.stub-echo"
+                             for r in status["packs"]))
+
     def test_install_model_name_shared_with_upstream_now_allowed(self):
         # D4（#92 裁决 + ledger S5，替代原 model_conflict fail-closed 契约）：
         # 包引擎模型与 upstream 声明同名 → 正常装配（local/<m> 寻址消解）
@@ -162,8 +175,13 @@ class PacksHttpTest(unittest.TestCase):
         return [entry]
 
     def _anomaly_causes(self):
-        with urllib.request.urlopen(f"{self.base}/api/anomalies?category=config",
-                                    timeout=5) as r:
+        # S7 钥匙面同批：/api/anomalies 受限态只留事件骨架（自由文本面在
+        # detail 门内）——断言 full detail 的读取带已 seed 凭据（读者=操作者
+        # 语义不变，S3e 批同先例）。
+        req = urllib.request.Request(
+            f"{self.base}/api/anomalies?category=config",
+            headers={"Authorization": "Bearer gw-pack-key"})
+        with urllib.request.urlopen(req, timeout=5) as r:
             return [e["possible_cause"] for e in json.loads(r.read())["events"]]
 
     def test_install_platform_mismatch_409(self):

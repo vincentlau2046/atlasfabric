@@ -1,0 +1,382 @@
+// S7-① 网关总览工作台（O5 设计 §3.1）：
+// - 平台自适应硬件遥测条：消费 /api/gpu host（device.host_profile）——
+//   darwin-arm64 芯片铭牌 + 统一内存分段（推理预算/系统活跃/安全预留）+ 跳转
+//   本地推理；linux-x64 GPU 型号 + VRAM 条 + 利用率 + 独占/共享 + external_hint
+//   外部占卡告警与一键释放（释放 = 停全部 AF 自有引擎，映射既有生命周期 API）；
+//   降级 unknown 如实呈现（不伪造数值）。
+// - 一键接入卡：connect.py build_payload 同源模板（connectSnippets.ts）——
+//   Claude Code / Codex CLI / OpenAI SDK 切换 + 绑定目标池 + /pool/<name>/v1
+//   前缀勾选；只读生成 + 真实剪贴板复制，绝不改宿主外部配置文件。
+// - 流量与趋势：近 1h 流量卡 + 近 7 天四窗柱状趋势 + 今日活跃模型分布
+//   （day 自然窗本地锚 R-O5-7；by_model 凭据门内段——无钥匙降级引导 S7-⑦）。
+import { useMemo, useState, useSyncExternalStore } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Badge, Card } from "@atlaswork/ui-kit";
+import {
+  engineAction,
+  fetchEnginesRuntime,
+  fetchGpuView,
+  type HostProfile,
+} from "../api/af/engines";
+import { fetchPoolsView, type PoolCandidate } from "../api/pools";
+import { fetchMetricsWithKey } from "../api/af/metrics";
+import {
+  buildConnectSnippet,
+  type ConnectTarget,
+} from "./connectSnippets";
+import {
+  getTelemetryKey,
+  subscribeTelemetryKey,
+} from "./telemetryKey";
+import "./workbenches.css";
+
+const GIB = 1024 ** 3;
+
+function fmtGiB(bytes: number): string {
+  return `${Math.round(bytes / GIB)} GB`;
+}
+
+function pct(part: number, total: number): string {
+  if (!total) return "0%";
+  return `${Math.min(100, Math.round((part / total) * 100))}%`;
+}
+
+/** 池主力候选（priority 最小者）：local → model_name；cloud → provider/model。 */
+function primaryCandidate(cands: PoolCandidate[] | undefined): string | null {
+  if (!cands?.length) return null;
+  const first = [...cands].sort((a, b) => a.priority - b.priority)[0];
+  if (first.kind === "local") return first.model_name ?? null;
+  return first.provider && first.model_id ? `${first.provider}/${first.model_id}` : null;
+}
+
+const CONNECT_TARGETS: { id: ConnectTarget; label: string }[] = [
+  { id: "claude-code", label: "Claude Code" },
+  { id: "codex", label: "Codex CLI" },
+  { id: "openai", label: "OpenAI SDK" },
+];
+
+const TREND_WINDOWS: { window: "1h" | "24h" | "day" | "7d"; label: string }[] = [
+  { window: "1h", label: "近1h" },
+  { window: "24h", label: "近24H" },
+  { window: "day", label: "今日" },
+  { window: "7d", label: "近7天" },
+];
+
+export function StatusWorkbench() {
+  const qc = useQueryClient();
+  const key = useSyncExternalStore(subscribeTelemetryKey, getTelemetryKey);
+
+  const gpuQ = useQuery({
+    queryKey: ["af-gpu"],
+    queryFn: fetchGpuView,
+    refetchInterval: 5000,
+  });
+  const poolsQ = useQuery({ queryKey: ["af-pools"], queryFn: fetchPoolsView });
+  const runtimeQ = useQuery({
+    queryKey: ["af-engines-runtime"],
+    queryFn: fetchEnginesRuntime,
+    refetchInterval: 5000,
+  });
+  // 趋势四窗 + 今日分布（key 在场时请求携带 Bearer——双表段解锁）。
+  // 四窗钩子显式展开（rules-of-hooks：不在回调里调 hook；窗位为模块常量）。
+  const m1h = useQuery({
+    queryKey: ["af-metrics", "1h", key ?? ""],
+    queryFn: () => fetchMetricsWithKey("1h", key),
+    refetchInterval: 15000,
+  });
+  const m24h = useQuery({
+    queryKey: ["af-metrics", "24h", key ?? ""],
+    queryFn: () => fetchMetricsWithKey("24h", key),
+    refetchInterval: 15000,
+  });
+  const mDay = useQuery({
+    queryKey: ["af-metrics", "day", key ?? ""],
+    queryFn: () => fetchMetricsWithKey("day", key),
+    refetchInterval: 15000,
+  });
+  const m7d = useQuery({
+    queryKey: ["af-metrics", "7d", key ?? ""],
+    queryFn: () => fetchMetricsWithKey("7d", key),
+    refetchInterval: 15000,
+  });
+  const trendQs = { "1h": m1h, "24h": m24h, day: mDay, "7d": m7d };
+
+  const [target, setTarget] = useState<ConnectTarget>("claude-code");
+  const [poolName, setPoolName] = useState("");
+  const [poolPrefix, setPoolPrefix] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [releaseNote, setReleaseNote] = useState<string | null>(null);
+
+  const poolNames = Object.keys(poolsQ.data?.pools ?? {}).sort();
+  const model = useMemo(() => {
+    if (!poolName) return null;
+    const pool = poolsQ.data?.pools[poolName];
+    return primaryCandidate(pool?.candidates);
+  }, [poolName, poolsQ.data]);
+
+  const snippet = useMemo(() => buildConnectSnippet({
+    target,
+    origin: window.location.origin,
+    pool: poolPrefix && poolName ? poolName : null,
+    model,
+  }), [target, poolName, poolPrefix, model]);
+
+  const host: HostProfile | undefined = gpuQ.data?.host;
+  const mode = gpuQ.data?.mode ?? "idle";
+  const modeLabel = mode === "exclusive" ? "独占" : mode === "shared" ? "共享" : "空闲";
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard?.writeText(snippet.text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch { /* 剪贴板不可达：片段仍可视可手抄 */ }
+  };
+
+  const releaseAf = async () => {
+    const engines = runtimeQ.data?.engines ?? {};
+    const owned = Object.entries(engines).filter(([, e]) => e.ownership === "owned");
+    if (!owned.length) {
+      setReleaseNote("无 AF 自有引擎在跑——显存无 AF 占用可释放。");
+      return;
+    }
+    const results = await Promise.all(owned.map(([id]) => engineAction(id, "stop")));
+    const ok = results.filter((r) => r.ok).length;
+    setReleaseNote(`已停止 ${ok}/${owned.length} 个自有引擎，释放 AF 显存。`);
+    await qc.invalidateQueries({ queryKey: ["af-gpu"] });
+    await qc.invalidateQueries({ queryKey: ["af-engines-runtime"] });
+  };
+
+  const one = trendQs["1h"].data;
+  const today = trendQs["day"].data;
+  // restricted_sections 键缺省 = 特权响应（全脸）；仅显式标注受限才降级。
+  const todayRestricted = today?.restricted_sections?.includes("by_model") ?? false;
+  const cacheHit = one && one.totals.tokens_in > 0
+    ? Math.round((one.totals.tokens_in_cached / one.totals.tokens_in) * 100)
+    : null;
+  const successRate = one ? Math.round((1 - one.totals.error_rate) * 100) : null;
+  // TTFT p50：totals 无全局分位——按 by_model 行请求量加权聚合（凭据门内段；
+  // restricted → 如实标「需钥匙」，不伪造）
+  const ttftLabel = useMemo(() => {
+    const rows = one?.by_model;
+    if (!rows?.length) return "—（需钥匙）";
+    const totalReq = rows.reduce((acc, r) => acc + r.requests, 0);
+    const withTtft = rows.filter((r) => r.ttft_p50_ms != null);
+    if (!withTtft.length || !totalReq) return "—";
+    const weighted = withTtft.reduce((acc, r) => acc + (r.ttft_p50_ms as number) * r.requests, 0)
+      / withTtft.reduce((acc, r) => acc + r.requests, 0);
+    return `${Math.round(weighted)}ms（${withTtft.length} 模型加权）`;
+  }, [one]);
+  const trendMax = Math.max(1, ...TREND_WINDOWS.map(({ window }) => trendQs[window].data?.totals.requests ?? 0));
+
+  return (
+    <div className="af-product" style={{ maxWidth: "none" }} data-testid="workbench-status">
+      <Card title="宿主硬件" actions={<Badge tone="neutral">{gpuQ.data?.source ?? "—"}</Badge>}>
+        <HardwareStrip host={host} mode={modeLabel}
+          externalHint={host?.external_hint === true || gpuQ.data?.external_hint === true}
+          releaseNote={releaseNote}
+          onRelease={() => void releaseAf()}
+          releasePending={runtimeQ.isFetching} />
+      </Card>
+
+      <Card title="一键接入">
+        <div className="af-conn__targets" role="tablist" aria-label="接入目标">
+          {CONNECT_TARGETS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              data-testid={`connect-target-${t.id}`}
+              className={`af-btn${target === t.id ? " af-btn--primary" : ""}`}
+              aria-pressed={target === t.id}
+              onClick={() => setTarget(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <label className="af-conn__row">
+          绑定目标池
+          <select
+            className="af-select"
+            data-testid="connect-pool-select"
+            value={poolName}
+            onChange={(e) => { setPoolName(e.target.value); setPoolPrefix(false); }}
+          >
+            <option value="">统一 /v1 面（全池路由）</option>
+            {poolNames.map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </label>
+        <label className="af-conn__row af-conn__check">
+          <input
+            type="checkbox"
+            data-testid="connect-pool-prefix"
+            disabled={!poolName}
+            checked={poolPrefix && !!poolName}
+            onChange={(e) => setPoolPrefix(e.target.checked)}
+          />
+          使用 /pool/{poolName || "<name>"}/v1 独立路径前缀（池锁定路由）
+        </label>
+        <pre className="af-try-output" data-testid="connect-snippet">{snippet.text}</pre>
+        <div className="af-conn__row">
+          <button type="button" className="af-btn af-btn--primary" data-testid="connect-copy" onClick={() => void copy()}>
+            {copied ? "已复制" : "复制片段"}
+          </button>
+          <span className="af-product__muted">
+            只读生成，凭据为占位符（真实 key 请自行填入）；不改宿主任何配置文件。
+          </span>
+        </div>
+      </Card>
+
+      <div className="af-grid2">
+        <Card title="近 1h 流量">
+          {one ? (
+            <dl className="af-product__kv" data-testid="traffic-1h">
+              <div><dt>请求</dt><dd className="af-num">{one.totals.requests}</dd></div>
+              <div><dt>成功率</dt><dd className="af-num">{successRate}%</dd></div>
+              <div><dt>Token 缓存命中率</dt><dd className="af-num">{cacheHit === null ? "—" : `${cacheHit}%`}</dd></div>
+              <div><dt>TTFT p50</dt><dd className="af-num">{ttftLabel}</dd></div>
+              <div><dt>错误率</dt><dd className="af-num">{(one.totals.error_rate * 100).toFixed(1)}%</dd></div>
+            </dl>
+          ) : (
+            <p className="af-product__muted">加载中…</p>
+          )}
+        </Card>
+
+        <Card title="近 7 天调用趋势">
+          <div className="af-trend" data-testid="trend-strip">
+            {TREND_WINDOWS.map(({ window, label }) => {
+              const n = trendQs[window].data?.totals.requests ?? 0;
+              return (
+                <div key={window} className="af-trend__col">
+                  <div className="af-trend__barbox">
+                    <div className="af-trend__bar" style={{ height: `${Math.max(4, (n / trendMax) * 100)}%` }} />
+                  </div>
+                  <span className="af-num af-trend__n">{n}</span>
+                  <span className="af-trend__label">{label}</span>
+                </div>
+              );
+            })}
+          </div>
+          <p className="af-product__muted">口径 = 网关窗口聚合（1h/24h/今日自然窗/7d）；逐日序列端点未提供。</p>
+        </Card>
+      </div>
+
+      <Card title="今日活跃模型分布">
+        <div data-testid="today-models">
+          {today && !todayRestricted && (today.by_model?.length ?? 0) > 0 ? (
+            <table className="af-table">
+              <thead>
+                <tr><th>模型（物理落点）</th><th>调用</th><th>Tokens 出</th></tr>
+              </thead>
+              <tbody>
+                {(today.by_model ?? []).slice(0, 8).map((m) => (
+                  <tr key={m.model}>
+                    <td>{m.model}</td>
+                    <td className="af-num">{m.requests}</td>
+                    <td className="af-num">{m.tokens_out}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : today && !todayRestricted ? (
+            <p className="af-product__muted">今日暂无模型调用。</p>
+          ) : (
+            <p className="af-product__muted" data-testid="today-models-restricted">
+              接入钥匙后可见——模型级分布属受限明细（系统设置可签发 sk-af-* 并填入会话钥匙）。
+            </p>
+          )}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+/** 平台自适应硬件遥测条（三形态：darwin 统一内存 / linux GPU / 降级）。 */
+function HardwareStrip(props: {
+  host?: HostProfile;
+  mode: string;
+  externalHint: boolean;
+  releaseNote: string | null;
+  onRelease: () => void;
+  releasePending: boolean;
+}) {
+  const { host } = props;
+  if (!host || host.state !== "ok") {
+    return (
+      <div data-testid="hw-strip">
+        <p className="af-product__muted">
+          宿主画像不可用（source={host?.source ?? "—"}）——采集失败时降级呈现，不伪造数值。
+        </p>
+      </div>
+    );
+  }
+  if (typeof host.chip === "string" && host.mem_total_bytes) {
+    // darwin：统一内存分段 = 已用压力 / 系统安全预留 / 可用余量
+    const total = host.mem_total_bytes;
+    const used = host.mem_used_bytes ?? 0;
+    const budget = host.inference_budget_bytes ?? total;
+    const reserve = Math.max(0, total - budget);
+    const free = Math.max(0, total - used - 0);
+    return (
+      <div data-testid="hw-strip">
+        <p>
+          <strong>{host.chip}</strong>
+          <Badge tone="info">Apple Silicon · 统一内存</Badge>
+        </p>
+        <div className="af-progress" role="img"
+          aria-label={`统一内存已用 ${pct(used, total)}`}>
+          <div className="af-progress__bar is-ok" style={{ width: pct(used, total) }} />
+        </div>
+        <dl className="af-product__kv">
+          <div><dt>统一内存总量</dt><dd className="af-num">{fmtGiB(total)}</dd></div>
+          <div><dt>系统活跃占用</dt><dd className="af-num">{fmtGiB(used)}</dd></div>
+          <div><dt>推理预算（总量−预留）</dt><dd className="af-num">{fmtGiB(budget)}</dd></div>
+          <div><dt>系统安全预留</dt><dd className="af-num">{fmtGiB(reserve)}</dd></div>
+          <div><dt>当前可用估计</dt><dd className="af-num">{fmtGiB(Math.min(free, budget))}</dd></div>
+        </dl>
+        <a href="#/local" data-testid="hw-local-link" className="af-conn__link">前往本地推理管理 →</a>
+      </div>
+    );
+  }
+  if (host.gpus?.length) {
+    return (
+      <div data-testid="hw-strip">
+        <p>
+          <strong>GPU</strong>
+          <Badge tone="info">NVIDIA CUDA · {props.mode}</Badge>
+          {props.externalHint && (
+            <span data-testid="gpu-external-hint">
+              <Badge tone="warn">外部进程占卡</Badge>
+            </span>
+          )}
+        </p>
+        {host.gpus.map((g) => (
+          <div key={g.name} className="af-conn__gpu">
+            <span>{g.name}</span>
+            <div className="af-progress" role="img"
+              aria-label={`VRAM 已用 ${pct(g.used_mb, g.total_mb)}`}>
+              <div className={`af-progress__bar${g.used_mb / g.total_mb > 0.9 ? " is-crit" : g.used_mb / g.total_mb > 0.75 ? " is-warn" : ""}`}
+                style={{ width: pct(g.used_mb, g.total_mb) }} />
+            </div>
+            <span className="af-num">{g.used_mb} / {g.total_mb} MB · 利用率 {g.util_pct}%</span>
+          </div>
+        ))}
+        {props.externalHint && (
+          <div className="af-conn__row">
+            <button type="button" className="af-btn" data-testid="gpu-release-af"
+              disabled={props.releasePending}
+              onClick={props.onRelease}>
+              一键释放 AF 显存（停自有引擎）
+            </button>
+            {props.releaseNote && <span className="af-product__muted">{props.releaseNote}</span>}
+          </div>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div data-testid="hw-strip">
+      <p className="af-product__muted">宿主画像不可用（source={host.source}）。</p>
+    </div>
+  );
+}

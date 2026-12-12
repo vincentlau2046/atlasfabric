@@ -1,0 +1,238 @@
+/* S7-⑤ 用量观测工作台（O5 设计 §3.5）：三窗联动（24H/今日/本月——day/month
+ * 为本地自然窗语义）+ 余量卡片矩阵 + by_pool/by_model 双独立表（R-O5-6）+
+ * 异常事件 + 请求行 pool_summary 轨迹展开；凭据门降级 → 钥匙面引导（S7-⑦）。 */
+import { render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setTelemetryKey } from "./telemetryKey";
+import { UsageWorkbench } from "./UsageWorkbench";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  setTelemetryKey(null);
+});
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status });
+}
+
+const METRICS = (window: string, byPool = true) => ({
+  window, from_ts: null, to_ts: "2026-12-12T00:00:00Z",
+  totals: { requests: 20, errors: 2, error_rate: 0.1, tokens_in: 200, tokens_in_cached: 50, tokens_out: 120 },
+  by_status: { "2xx": 18, "5xx": 2 },
+  ...(byPool ? {
+    by_pool: [{
+      pool: "fabric-a", requests: 20, successes: 18, success_rate: 0.9,
+      primary_direct: 15, fallbacks: 3, duration_p50_ms: 120, duration_p95_ms: 400,
+      ttft_p50_ms: 90, tokens_in: 200, tokens_out: 120,
+    }],
+    by_pool_note: "by_pool 仅统计 pool_summary 在场的池路由请求",
+    by_model: [
+      { model: "lm-1", requests: 12, errors: 1, tokens_in: 120, tokens_in_cached: 30, tokens_out: 80,
+        duration_sum_ms: 600, duration_p50_ms: 100, duration_p95_ms: 300, ttft_p50_ms: 80, ttft_p95_ms: 200 },
+    ],
+  } : {
+    restricted_sections: ["by_pool", "by_model"],
+  }),
+});
+
+const QUOTA = {
+  generated_at: "2026-12-12T00:00:00Z", window_ttl_s: 60,
+  providers: {
+    "prov-a": { preset_id: "p", probe: { balance: "12.5（合成）" }, accounts: [] },
+    codex: {
+      preset_id: null, probe: null,
+      accounts: [{ account_id: "acc-1", expired: false, window: { primary_used_percent: 42 } }],
+    },
+  },
+  captures: [
+    { provider: "prov-a", key: "k1", fields: { requests_remaining: 5 }, captured_at: "2026-12-12T00:00:00Z" },
+  ],
+};
+
+const REQUEST_ROWS = {
+  requests: [
+    {
+      ts: "2026-12-12T00:01:00+00:00", route: "/v1/chat/completions", status: 200,
+      duration_ms: 150, request_bytes: 10, response_bytes: 20, ttft_ms: 80,
+      tokens_in: 10, tokens_in_cached: 0, tokens_out: 5,
+      model: "lm-1", upstream: "127.0.0.1:9301", provider: null, key_name: "k1",
+      pool_summary: {
+        v: 1, pool: "fabric-a", protocol: "openai", requested_model: "lm-1",
+        first_attempted: { candidate_id: "c1", provider: null, requested_model_id: "lm-1", actual_model_id: "lm-1" },
+        final_target: { candidate_id: "c1", provider: null, requested_model_id: "lm-1", actual_model_id: "lm-1" },
+        attempt_count: 2, retry_count: 1, fallback_count: 1, outcome: "ok",
+        attempts: [
+          { ordinal: 1, candidate_id: "c1", route: "local", status: 502, error: "upstream_error", committed: false, ok: false, admitted: true, duration_ms: 60, stream: false, ttft_ms: null, tokens_in: 0, tokens_out: 0, usage_known: false },
+          { ordinal: 2, candidate_id: "c2", route: "cloud", status: 200, error: null, committed: true, ok: true, admitted: true, duration_ms: 90, stream: false, ttft_ms: 80, tokens_in: 10, tokens_out: 5, usage_known: true },
+        ],
+      },
+    },
+  ],
+};
+
+const SKELETON_ROWS: { requests: Record<string, unknown>[]; restricted_sections: string[] } = {
+  requests: [{
+    ts: "2026-12-12T00:01:00+00:00", route: "/v1/chat/completions", status: 200,
+    duration_ms: 150, request_bytes: 10, response_bytes: 20, ttft_ms: 80,
+    tokens_in: 10, tokens_in_cached: 0, tokens_out: 5,
+  }],
+  restricted_sections: ["requests.detail"],
+};
+
+const ANOMALIES_FULL = {
+  events: [{ id: "e1", ts: "2026-12-12T00:02:00Z", category: "model", severity: "error",
+    model: "lm-1", message: "engine health failing", status_code: null,
+    possible_cause: "引擎进程失联", detail: null }],
+  count: 1,
+};
+
+function stubAll(opts: { metrics?: unknown; requests?: unknown; anomalies?: unknown } = {}) {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+    const path = url.pathname;
+    if (path === "/api/metrics") return jsonResponse(opts.metrics ?? METRICS(url.searchParams.get("window") ?? "24h"));
+    if (path === "/api/requests") return jsonResponse(opts.requests ?? REQUEST_ROWS);
+    if (path === "/api/anomalies") return jsonResponse(opts.anomalies ?? ANOMALIES_FULL);
+    if (path === "/admin/quota") return jsonResponse(QUOTA);
+    if (path === "/admin/quota/refresh") return jsonResponse(QUOTA);
+    return jsonResponse({}, 404);
+  }));
+}
+
+function renderBench() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={qc}><UsageWorkbench /></QueryClientProvider>);
+}
+
+describe("S7-⑤ 三窗联动", () => {
+  it("24H/今日/本月分段切换（day/month 本地自然窗语义注明）", async () => {
+    const windows: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      if (url.pathname === "/api/metrics") windows.push(url.searchParams.get("window") ?? "");
+      return jsonResponse(METRICS(url.searchParams.get("window") ?? "24h"));
+    }));
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByTestId("usage-window-seg");
+    await user.click(screen.getByTestId("usage-win-day"));
+    await user.click(screen.getByTestId("usage-win-month"));
+    await waitFor(() => expect(windows).toContain("day"));
+    expect(windows).toContain("month");
+    expect(windows).toContain("24h");
+    expect(screen.getByTestId("usage-window-note").textContent).toContain("自然窗");
+  });
+});
+
+describe("S7-⑤ 双独立表（R-O5-6）", () => {
+  it("by_pool（池聚合）与 by_model（物理落点）严格分表渲染", async () => {
+    stubAll();
+    renderBench();
+    const pool = await screen.findByTestId("by-pool-table");
+    await waitFor(() => {
+      expect(pool.textContent).toContain("fabric-a");
+      expect(pool.textContent).toContain("主力直达");
+      expect(pool.textContent).toContain("15");       // primary_direct
+      expect(pool.textContent).toContain("3");        // fallbacks
+    });
+    const model = screen.getByTestId("by-model-table");
+    await waitFor(() => {
+      expect(model.textContent).toContain("lm-1");
+      expect(model.textContent).toContain("p95");
+    });
+    // 双表标题不得混同（严禁合并视图）
+    expect(screen.getByTestId("by-pool-title").textContent).toContain("池聚合");
+    expect(screen.getByTestId("by-model-title").textContent).toContain("物理");
+  });
+
+  it("受限降级（无钥匙）→ 双表降级引导 + 会话钥匙输入即解锁（Bearer 携带）", async () => {
+    let auth: string | null = null;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      if (url.pathname === "/api/metrics") {
+        auth = new Headers(init?.headers).get("Authorization");
+        // 钥匙判定对齐网关：有效凭据 → 双表段解锁；无凭据 → restricted_sections
+        return jsonResponse(auth ? METRICS(url.searchParams.get("window") ?? "24h") : METRICS("24h", false));
+      }
+      if (url.pathname === "/api/requests") return jsonResponse(REQUEST_ROWS);
+      if (url.pathname === "/api/anomalies") return jsonResponse(ANOMALIES_FULL);
+      if (url.pathname === "/admin/quota") return jsonResponse(QUOTA);
+      return jsonResponse({}, 404);
+    }));
+    const user = userEvent.setup();
+    renderBench();
+    const degraded = await screen.findByTestId("usage-degraded");
+    expect(degraded.textContent).toContain("接入钥匙后可见");
+    // 钥匙面：内存会话输入
+    await user.type(screen.getByTestId("usage-key-input"), "sk-af-session");
+    await user.click(screen.getByTestId("usage-key-apply"));
+    await waitFor(() => expect(auth).toBe("Bearer sk-af-session"));
+    await waitFor(() => expect(screen.queryByTestId("usage-degraded")).toBeNull());
+    expect(screen.getByTestId("by-pool-table").textContent).toContain("fabric-a");
+  });
+});
+
+describe("S7-⑤ 余量卡片矩阵", () => {
+  it("探针余额/OAuth 窗口/头捕获告警卡 + 一键刷新", async () => {
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      if (url.pathname === "/admin/quota/refresh" && init?.method === "POST") posts.push(url.pathname);
+      if (url.pathname === "/admin/quota" && init?.method === "POST") posts.push(url.pathname);
+      if (url.pathname === "/admin/quota/refresh") return jsonResponse(QUOTA);
+      if (url.pathname === "/admin/quota") return jsonResponse(QUOTA);
+      if (url.pathname === "/api/metrics") return jsonResponse(METRICS("24h"));
+      if (url.pathname === "/api/requests") return jsonResponse(REQUEST_ROWS);
+      if (url.pathname === "/api/anomalies") return jsonResponse(ANOMALIES_FULL);
+      return jsonResponse({}, 404);
+    }));
+    const user = userEvent.setup();
+    renderBench();
+    const cards = await screen.findByTestId("quota-cards");
+    await waitFor(() => {
+      expect(cards.textContent).toContain("prov-a");
+      expect(cards.textContent).toContain("12.5（合成）");
+      expect(cards.textContent).toContain("acc-1");
+      expect(cards.textContent).toContain("42");      // OAuth 5h 窗已用
+    });
+    expect(screen.getByTestId("quota-refresh")).toBeInTheDocument();
+    await user.click(screen.getByTestId("quota-refresh"));
+    await waitFor(() => expect(posts).toContain("/admin/quota/refresh"));
+  });
+});
+
+describe("S7-⑤ 异常与请求轨迹", () => {
+  it("请求行展开 pool_summary 逐跳轨迹；无凭据骨架行不展开", async () => {
+    // S3e-2 白名单骨架形：无 pool_summary 字段 → 无展开控件（不给无效交互）
+    stubAll();
+    const user = userEvent.setup();
+    renderBench();
+    const table = await screen.findByTestId("requests-table");
+    await waitFor(() => expect(table.textContent).toContain("/v1/chat/completions"));
+    await user.click(screen.getByTestId("request-row-expand-0"));
+    const traj = await screen.findByTestId("request-trajectory-0");
+    expect(traj.textContent).toContain("fabric-a");
+    expect(traj.textContent).toContain("c1");
+    expect(traj.textContent).toContain("c2");
+    expect(traj.textContent).toContain("兜底 1");   // 兜底轨迹
+  });
+
+  it("无凭据骨架行（S3e-2 白名单形）→ 无展开控件", async () => {
+    stubAll({ requests: SKELETON_ROWS });
+    renderBench();
+    const table = await screen.findByTestId("requests-table");
+    await waitFor(() => expect(table.textContent).toContain("/v1/chat/completions"));
+    expect(screen.queryByTestId("request-row-expand-0")).toBeNull();
+  });
+
+  it("异常事件渲染（受限骨架安全：无自由文本列也不炸）", async () => {
+    stubAll({
+      anomalies: { events: [{ id: "e1", ts: "2026-12-12T00:02:00Z", category: "model", severity: "error", status_code: null }], count: 1 },
+    });
+    renderBench();
+    const list = await screen.findByTestId("anomaly-list");
+    await waitFor(() => expect(list.textContent).toContain("model"));
+  });
+});

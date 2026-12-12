@@ -88,3 +88,35 @@ describe("engines client", () => {
     });
   });
 });
+
+/* S7h-4（安全评审九批 #3）：引擎 ID 路由规范——动作 URL 段严格一次
+ * encodeURIComponent。网关侧契约（server.py 实核钉住）：动作路由 =
+ * `_handle_engine_action` 对 `urlsplit(self.path).path` 做 `path.split("/")`
+ * ——**raw 段逐字匹配、无解码**（与 pool 入口同契约）；因此：
+ * - 客户端编码一次保证 URL 文法良构（/ 与 % 不破坏路径分段）；
+ * - 含 [^/ 之外保留字符] 的引擎 id 在动作路由不可寻址（服务端按 raw 段
+ *   逐字比对 engines.json 键，不解码）——与 O1 引擎命名空间约定一致；
+ *   引擎 id 常规为 [a-z0-9-_] 形，编码为恒等变换。
+ * RED：ID 含 `/` 与字面 `%` 两形态 → 动作 URL 段各编码一次（%2F/%25），
+ * 不出现二次编码或漏编码。 */
+describe("engineAction ID 路由规范（S7h-4）", () => {
+  it("ID 含 / → 段编码为 %2F（严格一次，不破坏路径分段）", async () => {
+    let called = "";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      called = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
+      return jsonResponse({ status: "started" });
+    }));
+    await engineAction("a/b", "start");
+    expect(called).toBe("/admin/engines/a%2Fb/start");
+  });
+
+  it("ID 含字面 % → 段编码为 %25（不出现二次编码）", async () => {
+    let called = "";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      called = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
+      return jsonResponse({ status: "started" });
+    }));
+    await engineAction("a%b", "start");
+    expect(called).toBe("/admin/engines/a%25b/start");
+  });
+});

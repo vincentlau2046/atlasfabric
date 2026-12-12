@@ -358,7 +358,10 @@ CODE_CLOUD="$(curl -s -o "$T/cloud_body" -w '%{http_code}' -X POST "http://127.0
   -d '{"model":"cloud-model-1","messages":[]}')"
 expect_eq "$CODE_CLOUD" "200" "云路由推理期望 200"
 grep -q "atlasfabric-e2e-ok" "$T/cloud_body" || fail_exit "云路由响应体异常"
-REQ_ROW="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=5" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).requests[0];console.log([r.model,r.upstream].join(' '))})")"
+# S3e-2 契约（块11 O5 第七批 #2）：无凭据读 → 身份列（model/upstream）不透出 + requests.detail 降级标注（两态差异化 no-store）
+REQ_ROW_NC="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=5" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const r=j.requests[0];console.log([r.model===undefined&&r.upstream===undefined?'masked':'leaked',(j.restricted_sections||[]).join(',')].join(' '))})")"
+expect_eq "$REQ_ROW_NC" "masked requests.detail" "无凭据 requests 身份列应降级（S3e-2）"
+REQ_ROW="$(curl -sf -H "$AUTH" "http://127.0.0.1:$GW_PORT/api/requests?limit=5" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).requests[0];console.log([r.model,r.upstream].join(' '))})")"
 expect_eq "$REQ_ROW" "cloud-model-1 cloud:relay-e2e" "云路由记账行（upstream=cloud:relay-e2e）缺项"
 # upstream 同模型双声明 → upstream 优先
 curl -sf "http://127.0.0.1:$GW_PORT/admin/profiles" > "$T/prof19.json"
@@ -370,7 +373,7 @@ seed_secret u-cloud 'up-e2e-key'
 curl -s -o /dev/null -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
   -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
   -d '{"model":"cloud-model-1","messages":[]}'
-REQ_ROW2="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).requests[0].upstream)})")"
+REQ_ROW2="$(curl -sf -H "$AUTH" "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).requests[0].upstream)})")"
 expect_eq "$REQ_ROW2" "u-cloud" "upstream 应优先于云路由"
 # 移除 upstream → 回落云路由（块1 F1b 契约：删 profile 前须先摘 binding——
 # 0.1.10 后首跑全量 e2e 补齐该迁移；先 bindings 后 profiles）
@@ -383,7 +386,7 @@ rm -f "$GW_ROOT/secrets/upstreams/u-cloud"
 curl -s -o /dev/null -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
   -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
   -d '{"model":"cloud-model-1","messages":[]}'
-REQ_ROW3="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).requests[0].upstream)})")"
+REQ_ROW3="$(curl -sf -H "$AUTH" "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).requests[0].upstream)})")"
 expect_eq "$REQ_ROW3" "cloud:relay-e2e" "upstream 移除后应回落云路由"
 pass "19 第三路由类（云命中 / upstream 优先 / 回落）"
 
@@ -397,7 +400,7 @@ curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/provider-alias" \
 curl -s -o /dev/null -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
   -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
   -d '{"model":"cm1","messages":[]}'
-ALIAS_ROW="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).requests[0];console.log([r.model,r.upstream].join(' '))})")"
+ALIAS_ROW="$(curl -sf -H "$AUTH" "http://127.0.0.1:$GW_PORT/api/requests?limit=3" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).requests[0];console.log([r.model,r.upstream].join(' '))})")"
 expect_eq "$ALIAS_ROW" "cm1 cloud:relay-e2e" "别名路由（记账用原名 cm1）缺项"
 DISC="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/discover" -H 'Content-Type: application/json' -d '{"provider":"relay-e2e"}' | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const row=j.models.find(m=>m.id==='discovered-e2e-model');console.log([j.status,typeof j.cloud_models,row&&row.provider==='relay-e2e'].join(' '))})")"
 expect_eq "$DISC" "ok number true" "discover（provider 过滤 + cloud_models 计数 + 行 id/provider）缺项"
@@ -442,7 +445,11 @@ curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/security/keys/revoke" \
 RR="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/admin/security/keys/revoke" \
   -H 'Content-Type: application/json' -d '{"id":"e2e"}')"
 expect_eq "$RR" "404" "重复 revoke 应 404"
-# 过期 key fail-closed：PUT 带 expires 过去时间 → 401
+# 审计列：最近一行的 key_name 应为生成 key 的名（e2e-ops 之前的生成行）或 401 行 null
+# （S3e-2 起 /api/requests 身份列须凭据读——须在过期 key 整份替换 PUT 清库前取）
+KN="$(curl -sf -H "Authorization: Bearer $GEN_KEY" "http://127.0.0.1:$GW_PORT/api/requests?limit=10" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const rows=JSON.parse(s).requests;const ok=rows.find(r=>r.status===200&&r.route.includes('chat'));console.log(ok?key_name_of(ok):'none');function key_name_of(r){return r.key_name}})")"
+expect_eq "$KN" "e2e-ops" "审计列 key_name 缺项"
+# 过期 key fail-closed：PUT 带 expires 过去时间 → 401（整份替换清库，须在审计列读取之后）
 KEYREV="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/keys" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).revision)})")"
 PAST="$(node -e "console.log(new Date(Date.now()-86400000).toISOString())")"
 curl -s -o /dev/null -X PUT "http://127.0.0.1:$GW_PORT/admin/keys" -H 'Content-Type: application/json' \
@@ -451,20 +458,18 @@ CODE_EXP="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW
   -H "Authorization: Bearer sk-exp-test" -H 'Content-Type: application/json' \
   -d '{"model":"demo-model","messages":[]}')"
 expect_eq "$CODE_EXP" "401" "过期 key 应 401"
-# 审计列：最近一行的 key_name 应为生成 key 的名（e2e-ops 之前的生成行）或 401 行 null
-KN="$(curl -sf "http://127.0.0.1:$GW_PORT/api/requests?limit=10" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const rows=JSON.parse(s).requests;const ok=rows.find(r=>r.status===200&&r.route.includes('chat'));console.log(ok?key_name_of(ok):'none');function key_name_of(r){return r.key_name}})")"
-expect_eq "$KN" "e2e-ops" "审计列 key_name 缺项"
 curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/security/enable" \
   -H 'Content-Type: application/json' -d '{"enforce":false}' >/dev/null  # 还原 off，避免影响后续步骤
 pass "21 安全深化（初态/off 放行/首把一次性/revoke/过期拒/审计列）"
 
 # 22. 能力包（0.1.5 P3）：目录 → 安装（桥写 engines.json）→ 引擎启动 → 数据面 → 卸载序列 → 重装 → 收尾
 PACKS_JQ() { node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(($1)(j))})"; }
-# 块9 O3 S5：目录增三个容器条目（stub-docker/ninfer=linux、darwin-stub=darwin）。
+# 块9 O3 S5：目录增三个容器条目（stub-docker/ninfer=linux、darwin-stub=darwin）；
+# 块11 O5 S1：增两 darwin 原生进程形态合成占位（mlx-synth/llama-cpp-metal-synth，实装归 M1）。
 # 列表面全集可见（平台门禁在安装面 409，不隐藏条目）——按 pack_id 集合断言
 # （宿主无关），首条仍为 stub-echo（对齐 CI 首跑「目录缺项」过期期望）。
 CAT_SET="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/catalog" | PACKS_JQ "j=>j.packs.map(p=>p.pack_id).sort().join(' ')")"
-expect_eq "$CAT_SET" "llm.darwin-stub llm.ninfer llm.stub-docker llm.stub-echo" "目录条目集缺项"
+expect_eq "$CAT_SET" "llm.darwin-stub llm.llama-cpp-metal-synth llm.mlx-synth llm.ninfer llm.stub-docker llm.stub-echo" "目录条目集缺项"
 CAT_0="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/catalog" | PACKS_JQ "j=>[j.packs[0].pack_id,j.packs[0].manifest.model.id].join(' ')")"
 expect_eq "$CAT_0" "llm.stub-echo stub-pack-model" "目录首条缺项"
 POL0="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/policy" | PACKS_JQ "j=>[j.max_model_parameters_b,j.system_reserved_memory_mb].join(' ')")"

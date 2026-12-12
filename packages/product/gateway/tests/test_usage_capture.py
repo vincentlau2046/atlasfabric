@@ -287,7 +287,9 @@ class UsageCaptureHttpTest(unittest.TestCase):
         return status, body
 
     def _latest_row(self):
-        with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=1", timeout=5) as r:
+        with urllib.request.urlopen(urllib.request.Request(
+             f"{self.gw.base_url}/api/requests?limit=1",
+             headers={"Authorization": f"Bearer {KEY}"}), timeout=5) as r:
             return json.loads(r.read())["requests"][0]
 
     def test_non_stream_json_tokens_recorded(self):
@@ -355,7 +357,9 @@ class ClientWriteFailureTest(unittest.TestCase):
         row = None
         for _ in range(60):
             try:
-                with urllib.request.urlopen(f"{self.gw.base_url}/api/requests?limit=5", timeout=5) as r:
+                with urllib.request.urlopen(urllib.request.Request(
+             f"{self.gw.base_url}/api/requests?limit=5",
+             headers={"Authorization": f"Bearer {KEY}"}), timeout=5) as r:
                     rows = json.loads(r.read())["requests"]
                 row = next((x for x in rows if x["route"] == CHAT and x["status"] == 200), None)
                 if row and row["error"]:
