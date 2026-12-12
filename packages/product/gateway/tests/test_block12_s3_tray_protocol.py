@@ -21,6 +21,7 @@ class EncodeStateLineTest(unittest.TestCase):
     def test_running_owned_line_shape(self):
         line = tray_protocol.encode_state_line("running", True, MENU)
         self.assertFalse(line.endswith("\n"))  # 换行由写侧追加（写者拥有分帧）
+        self.assertNotIn(": ", line)  # 紧凑分隔符（线格式规范形——行协议省字节）
         obj = json.loads(line)
         self.assertEqual(obj["v"], 1)
         self.assertEqual(obj["type"], "state")

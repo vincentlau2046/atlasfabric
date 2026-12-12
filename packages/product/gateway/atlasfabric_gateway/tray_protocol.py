@@ -42,7 +42,7 @@ def encode_state_line(state: str, owned: bool, menu: list) -> str:
         raise ValueError(f"state must be one of {STATES}, got {state!r}")
     return json.dumps({"v": PROTOCOL_VERSION, "type": "state",
                        "state": state, "owned": bool(owned), "menu": list(menu)},
-                      ensure_ascii=False)
+                      ensure_ascii=False, separators=(",", ":"))
 
 
 def decode_event_line(line: str) -> Optional[dict]:
