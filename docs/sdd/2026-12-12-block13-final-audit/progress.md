@@ -100,3 +100,12 @@ B 类九项落稿（#4 趋势口径/#5 dry-run 复用/#6 声明面锁定/#7 requ
 ### S4 版本位（676b53d）
 
 四镜像 0.1.24（product 三处+console 包——#12 收口）；双 CHANGELOG（root [0.1.32]/product [0.1.24]，offset 惯例核对无碰撞）。
+
+## 发版收口（2026-12-13 vince-pc 发版主责；发布链全记录）
+
+1. **合入**：PR #112 merge → main `0f9f62a`（CI 四绿 @606b643；插曲：2ba2ef1 git add 首条 pathspec 含不存在路径零暂存致 engines.py 滞留工作树——本地绿/CI 红盲区，CI 实证抓获补 4fda53a，教训入 commit）；PR #113（Mac darwin 工件）接力合入 → main `d3437e2`（白名单双锁首版兑现）。
+2. **构建对账**：main 合并提交构建 sha256=`26a386a3…852`（60,262,261 B）＝分支头构建＝提交树重建（三数据点）；包内 darwin 树 `af-tray-helper` sha256=`09698c64…dca3` 与 Mac 编译位**逐字节同**（白名单 schema 交叉断言+staging content-is-lock 全链实证）。
+3. **tag/Release**：`v0.1.24` annotated @d3437e2（tag message sha 手误即觉即改——删重打变量注入防再犯）；Release 双资产，GitHub digest=`26a386a3…852` 逐字节同。
+4. **publish**：run `48997895188`——publish+复核双 success（**新 20min+复合判据复核步首战过，无超窗判红**——#9 修复实战验证）。
+5. **三验（发版端独自）**：①integrity sha512 逐字符 MATCH ②attestations URL+SLSA v1 在案 ③dist-tags.latest=0.1.24 ④registry 原件下载对账（见下补记）。
+6. **closeout**：双 CHANGELOG 翻正式发布（本 PR）；0.1.x 计划块全闭环（O3 0.1.20/O4 0.1.21/O5 0.1.22/O6 0.1.23/块13 0.1.24）；遗留=工件 linux ELF 对称贡献（vince-pc，N-O6-4 候选 a 落地层）、L1/M1 真机窗口（runbook 入主线待用户协调）。
