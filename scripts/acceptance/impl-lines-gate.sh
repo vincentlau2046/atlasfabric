@@ -44,6 +44,12 @@ expect_status 0 "门禁基建 PR 豁免" "[$IMPL70,$INFRA60]" 70
 expect_status 1 "draft 实现 PR 计入" "[$DRAFT65,$IMPL70]" 70
 expect_status 1 "docs 标题夹带 scripts 实现按路径计入" "[$SNEAK65,$IMPL70]" 70
 expect_status 1 "豁免路径+实现路径混合仍计入" "[$MIXED65,$IMPL70]" 70
+# 块13 #10：tests/** 豁免（测试面修复不算实现线）；混合 tests+实现仍计 impl
+TESTS80=$(pr 80 false "$(f packages/product/gateway/tests/_harness.py),$(f packages/product/gateway/tests/test_x.py)")
+expect_status 0 "tests/** 豁免（纯测试面修复 PR）" "[$IMPL70,$TESTS80]" 80
+MIXEDTESTS81=$(pr 81 false "$(f packages/product/gateway/tests/_harness.py),$(f packages/product/gateway/server.py)")
+expect_status 1 "tests 豁免不外溢（tests+实现混合仍计 impl）" "[$IMPL70,$MIXEDTESTS81]" 81
+expect_status 0 "tests 豁免不反向卡既有实现线" "[$TESTS80,$IMPL70]" 70
 expect_status 0 "空列表，当前非实现" "[]" 99
 expect_status 2 "非法 JSON" "not-json" 70
 expect_status 2 "非法 PR 号参数" "[$IMPL70]" "abc"
