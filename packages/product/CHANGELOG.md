@@ -2,6 +2,39 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.22] — 2026-12-12（块11 O5 Console 工作台重塑）
+
+### 六区四字工作台（12 岛收敛）
+- 信息架构收敛为六区：网关总览 / 模型池控 / 本地推理 / 云端接入 / 用量观测 / 系统设置；旧 Hash 路由自动重定向（旧链接全可达，映射表逐条测试钉死）；旧 islands 暂留不删（旧宿主兼容，删除归档后置裁决）。
+- 网关总览：平台自适应双硬件遥测条（darwin 统一内存分段推理预算 / linux GPU 型号+显存+利用率，工具缺失降级 unknown 如实呈现）+ 一键接入卡（多客户端接入片段同源模板 + 真实剪贴板复制，绝不改宿主外部配置文件）+ 近 1h 流量卡 + 趋势四窗柱状 + 今日活跃模型分布（凭据门内段，无钥匙降级引导）。
+- 模型池控：Switchboard 池总览 + 行内切主（CAS 409 如实提示，绝不静默覆盖）+ 编排抽屉（候选 ↑/↓/移除/添加、双接入复制、三协议 dry-run——responses 复用 openai 形选择并标注桥语义）。
+- 本地推理：Master-Detail 生命周期（启动/停止/切换/睡眠全映射既有 API，零新生命周期语义）+ 参数表单 + 需重启徽标（声明≠运行值契约）+ 重启 fail-closed（停止确认成功才启动，失败保留警示不强行拉起）+ argv/env 结构化 JSON 编辑（非法 JSON 阻断保存）+ 草稿 CAS 纪律（提交恒用草稿创建时 revision）+ 平台过滤能力包目录。
+- 云端接入：Master-Detail + 预设快添 + 双凭据表单；凭据轮转如实回执（外部托管 key 报错浮出不清输入、服务端确认成功才清空）、per-preset 键控凭据隔离、草稿指纹纪律（仅提交显式编辑字段，409 保留编辑 + 显式重锚重试）、探测结果绑定配置代际（不匹配即丢弃）、显式清除端点提交显式 null、声明面模型锁定呈现（恒可路由，不给无效勾选）。
+- 用量观测：三窗联动（近 24H 滚动窗 | 今日天窗 | 本月月窗——自然窗本地锚注记）+ 余量卡片矩阵 + by_pool/by_model 双独立统计表（严禁混同）+ 异常清单与请求轨迹展开。
+- 系统设置：密钥合一管理（签发一次性回显 / 按 id 吊销 / 掩码清单——明文不落浏览器持久层，续 0.1.7 纪律）+ 观测钥匙内存会话（持钥匙观测面自动携带，未持保持降级引导）+ 三协议试验台（Chat/Messages/Responses 免摩擦试验，结果与错误如实呈现）+ 高级折叠诊断。
+
+### 视觉系统：暖炭黑/暖瓷白双主题贯通
+- tokens.css 令牌双主题贯通（默认暖炭黑；localStorage + dataset.theme 持久化，侧栏切换）+ 硬编码色清扫 + 标准控件补齐（input/select/switch/drawer Esc 关闭）+ tabular-nums 数字对齐 + 主宽 1280px；CSS 括号平衡机械门随改扩展。
+
+### 观测：metrics 分窗与双独立统计
+- `/api/metrics` 增 `day|month` 自然窗（网关本地时区锚：本地午夜/月首 → epoch → UTC ISO cutoff 与存储同轴，跨日/跨月边界单测钉死；既有 1h|7d|24h|all 兼容保留）+ `by_pool` 池聚合（存量 NULL pool_summary 行排除并以 `by_pool_note` 注明口径，不做 (direct) 组）+ `by_model` 物理落点聚合（调用/错误/Token 三桶 / p50 / p95 / TTFT p50）——两表独立统计，同请求下数字可不同，严禁合并视图。
+
+### 能力包目录双平台感知与部署向导宿主自适应
+- catalog 增 darwin 原生进程形态合成占位条目（MLX / llama.cpp Metal 形：platforms darwin + 内存预算；实装归 M1 窗口；合成名脱敏）与 linux CUDA 条目区隔标注；控制台默认本机兼容过滤 + 「显示非当前平台」复选。
+- 部署向导接宿主画像（device.host_profile）：darwin 突出原生推荐、屏蔽仅 Linux CUDA 的容器框架（不误伤非 CUDA docker 形态）；linux 维持现状 + 适配性标注。
+
+### engines params 结构化参数透传
+- 引擎 spec 可选 `params:{ctx_size,batch_size}`（int>0 结构化校验，失败 400 不落半态，走既有 PUT /admin/engines 校验链）+ 启动器 argv 模板占位符 `{ctx}/{batch_size}` 替换（无占位符/无 params → argv 逐字节不变；argv 硬值与 params 并存不碰硬值，本地推理台对硬值并存给「需检查」标注）。
+
+### 安全收口（第四–十三批）
+- 观测面共享授权策略（`_telemetry_detail_allowed`）：/api/metrics 双表段、/api/requests 明细、/metrics 模型标签序列、/api/anomalies 与 /api/metrics/providers 同批纳入；policy 非 off 无有效凭据 → `restricted_sections` 差异化降级（非 401，兼容面保留）；差异化响应全部 `Cache-Control: no-store`。
+- pool_summary 全链路收口：写入脱敏同规则（requested_model/目标身份同走密文集净化）、读取沿 v1 形白名单三层投影、损坏行 fail-closed 置 null 不透传存储原文、存储 ts 与窗口 cutoff 同轴归一、全历史窗行上限 20000 + truncated 诚实降级。
+- 接入片段按目标格式序列化（POSIX shell 单引号 / TOML 基本字符串 / Python repr——三格式往返测试钉死；凭据恒占位符）+ 池段规范映射（剥恰好一层 `fabric-` 前缀，两端契约对齐）。
+- 工作台纪律：重启 fail-closed、草稿/凭据/探测代际 CAS 纪律、引擎动作与池段 URL 规范化、安装面 override 拒收；第十三批起 CloudWorkbench 同面终态令——后续同面发现只记账，归收官审计统一复核（已知限制见 ledger「已知限制与设计适配」节）。
+
+### 验收
+- console vitest 697 绿（78 文件，含 cssIntegrity 机械门）+ tsc 0 错 + eslint 0 错（2 条既有 react-hooks warning 在案）；gateway pytest 1419 passed + 1 skipped + 45 subtests（版本三镜像钉同值）；product-e2e 全步 PASS（53 PASS 行，含无凭据降级 pin——S3e-2 契约 product 级钉住）；Playwright 四视口×双主题视觉交互门禁归 Mac 接力（验收位 ledger 留空表，视口尺寸按 P-O5-7 与 Mac 钉死）。
+
 ## [0.1.21] - 2026-12-12（正式发布） — 2026-12-12（块10 O4 OAuth 与 Provider 余量）
 
 ### OAuth 账号池（D2）
