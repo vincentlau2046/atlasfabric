@@ -2,6 +2,22 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.23] - 2026-12-12（块12 O6 桌面托盘伴侣）
+
+### CLI 三入口
+- `atlasfabric open`：打开控制台 WebUI（缺省解析运行态端口，`--root/--port` 同参；失败 fail-visible exit 1）。
+- `atlasfabric tray`：独立系统托盘伴侣（只读控制权分型——不控制非自有网关，A08 红线以「启停重启不进菜单而非置灰」实现）；无头环境（无 DISPLAY 且无 WAYLAND_DISPLAY）静默跳过，绝不阻塞网关。
+- `atlasfabric start --tray`：网关启动后 spawn 托盘子进程（自有子网关全控六项菜单，`--parent-pid` 随网关生灭；spawn 失败仅记 warn 不炸网关）。
+
+### 托盘后端：JSON 行协议双平台助手
+- 协议单 Python 实现（`tray_protocol`）：状态推送行（三态闭合集 + 菜单模型整体推送）/ 事件行（动作闭合集校验；畸形、越集、超预算（64KiB）行 fail-soft 丢弃）。
+- 后端选择（`tray_helper`）：助手制品在场（`_native/af-tray-helper`；`ATLASFABRIC_TRAY_HELPER` 可覆盖）= 协议循环（同态去抖、select 兼节拍事件排水、quit_tray 干净退出、stdin EOF 管道耦合生命周期——Python 侧退出助手随行；在场即坏 fail-visible exit 1）；缺席：linux 回退 gdbus 骨架（gdbus 缺失 fail-visible 如实报错）、darwin/其他降级 no-op——缺席≠故障，绝不阻塞。
+- 助手源码入仓（`contrib/macos/af-tray-helper.swift` AppKit 哑渲染 + `contrib/linux/af-tray-helper.c` libgio SNI+dbusmenu 导出；接口签名自运行时库内嵌 introspection 实证）；二进制经双端编译 PR 锁定 sha256 入库（build 审计双树双锁白名单），本版发布时序=源码先行、编译 PR 随后、0.1.23 tag 前双 helper 到位。
+
+### 状态轮询三态映射
+- running/degraded/stopped 判定表驱动（瞬态回退 cooldown/local_not_ready 与无落点计降级；配置形状类不计；池面不可得保守降级自愈）；节拍 5s 基值、连续失败翻倍封顶 60s、成功回基值；自有子网关形态父进程探测保持 5s 节拍不被退避放大。
+- 安全收口：状态读面零凭据（回环免认证）、专用 opener 禁环境代理拒重定向（本地遥测不出机）、响应 1MB 字节预算超限拒收 + 读体硬截止（滴流响应总时长有界）、全链脱敏（异常文本不外泄、菜单永不展示密钥）。
+
 ## [0.1.22] - 2026-12-12（正式发布） — 2026-12-12（块11 O5 Console 工作台重塑）
 
 ### 六区四字工作台（12 岛收敛）
