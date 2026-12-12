@@ -219,3 +219,28 @@ a) 无头静默（R-O6-2）；b/c) helper 缺席降级链（gdbus 缺席=fail-vi
 - **双端验收过——候选勘误收编**：真头 489e59e 候选=**af181051…746b**（60,227,816 B）；28488a5c…a7e=CHANGELOG 终稿前中间树产物**作废勿引用**（Mac 回滚重建逐字节复得根因确证）；91f9595b=旧头 0973151 物作废。vince-pc 重建 489e59e 逐字节复得 af181051…746b（双端同 sha 三数据点同判：Mac 构建两次恒等+回滚重建+vince-pc 独立重建）。
 - **Mac 全套件本机复跑**：1507 passed+4 skipped+91 subtests（5 failed=darwin 预存五例与 O6 无关）——与 vince-pc 1515+1 skipped+91 subtests 及 CI 四绿合流。
 - **发布链授权**：用户「终审过了就继续发版」→ 合入 → 0.1.23 tag（以 main 构建为准）→ Release → publish.yml → 三验；双编译 PR=合入后独立线（REV-O6-4 时序钉）。
+
+## 发版收口（2026-12-12 vince-pc 发版主责；发布链全记录）
+
+### 发布链时序
+
+1. **合入**：PR #106 merge → main `71cc230`（CI 四绿 @14efd06：af-mainline/impl-line-gate/product-e2e 1m23s/test-build 10m42s；合并树与分支头 diff 空——同一性核对）；main 合并提交独立构建 = `af181051…746b`（第四数据点）。
+2. **tag**：`v0.1.23` annotated @71cc230（制品 sha256 记入 tag message）。
+3. **Release**：双资产（tgz 60,227,816 B + .sha256）；GitHub 计算 digest=`af181051…746b` 与本地逐字节同。
+4. **publish**：
+   - run1 `48967491189`：publish 步 **exit 0 但服务端写未落**（packument time 表止于 0.1.22）+ 复核步 8 轮 585s 全 404 判红（failure）；
+   - run2 `48968689751`：publish 步 **E403 "previously published versions: 0.1.23"** —— **写路径权威确证 run1 写已落**（time 表当时读路径仍滞后）；
+   - 读路径随后收敛：latest=0.1.23 在册。
+5. **三验（发版端独自完成）**：① integrity sha512 逐字符 MATCH；② SLSA v1 provenance + npm publish attestation v0.1 在案；③ dist-tags.latest=0.1.23；④ registry 原件下载 sha256=`af181051…746b`（60,227,816 B）与本地/Release/双端验收候选逐字节同。
+
+### 运维注记（publish 复核步专项第五例 + 写路径静默失败新形态）
+
+- **第五例传播超窗**，且滞后史无前例：跨 run1 全复核窗（585s）+ run2 至 403 时点（>10 分钟）——读路径（packument CDN）落后写路径整个窗口。
+- **新形态**：`npm publish` exit 0 但写延迟落账（run1）——「publish 步 success」不再单独可信。
+- **判据修正**（收编）：复合判据=packument **time 表**（写路径权威在册证据）+ 直连 versions 表 + 403 "previously published" 语义（=写已落、重发必撞）；「勿重发」的 409 风险仅在 time 表**有**收录时成立。归 publish.yml 复核步加长专项（收官审计候选已在案——本例加重优先级：退避窗与「time 表在册即止」双修）。
+
+### 收口状态
+
+- npm `@atlaswork/atlasfabric` latest=**0.1.23**（registry 原件四验对账毕）；本块（块12 O6）**全链闭环**。
+- 遗留线：PR #107（fresh_port 修复，独立线在办）；Mac swiftc 工件 PR（REV-O6-3 钉 2/4/5/6 契约=ledger「Mac 编译位清单」节，0.1.23 不等工件）；L1/M1 真机窗口（runbook 备好）；Linux 真桌面显示验收（顺延至 ELF helper 编译 PR 后）。
+- 收官审计挂账不变（O4/O5 已知限制四项、requested_model 语义、params docker env 通道、Swift 二进制供应链项、publish.yml 复核步加长【本例加重】、tests 路径 impl 线判定观察）。
