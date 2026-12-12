@@ -251,3 +251,10 @@ a) 无头静默（R-O6-2）；b/c) helper 缺席降级链（gdbus 缺席=fail-vi
 - **#2（MEDIUM，tray_helper 注入面——记账，单点回收位）**：ATLASFABRIC_TRAY_HELPER env 覆盖=设计内开发/诊断注入点（Mac 评审核过的 resolve_helper_path 契约+测试钉）；威胁模型=能设 env 者同用户同信任域（可 PYTHONPATH/自跑代码，无特权增量）；validation 与 spawn 用同一 Path 对象无错位。**收编**：收官审计若求最小化——override 收窄为显式 dev 形态或绝对路径化单点回收（同 REV-O6-7 #1 read_bearer_key 回收思路）。
 - **#3（MEDIUM，tray_state deadline——现状符合设计，前提不成立）**：finding 前提「单次缓冲读绕过总预算」与实现不符：read(min(chunk,remaining)) 受 socket timeout（open_fn timeout 逐操作）钳制，每块读取后 deadline 复核——总时长上界 ≈2×timeout（末块可溢出一次 sock 超时），有界且测试钉（S4b-3 结构 pin+deadline pin）。urllib 无可取消传输；改 httpclient+线程化取消与上界收益不成比例。**收编**：ledger S4b-3 行注记如实修正（上界≈2×timeout 而非「恰 timeout」）；不动代码。
 - 同面再报只记账（文件终态令：build-product.mjs 审计段/tray_helper resolve 段/tray_state fetch 段）。
+
+## 安全评审波处置（第十二批：0.1.23 收口后自动评审，2026-12-12）
+
+- **#2（HIGH，bin/atlasfabric.cjs 模块搜索路径——v1 待办）**：`python -m` 执行默认前置 CWD 至 sys.path[0]——用户在含阴影 `atlasfabric_gateway/` 包的目录调 CLI ⇒ 阴影包胜出（任意代码执行）。**修法（v1，小 PR）**：启动器 spawn env 增 `PYTHONSAFEPATH: '1'`（Python ≥3.11 去 CWD 前置；vendored 3.11.18 支持；PYTHONPATH=gwDir 注入不受影响）+ shadow-CWD 阴影胜出/被除双测试。**排程**：实现线随 PR #107 合入后立开（单实现线门禁）。威胁面注记：需攻击者可控 CWD+用户恰在其下调 CLI=同用户本地向量（中等），硬化成本一行故走 v1。
+- **#1（HIGH，build-product.mjs 审计——同面记账）**：与第十一批 #1 同面（文件终态令在效）；新增角度「保留路径按平台独立于 magic 审计+最终档案内容复核」=已收编的白名单条目 schema 升级随工件 PR 落地项（现态空白名单=保留路径语义尚未生效——helper 制品入树前无路径可保）。
+- **#3（MEDIUM，tray_state deadline——同面记账）**：与第十一批 #3 同面（文件终态令在效）；「真回环慢头回归测试」记 0.1.24 可选增强（现有上界分析≈2×timeout 有界+结构/deadline 双钉维持）。
+- 摘要级 +2 同波归并；同面再报只记账（终态令维持）。
