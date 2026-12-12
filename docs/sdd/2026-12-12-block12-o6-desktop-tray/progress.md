@@ -244,3 +244,10 @@ a) 无头静默（R-O6-2）；b/c) helper 缺席降级链（gdbus 缺席=fail-vi
 - npm `@atlaswork/atlasfabric` latest=**0.1.23**（registry 原件四验对账毕）；本块（块12 O6）**全链闭环**。
 - 遗留线：PR #107（fresh_port 修复，独立线在办）；Mac swiftc 工件 PR（REV-O6-3 钉 2/4/5/6 契约=ledger「Mac 编译位清单」节，0.1.23 不等工件）；L1/M1 真机窗口（runbook 备好）；Linux 真桌面显示验收（顺延至 ELF helper 编译 PR 后）。
 - 收官审计挂账不变（O4/O5 已知限制四项、requested_model 语义、params docker env 通道、Swift 二进制供应链项、publish.yml 复核步加长【本例加重】、tests 路径 impl 线判定观察）。
+
+## 安全评审波处置（第十一批：0.1.23 收口推送自动评审三 finding，2026-12-12）
+
+- **#1（HIGH，build-product.mjs magic-byte 审计——延窗记账+工件 PR 契约补强）**：finding 建议「按平台断言制品格式+拒绝脚本形态+按实际长度比对签名」。现状=空白名单最严态（任何原生 magic 即败），白名单条目侧已 enforce sha256 锁+exec 位断言；magic 集按偏移 0 判定——可加载原生格式（Mach-O/fat/ELF/PE）头签名必在 0 偏移，绕过=产出不可加载文件。**收编**：白名单条目 schema 升级（每条目附 platform+期望格式断言 darwin=Mach-O/linux=ELF）随 Mac swiftc 工件 PR 落地（REV-O6-3 钉 2/4/5/6 同批）——归 Swift 二进制供应链收官审计项（已在挂账）。
+- **#2（MEDIUM，tray_helper 注入面——记账，单点回收位）**：ATLASFABRIC_TRAY_HELPER env 覆盖=设计内开发/诊断注入点（Mac 评审核过的 resolve_helper_path 契约+测试钉）；威胁模型=能设 env 者同用户同信任域（可 PYTHONPATH/自跑代码，无特权增量）；validation 与 spawn 用同一 Path 对象无错位。**收编**：收官审计若求最小化——override 收窄为显式 dev 形态或绝对路径化单点回收（同 REV-O6-7 #1 read_bearer_key 回收思路）。
+- **#3（MEDIUM，tray_state deadline——现状符合设计，前提不成立）**：finding 前提「单次缓冲读绕过总预算」与实现不符：read(min(chunk,remaining)) 受 socket timeout（open_fn timeout 逐操作）钳制，每块读取后 deadline 复核——总时长上界 ≈2×timeout（末块可溢出一次 sock 超时），有界且测试钉（S4b-3 结构 pin+deadline pin）。urllib 无可取消传输；改 httpclient+线程化取消与上界收益不成比例。**收编**：ledger S4b-3 行注记如实修正（上界≈2×timeout 而非「恰 timeout」）；不动代码。
+- 同面再报只记账（文件终态令：build-product.mjs 审计段/tray_helper resolve 段/tray_state fetch 段）。
