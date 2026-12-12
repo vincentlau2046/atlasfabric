@@ -136,7 +136,15 @@
 
 ### 任务分解增补
 
-- [ ] S3 darwin 助手接口+Swift 源入仓（RED：JSON 行协议编解码/缺席降级/生命周期）——协议面 darwin/linux 共享（评审钉：单 Python 实现）
-- [ ] S3b Linux libgio C helper 源入仓（同 S3 协议面；本端仅源+本地 gcc 构建验证，binary 走合入后独立编译 PR）
+- [x] S3 darwin 助手接口+Swift 源入仓（RED：JSON 行协议编解码/缺席降级/生命周期）——两片：①`tray_protocol.py` 协议面（RED=模块缺席 10 失败→GREEN：encode_state_line 三态闭合集 ValueError fail-fast+菜单透传+无行尾换行（分帧归写者）；decode_event_line v1/type/action 闭合集校验+畸形/越集/超预算行（64KiB）fail-soft 丢弃+多余字段容忍；+10 用例 19 subtests）；②`tray_helper.py` 后端+`__main__` 归一（RED=模块缺席→GREEN：resolve_helper_path（ATLASFABRIC_TRAY_HELPER 覆盖+`_native/af-tray-helper` 缺省，仅接受在场可执行——未安装=None 走降级）；run() 后端选择（helper 在场=协议循环：状态变化推行（同态去抖沿 S2）/事件排水 select 兼节拍等待/quit_tray 干净退出/stdin EOF=helper 随行退出（管道耦合生命周期）/helper 死亡或 spawn 失败=fail-visible exit 1；缺席：linux→tray_linux.run gdbus 骨架回退（S2 语义原样）、darwin/其他→降级 no-op JSON）；`__main__._cmd_tray` 撤平台分支改单入口 tray_helper.run（S1 分派测试同步更新钉 tray_helper.run）；+13 用例；FakeHelper（tests/_fake_tray_helper.py 五模式：emit/garbage/die-now/silent+sidecar 断言线格式）经 popen 注入面装配全链无真依赖；Swift 源入仓 `contrib/macos/af-tray-helper.swift`（AppKit NSStatusItem+readabilityHandler 行读+SF Symbols 三态+菜单哑渲染+quit_tray terminate；源=交付物，二进制走 Mac 编译 PR——R-O6-5）
+- [x] S3b Linux libgio C helper 源入仓——`contrib/linux/af-tray-helper.c`（GMainLoop+GDBusConnection 自持 org.atlasfabric.Tray；/StatusNotifierItem（Id/Category/Status/Title/IconName/ItemIsMenu/Menu 属性+NewIcon/NewStatus/NewTitle 信号+Scroll/SecondaryActivate）+ /MenuBar（com.canonical.dbusmenu：GetLayout→(u,(ia{sv}av))、GetGroupProperties、GetProperty、Event(clicked)→stdout 事件行、AboutToShow；LayoutUpdated 信号随菜单重建）；**接口 XML 签名级实证**：自本机 libappindicator3.so.1/libdbusmenu-glib.so.4 内嵌 introspection 提取（非记忆稿——layout 节点=(ia{sv}av) 变体箱递归、Event(id,i;eventId,s;data,v;timestamp,u) 逐字段核对）；最小 JSON 解析器（递归深度 16 上界+行净校验+畸形整行丢弃）；三态图标 v1 用主题标准件（emblem-default/dialog-warning/dialog-error——免图标包可见；产品主题图标包=打包位后续项）；**本地编译验证延后**：libglib2.0-dev 需 sudo 交互安装（非阻塞——P-O6-2 时序里编译本就在合入后独立 PR，届时一并装）
 - [x] S4c fresh_port 修复抽出（O6 revert + 独立 PR）——O6 内 revert 完成（harness 还原 47b29a1 + PortSegmentTest 移出，S4b 文件 9 passed 绿）；**独立 PR 延后至本 PR 合入后立开**（gate 判定实证：`packages/**` 含 `packages/product/gateway/tests/` 一律计 impl 线，现在开线即与 #106 冲突、若 PR 号更小还会反卡 O6——机制观察记收官审计候选）；修复分支 fix/fresh-port-ephemeral-overlap 本地 TDD 备妥（见下）
 - [ ] S5 验收+版本 0.1.23（按 P-O6-2 推荐序：双编译 PR 合入后才 tag）
+
+### S5 e2e 步 36 设计草案（托盘协议链，零桌面依赖可跑）
+
+- a) 无头（无 DISPLAY/WAYLAND_DISPLAY）：`atlasfabric tray` → rc 0、零输出（R-O6-2 钉）。
+- b) DISPLAY=:1（伪值，无 X/无 session bus）+ helper 缺席：tray_helper.run → 回退 tray_linux.run → gdbus NameHasOwner 失败 → 静默 0（降级骨架链真实二进制全走）。
+- c) ATLASFABRIC_TRAY_HELPER=/nonexistent + 伪 DISPLAY：解析 None → 同 b 降级 → 0。
+- d) helper 在场即坏（e2e 写 shebang 脚本 exit 1）：spawn 成功 → 立刻 EOF → fail-visible rc 1（「在场即坏=响亮失败」钉）。
+- e) helper 在场可用（e2e 写 bash 假 helper：读首行状态 JSON 断言 `"type":"state"` 形 → 回 quit_tray 事件行）：对**真实运行态网关**全链 rc 0——JSON 行协议端到端，无桌面依赖（真桌面渲染归手工验收清单）。

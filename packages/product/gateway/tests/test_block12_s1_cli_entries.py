@@ -97,10 +97,12 @@ class TrayCommandTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(out, "")
 
-    def test_dispatch_to_linux_tray(self):
+    def test_dispatch_to_tray_backend(self):
+        # S3 归一：__main__ 分派 tray_helper.run（平台回退/降级在后端内部，
+        # 由 test_block12_s3_tray_helper.py 钉）
         with unittest.mock.patch.dict(os.environ, {"DISPLAY": ":0"},
                                       clear=True), \
-             unittest.mock.patch("atlasfabric_gateway.tray_linux.run",
+             unittest.mock.patch("atlasfabric_gateway.tray_helper.run",
                                  return_value=7) as trun:
             code, _ = _run_main(["tray", "--root", str(self.root),
                                  "--port", "9313"])
@@ -110,7 +112,7 @@ class TrayCommandTest(unittest.TestCase):
     def test_dispatch_parent_pid_passthrough(self):
         with unittest.mock.patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-0"},
                                       clear=True), \
-             unittest.mock.patch("atlasfabric_gateway.tray_linux.run",
+             unittest.mock.patch("atlasfabric_gateway.tray_helper.run",
                                  return_value=0) as trun:
             code, _ = _run_main(["tray", "--root", str(self.root),
                                  "--parent-pid", "4242"])
@@ -118,7 +120,8 @@ class TrayCommandTest(unittest.TestCase):
         trun.assert_called_once_with(root=self.root, port=9200, parent_pid=4242)
 
     def test_non_linux_degrades_noop(self):
-        # S3 darwin 助手未接入前：非 linux 平台优雅降级 no-op（不炸、不进 linux 托盘）
+        # S3 归一后：非 linux 平台缺席降级 no-op 在 tray_helper.run 内部
+        # （darwin/其他 → 降级 JSON，不进 linux 托盘回退）
         with unittest.mock.patch.dict(os.environ, {"DISPLAY": ":0"},
                                       clear=True), \
              unittest.mock.patch("atlasfabric_gateway.__main__.sys.platform",

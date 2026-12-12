@@ -26,7 +26,7 @@ def _bootstrap_vendor() -> None:
 _bootstrap_vendor()
 
 from . import __version__, config, connect, locking, server  # noqa: E402
-from . import tray_linux  # noqa: E402
+from . import tray_helper, tray_linux  # noqa: E402
 
 
 # ---------- 块12 O6 S1：桌面托盘伴侣 CLI 三入口 ----------
@@ -71,10 +71,12 @@ def _cmd_open(argv: list[str], root: Path) -> int:
 def _cmd_tray(argv: list[str], root: Path) -> int:
     """`atlasfabric tray`（块12 O6 S1）：独立托盘伴侣入口。
 
-    本片落分派与无头静默跳过骨架（R-O6-2）；Linux SNI 的 gdbus 驱动实现
-    = S2（tray_linux.run），darwin 助手 = S3（缺席优雅降级 no-op 不炸）。
-    独立 tray = 只读控制权分型（R-O6-3/A08 红线：不控制非自有网关）；
-    `start --tray` 自有子网关全控形态经 --parent-pid 透传（随网关生灭）。"""
+    分派与无头静默跳过（R-O6-2）；后端选择归一 tray_helper.run（S3）：
+    helper 在场 = JSON 行协议循环（darwin Swift / linux libgio C 同协议），
+    缺席 = linux gdbus 骨架回退（S2）/ darwin 等降级 no-op 不炸（R-O6-5/
+    N-O6-4 条件 4）。独立 tray = 只读控制权分型（R-O6-3/A08 红线：不控制
+    非自有网关）；`start --tray` 自有子网关全控形态经 --parent-pid 透传
+    （随网关生灭）。"""
     parser = argparse.ArgumentParser(
         prog="atlasfabric tray",
         description="独立系统托盘伴侣（Linux SNI；无图形环境静默跳过）")
@@ -88,13 +90,10 @@ def _cmd_tray(argv: list[str], root: Path) -> int:
     if tray_linux.is_headless(os.environ):
         return 0  # R-O6-2：无头环境静默跳过（exit 0、零输出、不炸）
     port = _resolve_gateway_port(root, a.port)
-    if sys.platform.startswith("linux"):
-        return tray_linux.run(root=root, port=port, parent_pid=a.parent_pid)
-    print(json.dumps({"ok": True,
-                      "detail": "托盘伴侣：当前平台助手未接入，降级 no-op"
-                                "（darwin 助手 = S3 待接）"},
-                     ensure_ascii=False), flush=True)
-    return 0
+    # S3 后端选择归一 tray_helper.run：helper 在场 → JSON 行协议循环
+    # （darwin Swift / linux libgio C 同协议）；缺席 → linux gdbus 骨架
+    # 回退（S2 语义）/ darwin 等降级 no-op（R-O6-5/N-O6-4 条件 4）。
+    return tray_helper.run(root=root, port=port, parent_pid=a.parent_pid)
 
 
 def _spawn_tray_companion(root: Path, port: int) -> None:
