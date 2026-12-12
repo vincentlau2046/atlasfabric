@@ -1150,6 +1150,47 @@ class CloudReviewFixTest(unittest.TestCase):
         self.assertEqual(pv["config_fingerprint"], self.fp)
         self.assertEqual(_StubUpstream.completion_posts, 0)
 
+    # ---------- 块13 #3（收官审计）：removal-only 免确认门 ----------
+
+    def _make_external(self, name: str):
+        """external 形态构造：managed 建档 → 删 secret 文件 → env 补位
+        （key_source_of：key_env_var 不在 secrets + env 有值 = external）。"""
+        import os
+        from unittest import mock
+        from atlasfabric_gateway import cloud as cloud_mod
+        code, body = call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
+                          {"name": name, "api_key": "sk-managed",
+                           "openai_base": self.stub_base + "/v1"})
+        self.assertEqual(code, 200, body)
+        env_name = cloud_mod.env_key_for_provider(name)
+        cloud_mod.secrets_delete(self.gw.root, env_name)
+        return mock.patch.dict(os.environ, {env_name: "sk-env-managed"})
+
+    def test_removal_only_persists_with_external_key(self):
+        # 外部托管 key（env 回退入 _cloud_key）+ 端点移除（显式 null）+ keep
+        # → 200 持久化（O5 已知限制③：原三路径全 400 死锁）。理由：门禁
+        # 防的是「旧凭据发往新域」——移除不产生新域，无泄漏向量；探测门对
+        # 空 post_base 既有 continue 跳过（零探针）。
+        with self._make_external("ext"):
+            self.assertEqual(self._pv("ext")["key_source"], "external")
+            code, body = call(f"{self.gw.base_url}/admin/cloud/provider-update", "POST",
+                              {"name": "ext", "expected_config_fingerprint": self._fp("ext"),
+                               "openai_base": None, "key_action": "keep"})
+            self.assertEqual(code, 200, body)
+            self.assertIsNone(self._pv("ext")["openai_base"])
+            self.assertEqual(self._pv("ext")["key_source"], "external")  # key 不动
+        self.assertEqual(_StubUpstream.completion_posts, 0)  # 零探针
+
+    def test_repoint_with_keep_still_gated_for_external_key(self):
+        # 钉：removal-only 豁免不外溢——外键 + 重指向（非移除）仍 400
+        # （env 回退入 _cloud_key 计「有钥」——旧凭据不自动发新域）
+        with self._make_external("ext2"):
+            code, body = call(f"{self.gw.base_url}/admin/cloud/provider-update", "POST",
+                              {"name": "ext2", "expected_config_fingerprint": self._fp("ext2"),
+                               "openai_base": self.stub_base + "/v2", "key_action": "keep"})
+            self.assertEqual(code, 400)
+            self.assertEqual(body["error"], "destination_key_unconfirmed")
+
     def test_replace_key_probes_every_configured_base(self):
         # 换 key（不换域）→ 每个已配置 base 各一次 1-token 探针（拟应用值）
         call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
