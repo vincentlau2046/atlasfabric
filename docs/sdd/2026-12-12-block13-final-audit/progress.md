@@ -68,3 +68,14 @@
 - [ ] S3 docs/known-limitations.md（B 类 9 项：4/5/6/13/14/17/18——O4 两条读核后落稿）
 - [ ] S4 版本位 0.1.24 + 双 CHANGELOG + __APP_VERSION__
 - [ ] S5 验收（双平台单测+e2e+三镜像）+ 发版链 + closeout
+
+## S1 现状核实记录（2026-12-12 vince-pc——A 类 8 项逐项读核）
+
+1. **#1 enabled 双写口（实锤）**：CloudWorkbench.tsx :383 草稿保存体带 `...(draft.enabled !== serverEnabled ? { enabled: draft.enabled } : {})` + :345-354 开关独立路径（cas:"latest"）——同字段两写口；草稿 fp 可重锚（:59/:276 freshFp）⇒ 陈旧 enabled 骑新 fp 覆盖。**修法（定见：单写口保留回滚）**：enabled 剥离草稿提交体与 dirty 追踪（开关=唯一写口，revertEnabled 失败回滚=回滚语义保留；草稿保存只管 URL/key 面）。
+2. **#3 探测门三路径死锁（实锤）**：server.py :4155 `base_changed && key_action=="keep" && key存在` → 400 destination_key_unconfirmed；external key 下 :4131 replace→400 / :4136-4140 none→400 ⇒ external key + 端点移除无合法路径。**修法（定见：removal-only 只放行该形态）**：destination_key_unconfirmed 门豁免「纯端点移除」（changed_protocols 全部 post_base 缺失且 key_action=="keep"）——重指向仍守门（泄漏向量不变）；移除后 post_base 空 → 探测门既有 continue 跳过（:4161-4163 实核）。
+3. **#7 requested_model（改判 B）**：v6 schema 语义分列（requested/actual_model_id）+ S3c-2 单点脱敏在案；O5 ledger :154 实证「历史暴露面实际不存在」（pool_summary 列 0.1.17 起才有值，晚于脱敏落地）——**改判 B，文档化闭环**。
+4. **#8 真身=docker 端口契约通道（勘误）**：O3 ledger :147(c)——发射硬编码 `-p spec.port:spec.port`，真镜像（固定内部端口）无法接入；「params docker env 通道」为转述漂移。**修法**：spec 侧 `container_port` 可选表达（默认=spec.port 零行为变化）——`-p spec.port:container_port`；校验 int 1-65535；O3 R-O3-7 同窗项一并核对（bind-mount 四延窗项留已知限制文档）。
+5. **#9 publish.yml 复核步（实锤）**：现态 8 轮退避 15/30/60/120×4≈585s、单一探针 `npm view dist.integrity dist.attestations`。**修法（定见：20min+复合判据）**：curl packument 复合探针——time 表在册（写路径权威）+ dist.integrity + dist.attestations 三要件齐即止；time 在册而 integrity 未达=读滞后继续等；总窗 20min；超窗报文区分「写未落（可安全重跑）」与「读滞后（勿动）」。
+6. **#10 gate tests 豁免（实锤）**：check-impl-lines.sh classify() :44 `p.startswith("packages/")` 无 tests 豁免。**修法（定见：豁免成立）**：`packages/**/tests/**` 豁免（impl-lines-gate.sh 自测新增用例先行）。
+7. **#12 __APP_VERSION__（实锤）**：vite.config.ts define 注入 console package.json version；0.1.24 版本位时同步（S4 一并）。
+8. **#15 favicon（实锤）**：index.html head 无 icon link。**修法**：inline SVG data-uri link 一行。
