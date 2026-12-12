@@ -79,3 +79,24 @@
 6. **#10 gate tests 豁免（实锤）**：check-impl-lines.sh classify() :44 `p.startswith("packages/")` 无 tests 豁免。**修法（定见：豁免成立）**：`packages/**/tests/**` 豁免（impl-lines-gate.sh 自测新增用例先行）。
 7. **#12 __APP_VERSION__（实锤）**：vite.config.ts define 注入 console package.json version；0.1.24 版本位时同步（S4 一并）。
 8. **#15 favicon（实锤）**：index.html head 无 icon link。**修法**：inline SVG data-uri link 一行。
+
+## S2/S3/S4 勾账（2026-12-12 vince-pc）
+
+### S2 A 类修复批（9 commit 全 TDD）
+
+- **#10 gate tests 豁免**（c4b0372）：check-impl-lines.sh `packages/**/tests/**` 豁免；自测三新用例（纯 tests 豁免/混合计入/不反向卡）全量 18 PASS。
+- **#9 publish.yml 复核步**（2f79b97）：20min 窗+复合判据（time 表/integrity/attestations 三件齐即止）+三态超窗报文（写未落可重跑/读滞后勿动/探针网络失败结果未知）；探针缺陷两连修实证（install-v1 简化 packument 不含 time 表改全量；探针慢窗不得误判写未落）；成功路径真 registry 直测过。
+- **#3 removal-only 免确认门**（c4cefb0）：destination_key_unconfirmed 豁免纯端点移除；external 形态构造（managed 建档→删 secret→env 补位）；混合形态不豁免；云 HTTP 63 passed。
+- **#1 enabled 单写口**（62122eb）：保存体剥离 enabled（开关=唯一写口，revert=回滚语义）；竞态序列钉 RED→GREEN；云工作台 15 passed。
+- **#8 container_port**（2ba2ef1）：spec 可选容器内侧端口（缺省零变化；写校验+发射兜底；不入宿主冲突表）；docker 双文件 119 passed。
+- **#11 白名单 schema**（69d7038）：条目 {sha256,platform,format}+交叉断言（platform↔路径/format↔magic）+sha 锁+exec 位；独立桩验五态。
+- **#15 favicon**（c10f29b）+ **#12 版本位四镜像**（676b53d，console 0.1.15→0.1.24 随 bump）。
+- 首验假绿教训：#11 负例批首跑扫空树（后台全量构建冲掉植入文件）——重验以文件在场前置断言守住（verification-before-completion 实例）。
+
+### S3 known-limitations.md（b1060fe）
+
+B 类九项落稿（#4 趋势口径/#5 dry-run 复用/#6 声明面锁定/#7 requested_model 闭环/#13 托盘凭据面/#14 deadline 上界/#17 池路径冷却/#18 revoke 窄窗 + **O3 R-O3-7 bind-mount 延窗族归并**——denylist 余项四条入册）。
+
+### S4 版本位（676b53d）
+
+四镜像 0.1.24（product 三处+console 包——#12 收口）；双 CHANGELOG（root [0.1.32]/product [0.1.24]，offset 惯例核对无碰撞）。
