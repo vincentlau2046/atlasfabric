@@ -325,10 +325,29 @@ for (const f of walkAll(PRODUCT)) {
   }
   if (!NATIVE_MAGIC.has(head.toString("hex"))) continue;
   const rel = path.relative(PRODUCT, f);
-  const expected = nativeAllowlist[rel];
-  if (!expected) fail(`staging 含非白名单原生二进制（magic-byte，N-O6-1 封门）: ${rel}`);
+  const entry = nativeAllowlist[rel];
+  if (!entry) fail(`staging 含非白名单原生二进制（magic-byte，N-O6-1 封门）: ${rel}`);
+  // 块13 #11-schema（评审定见：白名单条目自描述+交叉断言——Mac 工件 PR
+  // 开线前置）：条目={sha256, platform, format}；platform ↔ staging 运行
+  // 时树路径交叉断言；format ↔ 文件头 magic 交叉断言（darwin=macho/
+  // linux=elf）；sha256 锁 + exec 位断言（封静默丢 mode）。
+  if (typeof entry !== "object" || entry === null ||
+      typeof entry.sha256 !== "string" || typeof entry.platform !== "string" ||
+      typeof entry.format !== "string")
+    fail(`白名单条目 schema 不合（须 {sha256, platform, format}）: ${rel}`);
+  const rtDir = `vendor/${RUNTIME_PREFIX}-${entry.platform}`;
+  if (!rel.split(path.sep).join("/").includes(rtDir))
+    fail(`白名单条目 platform 与 staging 路径不符: ${rel}（platform=${entry.platform}，期望含 ${rtDir}）`);
+  const hex = head.toString("hex");
+  if (entry.format === "macho" &&
+      !["feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca"].includes(hex))
+    fail(`白名单条目 format=macho 与文件头不符: ${rel}`);
+  if (entry.format === "elf" && hex !== "7f454c46")
+    fail(`白名单条目 format=elf 与文件头不符: ${rel}`);
+  if (entry.format !== "macho" && entry.format !== "elf")
+    fail(`白名单条目 format 须 macho|elf: ${rel}`);
   const actualNative = createHash("sha256").update(fs.readFileSync(f)).digest("hex");
-  if (actualNative !== expected) fail(`原生二进制 sha256 与白名单不符: ${rel}`);
+  if (actualNative !== entry.sha256) fail(`原生二进制 sha256 与白名单不符: ${rel}`);
   if (!(fs.statSync(f).mode & 0o111)) fail(`白名单原生二进制缺 exec 位（静默丢 mode 封门）: ${rel}`);
 }
 // 密钥形态扫描（自有源：bin/gateway/console/README/CHANGELOG——不含 vendored python）
