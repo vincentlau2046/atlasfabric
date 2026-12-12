@@ -1,0 +1,7 @@
+{
+  "vendor/atlasfabric-runtime-darwin-arm64/gateway/atlasfabric_gateway/_native/af-tray-helper": {
+    "sha256": "09698c64ff06a74f94c3f81ae37dcff3acf1cd9828119d1b0d64ce8eec58dca3",
+    "platform": "darwin-arm64",
+    "format": "macho"
+  }
+}

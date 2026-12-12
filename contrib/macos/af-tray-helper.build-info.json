@@ -1,0 +1,11 @@
+{
+  "artifact": "contrib/macos/af-tray-helper",
+  "sha256": "09698c64ff06a74f94c3f81ae37dcff3acf1cd9828119d1b0d64ce8eec58dca3",
+  "source": "contrib/macos/af-tray-helper.swift",
+  "source_sha256": "8ec4916616b6aa1428efcd11b5f7228aaf74850e262f734f7a543ccee6b255a0",
+  "compiler": "Apple swiftc 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1), swift-driver 1.168.6",
+  "command": "swiftc -O contrib/macos/af-tray-helper.swift -o af-tray-helper",
+  "target": "arm64-apple-macosx (SDK 27.2)",
+  "built_by": "Mac darwin-arm 编译位（块12 O6 R-O6-5 / 块13 #11）",
+  "date": "2026-12-12"
+}
