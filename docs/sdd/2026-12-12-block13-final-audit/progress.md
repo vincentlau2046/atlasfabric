@@ -48,3 +48,23 @@
 - [ ] S5 验收（双平台单测+e2e+三镜像）+ 发版链 + closeout
 
 （设计状态：草案 v1——待 Mac 方案评审后实施）
+
+## 评审收编 v2（2026-12-12 Mac 方案评审 @6929cd8——inbox 回执；PR 评论全文待网清补读）
+
+- **框架/Rulings 全认可**（R-A24-1..3 ✓）。
+- **四项 A 类裁量定见**：
+  - **#1 单写口保留回滚语义**——enabled 双写口收敛为单写口时，回滚语义必须保留（收敛≠删除回滚路径）。
+  - **#3 removal-only 只放行该形态**——网关探测门仅对 removal-only（显式 null 摘除端点）放行，不放宽其他形态。
+  - **#9 复合判据+20min 窗**——publish.yml 复核步：复合判据（time 表+versions 表+403 语义）落地 + 总窗加长至 20 分钟。
+  - **#10 豁免成立**——impl-line gate 增 `packages/**/tests/**` 豁免（gate 自测先行）。
+- **挂账补两条 B 类（Mac 补遗，总 18 项）**：**#17 O4 池路径冷却**、**#18 O4 revoke 窄窗**（读核 O4 ledger 后落 known-limitations 文档）。
+- **#16（gh 孤儿 draft 清理）移交 Mac 承接**——本块清单除名（提醒位保留在 Mac 作业面）。
+- **#11 编译位就绪**：Mac swiftc 位待本块 **S2 白名单 schema 落地即开线**（工件 PR）——S2 的 native-allowlist.json schema（platform+期望格式断言）是 Mac 开线前置。
+
+### 任务分解 v2（18 项挂账）
+
+- [ ] S1 挂账项现状核实（A 类 8 项读核：1/3/7/8/9/10/12/15——各出复核记录；本地读面网络无关）
+- [ ] S2 A 类修复批（TDD；#1/#3/#7/#8/#9/#10/#11-schema/#12/#15；#9 窗=20min+复合判据；#10 gate 自测先行；#11 schema=白名单条目 platform+格式断言——Mac 开线前置）
+- [ ] S3 docs/known-limitations.md（B 类 9 项：4/5/6/13/14/17/18——O4 两条读核后落稿）
+- [ ] S4 版本位 0.1.24 + 双 CHANGELOG + __APP_VERSION__
+- [ ] S5 验收（双平台单测+e2e+三镜像）+ 发版链 + closeout
