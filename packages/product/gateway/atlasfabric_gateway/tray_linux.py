@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import locking
+from . import locking, tray_state
 
 # ---------- 常量 ----------
 
@@ -44,18 +44,15 @@ PROPS_IFACE = "org.freedesktop.DBus.Properties"
 # SNI item 的自有 bus 名（宿主经此寻址 item 对象）。
 ITEM_BUS_NAME = "org.atlasfabric.Tray"
 
-# 三态图标名（freedesktop 主题图标名约定；键 = 三态字面量，
-# 常量随 S4 落 tray_state 并在此对源）。
+# 三态图标名（freedesktop 主题图标名约定；键 = tray_state 三态常量同源）。
 ICON_RUNNING = "atlasfabric-tray-running"
 ICON_DEGRADED = "atlasfabric-tray-degraded"
 ICON_STOPPED = "atlasfabric-tray-stopped"
 STATE_ICONS = {
-    "running": ICON_RUNNING,
-    "degraded": ICON_DEGRADED,
-    "stopped": ICON_STOPPED,
+    tray_state.STATE_RUNNING: ICON_RUNNING,
+    tray_state.STATE_DEGRADED: ICON_DEGRADED,
+    tray_state.STATE_STOPPED: ICON_STOPPED,
 }
-
-TICK_S = 5.0  # 轮询节拍基值（S4 接 PollScheduler 失败退避，常量对源）
 
 # ---------- 菜单模型（R-O6-3 控制权分型） ----------
 
@@ -163,13 +160,17 @@ def run(*, root: Path, port: int, parent_pid: int | None = None,
         state_poller: Callable[[], str] | None = None,
         sleep: Callable[[float], None] | None = None,
         max_ticks: int | None = None, handler=None, owned: bool | None = None,
-        pid_alive: Callable[[int], bool] | None = None) -> int:
+        pid_alive: Callable[[int], bool] | None = None,
+        scheduler: "tray_state.PollScheduler | None" = None) -> int:
     """托盘主循环：探测 → 注册 → 三态图标轮询推送（菜单动作经 handler）。
 
     退出码：0=正常/无头静默跳过/无 SNI 注册者；1=gdbus 缺失（fail-visible）。
     parent_pid 非空 = `start --tray` 自有子网关形态：父进程消失即退出
-    （随网关生灭）。state_poller 缺省恒「已停止」（S4 接 tray_state 实时
-    轮询面）；状态器异常按「已停止」保守处理（不炸）。"""
+    （随网关生灭）。state_poller 缺省 = tray_state.make_state_poller（S4
+    实时轮询面：/api/status + /admin/pools/status 三态映射 + R-O6-4 本地
+    凭据携带）；节拍 = PollScheduler（5s 基值、连续失败翻倍封顶 60s；
+    自有子网关形态父进程探测保持 5s 节拍不被退避放大）；状态器异常按
+    「已停止」保守处理（不炸）。"""
     env = os.environ if env is None else env
     runner = runner if runner is not None else _default_runner
     if is_headless(env):
@@ -195,11 +196,12 @@ def run(*, root: Path, port: int, parent_pid: int | None = None,
     if proc.returncode != 0:
         return 0
 
-    owned = resolve_owned(parent_pid, owned)  # noqa: F841 — 菜单分型锚点（动作接线 S3/S4）
+    owned = resolve_owned(parent_pid, owned)  # noqa: F841 — 菜单分型锚点（动作接线 S3）
     pid_alive = pid_alive if pid_alive is not None else locking._pid_alive
     sleep_fn = sleep if sleep is not None else time.sleep
-    # S4 前过渡缺省：恒「已停止」（接线 tray_state 实时轮询后移除）
-    poll = state_poller if state_poller is not None else (lambda: "stopped")
+    poll = state_poller if state_poller is not None else \
+        tray_state.make_state_poller(root, port)
+    sched = scheduler if scheduler is not None else tray_state.PollScheduler()
 
     last_icon: str | None = None
     tick = 0
@@ -222,5 +224,9 @@ def run(*, root: Path, port: int, parent_pid: int | None = None,
                 return 1
             if proc.returncode == 0:
                 last_icon = icon  # 更新失败不落账：下一拍重试
-        sleep_fn(TICK_S)
+        interval = sched.next_interval(state != tray_state.STATE_STOPPED)
+        if parent_pid is not None:
+            # 自有子网关形态：父进程存活探测保持基值节拍（退避不放大孤儿窗口）
+            interval = min(interval, tray_state.POLL_INTERVAL_S)
+        sleep_fn(interval)
     return 0
