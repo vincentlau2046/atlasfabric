@@ -62,12 +62,40 @@
 
 ## 任务分解（TDD）
 
-- [ ] S1 CLI 三入口（RED：解析/分派/无头跳过）
-- [ ] S2 Linux SNI 托盘（RED：FakeGdbus 命令序列/三态/无头跳过/fail-visible）
+- [x] S1 CLI 三入口（RED：解析/分派/无头跳过）——bf8af75（+11 用例，全套 1430 绿；RED=argparse 拒 open/start 未分派 + tray_linux 缺席 + __main__ 无 subprocess 注入面；open=webbrowser.open 控制台 URL http://127.0.0.1:\<port\>/（--root/--port 同参、缺省 运行态锁>DEFAULT_PORT）、失败 fail-visible exit 1；tray=分派+无头静默跳过（R-O6-2）；start --tray=端口绑定成功后 spawn 托盘子进程携 --parent-pid 随生灭、spawn 失败仅记 warn JSON 不炸网关）
+- [x] S2 Linux SNI 托盘（RED：FakeGdbus 命令序列/三态/无头跳过/fail-visible）——fcc64ec（+20 用例，全套 1450 绿；命令序列三段式见下「S3 对齐参考」；无头/无注册者=静默 0、gdbus 缺失=fail-visible exit 1（stderr，不炸）、同态图标去抖、状态器异常保守 stopped；菜单控制权分型 R-O6-3：owned 六项全控/独立 tray 只读三项（A08 红线：启停重启不进菜单而非置灰）；dispatch_action 注入 handler（未知动作/回调异常收敛）；实机 /usr/bin/gdbus NameHasOwner argv 形冒烟 rc=0 `(true,)`）
 - [ ] S3 darwin 助手接口+Swift 源入仓（RED：协议编解码/缺席降级/生命周期）
-- [ ] S4 状态轮询三态映射（RED：三态/退避/凭据携带）
+- [x] S4 状态轮询三态映射（RED：三态/退避/凭据携带）——b694596（+29 用例，全套 1479 绿；RED 两级=ImportError tray_state 缺席 → 模块在位 3 失败钉 tray_linux 节拍接线；三态判定表驱动 21 行（瞬态回退 cooldown/local_not_ready 与无落点 no_ready_target/fallback_disabled/no_compatible_target 计降级；配置形状 pool_disabled/location_not_allowed/no_evidence/cloud_model_missing/profile_model_missing/cross_location_disabled 不计；池面不可得保守降级自愈）；PollScheduler 5s 基值+翻倍封顶 60s+成功回基值；R-O6-4 本地 key 双读面携带（policy≠off 经 config.key_value 读 secrets 域）+全链脱敏（异常文本不外泄）；自有子网关形态父进程探测保持 5s 节拍不被退避放大）
 - [ ] S5 验收+版本 0.1.23（双平台单测+e2e SKIP 步+三镜像+双 CHANGELOG+Mac 编译位清单+手工验收清单）
 
 ## 进入实现的最小记录（migration-review.md §2）
 
 `设计状态：草案 v1（待 Mac 评审——R-O6-1 工件流程与 R-O6-5 协同位需 Mac 确认）｜裁决日期与范围：规划@2026-12-11 用户确认；本块=O6 全量｜保留项：A01 确定性（打包语义）、A08 非自有网关红线、无头兼容、单包零新 Python 依赖｜必验平台与隔离方式：linux 全路径单测+darwin 接口参数化单测+e2e SKIP 步+真桌面/真机手工验收（Mac M1 族）｜回退动作：patch 位回退（纯增量）｜负责端：vince-pc 实施；Mac 评审+Swift 编译支援位+真机菜单栏终验`
+
+## 实施记录（2026-12-12 vince-pc，S1/S2/S4 三片；S3/S5 待 Mac 方案评审）
+
+### S2 gdbus 命令序列形态（S3 darwin 助手接口对齐参考）
+
+等价语义面：探测 → 注册 → 三态图标推送 + 菜单动作回调（handler 注入）。
+
+1. 探测：`gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner org.kde.StatusNotifierWatcher` → `(true,)`=注册者在场；false/失败=静默降级（同无头）
+2. 注册：`gdbus call --session --dest org.kde.StatusNotifierWatcher --object-path /StatusNotifierWatcher --method org.kde.StatusNotifierWatcher.RegisterStatusNotifierItem org.atlasfabric.Tray`
+3. 图标推送（三态变化时）：`gdbus call --session --dest org.atlasfabric.Tray --object-path /StatusNotifierItem --method org.freedesktop.DBus.Properties.Set org.kde.StatusNotifierItem IconName '<atlasfabric-tray-running|atlasfabric-tray-degraded|atlasfabric-tray-stopped>'`
+
+菜单模型（dbusmenu item 面，R-O6-3 分型）：owned=`open_webui/copy_api_base/start_gateway/stop_gateway/restart_gateway/quit_tray`（六项，id 1-6）；独立 tray 只读=`open_webui/copy_api_base/quit_tray`（启动/停止/重启不进菜单——A08 红线）；文案纯静态无 URL/密钥；action 键 → 注入 handler（`tray_linux.dispatch_action`，闭包绑定 root/port）。
+
+### 设计冲突（待评审分级，未自行修）
+
+- **N-O6-4（S2 实施发现）**：`gdbus` CLI（call/emit/monitor/wait/introspect）**无 D-Bus 对象导出能力**——S2 交付的命令序列/菜单模型/降级语义为 FakeGdbus 断言的接口形态（全链可测：无头静默、gdbus 缺失 fail-visible、注册失败降级、三态推送、控制权分型），但真桌面显示 StatusNotifierItem 需长驻进程导出 `org.kde.StatusNotifierItem` + `com.canonical.dbusmenu` 对象，一跳式 gdbus 调用做不到（RequestName 随调用进程退出即释放）。候选出路（评审裁）：Linux 侧轻量 helper 制品沿 R-O6-1 Mach-O 白名单同构流程（glib2 C 源入仓+双端锁定 sha）；或 darwin 助手（S3）协议扩展为跨平台单 helper。到位前 Linux 托盘=降级骨架态（可发布，同 R-O6-5 darwin 缺席语义）。
+- handler 分派面已就位，真实事件源（dbusmenu Event / 助手 stdout 事件行）= S3/评审范围；S2/S4 未实现动作体（open_webui/copy_api_base/启停重启的执行体待接）。
+
+### 既存环境性 flake 观察（只列，未自行修——非本块引入）
+
+全套回归期间 4/5 轮在 block5/6/9 生命周期族各现 1-3 例失败，均为 stub 引擎 `OSError: [Errno 98] Address already in use`；失败用例逐轮漂移、隔离复跑恒绿、S2 commit 树对照跑 1450 全绿、S4 树第 5 轮 1479 全绿。机制：`tests/_harness.py fresh_port()` 的 pid 派生段 `28900+(pid%2000)*3`（可达 ~36400）与内核临时端口段 `32768-60999` 重叠（实机 ip_local_port_range 实测），测试自身活跃回环连接可占住 stub 待绑端口。归评审裁量：fresh_port 段下移（如 20000-28000，避开临时段）或 bind 重试。与 O6 diff 零机制关联（块12 测试零真实 socket/子进程）。
+
+### 安全观察（只列，等主会话分级）
+
+1. 托盘子进程（start --tray spawn / 独立 tray）以网关同权限运行并经 R-O6-4 读 secrets 域明文 key（同信任域内存态携带，仅进 Authorization 头；无落盘、无日志、菜单永不展示——测试钉三处）。若评审认为托盘无需密钥面，可裁掉 read_bearer_key 收窄（读面 0.1.x 本不门控，携带仅为受限遥测面预备）。
+2. `atlasfabric open`/`tray` 的 URL 由本地端口数值拼接，无用户可控字符串；webbrowser.open 直调不经 shell，无注入面。
+3. tray_state 取面异常文本一律不外泄（_fetch_json 吞 OSError/ValueError、make_state_poller 外层兜 Exception——异常对象可能夹带请求面信息；测试钉）。
+4. fail-visible 走 stderr（`start --tray` 子进程 stderr 继承、stdout=DEVNULL 隔离），托盘零 stdout 输出面。
