@@ -99,3 +99,10 @@
 2. `atlasfabric open`/`tray` 的 URL 由本地端口数值拼接，无用户可控字符串；webbrowser.open 直调不经 shell，无注入面。
 3. tray_state 取面异常文本一律不外泄（_fetch_json 吞 OSError/ValueError、make_state_poller 外层兜 Exception——异常对象可能夹带请求面信息；测试钉）。
 4. fail-visible 走 stderr（`start --tray` 子进程 stderr 继承、stdout=DEVNULL 隔离），托盘零 stdout 输出面。
+
+### S4b 处置（安全评审第十批收口 + 自察根因修复，单 commit 968a6c3；全套 1490 绿）
+
+- **S4b-1（#1 状态请求零凭据）**：poll_gateway/poll_pools/_fetch_json 撤 key 携带与 Authorization 头（两读面 0.1.x 回环免认证——R-O6-4 状态面「携带」语义经评审撤回）；read_bearer_key 保留函数体为 admin 面专用凭据接入位（复用前须先验证目的地：专用 status-only 凭据）。RED=FakeOpener 双面头断言（policy=all+本地 key 在场仍零头）+ 签名断言。
+- **S4b-2（#2 专用 opener 禁代理拒重定向）**：prod_opener()=build_opener(ProxyHandler({}), _RefuseRedirectHandler)——环境代理（http_proxy/https_proxy/all_proxy）绝不被咨询（build_opener 惯用法：空 dict 跳过默认 env-ProxyHandler、自身无 \*_open 方法不入 handlers ⇒ opener 内零代理处理面）、3xx 一律 HTTPError 拒跟跳。生产面回归测试（非注入面）：真回环 stub + http_proxy 死端口（先实证清 no_proxy 后默认 urlopen 必走代理的 RED 前提）+ 302 不跟跳（跳转目标零请求）+ handler 形态断言。
+- **S4b-3（#3 硬截止+字节预算）**：READ_BUDGET_BYTES=1MB 超限截断失败不解析（超大合法 JSON/永 EOF 病态响应均拒收）；deadline=monotonic 覆盖连接+头（socket timeout 逐操作）+体（分块读累计计时）——取舍如实：比「单次 read(预算)」多 ~10 行，换滴流响应体总时长上界（逐块超时叠加无法绕过总预算）。父进程活性监测耦合确认：父检查本在每拍顶部先于 poll，poll 经预算+deadline 后单次最坏有界，`--parent-pid` 死亡最迟一拍内检出（结构 pin + deadline pin 双测试钉）。
+- **S4b-4（自察 fresh_port 根因修复）**：port_base_for(pid)=10000+(pid%16384) ∈ [10000,26383] 恒在内核临时段 32768-60999 下方（旧式 28900+(pid%2000)*3 可达 ~36400 与临时段重叠 → Errno 98 stub 绑定冲突 flake，根因注释落 harness；择派生段下移而非 bind 重试——代价最小且消冲突源）。RED=任意 pid 派生值恒 <32768 单元断言 + 段槽分散断言（16384 槽 > 旧 2000 槽）。修复后全套首轮即绿（临时段冲突源消除，旁证上节根因判定）。
