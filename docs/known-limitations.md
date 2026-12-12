@@ -1,0 +1,69 @@
+# AtlasFabric 已知限制（0.1.24 收官审计文档化）
+
+> 面向用户与运维的现状说明：每项=现状/影响/规避/重审窗口。本清单由
+> 0.1.24 收官审计（块13）从各块挂账项收拢文档化；A 类修复项不在此列
+> （已修复，见各块 ledger 与 CHANGELOG）。后续版本随读面/语义演进重审。
+
+## 1. 云 provider 近 7 天趋势 = 四窗累计柱状（非逐日序列）
+
+- **现状**：总览台「近 7 天调用趋势」卡实为四窗（近1h/近24H/今日/近7天）累计请求柱状对比（StatusWorkbench TREND_WINDOWS）。
+- **影响**：趋势粒度为窗累计对比，读不出逐日起伏。
+- **规避**：逐日粒度经 `/api/metrics` window 参数组合读取。
+- **重审窗口**：O5 用量观测实测负载后随 metrics 读面演进裁决逐日序列升级。
+
+## 2. 池控编排抽屉 responses 形 dry-run 复用 openai 形
+
+- **现状**：dry-run 实发 openai/anthropic 两形；responses 不另发——复用 openai 形结果并标注「同 openai 形选择（openai 形桥语义）」（/v1/responses 无状态经 openai 形桥，池选择同一）。
+- **影响**：responses 形 dry-run 非独立实发；等价性依赖桥语义「同选择」。
+- **规避**：无（等价性由桥语义保证）。
+- **重审窗口**：桥语义或池选择分协议差异化时随 PoolsWorkbench dryRun 面重审。
+
+## 3. 声明面模型（model_specs）不可经 UI 停用
+
+- **现状**：cloud.py `floor_models = enabled_models ∪ model_specs 键`——声明面模型恒可路由；UI 锁定呈现「可路由（声明面）」不给无效勾选（仅 user-added 模型可 disable）。
+- **影响**：声明面模型无法经 UI 停用（需删 spec 或 provider 级 disable）。
+- **规避**：provider 级 enabled 开关（整池停用）。
+- **重审窗口**：网关 floor 语义变更（声明面可 disable）时随契约重审。
+
+## 4. requested_model 历史暴露面（实证不存在）
+
+- **现状**：pool_summary 列 0.1.17（v5）起才有值，晚于记账脱敏落地（0.1.15-16）；现行 v6 schema 语义分列（requested/actual_model_id）+ S3c-2 单点脱敏（_acct_safe_model）在案。
+- **影响**：无实证暴露面（历史行不存在）；本条为收官审计的显式闭环记录。
+- **规避**：无需要。
+- **重审窗口**：记账脱敏规则变更时随 v6+ schema 重审。
+
+## 5. 托盘凭据面与注入点（同信任域设计内保留）
+
+- **现状**：①托盘内存态携带 gateway key（R-O6-4：同用户同信任域无特权增量；不落盘/不日志/不进菜单三处测试钉）②`ATLASFABRIC_TRAY_HELPER` env 覆盖=设计内开发/诊断注入点（仅接受在场可执行文件；缺席降级）。
+- **影响**：能设 env 者同用户（可 PYTHONPATH/自跑代码）——无特权增量。
+- **规避**：收官审计若求最小化，`read_bearer_key`/override 均为单点回收位。
+- **重审窗口**：安全策略演进（admin 面专用凭据落地）时随 R-O6-4 重审。
+
+## 6. 状态轮询 deadline 上界 ≈2×timeout
+
+- **现状**：tray_state 读体 deadline=monotonic 总预算 + socket timeout 逐操作钳制——末块可溢出一次 sock 超时（总上界≈2×timeout，有界）；测试为 mock 形（结构 pin+deadline pin）。
+- **影响**：父进程活性监测单拍最坏 ≈2×timeout（非恰 timeout）；无无界路径。
+- **规避**：无需要（urllib 无可取消传输；线程化取消与上界收益不成比例）。
+- **重审窗口**：读面换可取消传输（httpx 升级谱系）时随带真回环慢头回归测试。
+
+## 7. 池路径 429 不联动 OAuth 账号冷却（O4 Minor）
+
+- **现状**：账号级 429 冷却由 OAuth 余量/直连路径触发；池路由路径的 429 记账但不联动账号冷却（R-O4-1 冷却语义独立不变）。
+- **影响**：池路径打满 429 时同账号不自动冷却切号（下一拍池冷却语义照常）。
+- **规避**：账号池余量选号按余量降序天然分流；预算警戒线标注可见。
+- **重审窗口**：O5 总控台窗口（R-O4-1 同窗）联动裁决。
+
+## 8. OAuth revoke 窄窗口（O4 Minor）
+
+- **现状**：注销删档的 revoke 为尽力而为（撤销请求与在途刷新竞态存在窄窗口——端点终态拒绝落 expired 可重授权恢复）。
+- **影响**：极窄窗口内 token 可能于 revoke 后仍有效至自然过期（服务端侧）。
+- **规避**：注销后本地凭据即删（不落盘）；重授权即全量换新。
+- **重审窗口**：Codex 端点语义变更时随 O4 面重审。
+
+## 9. docker bind-mount v1 口径（O3 R-O3-7 延窗族）
+
+- **现状**：docker volumes 安全面=写路径校验+发射重检共用 **denylist**（root/socket/运行时 socket/系统目录，realpath 归一，宁可误拒）+ manifest 派生卷强制 ro + TOCTOU 发射时重跑同一 denylist（S3c-2）。
+- **已知余项**（O3 评审收编 v3 延窗）：operator-owned allowlist、TOCTOU 真钉（发射重检与打开间微窗）、目录型 socket 暴露、大小写绕过变体。
+- **影响**：denylist 形态对已知危险形态拒绝（宁可误拒）；余项为对抗性加固位（非已知可利用路径）。
+- **规避**：bind-mount 仅 operator 配置面可写（spec 写路径校验+CAS）。
+- **重审窗口**：容器面演进（compose/k8s 谱系）时随 R-O3-7 重审。

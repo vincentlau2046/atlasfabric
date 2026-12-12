@@ -602,3 +602,24 @@ class ReconcileTest(_DockerTestBase):
         out = mgr.reconcile({"e1": docker_spec(28518)})
         self.assertTrue(any("confirmed" in a for a in out["actions"]), out)
         self.assertIn("e1", mgr.store.read()["engines"])
+
+
+class ContainerPortTest(_DockerTestBase):
+    """块13 #8（收官审计，O3 :147c 延窗）：spec 侧 container_port 表达——
+    真镜像（固定内部端口）接入通道：发射 `-p <spec.port>:<container_port>`
+    （缺省=spec.port 零行为变化）。"""
+
+    def test_container_port_maps_publish_right_side(self):
+        port, container_port = 28491, 9000
+        mgr, runner = self.make_mgr(self.docker_script())
+        out = mgr.start("e1", docker_spec(port, container_port=container_port))
+        self.assertEqual(out["status"], "started")
+        run_argv = next(c for c in runner.calls if c[1] == "run")
+        self.assertEqual(run_argv[6], f"{port}:{container_port}")
+
+    def test_container_port_absent_defaults_spec_port(self):
+        port = 28491
+        mgr, runner = self.make_mgr(self.docker_script())
+        mgr.start("e1", docker_spec(port))
+        run_argv = next(c for c in runner.calls if c[1] == "run")
+        self.assertEqual(run_argv[6], f"{port}:{port}")  # 缺省零行为变化

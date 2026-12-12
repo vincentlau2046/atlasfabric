@@ -135,6 +135,21 @@ def _container_name(engine_id: str) -> str:
     return f"{_DOCKER_NAME_PREFIX}{engine_id}"
 
 
+def _container_port_of(spec: dict) -> int:
+    """块13 #8（O3 :147c 延窗收口）：spec 侧 container_port 表达——真镜像
+    （固定内部端口）接入通道。缺省=spec.port（零行为变化）；写路径
+    _validate_engines 已校验 int∈[1,65535]，发射面对持久化旧形态兜底
+    同口径（非法即 StartFailed，账本不落半态）。"""
+    value = spec.get("container_port")
+    if value is None:
+        return spec["port"]
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not (1 <= value <= 65535):
+        raise StartFailed(
+            f"container_port must be an integer in [1, 65535]（{value!r}）")
+    return value
+
+
 def mount_field_issue(value: str) -> str | None:
     """S3c-1：--mount 结构化语法字段文法——host/container 含 `:` `,` 或空白
     会被 Docker 另行切分（校验串≠实际挂载的解析歧义），一律拒绝。"""
@@ -631,7 +646,8 @@ class EngineManager:
                 raise StartFailed(
                     f"bind-mount 安全检查未通过（{vol['host']}）："
                     f"{'；'.join(issues)}")
-        argv = ["docker", "run", "-d", "--name", name, "-p", f"{port}:{port}"]
+        argv = ["docker", "run", "-d", "--name", name, "-p",
+                f"{port}:{_container_port_of(spec)}"]
         for vol in spec.get("volumes") or []:
             # S3c-1 + S3d-2 + S3e-1：结构化 --mount，source 传 realpath 结果
             # （校验对象=挂载对象）；mount_field_issue 对最终序列化的 source

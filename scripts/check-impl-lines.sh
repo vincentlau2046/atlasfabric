@@ -42,6 +42,11 @@ def classify(pr):
         if base in RELEASE:
             continue
         if p.startswith("packages/"):
+            # 块13 #10（评审定见：豁免成立）：测试面不算实现线——tests/**
+            # 修复类小 PR（如 fresh_port flake 修复）不再被单实现线门禁阻塞；
+            # 非测试路径照旧计 impl。
+            if "/tests/" in p or p.endswith("/tests"):
+                continue
             impl.append(p)
         elif p.startswith("scripts/"):
             exempt = (p.startswith("scripts/check-") and base.endswith(".sh")) or (

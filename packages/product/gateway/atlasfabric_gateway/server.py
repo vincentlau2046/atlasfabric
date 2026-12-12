@@ -4151,7 +4151,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return self._cloud_key(rec)
 
             # 终审 C1 门禁：换域 + 沿用旧 Key + 旧 Key 在管 → 旧凭据绝不自动发往新域
-            if base_changed and key_action == "keep" and self._cloud_key(rec):
+            # 块13 #3（评审定见：removal-only 只放行该形态）：纯端点移除豁免——
+            # 门禁防的是「旧凭据发往新域」，移除不产生新域（无泄漏向量）；
+            # external key（_cloud_key env 回退）+ 移除原三路径全 400 死锁
+            # （O5 已知限制③）。混合形态（一移除一重指向）不豁免（保守）。
+            removal_only = all(
+                not changes.get(a)
+                for a in ("openai_base", "anthropic_base") if a in changes)
+            if (base_changed and key_action == "keep" and self._cloud_key(rec)
+                    and not removal_only):
                 self._json(400, {"error": "destination_key_unconfirmed", "kind": "probe",
                                  "message": "换域但沿用旧 Key——旧凭据绝不自动发往新域；"
                                             "请用 key_action=replace 提交新 Key",
@@ -5673,6 +5681,15 @@ def _validate_engines(engines) -> list[str]:
             image = spec.get("image")
             if not isinstance(image, str) or not image:
                 issues.append(f"{eid}: docker 形态 image 必须是非空字符串")
+            # 块13 #8（O3 :147c 延窗收口）：可选 container_port——容器内侧
+            # 端口（真镜像固定内部端口接入）；缺省=port 零行为变化。容器
+            # 侧端口不入宿主 port 冲突表（两容器可同内部端口）。
+            cp = spec.get("container_port")
+            if cp is not None:
+                if isinstance(cp, bool) or not isinstance(cp, int) \
+                        or not (1 <= cp <= 65535):
+                    issues.append(
+                        f"{eid}: container_port must be an integer in [1, 65535]")
             if "launch" in spec:  # 与 docker 互斥（同现 400）
                 issues.append(
                     f"{eid}: docker 形态与 launch 互斥（容器发射参数由 "

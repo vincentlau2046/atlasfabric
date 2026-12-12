@@ -389,7 +389,10 @@ function ProviderDetail({ provider, quota }: {
               ...(draft.apiKey.trim()
                 // S7i-1：非空替换键 → key_action:"replace"
                 ? { api_key: draft.apiKey.trim(), key_action: "replace" } : {}),
-              ...(draft.enabled !== serverEnabled ? { enabled: draft.enabled } : {}),
+              // 块13 #1（评审定见：单写口保留回滚语义）：enabled 不入保存体
+              // ——开关（cas=latest 立即路径）是 enabled 唯一写口；草稿镜像
+              // 不得骑重锚 fp 覆盖服务端 enabled 态（O5 已知限制①双写口收敛）。
+              // 开关失败回滚（revertEnabled）=回滚语义保留。
             })}>
             保存接入配置
           </button>
