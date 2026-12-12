@@ -54,21 +54,45 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           VERSION="${TAG#v}"
-          # 指数退避复核窗：8 轮，退避序列 15→30→60→120×4（封顶），检查点约
-          # 0/15/45/105/225/345/465/585s（累计 ≈9.75min）。实测 0.1.2/0.1.3/0.1.4
-          # 三连发布 packument/blob 传播滞后约 5 分钟，旧 5×15s=75s 窗口必假红；
-          # 本窗为观测值 2 倍余量，效果由 0.1.5 发布实测收口（Task 3，2026-12-05 放行）。
-          ATTEMPTS=8
-          BACKOFFS=(15 30 60 120 120 120 120)
-          for i in $(seq 1 "$ATTEMPTS"); do
-            if npm view "@atlaswork/atlasfabric@$VERSION" dist.integrity dist.attestations; then
-              exit 0
+          # 块13 #9（第五例+写路径静默失败实证；评审定见：复合判据+20min 窗）：
+          # 探针=curl packument 复合三要件——①time 表含本版本（写路径权威
+          # 在册证据）②dist.integrity ③dist.attestations.url。三件齐即止；
+          # time 在册而 ②③ 未达=读路径滞后（继续等）；time 缺席=写未落
+          # （publish exit 0 亦可能服务端静默未落——0.1.23 run1 实证）。
+          # 总窗 20min（第六例实证读滞后可 >10min 跨 run）。超窗报文区分：
+          # 「写未落=可安全重跑 publish（409 无风险）」vs「读滞后=勿动」vs
+          # 「探针自身网络失败=结果未知」（从未取得 packument——0.1.24 落地
+          # 当日本端实测：探针网络慢窗不得误判为「写未落」）。
+          DEADLINE=$((SECONDS + 1200))
+          GOT_BODY=false
+          while [ "$SECONDS" -lt "$DEADLINE" ]; do
+            BODY="$(curl -sf --max-time 30 \
+              "https://registry.npmjs.org/@atlaswork%2fatlasfabric" || true)"
+            if [ -n "$BODY" ]; then
+              GOT_BODY=true
+              TIME_OK="$(printf '%s' "$BODY" | jq -r --arg v "$VERSION" '.time[$v] != null')"
+              INTEG_OK="$(printf '%s' "$BODY" | jq -r --arg v "$VERSION" '.versions[$v].dist.integrity != null')"
+              ATTEST_OK="$(printf '%s' "$BODY" | jq -r --arg v "$VERSION" '.versions[$v].dist.attestations.url != null')"
+              if [ "$TIME_OK" = "true" ] && [ "$INTEG_OK" = "true" ] && [ "$ATTEST_OK" = "true" ]; then
+                echo "registry 复核过：time 在册 + integrity + attestations 三要件齐"
+                npm view "@atlaswork/atlasfabric@$VERSION" dist.integrity dist.attestations
+                exit 0
+              fi
+              if [ "$TIME_OK" = "true" ]; then
+                echo "写路径已在册（time 表），读路径 metadata 滞后——继续等待（integrity=$INTEG_OK attestations=$ATTEST_OK）"
+              fi
             fi
-            if [ "$i" -lt "$ATTEMPTS" ]; then
-              WAIT_S="${BACKOFFS[$((i - 1))]}"
-              echo "registry 传播中，退避 ${WAIT_S}s 后重试 $((i + 1))/$ATTEMPTS"
-              sleep "$WAIT_S"
-            fi
+            sleep 30
           done
-          echo "registry 复核超时（8 轮累计约 585s）：npm 传播偶发超过本窗，请本地 npm view 复核后再判，勿直接重发（重发会 409 碰撞）" >&2
+          BODY="$(curl -sf --max-time 30 \
+            "https://registry.npmjs.org/@atlaswork%2fatlasfabric" || true)"
+          if [ -n "$BODY" ]; then GOT_BODY=true; fi
+          TIME_FINAL="$(printf '%s' "$BODY" | jq -r --arg v "$VERSION" '.time[$v] != null' 2>/dev/null || echo false)"
+          if [ "$TIME_FINAL" = "true" ]; then
+            echo "复核超窗（20min）：写路径已在册、读路径滞后——请本地 npm view 复核后再判，勿重发（409 碰撞）" >&2
+          elif [ "$GOT_BODY" != "true" ]; then
+            echo "复核超窗（20min）：探针自身从未取得 packument（网络失败）——结果未知，请本地 curl 复核后再判" >&2
+          else
+            echo "复核超窗（20min）：time 表无收录=写未落（publish exit 0 不代表服务端落账）——可安全重跑 publish（无 409 风险）" >&2
+          fi
           exit 1
