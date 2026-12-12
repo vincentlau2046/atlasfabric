@@ -147,8 +147,20 @@ def _out_true(stdout: str) -> bool:
     return "(true" in (stdout or "")
 
 
-def is_headless(env: Mapping[str, str] | None = None) -> bool:
-    """R-O6-2：无 DISPLAY 且无 WAYLAND_DISPLAY → 无头环境（静默跳过）。"""
+def is_headless(env: Mapping[str, str] | None = None, *,
+                platform: str | None = None) -> bool:
+    """R-O6-2：无 DISPLAY 且无 WAYLAND_DISPLAY → 无头环境（静默跳过）。
+
+    darwin 豁免（M1 真机缺陷修正，2026-12-13）：macOS Aqua 恒有菜单栏，
+    永不设 DISPLAY/WAYLAND_DISPLAY（X11/Wayland 会话概念）——按 Linux 口径
+    判无头会使 darwin 托盘伴侣在 `tray`/`start --tray` 前门静默 exit 0
+    （0.1.24 真机实证：托盘图标不可现，helper 制品与运行时链均完好）。
+    darwin 一律不判无头；图形面可用性由 helper 在场性与降级/fail-visible
+    路径兜底（tray_helper.run 平台归一）。platform 显式注入供测试
+    （同 tray_helper.run 惯例），缺省读 sys.platform。
+    """
+    if (platform if platform is not None else sys.platform) == "darwin":
+        return False
     env = os.environ if env is None else env
     return not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
 

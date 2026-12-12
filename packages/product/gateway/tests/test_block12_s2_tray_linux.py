@@ -64,6 +64,14 @@ class HeadlessSkipTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(fake.calls), 1)  # 进到了 watcher 探测
 
+    def test_darwin_platform_never_headless(self):
+        # M1 真机缺陷修正（2026-12-13）：macOS Aqua 恒有菜单栏，永不设
+        # DISPLAY/WAYLAND_DISPLAY（X11/Wayland 会话概念）——不得按 Linux
+        # 口径判无头（否则 darwin 托盘前门静默 exit 0、图标不可现）。
+        # platform 显式注入（同 tray_helper.run 惯例）；Linux 口径由上测钉。
+        self.assertFalse(tray_linux.is_headless({}, platform="darwin"))
+        self.assertFalse(tray_linux.is_headless(platform="darwin"))
+
 
 class GdbusMissingTest(unittest.TestCase):
     def test_gdbus_missing_fail_visible(self):

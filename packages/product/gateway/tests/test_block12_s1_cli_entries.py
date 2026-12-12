@@ -97,6 +97,19 @@ class TrayCommandTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(out, "")
 
+    def test_darwin_gate_reaches_backend(self):
+        # M1 真机缺陷修正（2026-12-13）：darwin Aqua 永不设 DISPLAY——无头
+        # 门不得按 Linux 口径静默跳过，前门须放行进 tray_helper.run 分派
+        # （0.1.24 真机实证：tray 于 macOS 静默 exit 0、托盘图标不可现）。
+        with unittest.mock.patch.dict(os.environ, {}, clear=True), \
+             unittest.mock.patch("atlasfabric_gateway.__main__.sys.platform",
+                                 "darwin"), \
+             unittest.mock.patch("atlasfabric_gateway.tray_helper.run",
+                                 return_value=0) as trun:
+            code, _ = _run_main(["tray", "--root", str(self.root)])
+        self.assertEqual(code, 0)
+        trun.assert_called_once()
+
     def test_dispatch_to_tray_backend(self):
         # S3 归一：__main__ 分派 tray_helper.run（平台回退/降级在后端内部，
         # 由 test_block12_s3_tray_helper.py 钉）
