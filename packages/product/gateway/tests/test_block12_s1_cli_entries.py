@@ -91,9 +91,13 @@ class TrayCommandTest(unittest.TestCase):
 
     def test_headless_silent_skip(self):
         # R-O6-2：无 DISPLAY 且无 WAYLAND_DISPLAY → 静默 exit 0、零输出
+        # 平台纪律（#121）：本测钉 Linux 无头语义——显式注入 linux（darwin
+        # 门放行语义由 test_darwin_gate_reaches_backend 钉，彼测不会假绿）。
         with unittest.mock.patch(
                 "atlasfabric_gateway.tray_linux.run",
-                side_effect=AssertionError("无头环境不得进入托盘运行")):
+                side_effect=AssertionError("无头环境不得进入托盘运行")), \
+             unittest.mock.patch("atlasfabric_gateway.__main__.sys.platform",
+                                 "linux"):
             code, out = _run_main(["tray", "--root", str(self.root)], env={})
         self.assertEqual(code, 0)
         self.assertEqual(out, "")
