@@ -20,3 +20,5 @@
   - MP06（D6/D7）：①候选级启停=候选对象加 enabled 字段（缺省 true；旧配置无字段=启用，保存时显式化）——选择器排除但保留行与 ID；与 first_only 关系=停用候选不参与"排序第一项"资格；全停=选择器 no_ready_target 既有语义+面板明确提示。②六预设=纯前端映射（priority_failover+locations/cross 组合），固定首选=first_only；不新增网关策略枚举。
   - MP08（D10）：dry-run 既有零推理语义保持；真实测试=用户显式点「实发测试」→ 走池路径 1-token（max_tokens=1）+ 费用提示；结果对照 /api/requests 行。Responses 协议标注"复用 openai 桥语义"。
 - 教训入账：进程级冷却注册表跨 GatewayFixture 存续——测试 provider 重名会被前轮 401 冷却指纹污染（改名规避；fixture 级重置提案挂 P3 与 Mac 商）。
+- 2026-12-14 MP06 全落（895fa05，730/730）：网关侧排除+validate 透传（1569 绿）+前端六预设/启停行（32 绿）。
+- 待办：MP08（server 管理面实发端点设计：admin-surface 1-token 内部执行+账行对照——实现在下迭代，账本承状态）；MP09 联合验收（四视口双主题/升级重启/CLI 对照——需 Mac 协同）；CI 监控 895fa05。
