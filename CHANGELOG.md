@@ -4,6 +4,12 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.28] - 2026-12-13
+
+> **版本序注记（V2 方案 A 生效，用户 2026-12-13 批）**：本节起 root CHANGELOG 锚定产品版本号；0.1.35 以前为仓内序（历史条目保留不改写）。
+
+- 产品包 0.1.28（e2e 平台分层实施，#121 方案 A）：单体 product-e2e.sh 收敛为编排器+三层套件（common 双端同绿/linux/darwin，common 平台 lint 门 CI 化，台账 SKIP(platform) 单列，步骤编号与对账口径保全）+ pytest 平台纪律首批（headless 两测显式注入，darwin 测试债清账）+ darwin 可移植性收编（Mac 复验 D1 stat_mode/D3 brace 全角 14 处+lint 双钉/M1/M2）——质量计划 P1 首块（Q01 前置）。
+
 ## [0.1.35] - 2026-12-13（正式发布） - 2026-12-13
 
 - 产品包 0.1.27（linux ELF 助手对称贡献）：`contrib/linux/af-tray-helper` 工件入库（gcc 15.2.0 -O2，双独立编译逐字同 `b351737c…2663`，build-info 全记录）+ 白名单双树双锁 linux 侧兑现（staging 统一双树按 rt.name 锚定 allowKey）+ e2e 36b 缺席路径改显式覆盖——R-O6-5 linux/darwin 供应链对称收官。发布链：tag `v0.1.27` @ aa883c9，双端验收全件逐字同（30907ff2…902b/tar 层 bb478537…8ec），publish run 49095701243 success，三验 PASS（ELF 装树差异点实证）；零网络依赖对账链首次全程跑通（双 tarball 跨机预送，8 分钟对账）。

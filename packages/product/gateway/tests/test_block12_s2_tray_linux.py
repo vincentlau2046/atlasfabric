@@ -50,8 +50,12 @@ _NO_SLEEP = lambda _s: None  # noqa: E731
 class HeadlessSkipTest(unittest.TestCase):
     def test_headless_silent_skip(self):
         # R-O6-2：无 DISPLAY 且无 WAYLAND_DISPLAY → 静默 exit 0，零 gdbus 调用
-        fake = FakeGdbus()
-        code, out, err = _run(root="/tmp/x", port=9200, runner=fake, env={})
+        # 平台纪律（#121）：本测钉 Linux 无头语义——显式注入 linux，darwin 上
+        # 不挂死（darwin 豁免语义由 test_darwin_platform_never_headless 钉）。
+        with unittest.mock.patch("atlasfabric_gateway.tray_linux.sys.platform",
+                                 "linux"):
+            fake = FakeGdbus()
+            code, out, err = _run(root="/tmp/x", port=9200, runner=fake, env={})
         self.assertEqual(code, 0)
         self.assertEqual(fake.calls, [])
         self.assertEqual(out, "")
