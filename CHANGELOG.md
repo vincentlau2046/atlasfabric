@@ -4,9 +4,9 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
-## [0.1.33] - 2026-12-13
+## [0.1.33] - 2026-12-13（正式发布） - 2026-12-13
 
-- 产品包 0.1.25（M1 真机缺陷修正波）：①darwin 托盘无头门平台感知——`is_headless` 不再按 Linux DISPLAY 口径判 darwin 无头（0.1.24 真机实证 tray 静默 exit 0、图标不可现；Mac 评审通过+合入后 M1 免绕门复验 PASS）；②托盘菜单动作体接线（Bug C）——两托盘路径此前均未传 handler、动作静默 no-op，现接线 open_webui/copy_api_base（只读对，URL 口径与 open 命令/启动器 api_url 同源）+ owned stop_gateway（A08 双重防御），dispatch 未接线/异常改 stderr fail-visible，start/restart_gateway 设计张力另账；③JS 启动器 `start --tray` 旗标透传（Bug A）——parseArgs/buildStartArgs 全链补旗标位，e2e 新步 36g/36h 钉。
+- 产品包 0.1.25（M1 真机缺陷修正波）：①darwin 托盘无头门平台感知——`is_headless` 不再按 Linux DISPLAY 口径判 darwin 无头（0.1.24 真机实证 tray 静默 exit 0、图标不可现；Mac 评审通过+合入后 M1 免绕门复验 PASS）；②托盘菜单动作体接线（Bug C）——两托盘路径此前均未传 handler、动作静默 no-op，现接线 open_webui/copy_api_base（只读对，URL 口径与 open 命令/启动器 api_url 同源）+ owned stop_gateway（A08 双重防御），dispatch 未接线/异常改 stderr fail-visible，start/restart_gateway 设计张力另账；③JS 启动器 `start --tray` 旗标透传（Bug A）——parseArgs/buildStartArgs 全链补旗标位，e2e 新步 36g/36h 钉。发布链：tag `v0.1.25` @ bc11b5c，双端验收全件逐字节同（765314fd…5a38/tar 层 5a05ce58…f8e4/助手 09698c64…dca3 三对账全同），publish run 49069480270 复合判据第二战通过，三验 PASS（CDN 读滞后 2min 等收敛取证+正源 install smoke）。
 
 ## [0.1.32] - 2026-12-13（正式发布） - 2026-12-13
 
