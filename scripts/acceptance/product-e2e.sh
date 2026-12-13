@@ -19,7 +19,7 @@ case "$(uname -s | tr '[:upper:]' '[:lower:]')" in
   *) echo "FATAL: 未知平台 $(uname -s)" >&2; exit 2 ;;
 esac
 OTHER_PLATFORM=$([ "$PLATFORM" = "linux" ] && echo darwin || echo linux)
-echo "== e2e platform: $PLATFORM（tgz 见 fixtures 输出）"
+echo "== e2e platform: ${PLATFORM}（tgz 见 fixtures 输出）"
 
 # ---- fixtures（T/端口/trap——父壳层）+ 库（账本+helpers）----
 source "$E2E_DIR/fixtures.sh"
@@ -50,10 +50,10 @@ echo "== 套件：common（双端必须同绿）"
 # （GW_ROOT 跨套件丢失 55/3→5/14 回归的根因——M1 教训同型：实证先于推断。）
 for f in $(ls "$E2E_DIR"/common/*.sh | sort); do run_suite_file "$f"; source "$T/.env.last" 2>/dev/null || true; done
 
-echo "== 套件：$PLATFORM（本平台）"
+echo "== 套件：${PLATFORM}（本平台）"
 for f in $(ls "$E2E_DIR/$PLATFORM"/*.sh 2>/dev/null | sort); do run_suite_file "$f"; source "$T/.env.last" 2>/dev/null || true; done
 
-echo "== 套件：$OTHER_PLATFORM（异平台——SKIP(platform) 入台账）"
+echo "== 套件：${OTHER_PLATFORM}（异平台——SKIP(platform) 入台账）"
 for f in $(ls "$E2E_DIR/$OTHER_PLATFORM"/*.sh 2>/dev/null | sort); do skip_platform "$(basename "$f")"; done
 
 # ---- 汇总（账本读回；退出码 = FAIL 数）----
@@ -68,6 +68,6 @@ fi
 if [ "$FAIL_N" -eq 0 ]; then
   echo "PRODUCT-E2E PASS"
 else
-  echo "PRODUCT-E2E FAIL（$FAIL_N）" >&2
+  echo "PRODUCT-E2E FAIL（${FAIL_N}）" >&2
 fi
 exit "$FAIL_N"

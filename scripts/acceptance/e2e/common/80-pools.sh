@@ -50,7 +50,7 @@ curl -sf -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
   -d '{"model":"fabric-pf","messages":[{"role":"user","content":"hi"}]}' \
   | grep -q "atlasfabric-e2e-ok" || fail_exit "30a 池实发响应异常"
 ROW30_CODE="$(curl -sS -o "$T/row30.json" -w '%{http_code}' "http://127.0.0.1:$GW_PORT/api/requests?limit=3")" || true
-[ "$ROW30_CODE" = "200" ] || fail_exit "30a GET /api/requests 状态 $ROW30_CODE（体：$(head -c 400 "$T/row30.json" 2>/dev/null)）"
+[ "$ROW30_CODE" = "200" ] || fail_exit "30a GET /api/requests 状态 ${ROW30_CODE}（体：$(head -c 400 "$T/row30.json" 2>/dev/null)）"
 ROW30="$(node -e "const j=JSON.parse(require('fs').readFileSync('$T/row30.json','utf8'));const r=j.requests[0];console.log([r.model,r.upstream,r.status].join(' '))")"
 # A-PS3（0.1.17）：请求账 model 列记物理目标（cloud=provider/model_id），
 # 池逻辑名在 upstream=pool:<候选> 与 pool_summary——物理落点可见语义保持

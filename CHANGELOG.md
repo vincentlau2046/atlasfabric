@@ -8,7 +8,7 @@
 
 > **版本序注记（V2 方案 A 生效，用户 2026-12-13 批）**：本节起 root CHANGELOG 锚定产品版本号；0.1.35 以前为仓内序（历史条目保留不改写）。
 
-- 产品包 0.1.28（e2e 平台分层实施，#121 方案 A）：单体 product-e2e.sh 收敛为编排器+三层套件（common 双端同绿/linux/darwin，common 平台 lint 门 CI 化，台账 SKIP(platform) 单列，步骤编号与对账口径保全）+ pytest 平台纪律首批（headless 两测显式注入，darwin 测试债清账）——质量计划 P1 首块（Q01 前置）。
+- 产品包 0.1.28（e2e 平台分层实施，#121 方案 A）：单体 product-e2e.sh 收敛为编排器+三层套件（common 双端同绿/linux/darwin，common 平台 lint 门 CI 化，台账 SKIP(platform) 单列，步骤编号与对账口径保全）+ pytest 平台纪律首批（headless 两测显式注入，darwin 测试债清账）+ darwin 可移植性收编（Mac 复验 D1 stat_mode/D3 brace 全角 14 处+lint 双钉/M1/M2）——质量计划 P1 首块（Q01 前置）。
 
 ## [0.1.35] - 2026-12-13（正式发布） - 2026-12-13
 

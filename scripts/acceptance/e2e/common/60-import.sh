@@ -1,5 +1,5 @@
 # 26. 观测数据域导入（0.1.8 ④）：合成观测源 → 预览聚合 → 确认门 → 台账 → noop
-#     夹具复用 $IFROOT：request_log.db（request_log 2 行 + device_power_samples 1 行）
+#     夹具复用 ${IFROOT}：request_log.db（request_log 2 行 + device_power_samples 1 行）
 #     + token-stats.json（1 源 1 天）——全部合成脱敏（if-model-* 为占位名）。
 python3 - "$IFROOT" <<'PY'
 import json, os, sqlite3, sys

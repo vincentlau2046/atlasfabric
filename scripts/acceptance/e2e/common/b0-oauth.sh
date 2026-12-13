@@ -25,7 +25,7 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 case "$OAUTH_PORT" in ''|*[!0-9]*) fail_exit "35 合成 OAuth 桩未就绪（无端口）";; esac
-echo "== 35 合成桩就绪（OAuth 随机端口 :$OAUTH_PORT + 限流头桩 :$RL_PORT）"
+echo "== 35 合成桩就绪（OAuth 随机端口 :$OAUTH_PORT + 限流头桩 :${RL_PORT}）"
 
 # 35a provider + 数据面一击（合成限流响应头经直路云转发）
 curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/cloud/providers" \
@@ -80,7 +80,7 @@ for _ in $(seq 1 20); do
   [ "$ST35" = "done" ] && break
   sleep 0.2
 done
-expect_eq "$ST35" "done" "35d device flow 未完成（轮询态 $ST35）"
+expect_eq "$ST35" "done" "35d device flow 未完成（轮询态 ${ST35}）"
 
 # 35e 掩码账号清单 + 账号文件 0600（不读不印文件内容——脱敏红线）
 ACCTS35="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/oauth/accounts")"
@@ -93,7 +93,7 @@ echo "$ACCTS35" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()
   console.log(a.account_id);
 })" > "$T/acct35" || fail_exit "35e 掩码账号清单断言失败"
 ACCT35="$(cat "$T/acct35")"
-MODE35="$(stat -c '%a' "$GW_ROOT/secrets/oauth/$ACCT35.json")"
+MODE35="$(stat_mode "$GW_ROOT/secrets/oauth/$ACCT35.json")"
 expect_eq "$MODE35" "600" "35e oauth 账号文件权限应 600"
 
 # 35f Codex 原生窗口（合成 access 寿命 1s → 强制刷余量必然走单飞刷新）+

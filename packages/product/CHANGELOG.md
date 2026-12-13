@@ -7,6 +7,7 @@
 ### 新增
 - **e2e 平台分层（#121 方案 A 实施）**：单体 `product-e2e.sh`（1604 行）收敛为**编排器+三层套件**——编排器只做平台探测/套件选择/台账汇总（自身零断言，退出码=FAIL 数）；`e2e/common/*`（双端必须同绿，14 套件）+ `e2e/linux/*`（docker 全链/36a-c 托盘 linux 语义/deploy os 断言）+ `e2e/darwin/*`（deploy os 断言/zsh 语义回归）。**common 平台 lint 门**（CI：uname/OSL/平台字符串比较命中即 fail——合成 pack-id 数据串豁免，裁决字面按语义收窄已记账）；台账 SKIP(platform) 单列不算绿不算红；步骤编号与 pass/fail 文案原样保全（外部对账口径不变）。子壳隔离+**文件账本**（.ledger）+ set -a/export -p 快照回灌过墙——**回灌必须在主循环顶层**（函数内 declare -x=局部即弃，本次调试实证入档）。
 - **pytest 平台纪律首批**（#121 §4）：`test_headless_silent_skip` 两处（s2/s1）显式注入 linux 语义——darwin 上不再挂死/快速失败（0.1.27 批次遗留测试债清账）；darwin 豁免语义由既有 darwin 测钉不变。
+- **darwin 可移植性收编**（#124 Mac 复验 D1/D3+M1/M2）：e2e 脚本 `$VAR` 紧邻全角字节 14 处全量 `${VAR}` 包裹（bash 3.2 变量名并入地雷，linux UTF-8 不可见）；`stat_mode()` 入 lib.sh（能力探测分支，BSD/GNU 同形权限位输出），common 层 GNU `stat -c` 清除；CI lint 增两条纯文本钉（全角紧邻/common 内 stat -c）；fixtures 缺 tgz 路径改内联 FATAL（先于 lib source 不可用 lib 函数——M1）；剪贴板测试平台注入（M2，纪律家族第三处）。
 
 ## [0.1.27] - 2026-12-13（正式发布） — 2026-12-13（linux ELF 助手对称贡献）
 

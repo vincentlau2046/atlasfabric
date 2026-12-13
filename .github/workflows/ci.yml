@@ -102,5 +102,14 @@ jobs:
           if grep -rnE '\buname\b|\bOSL\b|platform\.[oO]s|== ?["'"'"']?(darwin|linux)|!= ?["'"'"']?(darwin|linux)|case .*(darwin|linux)|\$OSTYPE' scripts/acceptance/e2e/common/ scripts/acceptance/e2e/lib.sh scripts/acceptance/e2e/fixtures.sh; then
             echo "common 层含平台逻辑（#121 铁律——平台期望值入 e2e/darwin|linux/）" >&2; exit 1
           fi
+          # #124 Mac 复验 D3/D1 钉（纯文本规则，linux lint 即可扫 darwin/bash3.2 实害）：
+          # D3——$VAR 紧跟高位字节（bash 3.2 将其并入变量名→unbound；linux UTF-8 不可见）
+          if grep -rnP '\$[A-Za-z_][A-Za-z0-9_]*(?=[^\x00-\x7f{])' scripts/acceptance/e2e/common/ scripts/acceptance/e2e/darwin/ scripts/acceptance/e2e/linux/ scripts/acceptance/product-e2e.sh; then
+            echo "e2e 脚本含 \$VAR 紧邻全角字节（bash 3.2 变量名并入——一律 \${VAR} 包裹）" >&2; exit 1
+          fi
+          # D1——common 层 GNU stat（darwin 无 -c；平台分支唯一许可位=lib.sh stat_mode）
+          if grep -rn 'stat -c' scripts/acceptance/e2e/common/; then
+            echo "common 层 GNU stat -c（darwin 必挂——改调 lib.sh stat_mode）" >&2; exit 1
+          fi
       - name: product e2e (block 1-5a regression matrix)
         run: bash scripts/acceptance/product-e2e.sh

@@ -29,6 +29,19 @@ sha256_file() {
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
+# stat_mode FILE —— 权限位输出（与 GNU `stat -c '%a'` 同形：600/755/2755…）。
+# #124 D1（Mac 复验）：common 层原用 GNU-only `stat -c`，darwin 必挂。分支用
+# **能力探测**而非 uname——本库禁平台逻辑（CI lint 钉，#121 铁律）；BSD stat
+# 认 `-f '%p'`（全模八进制），GNU stat 认 `-c '%a'`（原生权限位）。
+stat_mode() {
+  local m
+  if m="$(stat -f '%p' "$1" 2>/dev/null)"; then
+    printf '%o\n' $(( 0$m & 07777 ))  # BSD 全模八进制 → 权限位（0600→600）
+  else
+    stat -c '%a' "$1"
+  fi
+}
+
 json_field() { # json_field <field> —— stdin JSON
   node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j[process.argv[1]])})" "$1"
 }

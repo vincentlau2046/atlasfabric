@@ -18,7 +18,9 @@ RL_PORT=9193   # 块10 O4 步 35：限流响应头桩（ratelimit 模式）
 OAUTH_PORT=""  # 步 35：合成 OAuth 桩实际端口（随机端口 stdout 取；套件内赋值）
 export TGZ GW_PORT STUB_PORT PF_PORT FO_PORT DUAL_PORT RL_PORT OAUTH_PORT
 
-[ -f "$TGZ" ] || fatal_exit "tarball 不存在: $TGZ"
+# M1（#124 Mac 复验）：此处先于 lib.sh source（lib source 时即需 $T），
+# 不可用 lib 的 fatal_exit——行为对齐（FATAL+exit 2），不等账本面。
+[ -f "$TGZ" ] || { echo "FATAL: tarball 不存在: $TGZ" >&2; exit 2; }
 
 T="$(mktemp -d)"
 export T

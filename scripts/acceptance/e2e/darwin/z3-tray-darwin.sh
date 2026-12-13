@@ -7,5 +7,5 @@
 OUT="$(env -u DISPLAY -u WAYLAND_DISPLAY ATLASFABRIC_TRAY_HELPER=/nonexistent/af-tray-helper \
   "$GATEWAY_BIN" tray --root "$GW_ROOT" --port "$GW_PORT" 2>&1)" \
   || fail_exit "36-darwin helper 缺席应降级 rc 0"
-echo "$OUT" | grep -q "降级" || fail_exit "36-darwin 应输出降级 JSON（实得: $OUT）"
+echo "$OUT" | grep -q "降级" || fail_exit "36-darwin 应输出降级 JSON（实得: ${OUT}）"
 pass "36-darwin helper 缺席 → 降级 no-op rc 0（darwin 门豁免语义在链）"

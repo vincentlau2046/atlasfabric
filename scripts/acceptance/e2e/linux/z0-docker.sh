@@ -91,7 +91,7 @@ PYEOF
     docker build --pull=false --build-arg BASE_IMG="$BASE_IMG" \
       --build-arg LISTEN_PORT="$PORT34" \
       -t af-synthetic/stub-engine:0.1.20 "$CTX34" >/dev/null \
-      || fail_exit "34 合成镜像构建失败（BASE=$BASE_IMG）"
+      || fail_exit "34 合成镜像构建失败（BASE=${BASE_IMG}）"
     START34="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/llm.stub-docker/start" \
       | PACKS_JQ "j=>[j.status,String(j.container_id||'').length>0].join(' ')")"
     expect_eq "$START34" "started true" "34 容器启动缺项"
@@ -114,7 +114,7 @@ PYEOF
     expect_eq "$REM34" "llm.stub-docker removed" "34 卸载缺项"
     ENG34="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/engines" | PACKS_JQ "j=>String('llm.stub-docker' in j.engines)")"
     expect_eq "$ENG34" "false" "34 卸载后桥条目应消失"
-    pass "34 docker 容器引擎全链（安装 override→桥写 spec→start→数据面→stop→卸载；镜像本地合成不外拉，BASE=$BASE_IMG）"
+    pass "34 docker 容器引擎全链（安装 override→桥写 spec→start→数据面→stop→卸载；镜像本地合成不外拉，BASE=${BASE_IMG}）"
   fi
 fi
 

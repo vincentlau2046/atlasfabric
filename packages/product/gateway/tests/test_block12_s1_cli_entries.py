@@ -186,7 +186,10 @@ class TrayActionHandlersTest(unittest.TestCase):
 
     def test_copy_api_base_writes_clipboard(self):
         # API 基址口径 = OpenAI 兼容面 http://127.0.0.1:<port>/v1
+        # 平台注入（#121 纪律家族第三处，#124 M2）：钉 linux 语义——darwin 上
+        # 该测不再走 pbcopy 分支假红
         with unittest.mock.patch.dict(os.environ, {}, clear=True), \
+             unittest.mock.patch("sys.platform", "linux"), \
              unittest.mock.patch(
                  "atlasfabric_gateway.__main__.subprocess.run") as run_:
             self._handlers(port=9313)["copy_api_base"]()

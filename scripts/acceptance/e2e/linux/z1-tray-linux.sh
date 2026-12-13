@@ -1,7 +1,7 @@
 # 36a 无头：无 DISPLAY/WAYLAND_DISPLAY → rc 0 零输出
 OUT36A="$(env -u DISPLAY -u WAYLAND_DISPLAY "$GATEWAY_BIN" tray \
   --root "$GW_ROOT" --port "$GW_PORT" 2>&1)" || fail_exit "36a 无头 tray 应 rc 0"
-[ -z "$OUT36A" ] || fail_exit "36a 无头 tray 应零输出（实得: $OUT36A）"
+[ -z "$OUT36A" ] || fail_exit "36a 无头 tray 应零输出（实得: ${OUT36A}）"
 pass "36a tray 无头静默跳过（R-O6-2）"
 
 WATCHER36="$(gdbus call --session --dest org.freedesktop.DBus --object-path \
@@ -24,13 +24,13 @@ else
   # 36b helper 缺席（0.1.27 起 ELF 入树——显式覆盖模拟缺席）→ gdbus 骨架回退静默 0
   OUT36B="$(env -u WAYLAND_DISPLAY ATLASFABRIC_TRAY_HELPER=/nonexistent/af-tray-helper DISPLAY=:1 "$GATEWAY_BIN" tray \
     --root "$GW_ROOT" --port "$GW_PORT" 2>&1)" || fail_exit "36b helper 缺席降级应 rc 0"
-  [ -z "$OUT36B" ] || fail_exit "36b 降级链应静默（实得: $OUT36B）"
+  [ -z "$OUT36B" ] || fail_exit "36b 降级链应静默（实得: ${OUT36B}）"
   pass "36b tray helper 缺席 → linux gdbus 骨架回退静默 0（无 watcher 环境）"
   # 36c 覆盖路径显式不存在 → 同一降级语义
   OUT36C="$(env -u WAYLAND_DISPLAY ATLASFABRIC_TRAY_HELPER=/nonexistent/af-tray-helper DISPLAY=:1 \
     "$GATEWAY_BIN" tray --root "$GW_ROOT" --port "$GW_PORT" 2>&1)" \
     || fail_exit "36c 覆盖路径不存在降级应 rc 0"
-  [ -z "$OUT36C" ] || fail_exit "36c 降级链应静默（实得: $OUT36C）"
+  [ -z "$OUT36C" ] || fail_exit "36c 降级链应静默（实得: ${OUT36C}）"
   pass "36c tray ATLASFABRIC_TRAY_HELPER 指向缺席制品 → 同一降级语义"
 fi
 
