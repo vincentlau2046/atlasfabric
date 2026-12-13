@@ -12,7 +12,11 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge, Card, Drawer } from "@atlaswork/ui-kit";
 import {
+  candidateLabel,
+  candidateFromCatalogKey,
+  catalogKeysOf,
   dryRunPool,
+  fetchPoolServableModels,
   fetchPoolsCatalog,
   fetchPoolsStatus,
   fetchPoolsView,
@@ -26,31 +30,39 @@ import { apiErrorMessage } from "../api/client";
 import { buildConnectSnippet } from "./connectSnippets";
 import "./workbenches.css";
 
-/** 池内候选 → 目录键投影（local:<model> ｜ cloud:<provider>/<model>）。 */
-function candidateKey(c: PoolCandidate): string {
-  return c.kind === "local" ? `local:${c.model_name ?? ""}` : `cloud:${c.provider}/${c.model_id ?? ""}`;
-}
-
-/** 目录键 → 新候选（与既有池编辑页同构造）。 */
-function candidateFromCatalogKey(key: string, id: string, priority: number): PoolCandidate | null {
-  const colon = key.indexOf(":");
-  const kind = key.slice(0, colon);
-  const rest = key.slice(colon + 1);
-  if (kind === "local") {
-    const model = rest;
-    if (!model) return null;
-    return { id, priority, kind: "local", model_name: model };
-  }
-  if (kind === "cloud") {
-    const [provider, model] = rest.split("/");
-    if (!provider || !model) return null;
-    return { id, priority, kind: "cloud", provider, model_id: model };
-  }
-  return null;
-}
-
 function primarySorted(pool: PoolDef): PoolCandidate[] {
   return [...pool.candidates].sort((a, b) => a.priority - b.priority);
+}
+
+/** 0.1.29 F04（#128 评审）：池健康五态——按**配置首选**对照（而非过滤后
+ * ordered[0]，首选冷却次选命中不得显示主力直达）。 */
+export type PoolHealth =
+  | { state: "loading" } | { state: "unknown" }
+  | { state: "disabled" } | { state: "unavailable"; reason: string }
+  | { state: "degraded"; reason: string } | { state: "direct" };
+
+export function poolHealth(
+  pool: PoolDef | undefined,
+  sel: { error: string | null; chosen: { id: string } | null;
+         decisions: { candidate_id: string; included: boolean; reason: string }[] } | undefined,
+): PoolHealth {
+  if (!pool) return { state: "unknown" };
+  if (!pool.enabled) return { state: "disabled" };
+  if (!sel) return { state: "loading" };
+  if (sel.error) return { state: "unavailable", reason: sel.error };
+  if (!sel.chosen) return { state: "unknown" };
+  const configuredFirst = primarySorted(pool)[0]?.id;
+  const excluded = sel.decisions.filter((d) => !d.included).map((d) => d.reason);
+  if (configuredFirst != null && sel.chosen.id !== configuredFirst) {
+    return {
+      state: "degraded",
+      reason: [
+        `首选未就绪 → 当前由（${sel.chosen.id}）接流`,
+        ...excluded,
+      ].filter(Boolean).join("；"),
+    };
+  }
+  return { state: "direct" };
 }
 
 export function PoolsWorkbench() {
@@ -69,16 +81,33 @@ export function PoolsWorkbench() {
   const [verdict, setVerdict] = useState<PoolsMutationVerdict | null>(null);
   const [addSel, setAddSel] = useState<Record<string, string>>({});
   const [dryruns, setDryruns] = useState<Record<string, (DryRunResult | null)[]> | null>(null);
+  // 0.1.29 F03：默认展开完整配置队列 + 一键可服务清单（发现接口不替代队列）
+  const [queueClosed, setQueueClosed] = useState<Set<string>>(new Set());
+  const [servable, setServable] = useState<Record<string, string>>({});
+
+  const queueOpen = (name: string) => !queueClosed.has(name);
+  const toggleQueue = (name: string) => {
+    setQueueClosed((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name); else next.add(name);
+      return next;
+    });
+  };
+  const loadServable = async (name: string) => {
+    try {
+      const { data } = await fetchPoolServableModels(name);
+      setServable((prev) => ({ ...prev, [name]:
+        data.data.length ? data.data.map((m) => m.id).join("、") : "（空——无就绪候选）" }));
+    } catch (e) {
+      setServable((prev) => ({ ...prev, [name]: `读取失败：${apiErrorMessage(e)}` }));
+    }
+  };
 
   const pools = poolsQ.data?.pools;
   const names = useMemo(() => (pools ? Object.keys(pools).sort() : []), [pools]);
 
-  const isDegraded = (name: string): boolean => {
-    const sel = statusQ.data?.pools[name]?.openai;
-    if (!sel) return false;
-    const first = sel.ordered[0]?.id;
-    return !!sel.error || !sel.chosen || (first != null && sel.chosen.id !== first);
-  };
+  const isDegraded = (name: string): boolean =>
+    poolHealth(pools?.[name], statusQ.data?.pools[name]?.openai).state === "degraded";
 
   const visibleNames = names.filter((name) => {
     const pool = pools?.[name];
@@ -87,7 +116,7 @@ export function PoolsWorkbench() {
     if (!search.trim()) return true;
     const q = search.trim().toLowerCase();
     if (name.toLowerCase().includes(q)) return true;
-    return pool.candidates.some((c) => candidateKey(c).toLowerCase().includes(q));
+    return pool.candidates.some((c) => candidateLabel(c).toLowerCase().includes(q));
   });
 
   const refresh = () => {
@@ -156,13 +185,7 @@ export function PoolsWorkbench() {
   };
 
   const origin = window.location.origin;
-  const catalogKeys = useMemo(() => {
-    const cat = catalogQ.data;
-    return [
-      ...(cat?.local ?? []).flatMap((e) => e.models.map((m) => `local:${e.id}/${m}`)),
-      ...(cat?.cloud ?? []).flatMap((e) => e.models.map((m) => `cloud:${e.name}/${m}`)),
-    ];
-  }, [catalogQ.data]);
+  const catalogKeys = useMemo(() => catalogKeysOf(catalogQ.data), [catalogQ.data]);
 
   return (
     <div className="af-product" style={{ maxWidth: "none" }} data-testid="workbench-pools">
@@ -222,7 +245,7 @@ export function PoolsWorkbench() {
               const sel = statusQ.data?.pools[name]?.openai;
               const first = sel?.ordered[0]?.id;
               const degraded = isDegraded(name);
-              const existingKeys = new Set(pool.candidates.map(candidateKey));
+              const existingKeys = new Set(pool.candidates.map(candidateLabel));
               return (
                 <div key={name} className="af-sb__row" data-testid={`sb-row-${name}`}>
                   <div>
@@ -246,6 +269,24 @@ export function PoolsWorkbench() {
                       </p>
                     )}
                   </div>
+                  {queueOpen(name) && (
+                    <ol className="af-sb__hint" data-testid={`sb-queue-out-${name}`}>
+                      {primarySorted(pool).map((c) => {
+                        const d = sel?.decisions.find((x) => x.candidate_id === c.id);
+                        return (
+                          <li key={c.id}>
+                            {candidateLabel(c)} · 来源 {c.kind} · p{c.priority}
+                            {d && !d.included ? ` · ${d.reason}` : d ? " · 就绪" : ""}
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  )}
+                  {servable[name] && (
+                    <p className="af-sb__hint" data-testid={`sb-servable-out-${name}`}>
+                      可服务模型：{servable[name]}
+                    </p>
+                  )}
                   <label className="af-switch" aria-label={`启停 ${name}`}>
                     <input
                       type="checkbox"
@@ -266,7 +307,7 @@ export function PoolsWorkbench() {
                       <option value="">1 次点击切主力…</option>
                       {primarySorted(pool).map((c) => (
                         <option key={c.id} value={`cand:${c.id}`}>
-                          {candidateKey(c)}（现 p{c.priority}）
+                          {candidateLabel(c)}（现 p{c.priority}）
                         </option>
                       ))}
                       {catalogKeys.filter((k) => !existingKeys.has(k)).map((k) => (
@@ -274,7 +315,23 @@ export function PoolsWorkbench() {
                       ))}
                     </select>
                   </label>
-                  <FallbackCell sel={sel} />
+                  <FallbackCell pool={pool} sel={sel} />
+                  <button
+                    type="button"
+                    className="af-btn"
+                    data-testid={`sb-queue-${name}`}
+                    onClick={() => toggleQueue(name)}
+                  >
+                    {queueOpen(name) ? "收起队列" : "展开队列"}
+                  </button>
+                  <button
+                    type="button"
+                    className="af-btn"
+                    data-testid={`sb-servable-${name}`}
+                    onClick={() => void loadServable(name)}
+                  >
+                    可服务模型
+                  </button>
                   <button
                     type="button"
                     className="af-btn"
@@ -308,18 +365,19 @@ export function PoolsWorkbench() {
   );
 }
 
-/** 行内选择/兜底状态格（主力直达 vs 自动兜底计数）。 */
-function FallbackCell({ sel }: { sel: { chosen: { id: string } | null; ordered: { id: string }[]; compatible_count: number } | undefined }) {
-  if (!sel) return <span className="af-sb__hint af-product__muted">决策表加载中…</span>;
-  if (sel.chosen) {
-    const direct = !sel.ordered[0] || sel.chosen.id === sel.ordered[0].id;
-    return (
-      <span className="af-sb__hint">
-        <Badge tone={direct ? "ok" : "warn"}>{direct ? "主力直达" : "自动兜底"}</Badge>
-      </span>
-    );
-  }
-  return <span className="af-sb__hint"><Badge tone="crit">无就绪目标</Badge></span>;
+/** 行内健康状态格（0.1.29 F04 五态：主力直达/自动兜底/不可用/已停用/加载·未知）。 */
+function FallbackCell({ pool, sel }: {
+  pool: PoolDef | undefined;
+  sel: { error: string | null; chosen: { id: string } | null;
+         decisions: { candidate_id: string; included: boolean; reason: string }[] } | undefined;
+}) {
+  const h = poolHealth(pool, sel);
+  if (h.state === "loading") return <span className="af-sb__hint af-product__muted">决策表加载中…</span>;
+  if (h.state === "unknown") return <span className="af-sb__hint"><Badge tone="neutral">状态未知</Badge></span>;
+  if (h.state === "disabled") return <span className="af-sb__hint"><Badge tone="neutral">已停用</Badge></span>;
+  if (h.state === "unavailable") return <span className="af-sb__hint" title={h.reason}><Badge tone="crit">不可用</Badge></span>;
+  if (h.state === "degraded") return <span className="af-sb__hint" title={h.reason}><Badge tone="warn">自动兜底</Badge></span>;
+  return <span className="af-sb__hint"><Badge tone="ok">主力直达</Badge></span>;
 }
 
 /** 右侧编排抽屉（双接入复制 / 预设 / 候选编辑 / 三协议 dry-run）。 */
@@ -408,12 +466,12 @@ function OrchestrateDrawer(props: {
         <ol className="af-product__list">
           {sorted.map((c, idx) => (
             <li key={c.id}>
-              {candidateKey(c)}（p{c.priority}）{" "}
-              <button type="button" className="af-btn" aria-label={`上移 ${candidateKey(c)}`}
+              {candidateLabel(c)}（p{c.priority}）{" "}
+              <button type="button" className="af-btn" aria-label={`上移 ${candidateLabel(c)}`}
                 data-testid={`orch-cand-up-${pool}-${c.id}`}
                 disabled={idx === 0} onClick={() => reorder(c.id, -1)}>↑</button>
               {" "}
-              <button type="button" className="af-btn" aria-label={`下移 ${candidateKey(c)}`}
+              <button type="button" className="af-btn" aria-label={`下移 ${candidateLabel(c)}`}
                 data-testid={`orch-cand-down-${pool}-${c.id}`}
                 disabled={idx === sorted.length - 1} onClick={() => reorder(c.id, 1)}>↓</button>
               {" "}
@@ -432,7 +490,7 @@ function OrchestrateDrawer(props: {
             onChange={(e) => props.onAddSel(e.target.value)}
           >
             <option value="">从全量目录选择…</option>
-            {props.catalogKeys.filter((k) => !def.candidates.some((c) => candidateKey(c) === k))
+            {props.catalogKeys.filter((k) => !def.candidates.some((c) => candidateLabel(c) === k))
               .map((k) => <option key={k} value={k}>{k}</option>)}
           </select>
           <button type="button" className="af-btn" data-testid="orch-cand-add" disabled={!props.addSel} onClick={addCand}>

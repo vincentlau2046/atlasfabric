@@ -311,10 +311,31 @@ def probe_target_reject_reason(url: str) -> str | None:
     return None
 
 
-def probe(url: str, api_key: str, protocol: str, probe_model: str | None = "gpt-4o-mini",
+def masked_auth(api_key: str, protocol: str) -> str:
+    """0.1.29 F07：分阶段记录用脱敏头型（零明文 key）。"""
+    if not api_key:
+        return "unset"
+    tail = api_key[-4:] if len(api_key) >= 4 else "****"
+    if protocol == "anthropic":
+        return f"x-api-key ****{tail} + anthropic-version: 2023-06-01"
+    return f"Bearer ****{tail}"
+
+
+def _probe_grade(status: str) -> str:
+    """0.1.29 F10：探测结果分级（与 pass 门语义分立——429≠正常）。"""
+    return {"ok": "available", "ok_no_listing": "available",
+            "rate_limited": "limited", "auth_failed": "auth_failed",
+            "model_unavailable": "unavailable"}.get(status, "error")
+
+
+def probe(url: str, api_key: str, protocol: str, probe_model: str | None,
           timeout: float = 30.0) -> dict[str, Any]:
     """对 base 探测：列模型 + 1-token 补全。pass = ok|ok_no_listing|rate_limited（IF 词族）。
-    probe_model=None → listing-only（onboarding 连通性：列模型 200 即通过，不猜补全）。"""
+    probe_model=None → listing-only（onboarding 连通性：列模型 200 即通过，不猜补全）。
+    0.1.29（#128 评审 F07/F10/④）：签名去硬编码默认（取值链单写口在 server 侧
+    _cloud_probe_model）；结果增 `stages`（发现/补全分阶段：路径+码+脱敏头型）与
+    `grade`（available/limited/auth_failed/unavailable/unverified_inference/error）；
+    列模型 URL 按协议适配（anthropic 裸 base → /v1/models，尾 /v1 与 openai 不变）。"""
     import urllib.error as _ue
     import urllib.request as _ur
 
@@ -329,10 +350,14 @@ def probe(url: str, api_key: str, protocol: str, probe_model: str | None = "gpt-
             headers["anthropic-version"] = "2023-06-01"
         else:
             headers["Authorization"] = f"Bearer {api_key}"
+    auth_masked = masked_auth(api_key, protocol)
+    stages: dict[str, Any] = {}
     listed = 0
     listing_ok = False
+    listing_path = base + ("/v1/models" if (protocol == "anthropic"
+                                            and not base.endswith("/v1")) else "/models")
     try:
-        req = _ur.Request(base + "/models", headers=headers)
+        req = _ur.Request(listing_path, headers=headers)
         with _ur.urlopen(req, timeout=timeout) as r:
             if r.status == 200:
                 listing_ok = True
@@ -340,25 +365,36 @@ def probe(url: str, api_key: str, protocol: str, probe_model: str | None = "gpt-
                     listed = len(json.loads(r.read()).get("data") or [])
                 except Exception:
                     listed = 0
+        stages["listing"] = {"path": listing_path[len(base):], "protocol": protocol,
+                             "http_status": 200, "auth": auth_masked}
     except _ue.HTTPError as e:
+        stages["listing"] = {"path": listing_path[len(base):], "protocol": protocol,
+                             "http_status": e.code, "auth": auth_masked}
         if e.code in (401, 403):
             return {"status": "auth_failed", "pass": False, "http_status": e.code,
-                    "message": "鉴权失败（检查 key）"}
+                    "message": "鉴权失败（检查 key）", "stages": stages,
+                    "grade": "auth_failed"}
         if e.code == 429:
             return {"status": "rate_limited", "pass": True, "http_status": e.code,
-                    "message": "限流（key 有效性的旁证）"}
+                    "message": "限流（key 有效性的旁证）", "stages": stages,
+                    "grade": "limited"}
         if e.code == 404:
             listing_ok = False  # 无列模型端点：靠补全探测
         # 其余按补全结果判
-    except Exception:
-        pass  # 列表失败不终判：仍试补全（ok_no_listing 语义）
+    except Exception as e:
+        stages["listing"] = {"path": listing_path[len(base):], "protocol": protocol,
+                             "http_status": None, "auth": auth_masked,
+                             "error": str(e)}
+        # 列表失败不终判：仍试补全（ok_no_listing 语义）
     if probe_model is None:
         # listing-only（终审 I-E6）：onboarding 连通性以列模型为准，不猜补全模型
         if listing_ok:
             return {"status": "ok", "pass": True, "http_status": 200,
                     "model_count": listed,
-                    "message": "列模型探针通过（未指定 probe_model，跳过补全）"}
-        return {"status": "error", "pass": False, "message": "列模型不可用（未指定 probe_model）"}
+                    "message": "列模型探针通过（未指定 probe_model，跳过补全）",
+                    "stages": stages, "grade": "unverified_inference"}
+        return {"status": "error", "pass": False, "message": "列模型不可用（未指定 probe_model）",
+                "stages": stages, "grade": "error"}
     # 1-token 补全
     if protocol == "anthropic":
         # A-B11（R-T9-3）：anthropic base 双约定，与直路/池路径同构（IF
@@ -373,22 +409,36 @@ def probe(url: str, api_key: str, protocol: str, probe_model: str | None = "gpt-
         req = _ur.Request(probe_url, data=json.dumps(body).encode(), headers=headers)
         with _ur.urlopen(req, timeout=timeout) as r:
             status = "ok" if listing_ok or listed else "ok_no_listing"
+            stages["completion"] = {"path": probe_url[len(base):], "protocol": protocol,
+                                    "http_status": r.status, "auth": auth_masked,
+                                    "model": probe_model}
             return {"status": status, "pass": True, "http_status": r.status,
-                    "model_count": listed, "message": "探测通过"}
+                    "model_count": listed, "message": "探测通过",
+                    "stages": stages, "grade": "available"}
     except _ue.HTTPError as e:
+        stages["completion"] = {"path": probe_url[len(base):], "protocol": protocol,
+                                "http_status": e.code, "auth": auth_masked,
+                                "model": probe_model}
         if e.code in (401, 403):
             return {"status": "auth_failed", "pass": False, "http_status": e.code,
-                    "message": "鉴权失败（检查 key）"}
+                    "message": "鉴权失败（检查 key）", "stages": stages,
+                    "grade": "auth_failed"}
         if e.code == 429:
             return {"status": "rate_limited", "pass": True, "http_status": e.code,
-                    "message": "限流（key 有效性的旁证）"}
+                    "message": "限流（key 有效性的旁证）", "stages": stages,
+                    "grade": "limited"}
         if e.code == 404:
             return {"status": "model_unavailable", "pass": False, "http_status": e.code,
-                    "message": f"探测模型不可用（{probe_model}）"}
+                    "message": f"探测模型不可用（{probe_model}）", "stages": stages,
+                    "grade": "unavailable"}
         return {"status": "error", "pass": False, "http_status": e.code,
-                "message": f"上游返回 {e.code}"}
+                "message": f"上游返回 {e.code}", "stages": stages, "grade": "error"}
     except Exception as e:
-        return {"status": "error", "pass": False, "message": f"上游不可达：{e}"}
+        stages["completion"] = {"path": probe_url[len(base):], "protocol": protocol,
+                                "http_status": None, "auth": auth_masked,
+                                "model": probe_model, "error": str(e)}
+        return {"status": "error", "pass": False, "message": f"上游不可达：{e}",
+                "stages": stages, "grade": "error"}
 
 
 def probe_passes_for_update(result: dict[str, Any]) -> bool:

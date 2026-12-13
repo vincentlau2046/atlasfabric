@@ -57,6 +57,23 @@ INFERENCE_PATHS = (CHAT_COMPLETIONS, ANTHROPIC_MESSAGES, RESPONSES)
 _POOL_ENTRY_RE = re.compile(
     r"^/pool/([^/]+)/v1/(chat/completions|messages|models)$")
 
+
+def _cloud_probe_model(rec: dict, payload: dict) -> str | None:
+    """0.1.29 F08（#128 评审）：探针模型单写口——显式参数 > 厂家 enabled_models
+    首个（别名/model_specs 短名解析到实际 model_id）> None（listing-only）。
+    终点绝不落公共模型名（硬编码三处收敛于此：provider-test/provider-update/
+    cloud.probe 签名）。"""
+    m = payload.get("probe_model")
+    if not m:
+        enabled = rec.get("enabled_models") or []
+        m = enabled[0] if enabled else None
+    if not m:
+        return None
+    specs = rec.get("model_specs") or {}
+    target = (rec.get("aliases") or {}).get(m, m)
+    spec = specs.get(target) or {}
+    return spec.get("model_id") or target
+
 # S3e-2（安全评审六批 #2）：/api/requests 受限行显式白名单——身份字段
 # （model/upstream/provider/key_name）与原始 pool_summary 留在 detail 门内；
 # 保留面 = 行骨架计数（ts/route/status/耗时/字节/TTFT/tokens；error 为
@@ -1537,6 +1554,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path == "/admin/pools/dry-run":
                 # 块4 T3：真实选择函数的零副差别名（R2）
                 self._handle_pools_dry_run(self._read_body())
+            elif path == "/admin/pools/servable-models":
+                # 0.1.29 F05：管理面池可服务清单投影（与数据面发现同视图）
+                self._handle_pools_servable_models(self._read_body())
             elif path == "/admin/packs/install":
                 self._handle_packs_install(self._read_body())
             elif path == "/admin/packs/uninstall":
@@ -2826,13 +2846,32 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # S4 安全评审：401 异常账 model = 固定路由模板（不落原始池名）
             if not self._guard_api_key("/pool/{name}/v1/models"):
                 return
-            pools_map = config.read_pools(root)["pools"]
-            pool_body = pools_map.get(pool_name)
-            if not isinstance(pool_body, dict):
+            status_body = self._pool_servable_view(pool_name_raw)
+            if status_body is None:
                 self._pool_error_json(CHAT_COMPLETIONS, 400, "unknown_pool",
                                       pool_name,
                                       message=f"Unknown logical model: {pool_name}")
                 return
+            status, body = status_body
+            if status != 200:
+                sel_err = body.get("error") if isinstance(body, dict) else None
+                self._pool_error_json(CHAT_COMPLETIONS, status, sel_err or "no_eligible",
+                                      pool_name,
+                                      message=_pool_no_eligible_message(
+                                          pool_name, body.get("_sel")
+                                          if isinstance(body, dict) else None))
+                return
+            self._json(200, body)
+
+        def _pool_servable_view(self, pool_name_raw: str) -> tuple[int, dict] | None:
+            """0.1.29 F03/F05：池可服务模型视图核心（数据面 /pool/<name>/v1/models
+            与管理面 /admin/pools/servable-models 共用——同一投影，鉴权面各自）。
+            返回 (status, body)；未知池 → None（两调用面各归位错误形）。"""
+            pool_name = f"fabric-{pool_name_raw}"
+            pools_map = config.read_pools(root)["pools"]
+            pool_body = pools_map.get(pool_name)
+            if not isinstance(pool_body, dict):
+                return None
             with _ADMIN_WRITE_LOCK:
                 runtime = pools_mod.build_runtime_view(
                     root, engine_states=self._engine_runtime_states(),
@@ -2855,16 +2894,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         err = sel_by_proto[proto].error
                         break
                 status = _POOL_ERROR_STATUS.get(err, 503)
-                self._pool_error_json(CHAT_COMPLETIONS, status, err, pool_name,
-                                      message=_pool_no_eligible_message(
-                                          pool_name, sel))
-                return
+                return status, {"error": err, "_sel": sel}
             model_protos: dict[str, set] = {}
             for proto, sel in sel_by_proto.items():
                 if sel.error is not None:
                     continue
                 for c in sel.ordered:
-                    mid = c.get("model_name") or c.get("model_id")
+                    # 0.1.29 F02（#128 评审）：physical_model 三类语义对齐
+                    # （pools.py:444-448）——profile 候选的 model 字段不得漏。
+                    mid = (c.get("model_name") or c.get("model_id")
+                           or c.get("model"))
                     if isinstance(mid, str) and mid:
                         model_protos.setdefault(mid, set()).add(proto)
             merged = self._merged_model_view(include_pools=False)
@@ -2873,7 +2912,35 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                      "sources": sorted(merged[mid]["sources"])
                      if mid in merged else ["pool"]}
                     for mid in sorted(model_protos)]
-            self._json(200, {"object": "list", "data": data})
+            return 200, {"object": "list", "data": data}
+
+        def _handle_pools_servable_models(self, body: bytes) -> None:
+            """0.1.29 F05（#128 评审）：管理面池可服务清单投影——本机管理沿用
+            管理面凭据（不新增登录/不反复输数据面密钥）；与数据面发现同视图。
+            未知池 → 404 unknown_pool（管理面形，与 dry-run 同则）；不可用 →
+            503 类结构错误体。零副作用（同 dry-run 判）。"""
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid_json"})
+                return
+            pool_name = payload.get("pool")
+            if not isinstance(pool_name, str) or not pool_name:
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["pool must be non-empty string"]})
+                return
+            view = self._pool_servable_view(
+                pool_name[len("fabric-"):] if pool_name.startswith("fabric-")
+                else pool_name)
+            if view is None:
+                self._json(404, {"error": "unknown_pool", "pool": pool_name})
+                return
+            status, body = view
+            if status != 200:
+                self._json(status, {"error": body.get("error") or "no_eligible",
+                                    "pool": pool_name})
+                return
+            self._json(200, body)
 
         def _handle_v1_models(self) -> None:
             """块4 T6（R7/N5）：数据面模型发现——四源合并视图全量投影
@@ -4005,7 +4072,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             key = self._cloud_key(rec)
             results = []
-            probe_model = payload.get("probe_model") or "gpt-4o-mini"
+            probe_model = _cloud_probe_model(rec, payload)
             timeout = min(rec.get("timeout", 600), 60)
             if rec.get("openai_base"):
                 results.append(dict(cloud_mod.probe(rec["openai_base"], key, "openai",
@@ -4014,9 +4081,24 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 results.append(dict(cloud_mod.probe(rec["anthropic_base"], key, "anthropic",
                                                     probe_model, timeout), base="anthropic"))
             if not results:
-                results = [{"status": "error", "pass": False, "message": "未配置任何 base"}]
+                results = [{"status": "error", "pass": False, "message": "未配置任何 base",
+                            "grade": "unconfigured"}]
+            # 0.1.29 F10：总体分级（all(pass) 不再是唯一呈现面——429≠正常）
+            grades = [r.get("grade", "error") for r in results]
+            if not grades:
+                overall = "unconfigured"
+            elif all(g == "available" for g in grades):
+                overall = "available"
+            elif any(g == "available" for g in grades):
+                overall = "partial"
+            elif all(g in ("unverified_inference", "unconfigured") for g in grades):
+                overall = "unconfigured" if all(g == "unconfigured" for g in grades) else "unverified"
+            elif any(g == "limited" for g in grades):
+                overall = "limited"
+            else:
+                overall = "unavailable"
             self._json(200, {"provider": name, "key_set": bool(key), "results": results,
-                             "ok": all(r["pass"] for r in results)})
+                             "ok": all(r["pass"] for r in results), "overall": overall})
 
         _SPEC_ATTRS = (("supports_vision", bool), ("supports_tools", bool),
                        ("context_window", int), ("max_output_tokens", int),
@@ -4169,7 +4251,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             changed_protocols = {a[:-5] for a in ("openai_base", "anthropic_base") if a in changes}
             if replace_key or clear_key:
                 changed_protocols |= {p for p in ("openai", "anthropic") if rec.get(f"{p}_base")}
-            probe_model = payload.get("probe_model") or "gpt-4o-mini"
+            probe_model = _cloud_probe_model(rec, payload)
             timeout = min(rec.get("timeout", 600), 60)
             for proto in ("openai", "anthropic"):
                 if proto not in changed_protocols:

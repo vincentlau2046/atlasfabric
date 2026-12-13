@@ -19,7 +19,9 @@ const POOLS_VIEW = {
       max_attempts: 3, deadline_ms: 60000,
       candidates: [
         { id: "c1", priority: 1, kind: "cloud", provider: "prov", model_id: "m1" },
-        { id: "c2", priority: 2, kind: "cloud", provider: "prov", model_id: "m2" },
+        { id: "c2", priority: 2, kind: "profile", profile: "u1", model: "pm-1" },
+        { id: "c3", priority: 3, kind: "local", model_name: "lm-1" },
+        { id: "c4", priority: 4, kind: "cloud", provider: "prov" },  // 缺 model_id
       ],
     },
   },
@@ -45,6 +47,33 @@ afterEach(() => {
 });
 
 describe("PoolsPage", () => {
+  it("0.1.29 F01：三支映射（local/cloud/profile）+ 缺失候选显式标注（无 undefined 字面量）", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
+      if (path === "/admin/pools") return jsonResponse(POOLS_VIEW);
+      if (path === "/admin/pools/catalog") return jsonResponse(CATALOG);
+      return jsonResponse({}, 404);
+    }));
+    renderPage();
+    const card = await screen.findByTestId("pool-card-fabric-a");
+    expect(card.textContent).toContain("cloud:prov/m1");
+    expect(card.textContent).toContain("profile:u1/pm-1");
+    expect(card.textContent).toContain("local:lm-1");
+    expect(card.textContent).toContain("候选缺失");
+    expect(card.textContent).not.toContain("undefined");
+    expect(screen.getByTestId("cand-missing-fabric-a-c4")).toBeInTheDocument();
+  });
+
+  it("0.1.29 F01：斜杠 ID 候选（model_id 含 /）构造与回读不劈叉", async () => {
+    // catalog 键 cloud:prov/org.model/v2 → lastIndexOf 拆分：provider=prov/org.model? 
+    // 契约=provider 不含斜杠、model_id 可含——键劈分取最后一段为 model_id。
+    const { candidateFromCatalogKey } = await import("../../api/pools");
+    const c = candidateFromCatalogKey("cloud:prov/org/model", "c9", 1);
+    expect(c).toMatchObject({ kind: "cloud", provider: "prov", model_id: "org/model" });
+    const p = candidateFromCatalogKey("profile:u1/org/model", "c10", 2);
+    expect(p).toMatchObject({ kind: "profile", profile: "u1", model: "org/model" });
+  });
+
   it("导出查询键选项（af- 前缀——同步层失效契约）", () => {
     const opts = poolsPageQueryOptions();
     expect(opts.pools.queryKey[0]).toBe("af-pools");
@@ -66,10 +95,10 @@ describe("PoolsPage", () => {
     expect(screen.getByTestId("pool-budget-fabric-a").textContent).toContain("3");
     const cands = screen.getByTestId("pool-candidates-fabric-a");
     expect(cands.textContent).toContain("prov/m1");
-    expect(cands.textContent).toContain("prov/m2");
-    // 序断言：c1 在 c2 前
+    expect(cands.textContent).toContain("profile:u1/pm-1");
+    // 序断言：c1 在 c2 前（0.1.29 夹具：c2=profile 候选）
     expect(cands.textContent.indexOf("prov/m1"))
-      .toBeLessThan(cands.textContent.indexOf("prov/m2"));
+      .toBeLessThan(cands.textContent.indexOf("profile:u1/pm-1"));
   });
 
   it("下移候选 → PUT 全量 CAS（priority 互换 + expected_revision）", async () => {
@@ -206,6 +235,6 @@ describe("PoolsPage", () => {
     expect(added.kind).toBe("cloud");
     expect(added.provider).toBe("prov");
     expect(added.model_id).toBe("m3");
-    expect(added.priority).toBe(3);
+    expect(added.priority).toBe(5);
   });
 });

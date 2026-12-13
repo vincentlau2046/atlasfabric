@@ -9,12 +9,15 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card } from "@atlaswork/ui-kit";
 import {
+  candidateFromCatalogKey,
+  candidateComplete,
+  candidateLabel,
+  catalogKeysOf,
   dryRunPool,
   fetchPoolsCatalog,
   fetchPoolsView,
   updatePools,
   type PoolsMutationVerdict,
-  type PoolCandidate,
   type PoolDef,
   type DryRunResult,
 } from "../../api/pools";
@@ -25,28 +28,6 @@ export function poolsPageQueryOptions() {
     pools: { queryKey: ["af-pools"] as const, queryFn: fetchPoolsView },
     catalog: { queryKey: ["af-pools-catalog"] as const, queryFn: fetchPoolsCatalog },
   };
-}
-
-/** catalog 选择键 → 候选构造（local:<engine>/<model> ｜ cloud:<provider>/<model>）。 */
-function candidateFromCatalogKey(key: string, id: string, priority: number): PoolCandidate | null {
-  const [kind, rest] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
-  if (kind === "local") {
-    const [engine, model] = rest.split("/");
-    if (!engine || !model) return null;
-    return { id, priority, kind: "local", model_name: model };
-  }
-  if (kind === "cloud") {
-    const [provider, model] = rest.split("/");
-    if (!provider || !model) return null;
-    return { id, priority, kind: "cloud", provider, model_id: model };
-  }
-  return null;
-}
-
-function candidateLabel(c: PoolCandidate): string {
-  return c.kind === "local"
-    ? `local:${c.model_name}`
-    : `cloud:${c.provider}/${c.model_id}`;
 }
 
 export function PoolsPage() {
@@ -108,8 +89,8 @@ export function PoolsPage() {
       let n = cands.length + 1;
       let id = `cand-${n}`;
       while (existing.has(id)) { n += 1; id = `cand-${n}`; }
-      cands.push(candidateFromCatalogKey(key, id, cands.length + 1) ?? null as never);
-      if (cands[cands.length - 1] === null) cands.pop();
+      const c = candidateFromCatalogKey(key, id, cands.length + 1);
+      if (c) cands.push(c);
     });
   };
 
@@ -161,11 +142,7 @@ export function PoolsPage() {
           if (!pool) return null;
           const sorted = [...pool.candidates].sort((a, b) => a.priority - b.priority);
           const dr = dryruns[name];
-          const cat = catalogQ.data;
-          const catKeys = [
-            ...(cat?.local ?? []).flatMap((e) => e.models.map((m) => `local:${e.id}/${m}`)),
-            ...(cat?.cloud ?? []).flatMap((e) => e.models.map((m) => `cloud:${e.name}/${m}`)),
-          ];
+          const catKeys = catalogKeysOf(catalogQ.data);
           return (
             <div key={name} data-testid={`pool-card-${name}`}>
               <h3 data-testid={`pool-name-${name}`}>{name}</h3>
@@ -194,6 +171,9 @@ export function PoolsPage() {
                 {sorted.map((c, idx) => (
                   <li key={c.id}>
                     {candidateLabel(c)} (p{c.priority})
+                    {!candidateComplete(c) && (
+                      <span data-testid={`cand-missing-${name}-${c.id}`}>【候选缺失】</span>
+                    )}
                     <button
                       type="button"
                       disabled={idx === 0}

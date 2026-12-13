@@ -2,7 +2,19 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## [0.1.28] - 2026-12-13（e2e 平台分层实施）
+## [0.1.29] - 2026-12-14（紧急插队块：R1 池页呈现回归 + R2 探测假红三机理）
+
+### 新增
+- **R2 探测层修复（#125 三机理+评审 #128 F06-F10）**：探针模型单写口 `_cloud_probe_model`（显式参数 > 厂家 enabled_models 首个（别名/spec 短名解析到实际 model_id）> listing-only）——三处硬编码 `gpt-4o-mini` 收敛，探测红绝不再由公共模型名制造；列模型 URL 按协议适配（anthropic 裸 base → `/v1/models`，尾 /v1 与 openai 不变）；探测结果**分阶段记录**（发现/补全：路径+码+脱敏头型，零明文 key）与**五级分级**（available/limited/auth_failed/unavailable/unverified_inference）+ 总体 overall（available/partial/limited/unavailable/unconfigured/unverified）——429=限流非正常，双协议一成一败=部分可用；`real-route` 一致性对照为**测试期强制**（单候选池探绿⇔路由绿、回落反例落请求账），运行时不隐式加第二次推理（裁决①B）；池页连通语义与云端页共享模型解析/状态分型、接口分立（dry-run 零上游推理钉）。
+- **R1 池页呈现修复（#125 R1+评审 F01-F05）**：候选类型补 profile 三支映射单写口（local/cloud/profile——显示/搜索/去重/置顶/新增/保存回读共用，**带斜杠 ID** 首斜杠劈分）；缺失候选显式标注「候选缺失」绝不渲染 `undefined` 字面量且**禁止隐藏有效 profile 候选**；池卡默认展开**完整配置队列**（模型/来源/顺位/状态）+ 一键**可服务模型清单**（管理面投影 `/admin/pools/servable-models`——与数据面 `/pool/<name>/v1/models` 同视图，本机管理不输数据面密钥）；池健康五态（主力直达/自动兜底/不可用/已停用/加载·未知）按**配置首选**对照（首选冷却次选命中不再假显示主力直达）；池发现补 profile.model（physical_model 三类语义对齐）。
+- **测试面**：pytest 新增 31（探针矩阵 8 格/四态/管理面投影/一致性对照/零上游钉）+ Playwright 首块 3 场景（首页队列/异常态两态/读失败横幅——真网关伺服单文件 dist）+ e2e common 打包态 provider-test 黑盒步（d0-probe，3 断言）。
+
+## [0.1.28] - 2026-12-13（正式发布） — 2026-12-14（e2e 平台分层实施）
+
+### 发布链记录
+- **tag/Release**：`v0.1.28` @ `5f5ff8e`（#124）；双端验收全件逐字同 sha256=`9a34e396…ccbe`（tar 层 `6af6281f…54a0`）；Mac darwin e2e 60/0/3。
+- **publish**：npm staged 态事件（exit 0 未 finalize→409→约 40min 自行落账）；publish.yml 复核判据 staged 盲区入 P1。
+- **三验**：复合判据/CDN 全件逐字同/install smoke 全 PASS。
 
 ### 新增
 - **e2e 平台分层（#121 方案 A 实施）**：单体 `product-e2e.sh`（1604 行）收敛为**编排器+三层套件**——编排器只做平台探测/套件选择/台账汇总（自身零断言，退出码=FAIL 数）；`e2e/common/*`（双端必须同绿，14 套件）+ `e2e/linux/*`（docker 全链/36a-c 托盘 linux 语义/deploy os 断言）+ `e2e/darwin/*`（deploy os 断言/zsh 语义回归）。**common 平台 lint 门**（CI：uname/OSL/平台字符串比较命中即 fail——合成 pack-id 数据串豁免，裁决字面按语义收窄已记账）；台账 SKIP(platform) 单列不算绿不算红；步骤编号与 pass/fail 文案原样保全（外部对账口径不变）。子壳隔离+**文件账本**（.ledger）+ set -a/export -p 快照回灌过墙——**回灌必须在主循环顶层**（函数内 declare -x=局部即弃，本次调试实证入档）。

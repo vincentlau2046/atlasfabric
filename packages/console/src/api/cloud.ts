@@ -257,6 +257,10 @@ export interface ProviderTestEntry {
   warn: boolean;
   ts: number;
   msg: string;
+  /** 0.1.29 F10（#128 评审）：逐协议分级（grade）+ 总体分级（overall）——
+   * 429=limited 非正常；双协议一成一败=部分可用（不得 all(pass) 归整体不可用）。 */
+  overall?: string;
+  perProtocol?: { base: string; grade: string; status: string; message: string }[];
   /** 块3 T6a（S3）：测试发起时的 provider 配置指纹——渲染时与当前指纹不符
    * 即失效（改配置后旧「通过」不沿用）。升级前存量条目无此字段 → fail-closed。 */
   fingerprint?: string;
@@ -270,6 +274,16 @@ export async function providerTest(provider: string): Promise<ProviderTestRespon
   return data;
 }
 
+const GRADE_ZH: Record<string, string> = {
+  available: "可用", limited: "限流", auth_failed: "受限",
+  unavailable: "不可用", unconfigured: "未配置", unverified_inference: "推理未验证",
+  error: "不可用",
+};
+
+export function gradeZh(grade: string | undefined): string {
+  return GRADE_ZH[grade ?? "error"] ?? (grade || "不可用");
+}
+
 export function summarizeProviderTest(d: ProviderTestResponse): ProviderTestEntry {
   const results = d.results ?? [];
   const statuses = results.map((r) => r.status);
@@ -277,17 +291,45 @@ export function summarizeProviderTest(d: ProviderTestResponse): ProviderTestEntr
   const anyWarn = statuses.some((s) => s === "model_unavailable");
   const ok = !!d.ok;
   const firstBad = results.filter((r) => !r.pass)[0];
+  // F10：逐协议分级（grade 服务端新字段；旧响应按 status 映射回退）
+  const perProtocol = results.map((r, i) => ({
+    base: String(r.base ?? `#${i + 1}`),
+    grade: String(r.grade ?? ({ ok: "available", ok_no_listing: "available",
+                                rate_limited: "limited", auth_failed: "auth_failed",
+                                model_unavailable: "unavailable" } as Record<string, string>)[r.status ?? ""] ?? "error"),
+    status: String(r.status ?? "error"),
+    message: String(r.message ?? ""),
+  }));
+  const overall = typeof d.overall === "string"
+    ? d.overall
+    : (perProtocol.length === 0
+        ? "unconfigured"
+        : perProtocol.every((x) => x.grade === "available")
+          ? "available"
+          : perProtocol.some((x) => x.grade === "available") ? "partial" : "unavailable");
+  const gradeLine = perProtocol
+    .map((x) => `${x.base}：${gradeZh(x.grade)}${x.message ? `（${x.message}）` : ""}`)
+    .join("；");
+  const overallZh: Record<string, string> = {
+    available: "", partial: "（部分可用）", limited: "（限流——非正常）",
+    unavailable: "（不可用）", unconfigured: "（未配置任何 base）",
+    unverified: "（基础连接通过、推理未验证）",
+  };
   return {
     pass: ok,
     warn: !ok && anyWarn && !anyFail,
     ts: Date.now(),
-    msg: ok
-      ? d.key_set
-        ? ""
-        : "Key 未设置（未带鉴权）"
-      : firstBad
-        ? firstBad.message || ""
-        : "",
+    msg: !d.key_set
+      ? `Key 未设置（未带鉴权）${gradeLine ? `；${gradeLine}` : ""}`
+      : gradeLine
+        ? `${gradeLine}${overallZh[overall] ?? ""}`
+        : ok
+          ? ""
+          : firstBad
+            ? firstBad.message || ""
+            : "",
+    overall,
+    perProtocol,
   };
 }
 
