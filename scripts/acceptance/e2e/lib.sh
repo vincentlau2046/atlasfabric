@@ -31,7 +31,7 @@ sha256_file() {
 
 # stat_mode FILE —— 权限位输出（与 GNU `stat -c '%a'` 同形：600/755/2755…）。
 # #124 D1（Mac 复验）：common 层原用 GNU-only `stat -c`，darwin 必挂。分支用
-# **能力探测**而非 uname——本库禁平台逻辑（CI lint 钉，#121 铁律）；BSD stat
+# **能力探测**而非读平台名——本库禁平台逻辑（CI lint 钉，#121 铁律）；BSD stat
 # 认 `-f '%p'`（全模八进制），GNU stat 认 `-c '%a'`（原生权限位）。
 stat_mode() {
   local m
