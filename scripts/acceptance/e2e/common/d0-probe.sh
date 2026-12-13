@@ -51,3 +51,19 @@ grep -q '"grade": "unverified_inference"' "${T}/d0-test3.json" || fail_exit "d0-
 NOMODEL_COMPLETED="$(node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const r=j.results[0];console.log(r.stages&&r.stages.completion?'probed':'listing-only')})" < "${T}/d0-test3.json")"
 expect_eq "${NOMODEL_COMPLETED}" "listing-only" "d0-3 无模型不得外发补全（I-E6 语义保持）"
 pass "d0-3 provider-test 黑盒：无模型 listing-only + 推理未验证分级"
+
+# d0-4 裸 base 约定：openai 面列模型/补全路径含 /v1 前缀（0.1.30 首项——探测⇔路由
+# 路径层一致；0.1.29 残余假红修复的黑盒钉）。stages.path=网关自报请求路径。
+curl -sf -X POST "http://127.0.0.1:${GW_PORT}/admin/cloud/providers" \
+  -H 'Content-Type: application/json' \
+  -d "{\"name\":\"probe-e2e-bare\",\"api_key\":\"sk-probe-e2e-4\",\"openai_base\":\"http://127.0.0.1:${STUB_PORT}\"}" \
+  | grep -q '"added"' || fail_exit "d0-4 加裸 base provider 失败"
+curl -sf -X POST "http://127.0.0.1:${GW_PORT}/admin/cloud/provider-models" \
+  -H 'Content-Type: application/json' \
+  -d '{"provider":"probe-e2e-bare","action":"enable","model":"cloud-model-1"}' \
+  | grep -q 'routable_count' || fail_exit "d0-4 enable 模型失败"
+curl -sf -X POST "http://127.0.0.1:${GW_PORT}/admin/cloud/provider-test" \
+  -H 'Content-Type: application/json' -d '{"provider":"probe-e2e-bare"}' > "${T}/d0-test4.json"
+D0_4_PATHS="$(node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const st=j.results[0].stages;console.log([st.listing.path,st.completion.path].join(' '))})" < "${T}/d0-test4.json")"
+expect_eq "${D0_4_PATHS}" "/v1/models /v1/chat/completions" "d0-4 裸 base 探针路径应 /v1 前缀（列模型+补全）"
+pass "d0-4 provider-test 黑盒：裸 base 四路径位 /v1 前缀归一（探测⇔路由同形）"
