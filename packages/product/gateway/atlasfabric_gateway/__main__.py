@@ -94,7 +94,51 @@ def _cmd_tray(argv: list[str], root: Path) -> int:
     # S3 后端选择归一 tray_helper.run：helper 在场 → JSON 行协议循环
     # （darwin Swift / linux libgio C 同协议）；缺席 → linux gdbus 骨架
     # 回退（S2 语义）/ darwin 等降级 no-op（R-O6-5/N-O6-4 条件 4）。
-    return tray_helper.run(root=root, port=port, parent_pid=a.parent_pid)
+    # Bug C 修正（M1 真机 0.1.24 实证）：动作体接线——handler 闭包绑定
+    # 已解析 port / parent_pid（此前两形态均未传 handler，菜单动作静默
+    # no-op、「点击零响应」不可诊断）。
+    return tray_helper.run(root=root, port=port, parent_pid=a.parent_pid,
+                           handler=_make_tray_handlers(root, port=port,
+                                                       parent_pid=a.parent_pid))
+
+
+def _make_tray_handlers(root: Path, port: int,
+                        parent_pid: int | None) -> dict:
+    """托盘动作体（Bug C 修正批次）：dispatch_action 以 fn() 零参回调。
+
+    - open_webui / copy_api_base：只读对（R-O6-3 两形态皆合法）——URL 口径
+      与 `open` 命令同源（网关根路径伺服控制台）；API 基址 = OpenAI 兼容
+      面 http://127.0.0.1:<port>/v1；剪贴板件 darwin=pbcopy /
+      wayland=wl-copy / X11=xclip（缺席异常经 dispatch fail-visible）。
+    - stop_gateway：owned 专属——SIGTERM 自有子网关（父进程），托盘随后
+      随网关生灭自退；独立 tray 菜单本不含此项（A08），handler 侧再防御
+      parent_pid=None 即 no-op。
+    - start/restart_gateway：与「随网关生灭」存在设计张力（父死托盘即退：
+      start 不可达；restart 需停-起-重锚）——另账设计；未接线动作经
+      dispatch_action stderr 提示（fail-visible，不再是静默 no-op）。
+    """
+    def open_webui() -> None:
+        url = f"http://127.0.0.1:{port}/"
+        if not webbrowser.open(url):
+            print(f"tray: 浏览器打开失败——请手动访问 {url}",
+                  file=sys.stderr, flush=True)
+
+    def copy_api_base() -> None:
+        url = f"http://127.0.0.1:{port}/v1"
+        if sys.platform == "darwin":
+            argv = ["pbcopy"]
+        elif os.environ.get("WAYLAND_DISPLAY"):
+            argv = ["wl-copy"]
+        else:
+            argv = ["xclip", "-selection", "clipboard"]
+        subprocess.run(argv, input=url.encode("utf-8"), check=True, timeout=5)
+
+    def stop_gateway() -> None:
+        if parent_pid is not None:
+            os.kill(parent_pid, signal.SIGTERM)
+
+    return {"open_webui": open_webui, "copy_api_base": copy_api_base,
+            "stop_gateway": stop_gateway}
 
 
 def _spawn_tray_companion(root: Path, port: int) -> None:

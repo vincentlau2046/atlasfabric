@@ -91,16 +91,23 @@ def resolve_owned(parent_pid: int | None, owned: bool | None) -> bool:
 
 
 def dispatch_action(handler, action: str, *, root: Path, port: int) -> int:
-    """菜单动作 → 注入 handler 回调（真实动作 = S4/S3 接）。
+    """菜单动作 → 注入 handler 回调（动作体接线 = Bug C 修正批次）。
 
     handler: Mapping[str, Callable]（调用方以 root/port 闭包绑定上下文）；
-    未知动作/缺席回调 → 忽略（exit 0）；回调异常就地收敛不炸托盘。"""
+    handler=None → 静默忽略（无动作面）；Mapping 在场而回调缺席 → stderr
+    一行提示（fail-visible——M1 真机教训：静默 no-op 使「点了没反应」
+    不可诊断）；回调异常就地收敛 + stderr 提示，不炸托盘。"""
     fn = handler.get(action) if isinstance(handler, Mapping) else None
     if fn is None:
+        if isinstance(handler, Mapping):
+            print(f"tray: 动作 {action} 未接线（no-op）",
+                  file=sys.stderr, flush=True)
         return 0
     try:
         fn()
-    except Exception:  # noqa: BLE001 — 动作面防御：托盘不因单个动作崩溃
+    except Exception as exc:  # noqa: BLE001 — 动作面防御：托盘不因单个动作崩溃
+        print(f"tray: 动作 {action} 执行失败：{exc}",
+              file=sys.stderr, flush=True)
         return 0
     return 0
 
