@@ -1,0 +1,225 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'"><title>模型池 · AtlasFabric 交互原型</title>
+<style>
+/* ═══════════════════════════════════════════════════════════════════
+   @atlaswork/atlasfabric — 设计 token（F1）
+   来源：InferFabric dashboard/fragments/style.css L1+L2 块逐字节复制
+   （行 1–133，2026-12-02 提取；parity 测试 src/tokens.parity.test.ts 钉住）。
+   D4 附则（plan §7）：新增 token 只进本文件；改既有 token/断点值 = 双写例外
+   （本文件与 style.css 同步改，所属页迁移完成时删旧侧）。
+   架构：L1 primitive 色板 → L2 semantic 令牌；dark 为 :root 默认。
+   ═══════════════════════════════════════════════════════════════════ */
+
+/* ── L1: Primitive 色板（原始值，组件不直接引用） ─────────────── */
+:root {
+  color-scheme: dark;
+
+  /* 暖炭黑 dark / 暖瓷白 light（2026-11-03 用户拍板：暖化）。
+     暖中性 = R>G>B 低饱和；ink 刻度随基面一起从冷蓝灰转暖灰，
+     否则「暖基面 + 冷字」会显得脱节。系列色 --series-1 不动（CVD 验证同源）。 */
+  --c-bg-dark:        #16130e;
+  --c-surface-dark:   #1d1a15;
+  --c-surface2-dark:  #272219;
+  --c-border-dark:    #3a332a;
+
+  --c-bg-light:       #f5f3ee;
+  --c-surface-light:  #ffffff;
+  --c-surface2-light: #efece3;
+  --c-border-light:   #dcd6c9;
+
+  /* 图表系列色（CVD 验证通过，Task 4 定稿；与 charts.js PALETTES 同源）。
+     仅 --series-1 用于 CSS sparkline（单系列）；多系列色由 charts.js 内联。 */
+  --series-1: #3b82f6;
+
+  /* 间距刻度（8 / 16 / 24 网格） */
+  --sp-0: 4px;
+  --sp-1: 8px;
+  --sp-2: 16px;
+  --sp-3: 24px;
+  --sp-4: 32px;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-card: 10px;   /* F1：卡片圆角统一（计划规格 10px） */
+  --radius-pill: 999px;
+
+  --font-sans: -apple-system, 'SF Pro Text', system-ui, 'Segoe UI', Roboto,
+               'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  --fs-table: 13px;
+  --fs-body:  14px;
+  --fs-title: 16px;
+  --fs-lg:    20px;
+
+  --nav-w: 200px;
+  --main-max: 1280px;
+
+  --t-fast: 120ms ease;
+  --t-mid:  200ms ease;
+
+  /* UI/UX P1：Motion 令牌 — 时长 + macOS 质感缓动曲线（v7.2.0）。
+     组件动效一律引用这四个令牌；reduced-motion 降级见文件尾。 */
+  --dur-fast: 120ms;
+  --dur:      200ms;
+  --dur-slow: 400ms;
+  --ease:     cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* UI/UX P1：无障碍 — 用户偏好减动效时全局一刀切关停（无零散例外） */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* ── L2: Semantic 令牌 — DARK（:root 默认，主力主题） ──────────── */
+:root {
+  --bg:         var(--c-bg-dark);
+  --surface:    var(--c-surface-dark);
+  --surface-2:  var(--c-surface2-dark);
+  --border:     var(--c-border-dark);
+
+  --ink:        #ece6dd;
+  --ink-2:      #a99e8c;
+  --ink-3:      #736a5d;
+
+  --accent:     #d98e6e;   /* 品牌铜：仅"当前活跃"状态 + 主操作 */
+  --accent-ink: #241309; /* F1：accent 底上的前景（实算 #d98e6e 上 ≈6.86:1；旧 #fff 仅 ≈2.6:1 不达 AA） */
+  --accent-strong: #d98e6e; /* I2：accent 12% 着色底上的文字（dark 与 accent 同值，实算 ≈5.9/5.5） */
+
+  --ok:         #3fb950;
+  --warn:       #d29922;
+  --crit:       #f85149;
+  /* I2：着色底（color-mix 12%）上的状态文字——dark 与基色同值（除 crit 提亮一档达 AA） */
+  --ok-ink:     #3fb950;
+  --warn-ink:   #d29922;
+  --crit-ink:   #ff6b60;
+  --info:       #58a6ff;
+
+  --overlay:    rgba(12, 10, 7, 0.72);
+  --skeleton-base: #292318;
+  --skeleton-shine: #3a332a;
+}
+
+/* ── L2: Semantic 令牌 — LIGHT（仅覆盖 semantic 层） ───────────── */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg:         var(--c-bg-light);
+  --surface:    var(--c-surface-light);
+  --surface-2:  var(--c-surface2-light);
+  --border:     var(--c-border-light);
+
+  --ink:        #211c15;
+  --ink-2:      #5f5748;
+  --ink-3:      #8a8172;
+
+  --accent:     #b45a3c;
+  --accent-ink: #fff;    /* F1：#b45a3c 底实算 4.70:1；样机 #fff7f2 仅 4.44:1 不采 */
+  --accent-strong: #9c4526; /* I2：accent 12% 着色底上的文字（实算 4.97/5.46 达 AA；#b45a3c 仅 3.66/4.02） */
+
+  --ok:         #1a7f37;
+  --warn:       #9a6700;
+  --crit:       #cf222e;
+  /* I2：着色底（color-mix 12%）上的状态文字——较基色压深一档达 AA（基色留作描边/无边框场景） */
+  --ok-ink:     #1a6b2f;   /* 实算 5.09/5.62；#1a7f37 仅 3.92/4.33 */
+  --warn-ink:   #7d5200;   /* 实算 5.29/5.85；#9a6700 仅 3.78/4.17 */
+  --crit-ink:   #b62324;   /* 实算 4.83/5.31；#cf222e 仅 4.01/4.40 */
+  --info:       #0969da;
+
+  --overlay:    rgba(48, 42, 34, 0.5);
+  --skeleton-base: #efece3;
+  --skeleton-shine: #e2ddd0;
+
+  /* 图表系列色（light 组，CVD 验证通过；与 charts.js PALETTES 同源） */
+  --series-1: #2563eb;
+}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}header{background:var(--surface);border-bottom:1px solid var(--border)}main,.bar{width:min(1140px,94%);margin:auto}.bar,.flex,nav,footer,label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.bar{min-height:60px}.brand{font-size:18px;letter-spacing:-.5px}.grow{flex:1}.muted,small,.label{color:var(--ink-2)}small,.label{font-size:12px}.label{font-weight:500}.accent,.link{color:var(--accent-strong)}.ok{color:var(--ok-ink)}.warn{color:var(--warn-ink)}.bad{color:var(--crit-ink)}.dot:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:6px;vertical-align:2px}
+h1,h2,h3,p{margin:0}h1{font-size:29px;letter-spacing:-.6px}h2{font-size:18px;overflow-wrap:anywhere}h3{font-size:15px;margin:14px 0 8px}.top{margin:30px 0 14px}.tools{margin:0 0 18px;gap:8px}button,input,select{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--border);border-radius:7px;padding:7px 12px;min-height:36px;max-width:100%}input[type=checkbox]{min-height:0;accent-color:var(--accent);width:17px;height:17px}input[type=search]{width:245px}button,select{cursor:pointer}button{font-size:13px;font-weight:500;white-space:nowrap}button:hover:not(:disabled),select:hover{background:var(--surface-2);border-color:var(--ink-3)}button:disabled{opacity:.42;cursor:default}button.primary{background:var(--accent);color:var(--accent-ink);font-weight:650;border-color:transparent}button.primary:hover:not(:disabled){background:var(--accent);filter:brightness(1.1)}.flat,.link,.tab{background:transparent;border-color:transparent;padding:5px 8px}.tab{color:var(--ink-2);border-radius:0;border-bottom:2px solid transparent}.tab.active{color:var(--accent-strong);border-bottom-color:var(--accent)}.tab b{margin-left:5px}nav{gap:3px}.pool,dialog{background:var(--surface);border:1px solid var(--border);border-radius:13px;color:inherit;overflow:hidden}.pool{margin-bottom:18px}.head{padding:17px 20px}.head h2{font-size:18px;letter-spacing:.1px}.head .meta{margin-top:3px}.meta{font-size:13px;color:var(--ink-2)}.grid{display:grid;align-items:center;gap:12px;grid-template-columns:90px minmax(155px,1.5fr) minmax(130px,1fr) minmax(120px,1fr) 76px 90px;padding:10px 22px;border-top:1px solid var(--border)}.grid.label{background:color-mix(in srgb,var(--surface-2) 62%,var(--surface));padding-block:7px}.grid:not(.label):hover,.choice:hover{background:color-mix(in srgb,var(--surface-2) 48%,transparent)}.rank{color:var(--ink-2);display:flex;gap:9px;align-items:center}.rank strong{font-size:15px;min-width:17px}.first{color:var(--accent-strong)}.model{overflow-wrap:anywhere;font-weight:600}.flag{display:inline-block;color:var(--ok-ink);font-size:12px;font-weight:500;margin-left:10px}.grid .link{justify-self:start}.switch{display:inline-flex;align-items:center;gap:8px;background:none;border:0;padding:4px;min-width:40px}.track{width:34px;height:20px;background:var(--ink-3);border-radius:15px;padding:3px;display:block}.track:before{content:'';display:block;width:14px;height:14px;border-radius:50%;background:white}.switch[aria-checked=true] .track{background:var(--accent)}.switch[aria-checked=true] .track:before{transform:translateX(14px);background:var(--accent-ink)}footer{padding:10px 18px;border-top:1px solid var(--border)}.note{padding:10px 16px;background:var(--surface-2);border-radius:7px;margin:12px 0;overflow-wrap:anywhere}.pool>.note{margin:0 20px 14px}.dim{color:var(--ink-2)}.empty{text-align:center;padding:45px 12px}.end{padding-bottom:35px}
+dialog{padding:0;width:min(860px,96vw);max-height:92dvh;box-shadow:0 20px 80px #0004}dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#0b0906aa}dialog nav{padding:0 18px;border-bottom:1px solid var(--border)}.body{padding:16px 22px;overflow:auto;min-height:120px}.body>label,.body>.flex{margin:10px 0}.body label input:not([type=checkbox]){flex:1;min-width:80px}.body footer{padding-inline:0}.editrow{display:flex;align-items:center;gap:9px;min-height:56px;padding:7px 0;border-bottom:1px solid var(--border);flex-wrap:wrap}.editrow .model{min-width:100px}.editrow button{padding:4px 9px}.handle{cursor:grab;touch-action:none;font-size:21px;color:var(--ink-2);user-select:none}.moving{opacity:.5}.target{box-shadow:inset 0 -3px var(--accent)}.choice{padding:7px;cursor:pointer}.choices{border:1px solid var(--border);border-radius:8px;max-height:210px;overflow:auto}.choice .model{min-width:90px}.pairs{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}.pairs label{display:grid;gap:6px;margin:5px 0}.pairs input{width:100%}.notice{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);border-radius:8px;padding:11px 16px;box-shadow:0 6px 18px #0003;z-index:5;min-width:max-content}.notice:empty{display:none}.notice button{color:var(--ink);margin-left:10px}.editrow select{font-size:13px;padding:4px}.actions{display:flex;align-items:center;gap:5px}.dragging{user-select:none}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:900px){.grid{grid-template-columns:62px 1.4fr 1fr 1fr 58px 74px;gap:6px;padding-inline:12px}.head{padding:13px}.head .grow{min-width:205px}.tools nav{width:100%}.bar{gap:6px}.tools input{flex:1}}
+@media(max-width:680px){body{font-size:13px}.bar{padding-block:10px}.bar small{display:none}.brand{font-size:16px}.top{margin:17px 0 9px}h1{font-size:24px}.tools nav{justify-content:space-between}.tab{padding-inline:4px;font-size:12px}.tab b{margin-left:3px}.grid.label{display:none}.grid{grid-template-columns:26px minmax(0,1fr) auto;gap:3px 9px;padding:12px}.rank{grid-row:1/3;align-self:start}.rank small{display:none}.grid .model{grid-column:2}.grid .source{grid-row:2;grid-column:2;color:var(--ink-2);font-size:12px}.grid .state{grid-row:3;grid-column:2}.grid .switch{grid-column:3;grid-row:1;justify-self:end}.grid .link,.grid .pref{grid-column:3;grid-row:2/4;justify-self:end}.head .grow{flex-basis:70%}.head{gap:6px}.head h2{font-size:16px}.head .meta{font-size:12px}.pool footer .meta{flex-basis:100%}footer{padding:10px;gap:6px}.pool footer button{padding:5px 9px}.body{padding:12px}dialog nav{padding:0 8px;justify-content:space-between}dialog{max-width:100vw;width:100vw;max-height:96dvh}.editrow .actions{margin-left:auto}.editrow .model{min-width:54%}.pairs{grid-template-columns:1fr}.notice{min-width:0;width:92%}.choice{gap:4px}.choice .model{min-width:60%}.tools input{min-width:115px}button{padding-inline:9px}.head .switch{margin-left:auto}.bar .flat{padding-inline:5px}.flag{margin-left:6px}}
+</style>
+<header><div class="bar"><svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linejoin="round"><path d="M2 24 13 4h2l11 20H2Zm5-8h14M11 24l5-8"/></svg><strong class="brand">AtlasFabric</strong><small>个人工作站</small><span class="grow"></span><span class="meta">交互原型 · 模拟数据</span><button class="flat" onclick="theme()" id="theme">☼ 暖瓷白</button></div></header>
+<main><div class="top flex"><h1>模型池</h1><span class="grow"></span><button onclick="batch()">批量管理</button><button class="primary" onclick="edit(-1)">＋ 新建模型池</button></div>
+<div class="tools flex"><nav id="filters"></nav><span class="grow"></span><input type="search" id="query" placeholder="搜索池、模型或服务商" oninput="render()" aria-label="搜索模型池"><button id="collapse" onclick="foldAll()">全部折叠</button></div><section id="list"></section>
+<div class="flex end"><small class="grow">所有操作仅保存在当前页面，刷新即还原。</small><button class="flat" onclick="location.reload()">重置示例</button></div></main>
+<dialog id="panel" aria-labelledby="title"></dialog><div class="notice" id="toast" role="status"></div>
+<script>
+const $=id=>document.getElementById(id),panel=$('panel'),copy=x=>structuredClone(x),esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const cat=[['Atlas / Swift 8B','本地','工作站 A'],['Orion Flash','云端','云桥'],['Nova / Lite','上游','北辰'],['Lumen 14B','本地','工作站 B','未启动'],['Vega Pro','上游','北辰','冷却中'],['Orion Plus','云端','云桥'],['Cedar 32B','本地','工作站 C'],['Vega Mini','上游','远山'],['Nova / Lite','云端','远山'],['Ember Vision','上游','云桥'],['Quartz 7B','本地','工作站 A'],['Vega Pro','云端','远山']]
+const item=id=>({id,on:true}),pool=(name,ids,scope='混合')=>({name,q:ids.map(item),scope,on:true,fail:true,cross:scope==='混合',tries:4,sec:90,desc:'',last:ids.find(i=>!cat[i][3])})
+let pools=[pool('fabric-flash',[0,1,2,3]),pool('fabric-max',[4,5,6]),pool('fabric-lite',[7,8,10]),pool('fabric-classifier',[9],'仅云端')]
+let fold=new Set,filter=0,undo,timer,d,i,tab,adding,returnTab,group,term,base,position,sel,mode,chosen,protocol,dirty,drag
+const local=c=>cat[c.id][1]==='本地', allowed=(p,c)=>p.scope==='混合'||local(c)===(p.scope==='仅本地')
+function reason(p,c,k){if(!p.on)return '池已停用';if(!c.on)return '已暂停';if(!allowed(p,c))return '策略排除';let first=p.q.find(x=>x.on&&allowed(p,x));if(!p.fail&&c!==first)return '仅用首选';if(!p.cross&&local(first)!==local(c))return '不跨来源';return cat[c.id][3]||''}
+const hit=p=>p.q.findIndex((c,k)=>!reason(p,c,k)),status=p=>!p.on?4:hit(p)<0?3:hit(p)>0?2:1,states=['全部','正常','降级中','不可用','已停用'],tones=['','ok','warn','bad','muted']
+const button=(s,a,cls='',off=false)=>'<button class="'+cls+'" onclick="'+a+'" '+(off?'disabled':'')+'>'+s+'</button>'
+const sw=(on,a,name,text='')=>'<button class="switch" role="switch" aria-label="'+esc(name)+'" aria-checked="'+on+'" onclick="'+a+'">'+text+'<span class="track"></span></button>'
+const options=(arr,v)=>arr.map((x,k)=>'<option value="'+k+'" '+(k==v?'selected':'')+'>'+esc(x)+'</option>').join('')
+function theme(){let l=document.documentElement.dataset.theme!=='light';document.documentElement.dataset.theme=l?'light':'dark';$('theme').textContent=l?'☾ 暖炭黑':'☼ 暖瓷白'}
+function notify(msg,can=true){clearTimeout(timer);$('toast').innerHTML=esc(msg)+(can?button('撤销','revert()'):'');timer=setTimeout(()=>$('toast').innerHTML='',6000)}
+function change(fn,msg){undo=copy(pools);fn();render();notify(msg)}
+function revert(){pools=undo;render();notify('已撤销',false)}
+function foldAll(){fold=fold.size===pools.length?new Set:new Set(pools.map((_,k)=>k));render()}
+function toggle(j,k){const x=k===undefined?pools[j]:pools[j].q[k];change(()=>x.on=!x.on,(k===undefined?'模型池':'本池候选')+(x.on?'已停用':'已启用'))}
+function render(){
+ $('filters').innerHTML=states.map((x,k)=>button(x+' <b>'+pools.filter(p=>!k||status(p)===k).length+'</b>','filter='+k+';render()','tab '+(filter===k?'active':''))).join('')
+ $('collapse').textContent=fold.size===pools.length?'全部展开':'全部折叠'
+ $('list').innerHTML=pools.map((p,j)=>{
+ if(filter&&filter!==status(p)||![p.name,...p.q.map(c=>cat[c.id].join(' '))].join(' ').toLowerCase().includes($('query').value.toLowerCase().trim()))return ''
+ const h=hit(p),s=status(p),closed=fold.has(j),first=p.q[0],meta=[p.fail?'按优先级回退':'仅用首选',p.q.length+' 个模型',p.scope==='混合'?(p.cross?'本地与云端可互退':'同来源回退'):p.scope,'最多 '+p.tries+' 次',p.sec+' 秒'].join(' · ')
+ return '<article class="pool"><div class="flex head">'+button(closed?'▸':'▾','fold.'+(closed?'delete':'add')+'('+j+');render()','flat')+'<div class="grow"><div class="flex"><h2>'+esc(p.name)+'</h2><span class="dot '+tones[s]+'">'+states[s]+'</span></div><div class="meta">'+meta+'</div></div>'+sw(p.on,'toggle('+j+')','启停 '+p.name,p.on?'已启用':'已停用')+'</div>'+
+ (closed?'':(s===2||s===3?'<div class="note '+tones[s]+'">'+(s===2?'首位'+reason(p,first,0)+'，预计使用第 '+(h+1)+' 位 '+cat[p.q[h].id][0]:'当前没有可用模型，请检查候选开关及来源限制。')+'</div>':'')+
+ '<div class="grid label"><span>优先级</span><span>模型名称</span><span>来源</span><span>状态</span><span>参与路由</span><span>操作</span></div>'+
+ p.q.map((c,k)=>{let [m,t,v]=cat[c.id],r=reason(p,c,k);return '<div class="grid '+(!c.on?'dim':'')+'"><div class="rank '+(!k?'first':'')+'"><strong>'+String(k+1).padStart(2,'0')+'</strong><small>'+(!k?'首选':'备用')+'</small></div><div class="model">'+m+(h===k?'<span class="flag">预计命中</span>':'')+'</div><div class="source">'+t+' · '+v+'</div><span class="state dot '+(r?(cat[c.id][3]?'warn':'muted'):'ok')+'">'+(r||'可用')+'</span>'+sw(c.on,'toggle('+j+','+k+')','参与路由 '+m+' '+v)+(k?button('设为首选','promote('+j+','+k+')','link',!c.on):'<span class="pref muted">—</span>')+'</div>'}).join('')+
+ '<footer><span class="meta grow">最近使用 · '+(p.last==null?'暂无记录':cat[p.last][0])+'</span>'+button('＋ 添加模型','edit('+j+',4)')+button('⇅ 调整顺序','edit('+j+',1)')+button('编辑配置','edit('+j+',0)')+button('路由测试','edit('+j+',3)','link')+'</footer>')+'</article>'
+ }).join('')||'<div class="empty">没有匹配的模型池 '+button('清除筛选',"$('query').value='';filter=0;render()")+'</div>'
+}
+function promote(j,k){change(()=>{let q=pools[j].q;q.unshift(q.splice(k,1)[0])},'已调整首选顺序')}
+function open(){ $('toast').innerHTML='';if(!panel.open)panel.showModal()}
+function edit(j,k=0){i=j;d=j<0?pool('',[]):copy(pools[j]);dirty=false;mode='edit';protocol=0;tab=k===4?1:k;adding=false;if(k===4)add();else draw()}
+function closePanel(){if(adding){d.q=base;adding=false;tab=returnTab;draw();return}if(mode==='edit'&&dirty&&!confirm('放弃本次未保存的修改？'))return;panel.close()}
+panel.oncancel=e=>{e.preventDefault();closePanel()}
+const head=title=>'<div class="flex head"><h2 id="title" class="grow">'+title+'</h2><button class="flat" aria-label="关闭" onclick="closePanel()">✕</button></div>'
+const scopes=['混合','仅本地','仅云端']
+function draw(){
+ panel.innerHTML=head(adding?'添加模型 · '+esc(d.name||'新模型池'):i<0?'新建模型池':'编辑 · '+esc(d.name))+
+ (adding?'':'<nav>'+['基本配置','模型与优先级','路由策略','接入与测试'].map((s,k)=>button(s,'tab='+k+';draw()','tab '+(k===tab?'active':''))).join('')+'</nav>')+
+ '<div class="body" id="body">'+(adding?chooser():[basics,queue,strategy,route][tab]())+'<div class="bad" id="error" role="alert"></div></div>'+
+ '<footer><span class="meta grow" id="hint">'+(adding?'仅修改本池草稿':dirty?'有未保存的修改':'仅在原型内生效')+'</span>'+button(adding?'返回':'取消','closePanel()')+(adding?button('加入草稿','acceptAdd()','primary',!sel.length):button(i<0?'创建模型池':'保存并生效','save()','primary'))+'</footer>'
+ open();if(adding)catalog()
+}
+function mark(){dirty=true;if($('hint'))$('hint').textContent='有未保存的修改'}
+function basics(){return '<label>模型池名称<input maxlength="60" placeholder="例如 fabric-work" value="'+esc(d.name)+'" oninput="d.name=this.value;mark()" '+(i>=0?'readonly':'')+'></label><label>用途说明<input maxlength="120" value="'+esc(d.desc)+'" placeholder="选填" oninput="d.desc=this.value;mark()"></label><div class="flex">启用模型池 '+sw(d.on,'d.on=!d.on;mark();draw()','启用模型池',d.on?'已启用':'已停用')+'</div><h3>模型与优先级 · '+d.q.length+'</h3>'+queue()}
+function queue(){return '<div class="flex"><small class="grow">从上到下依次尝试。拖动左侧把手或选择位置。</small>'+button('＋ 添加模型','add()')+'</div><div id="rows">'+rows()+'</div>'}
+function rows(){return d.q.map((c,k)=>'<div class="editrow" data-row="'+k+'"><span class="handle" onpointerdown="grab(event,'+k+')" aria-hidden="true">⠿</span><strong class="accent">'+(k+1)+'</strong><div class="grow model">'+cat[c.id][0]+(adding&&sel.includes(c.id)?' <small class="accent">新增</small>':'')+'<div class="meta">'+cat[c.id].slice(1).join(' · ')+'</div></div><div class="actions">'+(adding?'':sw(c.on,'flip('+k+')','参与路由 '+cat[c.id][0]))+'<select aria-label="移动第 '+(k+1)+' 位" onchange="move('+k+',+this.value)">'+options(d.q.map((_,j)=>j===0?'首选':'第 '+(j+1)+' 位'),k)+'</select>'+button('↑','move('+k+','+(k-1)+')','',!k)+button('↓','move('+k+','+(k+1)+')','',k===d.q.length-1)+(adding?'':button('移除','removeAt('+k+')','flat bad'))+'</div></div>').join('')||'<p class="empty">请添加第一个模型</p>'}
+function flip(k){d.q[k].on=!d.q[k].on;mark();$('rows').innerHTML=rows()}
+function removeAt(k){d.q.splice(k,1);mark();draw()}
+function move(k,j){if(k===j||j<0||j>=d.q.length)return;d.q.splice(j,0,d.q.splice(k,1)[0]);if(!adding)mark();$('rows').innerHTML=rows();$('rows').children[j].querySelector('select').focus({preventScroll:true})}
+function grab(e,k){if(e.button!==0)return;let el=e.target;el.setPointerCapture(e.pointerId);let to=k;el.closest('.editrow').classList.add('moving');el.onpointermove=ev=>{let b=$('body'),r=b.getBoundingClientRect();if(ev.clientY<r.top+35)b.scrollTop-=14;if(ev.clientY>r.bottom-35)b.scrollTop+=14;let row=document.elementFromPoint(ev.clientX,ev.clientY)?.closest('.editrow');if(row){panel.querySelector('.target')?.classList.remove('target');row.classList.add('target');to=+row.dataset.row}};el.onpointerup=ev=>{if(to!==k)move(k,to);else $('rows').innerHTML=rows()};el.onpointercancel=()=>$('rows').innerHTML=rows()}
+function add(){adding=true;returnTab=tab;base=copy(d.q);position=base.length;sel=[];group=0;term='';draw()}
+function chooser(){return '<div class="flex"><input id="find" type="search" placeholder="搜索模型或服务商" value="'+esc(term)+'" oninput="term=this.value;catalog()"><select aria-label="来源" onchange="group=+this.value;catalog()">'+options(['全部来源','本地','云端','上游'],group)+'</select></div><div class="choices" id="choices"></div><div class="flex"><h3 class="grow" id="picked">顺序预览 · 已选 '+sel.length+' 个</h3><label>插入位置<select onchange="position=+this.value;preview()">'+options(Array.from({length:base.length+1},(_,k)=>k===0?'设为首选':k===base.length?'追加到末尾':'第 '+(k+1)+' 位'),position)+'</select></label></div><div id="rows">'+rows()+'</div>'}
+function catalog(){$('choices').innerHTML=cat.map(([m,t,v,r],k)=>{let old=base.some(c=>c.id===k);if(group&&['','本地','云端','上游'][group]!==t||!cat[k].join(' ').toLowerCase().includes(term.trim().toLowerCase()))return '';return '<label class="choice"><input type="checkbox" '+(old?'disabled checked':sel.includes(k)?'checked':'')+' onchange="pick('+k+',this.checked)"><span class="model grow">'+m+'</span><small>'+t+' · '+v+' · '+(old?'已在池中':r||'可用')+'</small></label>'}).join('')||'<p class="empty">没有匹配模型</p>'}
+function pick(k,on){if(on){sel.push(k);d.q.splice(position+sel.length-1,0,item(k))}else{sel=sel.filter(x=>x!==k);d.q=d.q.filter(c=>c.id!==k)}syncPick()}
+function preview(){d.q=copy(base);d.q.splice(position,0,...sel.map(item));syncPick()}
+function syncPick(){$('rows').innerHTML=rows();$('picked').textContent='顺序预览 · 已选 '+sel.length+' 个';panel.querySelector('footer .primary').disabled=!sel.length}
+function acceptAdd(){adding=false;tab=1;mark();draw()}
+const presets=['按当前顺序回退','本地优先','云端优先','仅本地','仅云端','固定首选']
+function applyPreset(p,k){p.fail=k!==5;if(k===1||k===2){p.q.sort((a,b)=>(Number(local(b))-Number(local(a)))*(k===1?1:-1));p.scope='混合';p.cross=true}if(k===3||k===4){p.scope=scopes[k-2];p.cross=false}if(k===5)p.cross=false}
+function preset(k){applyPreset(d,k);mark();draw()}
+function strategy(){return '<h3>快速预设</h3><div class="flex">'+presets.map((x,k)=>button(x,'preset('+k+')')).join('')+'</div><div class="note">当前顺序　'+d.q.map(c=>cat[c.id][0]).join(' → ')+'</div><div class="pairs"><label>调用策略<select onchange="d.fail=this.value===\'0\';if(!d.fail)d.cross=false;mark();draw()">'+options(['按优先级自动回退','仅使用首个启用的候选'],d.fail?0:1)+'</select></label><label>允许来源<select onchange="d.scope=scopes[+this.value];if(+this.value)d.cross=false;mark();draw()">'+options(['本地与云端','仅本地','仅云端'],scopes.indexOf(d.scope))+'</select></label></div>'+
+ (d.scope==='混合'&&d.fail?'<div class="flex">允许本地和云端之间回退 '+sw(d.cross,'d.cross=!d.cross;mark();draw()','允许跨来源回退',d.cross?'允许':'禁止')+'</div>':'')+
+ '<p class="meta">'+(d.scope==='仅本地'?'云端和远程上游保留在队列中，不参与调用。':'若命中云端或远程上游，内容将离开本机，可能产生费用。')+'</p><h3>高级配置</h3><div class="pairs"><label>最大尝试次数（1–10）<input type="number" min="1" max="10" value="'+d.tries+'" oninput="d.tries=+this.value;mark()"></label><label>请求总超时（1–300 秒）<input type="number" min="1" max="300" step="0.001" value="'+d.sec+'" oninput="d.sec=+this.value;mark()"></label></div>'}
+function route(){let h=hit(d);return '<h3>独立入口示例</h3><p class="note">/pool/'+esc(d.name.replace(/^fabric-/,'' )||'示例')+'/v1</p><div class="flex"><select aria-label="请求协议" onchange="protocol=+this.value;draw()">'+options(['Chat Completions','Messages','Responses'],protocol)+'</select>'+button('模拟路由',"$('trace').hidden=false",'primary')+button('真实请求测试','','',true)+'</div><p class="meta">原型不发请求。三种协议共用示例可用性，未验证实际协议兼容性。</p><div id="trace" hidden><h3>草稿模拟结果 · '+(h<0?'无可用候选':'预计命中 '+cat[d.q[h].id][0])+'</h3>'+d.q.map((c,k)=>'<div class="editrow"><strong>'+(k+1)+'</strong><span class="grow">'+cat[c.id][0]+'</span><span class="'+(k===h?'ok':'muted')+'">'+(reason(d,c,k)||(k===h?'预计命中':'后备'))+'</span></div>').join('')+'</div>'}
+function save(){d.name=d.name.trim();let error=!/^[\w.-]+$/.test(d.name)?'请输入池名，可使用字母、数字、下划线、点或短横线。':pools.some((p,j)=>j!==i&&p.name===d.name)?'池名重复，请修改。':!d.q.length?'请先添加模型。':!Number.isInteger(d.tries)||d.tries<1||d.tries>10||d.sec<1||d.sec>300?'请检查路由策略中的次数和超时范围。':'';if(error){$('error').textContent=error;$('error').scrollIntoView({block:'nearest'});return}
+ if(d.on&&hit(d)<0&&!confirm('此池当前没有可用模型，仍要保存吗？'))return
+ panel.close();change(()=>{if(i<0)pools.unshift(d);else pools[i]=d;fold.clear();filter=0;$('query').value=''},'已保存到当前原型')}
+let action
+function batch(){mode='batch';adding=false;chosen=new Set;action=0;batchView()}
+function batchView(){let affected=pools.map((p,j)=>{if(!chosen.has(j))return null;let x=copy(p);if(action<2)applyPreset(x,action+3);else x.on=action===2;return x})
+panel.innerHTML=head('批量管理')+'<div class="body"><p class="meta">只修改勾选的模型池。未选中的池保持原配置。</p>'+pools.map((p,j)=>'<label class="choice"><input type="checkbox" '+(chosen.has(j)?'checked':'')+' onchange="chosen[this.checked?\'add\':\'delete\']('+j+');batchView()"><span class="grow model">'+esc(p.name)+'</span><small>'+p.scope+' · '+states[status(p)]+'</small></label>').join('')+'<label>批量操作<select onchange="action=+this.value;batchView()">'+options(['仅本地','仅云端','启用','停用'],action)+'</select></label><div class="note"><b>影响预览 · '+chosen.size+' 个池</b>'+affected.filter(Boolean).map(p=>'<p class="'+tones[status(p)]+'">'+esc(p.name)+' · '+(hit(p)<0?states[status(p)]:'预计使用 '+cat[p.q[hit(p)].id][0])+'</p>').join('')+(action===1?'<p>云端调用可能产生费用。</p>':'')+'</div></div><footer><span class="grow"></span>'+button('取消','panel.close()')+button('确认应用到 '+chosen.size+' 个池','commitBatch()','primary',!chosen.size)+'</footer>';panel.commit=()=>pools=affected.map((p,j)=>p||pools[j]);open()}
+function commitBatch(){panel.close();change(panel.commit,'已更新 '+chosen.size+' 个池')}
+render()
+</script></html>
