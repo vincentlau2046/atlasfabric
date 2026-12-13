@@ -235,19 +235,34 @@ class DispatchActionTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(seen, ["open_webui"])
 
-    def test_unknown_action_ignored(self):
-        code = tray_linux.dispatch_action({}, "bogus_action",
+    def test_no_handler_silent(self):
+        # handler=None（未接线模式，如旧路径）→ 静默忽略
+        code = tray_linux.dispatch_action(None, "bogus_action",
                                           root="/tmp/x", port=9200)
         self.assertEqual(code, 0)
 
-    def test_handler_exception_contained(self):
-        # handler 抛异常不炸托盘（动作面防御）
+    def test_unwired_action_fail_visible(self):
+        # Bug C 教训：静默 no-op 让「菜单点了没反应」不可诊断——Mapping 在场
+        # 而回调缺席（如 start/restart 另账设计）→ stderr 一行提示，不炸
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = tray_linux.dispatch_action({"open_webui": lambda: None},
+                                              "restart_gateway",
+                                              root="/tmp/x", port=9200)
+        self.assertEqual(code, 0)
+        self.assertIn("restart_gateway", err.getvalue())
+
+    def test_handler_exception_contained_fail_visible(self):
+        # handler 抛异常不炸托盘（动作面防御）+ stderr 提示（fail-visible）
         def boom():
             raise RuntimeError("action failed")
-        code = tray_linux.dispatch_action({"stop_gateway": boom},
-                                          "stop_gateway",
-                                          root="/tmp/x", port=9200)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = tray_linux.dispatch_action({"stop_gateway": boom},
+                                              "stop_gateway",
+                                              root="/tmp/x", port=9200)
         self.assertEqual(code, 0)
+        self.assertIn("action failed", err.getvalue())
 
 
 class OwnedModeTest(unittest.TestCase):

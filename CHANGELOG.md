@@ -6,7 +6,7 @@
 
 ## [0.1.33] - 2026-12-13
 
-- 产品包 0.1.25（M1 真机缺陷修正）：darwin 托盘无头门平台感知——`is_headless` 不再按 Linux DISPLAY 口径判 darwin 无头（macOS Aqua 恒不设 DISPLAY，0.1.24 真机实证 `tray`/`start --tray` 静默 exit 0、托盘图标不可现）；darwin 一律放行进 tray_helper.run 平台归一（helper 在场性/降级/fail-visible 兜底不变），linux 口径不变，TDD 双测钉（单元面 + CLI 前门面）。
+- 产品包 0.1.25（M1 真机缺陷修正波）：①darwin 托盘无头门平台感知——`is_headless` 不再按 Linux DISPLAY 口径判 darwin 无头（0.1.24 真机实证 tray 静默 exit 0、图标不可现；Mac 评审通过+合入后 M1 免绕门复验 PASS）；②托盘菜单动作体接线（Bug C）——两托盘路径此前均未传 handler、动作静默 no-op，现接线 open_webui/copy_api_base（只读对，URL 口径与 open 命令/启动器 api_url 同源）+ owned stop_gateway（A08 双重防御），dispatch 未接线/异常改 stderr fail-visible，start/restart_gateway 设计张力另账；③JS 启动器 `start --tray` 旗标透传（Bug A）——parseArgs/buildStartArgs 全链补旗标位，e2e 新步 36g/36h 钉。
 
 ## [0.1.32] - 2026-12-13（正式发布） - 2026-12-13
 

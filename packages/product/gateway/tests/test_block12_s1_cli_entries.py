@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import signal
 import sys
 import tempfile
 import unittest
@@ -120,7 +121,13 @@ class TrayCommandTest(unittest.TestCase):
             code, _ = _run_main(["tray", "--root", str(self.root),
                                  "--port", "9313"])
         self.assertEqual(code, 7)
-        trun.assert_called_once_with(root=self.root, port=9313, parent_pid=None)
+        self.assertEqual(
+            set(trun.call_args.kwargs), {"root", "port", "parent_pid", "handler"})
+        handler = trun.call_args.kwargs["handler"]
+        # Bug C 修正（M1 真机 0.1.24 实证：动作体未接线、点击零响应）：
+        # _cmd_tray 必须传入动作 handler（只读对 + owned 停止项）
+        self.assertEqual(
+            set(handler), {"open_webui", "copy_api_base", "stop_gateway"})
 
     def test_dispatch_parent_pid_passthrough(self):
         with unittest.mock.patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-0"},
@@ -130,7 +137,8 @@ class TrayCommandTest(unittest.TestCase):
             code, _ = _run_main(["tray", "--root", str(self.root),
                                  "--parent-pid", "4242"])
         self.assertEqual(code, 0)
-        trun.assert_called_once_with(root=self.root, port=9200, parent_pid=4242)
+        self.assertEqual(trun.call_args.kwargs["parent_pid"], 4242)
+        self.assertEqual(trun.call_args.kwargs["port"], 9200)
 
     def test_non_linux_degrades_noop(self):
         # S3 归一后：非 linux 平台缺席降级 no-op 在 tray_helper.run 内部
@@ -144,6 +152,77 @@ class TrayCommandTest(unittest.TestCase):
         self.assertEqual(code, 0)
         trun.assert_not_called()
         self.assertIn("降级", out)
+
+
+class TrayActionHandlersTest(unittest.TestCase):
+    """Bug C 修正（M1 真机 0.1.24 实证：菜单动作体未接线、点击零响应）：
+    动作体单元面——只读对（open_webui/copy_api_base）+ owned 停止项。
+    start/restart_gateway 与「随网关生灭」的设计张力另账（未接线动作经
+    dispatch_action stderr 提示，fail-visible）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _handlers(self, port=9200, parent_pid=None):
+        from atlasfabric_gateway.__main__ import _make_tray_handlers
+        return _make_tray_handlers(self.root, port=port,
+                                   parent_pid=parent_pid)
+
+    def test_open_webui_opens_console_url(self):
+        # 与 `open` 命令同 URL 口径（网关根路径伺服控制台）
+        with unittest.mock.patch(
+                "atlasfabric_gateway.__main__.webbrowser.open",
+                return_value=True) as wob:
+            self._handlers(port=9313)["open_webui"]()
+        wob.assert_called_once_with("http://127.0.0.1:9313/")
+
+    def test_copy_api_base_writes_clipboard(self):
+        # API 基址口径 = OpenAI 兼容面 http://127.0.0.1:<port>/v1
+        with unittest.mock.patch.dict(os.environ, {}, clear=True), \
+             unittest.mock.patch(
+                 "atlasfabric_gateway.__main__.subprocess.run") as run_:
+            self._handlers(port=9313)["copy_api_base"]()
+        self.assertEqual(run_.call_args.args[0][0], "xclip")  # 无 WAYLAND → X11 件
+        self.assertEqual(run_.call_args.kwargs["input"],
+                         b"http://127.0.0.1:9313/v1")
+
+    def test_stop_gateway_kills_parent(self):
+        # owned 专属：SIGTERM 自有子网关（父进程），托盘随网关生灭自退；
+        # kill 前经 ps 探针核目标命令行（评审 MINOR：PID 复用理论面）
+        with unittest.mock.patch("atlasfabric_gateway.__main__.subprocess.run") as run_, \
+             unittest.mock.patch("atlasfabric_gateway.__main__.os.kill") as kill_:
+            run_.return_value = unittest.mock.Mock(
+                stdout=b"python -m atlasfabric_gateway --root /r --port 9200")
+            self._handlers(parent_pid=4242)["stop_gateway"]()
+        kill_.assert_called_once_with(4242, signal.SIGTERM)
+
+    def test_stop_gateway_skips_reused_pid(self):
+        # 父死后 PID 复用（ps args 不含网关特征）→ 不杀，交随网关生灭自退
+        with unittest.mock.patch("atlasfabric_gateway.__main__.subprocess.run") as run_, \
+             unittest.mock.patch("atlasfabric_gateway.__main__.os.kill") as kill_:
+            run_.return_value = unittest.mock.Mock(stdout=b"bash -c something-else")
+            self._handlers(parent_pid=4242)["stop_gateway"]()
+        kill_.assert_not_called()
+
+    def test_stop_gateway_probe_failure_conservative(self):
+        # 探测异常（ps 缺席/超时）→ 保守不杀
+        with unittest.mock.patch("atlasfabric_gateway.__main__.subprocess.run",
+                                 side_effect=OSError("no ps")), \
+             unittest.mock.patch("atlasfabric_gateway.__main__.os.kill") as kill_:
+            self._handlers(parent_pid=4242)["stop_gateway"]()
+        kill_.assert_not_called()
+
+    def test_stop_gateway_noop_without_parent(self):
+        # A08 红线防御：独立 tray（parent_pid=None）不得杀任何进程、不发探针
+        with unittest.mock.patch("atlasfabric_gateway.__main__.subprocess.run") as run_, \
+             unittest.mock.patch("atlasfabric_gateway.__main__.os.kill") as kill_:
+            self._handlers(parent_pid=None)["stop_gateway"]()
+        kill_.assert_not_called()
+        run_.assert_not_called()
 
 
 class StartTrayTest(unittest.TestCase):

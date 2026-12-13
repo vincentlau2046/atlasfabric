@@ -20,6 +20,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--port') out.port = Number(argv[++i]);
     else if (argv[i] === '--root') out.root = argv[++i];
+    else if (argv[i] === '--tray') out.tray = true; // Bug A：start --tray 旗标（此前落入 _ 丢弃）
     else out._.push(argv[i]);
   }
   return out;
@@ -85,7 +86,7 @@ async function cmdStart(args) {
   }
   const gwDir = gatewaySourceDir({ binDir: __dirname, runtime });
 
-  const child = spawn(py.path, buildStartArgs({ root, host: HOST, port, console: consoleIndexPath({ binDir: __dirname }) }), {
+  const child = spawn(py.path, buildStartArgs({ root, host: HOST, port, console: consoleIndexPath({ binDir: __dirname }), tray: args.tray }), {
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, PYTHONPATH: gwDir, PYTHONSAFEPATH: '1' },

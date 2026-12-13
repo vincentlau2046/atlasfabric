@@ -18,9 +18,10 @@ function pickRuntime(platform, arch) {
   return name;
 }
 
-function buildStartArgs({ root, host, port, console }) {
+function buildStartArgs({ root, host, port, console, tray }) {
   const args = ['-m', 'atlasfabric_gateway', '--root', String(root), '--host', String(host), '--port', String(port)];
   if (console) args.push('--console', String(console));
+  if (tray) args.push('--tray'); // Bug A（M1 0.1.24 实证）：start --tray 旗标透传，否则 owned 托盘形态不可达
   return args;
 }
 
