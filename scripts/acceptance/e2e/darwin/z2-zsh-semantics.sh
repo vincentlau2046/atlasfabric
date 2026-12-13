@@ -12,7 +12,7 @@ if ! command -v zsh >/dev/null 2>&1; then
   return 0
 fi
 RC1=0; OUT1="$(zsh -c 'echo ===FULL===' 2>/dev/null)" || RC1=$?
-[ -z "$OUT1" ] && [ "$RC1" -ne 0 ] || fail_exit "zsh equals-expansion 钉失真：行首 === 应被整吞（实得 [$OUT1] rc=$RC1）"
+[ -z "$OUT1" ] && [ "$RC1" -ne 0 ] || fail_exit "zsh equals-expansion 钉失真：行首 === 应被整吞（实得 [${OUT1}] rc=${RC1}）"
 OUT2="$(zsh -c 'printf "%s" `echo ok`' 2>/dev/null)" || true
 [ -n "$OUT2" ] || fail_exit "zsh 反引号传递回归：命令词被吞"
 pass "zsh 语义回归：=== 行首整吞/反引号传递（darwin zsh 实壳）"
