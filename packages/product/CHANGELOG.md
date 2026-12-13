@@ -2,7 +2,14 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## [0.1.29] - 2026-12-14（紧急插队块：R1 池页呈现回归 + R2 探测假红三机理）
+## [0.1.29] - 2026-12-14（正式发布） — 2026-12-14（紧急插队块：R1 池页呈现回归 + R2 探测假红三机理）
+
+### 发布链记录
+- **tag/Release**：`v0.1.29` @ main 合并提交 `87093d7`（#129；7716e8b 仅 docs 增量、产品 tgz 等值——Mac 独立重建实证）；Release 正名资产 tgz+`.sha256`（验收原件直发）。
+- **双端验收**：vince-pc 与 Mac 独立构建全件逐字节同 `sha256=9694feb34dfb3f36c7957f57bf32aca4498d4f12512d605bbaf31f7907089d21`（60,297,870 B；tar 层 `0acf0cff93fb3397fd1818b637f12a9bbbc62c4dfc61b2fb89c2c6c96a6a29e8` 同；与 e2e 候选字节同=确定性二证）；Mac tgz 起跑 darwin e2e **PASS 63 / FAIL 0 / SKIP(platform) 3**（d0-probe 三断言全绿）。
+- **publish**：run 49148847624 success（复核窗内落账——0.1.28 staged 事件后首发无复现；判据仍记 P1 修法建议）；npm latest=0.1.29，dist.integrity/dist.shasum 与验收件逐字同。
+- **三验**：①复合判据 PASS（integrity/shasum/tag/Release 四对账）②CDN 全件逐字同 PASS ③install smoke PASS（正源装 0.1.29+doctor rc0）。
+- **评审链**：外部评审（PR #128 review 6320613690，F01-F10 全收编+五裁决）→ Mac fresh-context 复核通过（2f121eb 合入门满足：e2e 63/0/3+pytest 环境基线+vitest 705/705，静态四要点核实）；CI 追修两轮（vitest exclude e2e/vite.config 三斜线）本地预推集扩为 typecheck+lint+vitest 三门。
 
 ### 新增
 - **R2 探测层修复（#125 三机理+评审 #128 F06-F10）**：探针模型单写口 `_cloud_probe_model`（显式参数 > 厂家 enabled_models 首个（别名/spec 短名解析到实际 model_id）> listing-only）——三处硬编码 `gpt-4o-mini` 收敛，探测红绝不再由公共模型名制造；列模型 URL 按协议适配（anthropic 裸 base → `/v1/models`，尾 /v1 与 openai 不变）；探测结果**分阶段记录**（发现/补全：路径+码+脱敏头型，零明文 key）与**五级分级**（available/limited/auth_failed/unavailable/unverified_inference）+ 总体 overall（available/partial/limited/unavailable/unconfigured/unverified）——429=限流非正常，双协议一成一败=部分可用；`real-route` 一致性对照为**测试期强制**（单候选池探绿⇔路由绿、回落反例落请求账），运行时不隐式加第二次推理（裁决①B）；池页连通语义与云端页共享模型解析/状态分型、接口分立（dry-run 零上游推理钉）。
