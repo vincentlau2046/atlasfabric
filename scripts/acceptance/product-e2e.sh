@@ -1572,6 +1572,30 @@ env -u DISPLAY -u WAYLAND_DISPLAY BROWSER=/bin/true "$GATEWAY_BIN" open \
   || fail_exit "36f open 应 rc 0（BROWSER=/bin/true）"
 pass "36f open 打开控制台 URL（BROWSER 覆盖零副作用）"
 
+# 36g Bug A（M1 0.1.24 实证：JS 启动器丢 --tray 旗标，owned 托盘形态不可达）
+# ——buildStartArgs 旗标透传单元断言（lib.cjs 直接 require；npm prefix 安装
+# 下 GATEWAY_BIN 是符号链接，lib.cjs 须经 realpath 定位到真实包 bin/ 旁）
+LIB36G="$(node -e 'const fs=require("fs"),p=require("path");console.log(p.join(p.dirname(fs.realpathSync(process.argv[1])),"lib.cjs"))' "$GATEWAY_BIN")"
+node -e '
+const { buildStartArgs } = require(process.argv[1]);
+const withTray = buildStartArgs({ root: "/tmp/r", host: "127.0.0.1", port: 9200, console: "/c.html", tray: true });
+if (!withTray.includes("--tray")) { console.error("buildStartArgs 缺 --tray: " + withTray.join(" ")); process.exit(1); }
+const noTray = buildStartArgs({ root: "/tmp/r", host: "127.0.0.1", port: 9200 });
+if (noTray.includes("--tray")) { console.error("未请求 tray 不得携带 --tray"); process.exit(1); }
+' "$LIB36G" || fail_exit "36g buildStartArgs tray 透传"
+pass "36g 启动器 buildStartArgs --tray 旗标透传（Bug A 修正钉）"
+
+# 36h Bug A 端到端：launcher start --tray → 子进程 argv 实携 --tray（ps 实证）
+TH36H="$T/r36h"
+OUT36H="$(env -u DISPLAY -u WAYLAND_DISPLAY "$GATEWAY_BIN" start --root "$TH36H" --port 9193 --tray)" \
+  || fail_exit "36h start --tray 应 rc 0"
+PID36H="$(printf '%s' "$OUT36H" | node -pe 'JSON.parse(require("fs").readFileSync(0, "utf8")).pid')"
+ps -o args= -p "$PID36H" | grep -q -- '--tray' \
+  || fail_exit "36h 网关子进程 argv 未携 --tray（旗标仍被丢弃）"
+pass "36h launcher start --tray 端到端（子进程 argv 实携旗标）"
+"$GATEWAY_BIN" stop --root "$TH36H" >/dev/null 2>&1 || true
+rm -rf "$TH36H"
+
 rm -rf "$TH36"
 
 echo "PRODUCT-E2E PASS"
