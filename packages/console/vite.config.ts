@@ -1,5 +1,5 @@
 /// <reference types="vitest/config" />
-import { defineConfig } from "vite";
+import { configDefaults, defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import { viteSingleFile } from "vite-plugin-singlefile";
 import pkg from "./package.json";
@@ -24,5 +24,6 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: "./src/test-setup.ts",
+    exclude: [...configDefaults.exclude, "e2e/**"],  // 0.1.29：Playwright 面归 playwright test（config e2e/testDir），vitest 不收
   },
 });
