@@ -458,13 +458,72 @@ class PoolsProbe0129Test(unittest.TestCase):
         self.assertEqual(code, 200, out)
         self.assertIn("u-model-1", [m["id"] for m in out["data"]])
 
+    # ---------- MP06①（#133 裁决）：候选级启停——网关侧排除（显示/路由同源） ----------
+
+    def test_selector_skips_disabled_candidate(self):
+        s = self.stub()
+        dead = self.stub()
+        self.provider("relay-mp06-live", s.base + "/v1", models=("stub-model-a",))
+        self.provider("relay-mp06-off", dead.base + "/v1", models=("stub-model-a",))
+        self.put_pool({"fabric-web": _pool(candidates=[
+            _cloud("c1", 1, "relay-mp06-off", "stub-model-a"),
+            _cloud("c2", 2, "relay-mp06-live", "stub-model-a")])})
+        # c1 停用（网关侧字段）→ 选择器跳过，c2 服务
+        self.put_pool({"fabric-web": _pool(candidates=[
+            dict(_cloud("c1", 1, "relay-mp06-off", "stub-model-a"), enabled=False),
+            _cloud("c2", 2, "relay-mp06-live", "stub-model-a")])})
+        code, out = call_h(f"{self.gw.base_url}/pool/web/v1/chat/completions", "POST",
+                           {"model": "web", "messages": [{"role": "user", "content": "hi"}]},
+                           headers={"Authorization": f"Bearer {KEY}"})
+        self.assertEqual(code, 200)
+        _, rows = call_h(f"{self.gw.base_url}/api/requests?limit=5",
+                         headers={"Authorization": f"Bearer {KEY}"})
+        self.assertEqual(rows["requests"][0]["upstream"], "pool:c2")  # 停用者不接流
+
+    def test_dryrun_projects_disabled_exclusion(self):
+        dead, live = self.stub(), self.stub()
+        self.provider("relay-mp06-off", dead.base + "/v1", models=("stub-model-a",))
+        self.provider("relay-mp06-live", live.base + "/v1", models=("stub-model-a",))
+        self.put_pool({"fabric-web": _pool(candidates=[
+            dict(_cloud("c1", 1, "relay-mp06-off", "stub-model-a"), enabled=False),
+            _cloud("c2", 2, "relay-mp06-live", "stub-model-a")])})
+        _, dr = call(f"{self.gw.base_url}/admin/pools/dry-run", "POST",
+                     {"pool": "fabric-web", "protocol": "openai"})
+        d1 = next(d for d in dr["decisions"] if d["candidate_id"] == "c1")
+        self.assertFalse(d1["included"])
+        self.assertEqual(d1["reason"], "candidate_disabled")  # 投影一致（非前端过滤）
+
+    def test_pool_models_excludes_disabled(self):
+        live = self.stub()
+        self.provider("relay-mp06-off", live.base + "/v1", models=("stub-model-a",))
+        self.provider("relay-mp06-live", live.base + "/v1", models=("stub-model-a",))
+        self.put_pool({"fabric-web": _pool(candidates=[
+            dict(_cloud("c1", 1, "relay-mp06-off", "stub-model-a"), enabled=False),
+            _cloud("c2", 2, "relay-mp06-live", "stub-model-a")])})
+        code, out = call_h(f"{self.gw.base_url}/pool/web/v1/models",
+                           headers={"Authorization": f"Bearer {KEY}"})
+        self.assertEqual(code, 200)
+        # 两个候选同 model_id=stub-model-a——停用者不参与协议集合；但模型经 c2
+        # 仍可服务 → id 在场而 protocols 来自 c2（发现面不因停用漏真实可服务模型）
+        self.assertEqual([m["id"] for m in out["data"]], ["stub-model-a"])
+
+    def test_all_disabled_no_ready(self):
+        dead = self.stub()
+        self.provider("relay-mp06-off", dead.base + "/v1", models=("stub-model-a",))
+        self.put_pool({"fabric-web": _pool(candidates=[
+            dict(_cloud("c1", 1, "relay-mp06-off", "stub-model-a"), enabled=False)])})
+        code, out = call_h(f"{self.gw.base_url}/pool/web/v1/chat/completions", "POST",
+                           {"model": "web", "messages": [{"role": "user", "content": "hi"}]},
+                           headers={"Authorization": f"Bearer {KEY}"})
+        self.assertNotEqual(code, 200)  # 全停=无就绪目标（面板据 dry-run 提示影响）
+
     # ---------- F09：dry-run 零上游 ----------
 
     def test_dry_run_zero_upstream_requests(self):
         s = self.stub()
-        self.provider("relay1", s.base + "/v1", models=("stub-model-a",))
+        self.provider("relay-mp06-live", s.base + "/v1", models=("stub-model-a",))
         self.put_pool({"fabric-web": _pool(candidates=[
-            _cloud("c1", 1, "relay1", "stub-model-a")])})
+            _cloud("c1", 1, "relay-mp06-live", "stub-model-a")])})
         n0 = len(s.reqs)
         for _ in range(2):
             code, out = call(f"{self.gw.base_url}/admin/pools/dry-run", "POST",

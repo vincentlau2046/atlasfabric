@@ -194,6 +194,9 @@ def select_pool(pool_body: dict, cand_view: dict, req: RequestRequirements,
     home_loc = None
     if not pool_body.get("allow_cross_location"):
         for cand in candidates:
+            # MP06①：停用候选不锚定 home 位（其位置不参与跨域判定）
+            if cand.get("enabled") is False:
+                continue
             if static_reasons[cand["id"]] is None:
                 home_loc = _candidate_location(cand)
                 break
@@ -208,7 +211,11 @@ def select_pool(pool_body: dict, cand_view: dict, req: RequestRequirements,
         cid = cand["id"]
         loc = _candidate_location(cand)
         sreason = static_reasons[cid]
-        if sreason is not None:
+        if cand.get("enabled") is False:
+            # MP06①（#133 裁决）：候选级停用——网关侧排除（D6：停用退出尝试链、
+            # 保留行与 ID、恢复回原位；显示/路由同源防脑裂——R2 家族教训）
+            reason = "candidate_disabled"
+        elif sreason is not None:
             reason = sreason
         elif home_loc is not None and loc != home_loc:
             reason = "cross_location_disabled"
@@ -243,7 +250,7 @@ def select_pool(pool_body: dict, cand_view: dict, req: RequestRequirements,
         # 的候选协议兼容，只是位置被策略关掉——计入未就绪类（IF 同判）
         if reason in ("local_not_ready", "cloud_model_missing",
                       "profile_model_missing", "cooldown",
-                      "cross_location_disabled"):
+                      "cross_location_disabled", "candidate_disabled"):
             had_protocol_compatible = True
 
         included = reason == "ok"

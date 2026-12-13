@@ -421,6 +421,13 @@ def validate_pools(next_map: dict[str, Any]) -> dict[str, Any]:
             else:
                 issues.append(f"{name}: 候选 {cid} kind 必须为 local|cloud|profile")
                 continue
+            # MP06①（#133 裁决）：候选级 enabled 透传（缺省=启用；旧配置无字段
+            # 语义不变；非 bool 拒写——网关侧排除语义的字段落盘点）
+            if "enabled" in cand:
+                if not isinstance(cand["enabled"], bool):
+                    issues.append(f"{name}: 候选 {cid} enabled 必须为 bool")
+                    continue
+                norm_cand["enabled"] = cand["enabled"]
             seen_ids[cid] = name
             seen_priority.add(priority)
             norm_cands.append(norm_cand)
