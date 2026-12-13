@@ -2,6 +2,11 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.25] - 2026-12-13（M1 真机缺陷修正）
+
+### 修复
+- **darwin 托盘无头门平台感知**：`is_headless` 原按 Linux 口径（无 DISPLAY 且无 WAYLAND_DISPLAY）判无头，而 macOS Aqua 恒不设 DISPLAY——`tray`/`start --tray` 在真机 Mac 前门静默 exit 0、托盘图标不可现（0.1.24 M1 真机实证：helper 制品 sha 三重对账完好、DISPLAY=:0 绕门后 helper 运行无错，缺陷独在门上）。darwin 一律不判无头（`platform` 显式注入供测试，同 `tray_helper.run` 惯例）；图形面可用性由 helper 在场性与降级/fail-visible 路径兜底（tray_helper.run 平台归一不变）。linux 无头口径不变；TDD 双测钉（单元面 + CLI 前门面）。
+
 ## [0.1.24] - 2026-12-13（正式发布） — 2026-12-13（块13 收官审计）
 
 ### 修复（A 类）

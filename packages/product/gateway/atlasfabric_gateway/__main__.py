@@ -79,7 +79,8 @@ def _cmd_tray(argv: list[str], root: Path) -> int:
     （随网关生灭）。"""
     parser = argparse.ArgumentParser(
         prog="atlasfabric tray",
-        description="独立系统托盘伴侣（Linux SNI；无图形环境静默跳过）")
+        description="独立系统托盘伴侣（linux SNI 骨架 / darwin 助手协议；"
+                    "linux 无图形环境静默跳过，darwin 不按 DISPLAY 判无头）")
     parser.add_argument("--port", type=int, default=None,
                         help="网关端口（缺省：运行态端口 > %d）"
                              % connect.DEFAULT_PORT)

@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.33] - 2026-12-13
+
+- 产品包 0.1.25（M1 真机缺陷修正）：darwin 托盘无头门平台感知——`is_headless` 不再按 Linux DISPLAY 口径判 darwin 无头（macOS Aqua 恒不设 DISPLAY，0.1.24 真机实证 `tray`/`start --tray` 静默 exit 0、托盘图标不可现）；darwin 一律放行进 tray_helper.run 平台归一（helper 在场性/降级/fail-visible 兜底不变），linux 口径不变，TDD 双测钉（单元面 + CLI 前门面）。
+
 ## [0.1.32] - 2026-12-13（正式发布） - 2026-12-13
 
 - 产品包 0.1.24（块13 收官审计）：0.1.x 各块挂账 18 项收官处置——A 类修复（enabled 单写口收敛/外部托管 key 端点移除三路径死锁收口（removal-only 免确认门）/docker container_port 真镜像端口契约通道/impl-line gate tests 豁免/publish.yml 复核步 20min+复合判据三态超窗报文/console favicon 与版本位四镜像同步）+ **docs/known-limitations.md 首发落地**（B 类九项文档化：趋势口径/dry-run 复用/声明面锁定/requested_model 闭环记录/托盘凭据面/deadline 上界/池路径冷却联动缺位/revoke 窄窗/bind-mount v1 口径余项）+ 安全评审波 11-12 批收编（PYTHONSAFEPATH 阴影包封门/fresh_port flake 根因修复均已随间发版上主线）。
