@@ -277,6 +277,36 @@ describe("S7-② 编排抽屉", () => {
     expect(body.pools["fabric-a"].candidates.map((c) => c.priority)).toEqual([1, 2]);
   });
 
+  it("0.1.30 MP04：选择器多选+首位插入 → CAS PUT（已在池标识/取消零写入）", async () => {
+    const puts: unknown[] = [];
+    stubBase({ onPut: puts });
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByTestId("sb-row-fabric-a");
+    await user.click(screen.getByTestId("sb-orchestrate-fabric-a"));
+    await screen.findByTestId("orch-drawer");
+    await user.click(screen.getByTestId("orch-cand-pick"));
+    // 已在池中：cloud:prov/cm-1 禁选标注
+    expect(screen.getByTestId("orch-candpick-inpool-cloud:prov/cm-1")).toBeInTheDocument();
+    const box = screen.getByTestId("orch-candpick-item-cloud:prov/cm-3") as HTMLInputElement;
+    expect(box.disabled).toBe(false);
+    await user.click(box);
+    await user.selectOptions(screen.getByTestId("orch-candpick-insert-mode"), "first");
+    // 取消零写入
+    await user.click(screen.getByTestId("orch-candpick-cancel"));
+    expect(puts.length).toBe(0);
+    // 再开 → 选择 → 首位确认 → PUT 新候选在 #1
+    await user.click(screen.getByTestId("orch-cand-pick"));
+    await user.click(screen.getByTestId("orch-candpick-item-cloud:prov/cm-3"));
+    await user.selectOptions(screen.getByTestId("orch-candpick-insert-mode"), "first");
+    await user.click(screen.getByTestId("orch-candpick-confirm"));
+    await waitFor(() => expect(puts.length).toBe(1));
+    const body = puts[0] as { pools: Record<string, { candidates: { id: string; priority: number; kind: string; provider?: string; model_id?: string }[] }> };
+    const cands = body.pools["fabric-a"].candidates;
+    expect(cands[0]).toMatchObject({ priority: 1, kind: "cloud", provider: "prov", model_id: "cm-3" });
+    expect(cands.map((c) => c.priority)).toEqual([1, 2, 3]);
+  });
+
   it("dry-run 三协议行（openai/anthropic + responses 桥语义标注）", async () => {
     stubBase({
       dryRun: { pool: "fabric-a", chosen: { id: "c1" }, error: null,

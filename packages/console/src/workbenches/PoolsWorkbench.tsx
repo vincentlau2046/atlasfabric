@@ -25,8 +25,10 @@ import {
   type PoolCandidate,
   type PoolDef,
   type PoolsMutationVerdict,
+  type PoolsCatalog,
 } from "../api/pools";
-import { moveIfChanged, type MoveOp } from "../features/pools/reorder";
+import { moveIfChanged, displayOrder, type MoveOp } from "../features/pools/reorder";
+import { CandidatePicker, type PickerInsert } from "../features/pools/CandidatePicker";
 import { apiErrorMessage } from "../api/client";
 import { buildConnectSnippet } from "./connectSnippets";
 import "./workbenches.css";
@@ -80,7 +82,6 @@ export function PoolsWorkbench() {
   const [degradedOnly, setDegradedOnly] = useState(false);
   const [drawerPool, setDrawerPool] = useState<string | null>(null);
   const [verdict, setVerdict] = useState<PoolsMutationVerdict | null>(null);
-  const [addSel, setAddSel] = useState<Record<string, string>>({});
   const [dryruns, setDryruns] = useState<Record<string, (DryRunResult | null)[]> | null>(null);
   // 0.1.29 F03：默认展开完整配置队列 + 一键可服务清单（发现接口不替代队列）
   const [queueClosed, setQueueClosed] = useState<Set<string>>(new Set());
@@ -374,9 +375,8 @@ export function PoolsWorkbench() {
         <OrchestrateDrawer
           pool={drawerPool}
           def={pools[drawerPool]}
+          catalog={catalogQ.data}
           catalogKeys={catalogKeys}
-          addSel={addSel[drawerPool] ?? ""}
-          onAddSel={(v) => setAddSel((prev) => ({ ...prev, [drawerPool]: v }))}
           onClose={() => setDrawerPool(null)}
           onApply={apply}
           onDryrun={() => void openDryrun(drawerPool)}
@@ -407,9 +407,8 @@ function FallbackCell({ pool, sel }: {
 function OrchestrateDrawer(props: {
   pool: string;
   def: PoolDef;
+  catalog: PoolsCatalog | undefined;
   catalogKeys: string[];
-  addSel: string;
-  onAddSel: (v: string) => void;
   onClose: () => void;
   onApply: (mutate: (pools: Record<string, PoolDef>) => void) => Promise<void>;
   onDryrun: () => void;
@@ -420,7 +419,6 @@ function OrchestrateDrawer(props: {
   const unified = buildConnectSnippet({ target: "openai", origin: props.origin, pool: null });
   const perPool = buildConnectSnippet({ target: "openai", origin: props.origin, pool });
   const sorted = primarySorted(def);
-  const existing = new Set(def.candidates.map((c) => c.id));
 
   const reorder = (cid: string, dir: -1 | 1) => {
     // MP03：共享单写口（原内联 splice 收敛；no-op 不发 PUT）
@@ -448,22 +446,6 @@ function OrchestrateDrawer(props: {
       p.candidates.forEach((c, k) => { c.priority = k + 1; });
     });
   };
-  const addCand = () => {
-    if (!props.addSel) return;
-    void props.onApply((next) => {
-      const p = next[pool];
-      if (!p) return;
-      let n = p.candidates.length + 1;
-      let id = `cand-${n}`;
-      while (existing.has(id)) { n += 1; id = `cand-${n}`; }
-      const c = candidateFromCatalogKey(props.addSel, id, p.candidates.length + 1);
-      if (c) {
-        p.candidates.push(c);
-        p.candidates.sort((a, b) => a.priority - b.priority);
-        p.candidates.forEach((c2, k) => { c2.priority = k + 1; });
-      }
-    });
-  };
   const presetLocalFirst = () => {
     void props.onApply((next) => {
       const p = next[pool];
@@ -473,7 +455,26 @@ function OrchestrateDrawer(props: {
     });
   };
 
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [openaiRun, anthropicRun] = props.dryrun ?? [null, null];
+
+  /** MP04（D4）：确认插入——append/first/position 三态经共享排序口落草稿。 */
+  const addPicked = (keys: string[], insert: PickerInsert) => {
+    void props.onApply((next) => {
+      const p = next[pool];
+      if (!p) return;
+      const built = keys
+        .map((k, i) => candidateFromCatalogKey(k, `cand-new-${Date.now()}-${i}`, 0))
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+      const ordered = displayOrder(p.candidates);
+      const at = insert.mode === "append" ? ordered.length
+        : insert.mode === "first" ? 0
+        : Math.min(Math.max(insert.position, 1), ordered.length + 1) - 1;
+      p.candidates = [...ordered.slice(0, at), ...built, ...ordered.slice(at)];
+      p.candidates.forEach((c, k) => { c.priority = k + 1; });
+    });
+    setPickerOpen(false);
+  };
 
   return (
     <Drawer open onClose={props.onClose} title={`编排 ${pool}`} ariaLabel={`编排 ${pool}`}>
@@ -513,21 +514,20 @@ function OrchestrateDrawer(props: {
           ))}
         </ol>
         <div className="af-conn__row">
-          <select
-            className="af-select"
-            data-testid="orch-cand-add-source"
-            aria-label="候选来源"
-            value={props.addSel}
-            onChange={(e) => props.onAddSel(e.target.value)}
-          >
-            <option value="">从全量目录选择…</option>
-            {props.catalogKeys.filter((k) => !def.candidates.some((c) => candidateLabel(c) === k))
-              .map((k) => <option key={k} value={k}>{k}</option>)}
-          </select>
-          <button type="button" className="af-btn" data-testid="orch-cand-add" disabled={!props.addSel} onClick={addCand}>
-            添加
+          <button type="button" className="af-btn" data-testid="orch-cand-pick"
+            onClick={() => setPickerOpen((v) => !v)}>
+            {pickerOpen ? "收起选择器" : "从全量目录选择（多选）"}
           </button>
         </div>
+        {pickerOpen && (
+          <CandidatePicker
+            catalog={props.catalog}
+            existingKeys={new Set(def.candidates.map((c) => candidateLabel(c)))}
+            onConfirm={addPicked}
+            onCancel={() => setPickerOpen(false)}
+            testPrefix="orch-candpick"
+          />
+        )}
 
         <h4 className="af-md__title">dry-run 模拟（三协议）</h4>
         <button type="button" className="af-btn af-btn--primary" data-testid={`orch-dryrun-${pool}`} onClick={props.onDryrun}>
