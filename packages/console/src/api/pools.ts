@@ -15,6 +15,7 @@ export interface PoolCandidate {
   model_id?: string;     // cloud
   profile?: string;      // profile（S5 D4 对等源）：上游/profile id
   model?: string;        // profile：模型名
+  enabled?: boolean;     // MP06①（0.1.30）：候选级启停（缺省=启用；网关侧排除语义）
 }
 
 /** 0.1.29 F01（#128 评审）：候选缺失标注（仅本类型必填字段缺失时；绝不渲染 undefined 字面量）。 */

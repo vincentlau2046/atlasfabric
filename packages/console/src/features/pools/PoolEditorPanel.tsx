@@ -104,6 +104,48 @@ export function PoolEditorPanel(props: {
           </select>
         </label>
         <label className="af-sb__hint">
+          预设（MP06②：映射到策略/位置/排序，不改网关枚举）
+          <select className="af-select" value="" onChange={(e) => {
+            const preset = e.target.value;
+            if (!preset) return;
+            setDef((d) => {
+              const ordered = displayOrder(d.candidates);
+              const locals = ordered.filter((c) => c.kind === "local");
+              const remotes = ordered.filter((c) => c.kind !== "local");
+              const group = (head: PoolCandidate[], tail: PoolCandidate[]) =>
+                [...head, ...tail].map((c, k) => ({ ...c, priority: k + 1 }));
+              switch (preset) {
+                case "fallback_order":
+                  return { ...d, strategy: "priority_failover" as const };
+                case "local_first":
+                  return { ...d, strategy: "priority_failover" as const,
+                           allowed_locations: ["local", "cloud"], allow_cross_location: true,
+                           candidates: group(locals, remotes) };
+                case "cloud_first":
+                  return { ...d, strategy: "priority_failover" as const,
+                           allowed_locations: ["local", "cloud"], allow_cross_location: true,
+                           candidates: group(remotes, locals) };
+                case "local_only":
+                  return { ...d, allowed_locations: ["local"], allow_cross_location: false };
+                case "cloud_only":
+                  return { ...d, allowed_locations: ["cloud"], allow_cross_location: false };
+                case "fixed_first":
+                  return { ...d, strategy: "first_only" as const };
+                default:
+                  return d;
+              }
+            });
+          }} data-testid={`${prefix}-preset`}>
+            <option value="">选择预设…</option>
+            <option value="fallback_order">按当前顺序回退</option>
+            <option value="local_first">本地优先（稳定分组）</option>
+            <option value="cloud_first">云端优先（稳定分组）</option>
+            <option value="local_only">仅本地</option>
+            <option value="cloud_only">仅云端</option>
+            <option value="fixed_first">固定首选</option>
+          </select>
+        </label>
+        <label className="af-sb__hint">
           允许位置
           <input className="af-input" style={{ width: 200 }}
             value={def.allowed_locations.join(",")}
@@ -137,7 +179,20 @@ export function PoolEditorPanel(props: {
       <ol data-testid={`${prefix}-candidates`}>
         {displayOrder(def.candidates).map((c) => (
           <li key={c.id}>
-            {candidateLabel(c)} · 来源 {c.kind} · p{c.priority}{" "}
+            <label className="af-conn__check" aria-label={`启停 ${candidateLabel(c)}`}>
+              <input type="checkbox" checked={c.enabled !== false}
+                onChange={(e) => setDef((d) => ({
+                  ...d,
+                  candidates: d.candidates.map((x) =>
+                    x.id === c.id ? { ...x, enabled: e.target.checked } : x),
+                }))}
+                data-testid={`${prefix}-cand-toggle-${c.id}`} />
+            </label>
+            {candidateLabel(c)} · 来源 {c.kind} · p{c.priority}
+            {c.enabled === false && (
+              <span data-testid={`${prefix}-cand-off-${c.id}`}>【已停用——不参与路由（网关侧排除）】</span>
+            )}
+            {" "}
             <button type="button" className="af-btn" aria-label={`上移 ${candidateLabel(c)}`}
               data-testid={`${prefix}-cand-up-${c.id}`}
               onClick={() => reorderCand({ kind: "up", id: c.id })}>↑</button>

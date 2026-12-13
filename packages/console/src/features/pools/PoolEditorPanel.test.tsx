@@ -83,6 +83,45 @@ describe("MP05 池编辑宽面板", () => {
     }));
   });
 
+  it("MP06②：六预设映射（本地优先分组保持组内序/仅云端关跨域/固定首选）", async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderPanel({ name: "fabric-a", isNew: false, def: baseDef({
+      candidates: [
+        { id: "c1", priority: 1, kind: "cloud", provider: "prov", model_id: "cm-1" },
+        { id: "c2", priority: 2, kind: "local", model_name: "lm-1" },
+        { id: "c3", priority: 3, kind: "cloud", provider: "prov", model_id: "cm-2" },
+      ],
+    }) });
+    await user.selectOptions(screen.getByTestId("poledit-preset"), "local_first");
+    await user.click(screen.getByTestId("poledit-save"));
+    const def = onSave.mock.calls[0][1] as PoolDef;
+    expect(def.candidates.map((c) => c.kind)).toEqual(["local", "cloud", "cloud"]); // 稳定分组组内序
+    expect(def.allowed_locations).toEqual(["local", "cloud"]);
+    expect(def.allow_cross_location).toBe(true);
+  });
+
+  it("MP06②：固定首选=first_only；仅云端=locations 关跨域", async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderPanel({ name: "fabric-a", isNew: false, def: baseDef() });
+    await user.selectOptions(screen.getByTestId("poledit-preset"), "fixed_first");
+    await user.selectOptions(screen.getByTestId("poledit-preset"), "cloud_only");
+    await user.click(screen.getByTestId("poledit-save"));
+    const def = onSave.mock.calls[0][1] as PoolDef;
+    expect(def.strategy).toBe("first_only");
+    expect(def.allowed_locations).toEqual(["cloud"]);
+    expect(def.allow_cross_location).toBe(false);
+  });
+
+  it("MP06①：候选启停行（停用标注；保存显式化 enabled:false）", async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderPanel({ name: "fabric-a", isNew: false, def: baseDef() });
+    await user.click(screen.getByTestId("poledit-cand-toggle-c1"));
+    expect(screen.getByTestId("poledit-cand-off-c1")).toBeInTheDocument();
+    await user.click(screen.getByTestId("poledit-save"));
+    const def = onSave.mock.calls[0][1] as PoolDef;
+    expect(def.candidates[0].enabled).toBe(false);
+  });
+
   it("预算钳制：尝试次数 1–10/超时上限", async () => {
     const user = userEvent.setup();
     const { onSave } = renderPanel({ name: "fabric-a", isNew: false, def: baseDef() });
