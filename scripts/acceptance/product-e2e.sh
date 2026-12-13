@@ -1504,7 +1504,7 @@ if ! command -v gdbus >/dev/null 2>&1; then
   # PATH=托盘不可用如实报错，不静默假装成功）
   # 0.1.27：linux ELF 工件入树后「helper 缺席」不再能靠缺省解析达成——
   # 显式 ATLASFABRIC_TRAY_HELPER=/nonexistent 模拟缺席（36c 既有惯例）
-  ERR36B="$(env ATLASFABRIC_TRAY_HELPER=/nonexistent/af-tray-helper -u WAYLAND_DISPLAY DISPLAY=:1 \
+  ERR36B="$(env -u WAYLAND_DISPLAY ATLASFABRIC_TRAY_HELPER=/nonexistent/af-tray-helper DISPLAY=:1 \
     "$GATEWAY_BIN" tray --root "$GW_ROOT" --port "$GW_PORT" 2>&1 >/dev/null)" \
     && fail_exit "36b gdbus 缺席应 fail-visible rc 1"
   echo "$ERR36B" | grep -q 'tray_unavailable' || fail_exit "36b 应报 tray_unavailable"
@@ -1514,7 +1514,7 @@ elif [ "$WATCHER36" != "0" ]; then
   echo "SKIP 36b/36c helper 缺席降级链（真桌面 SNI watcher 在场——会真实注册常驻，归手工验收清单）"
 else
   # 36b helper 缺席（0.1.27 起 ELF 入树——显式覆盖模拟缺席）→ gdbus 骨架回退静默 0
-  OUT36B="$(env ATLASFABRIC_TRAY_HELPER=/nonexistent/af-tray-helper -u WAYLAND_DISPLAY DISPLAY=:1 "$GATEWAY_BIN" tray \
+  OUT36B="$(env -u WAYLAND_DISPLAY ATLASFABRIC_TRAY_HELPER=/nonexistent/af-tray-helper DISPLAY=:1 "$GATEWAY_BIN" tray \
     --root "$GW_ROOT" --port "$GW_PORT" 2>&1)" || fail_exit "36b helper 缺席降级应 rc 0"
   [ -z "$OUT36B" ] || fail_exit "36b 降级链应静默（实得: $OUT36B）"
   pass "36b tray helper 缺席 → linux gdbus 骨架回退静默 0（无 watcher 环境）"
