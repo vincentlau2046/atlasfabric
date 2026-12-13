@@ -281,6 +281,7 @@ describe("summarizeProviderTest（行内测试列状态）", () => {
   it("通过但 key 未设置：msg=Key 未设置（未带鉴权）（表格不渲染，toast 用）", () => {
     const s = summarizeProviderTest({ ...base, key_set: false });
     expect(s.pass).toBe(true);
+    // 0.1.29 F10：base 夹具 results 空 → 无分级行可附
     expect(s.msg).toBe("Key 未设置（未带鉴权）");
   });
 
@@ -294,7 +295,8 @@ describe("summarizeProviderTest（行内测试列状态）", () => {
     });
     expect(s.pass).toBe(false);
     expect(s.warn).toBe(true);
-    expect(s.msg).toBe("探测模型不在套餐内");
+    // 0.1.29 F10：逐协议分级格式（#1=legacy 无 base 标签）
+    expect(s.msg).toBe("#1：不可用（探测模型不在套餐内）（不可用）");
   });
 
   it("auth_failed：warn=false，msg=首个失败 result 的 message", () => {
@@ -308,7 +310,8 @@ describe("summarizeProviderTest（行内测试列状态）", () => {
     });
     expect(s.pass).toBe(false);
     expect(s.warn).toBe(false);
-    expect(s.msg).toBe("鉴权失败");
+    // 0.1.29 F10：逐协议分级格式
+    expect(s.msg).toBe("#1：受限（鉴权失败）；#2：不可用（不在套餐）（不可用）");
   });
 });
 

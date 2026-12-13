@@ -1554,6 +1554,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path == "/admin/pools/dry-run":
                 # 块4 T3：真实选择函数的零副差别名（R2）
                 self._handle_pools_dry_run(self._read_body())
+            elif path == "/admin/pools/servable-models":
+                # 0.1.29 F05：管理面池可服务清单投影（与数据面发现同视图）
+                self._handle_pools_servable_models(self._read_body())
             elif path == "/admin/packs/install":
                 self._handle_packs_install(self._read_body())
             elif path == "/admin/packs/uninstall":
@@ -2843,13 +2846,32 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # S4 安全评审：401 异常账 model = 固定路由模板（不落原始池名）
             if not self._guard_api_key("/pool/{name}/v1/models"):
                 return
-            pools_map = config.read_pools(root)["pools"]
-            pool_body = pools_map.get(pool_name)
-            if not isinstance(pool_body, dict):
+            status_body = self._pool_servable_view(pool_name_raw)
+            if status_body is None:
                 self._pool_error_json(CHAT_COMPLETIONS, 400, "unknown_pool",
                                       pool_name,
                                       message=f"Unknown logical model: {pool_name}")
                 return
+            status, body = status_body
+            if status != 200:
+                sel_err = body.get("error") if isinstance(body, dict) else None
+                self._pool_error_json(CHAT_COMPLETIONS, status, sel_err or "no_eligible",
+                                      pool_name,
+                                      message=_pool_no_eligible_message(
+                                          pool_name, body.get("_sel")
+                                          if isinstance(body, dict) else None))
+                return
+            self._json(200, body)
+
+        def _pool_servable_view(self, pool_name_raw: str) -> tuple[int, dict] | None:
+            """0.1.29 F03/F05：池可服务模型视图核心（数据面 /pool/<name>/v1/models
+            与管理面 /admin/pools/servable-models 共用——同一投影，鉴权面各自）。
+            返回 (status, body)；未知池 → None（两调用面各归位错误形）。"""
+            pool_name = f"fabric-{pool_name_raw}"
+            pools_map = config.read_pools(root)["pools"]
+            pool_body = pools_map.get(pool_name)
+            if not isinstance(pool_body, dict):
+                return None
             with _ADMIN_WRITE_LOCK:
                 runtime = pools_mod.build_runtime_view(
                     root, engine_states=self._engine_runtime_states(),
@@ -2872,10 +2894,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         err = sel_by_proto[proto].error
                         break
                 status = _POOL_ERROR_STATUS.get(err, 503)
-                self._pool_error_json(CHAT_COMPLETIONS, status, err, pool_name,
-                                      message=_pool_no_eligible_message(
-                                          pool_name, sel))
-                return
+                return status, {"error": err, "_sel": sel}
             model_protos: dict[str, set] = {}
             for proto, sel in sel_by_proto.items():
                 if sel.error is not None:
@@ -2893,7 +2912,35 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                      "sources": sorted(merged[mid]["sources"])
                      if mid in merged else ["pool"]}
                     for mid in sorted(model_protos)]
-            self._json(200, {"object": "list", "data": data})
+            return 200, {"object": "list", "data": data}
+
+        def _handle_pools_servable_models(self, body: bytes) -> None:
+            """0.1.29 F05（#128 评审）：管理面池可服务清单投影——本机管理沿用
+            管理面凭据（不新增登录/不反复输数据面密钥）；与数据面发现同视图。
+            未知池 → 404 unknown_pool（管理面形，与 dry-run 同则）；不可用 →
+            503 类结构错误体。零副作用（同 dry-run 判）。"""
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid_json"})
+                return
+            pool_name = payload.get("pool")
+            if not isinstance(pool_name, str) or not pool_name:
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["pool must be non-empty string"]})
+                return
+            view = self._pool_servable_view(
+                pool_name[len("fabric-"):] if pool_name.startswith("fabric-")
+                else pool_name)
+            if view is None:
+                self._json(404, {"error": "unknown_pool", "pool": pool_name})
+                return
+            status, body = view
+            if status != 200:
+                self._json(status, {"error": body.get("error") or "no_eligible",
+                                    "pool": pool_name})
+                return
+            self._json(200, body)
 
         def _handle_v1_models(self) -> None:
             """块4 T6（R7/N5）：数据面模型发现——四源合并视图全量投影

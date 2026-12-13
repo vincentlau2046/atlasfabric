@@ -29,11 +29,28 @@ const POOLS_VIEW = {
       ],
     },
     "fabric-b": {
-      enabled: false, strategy: "first_only",
+      enabled: true, strategy: "priority_failover",
       allowed_locations: ["cloud"], allow_cross_location: false,
       max_attempts: 2,
       candidates: [
         { id: "c9", priority: 1, kind: "cloud", provider: "prov", model_id: "cm-2" },
+        { id: "c10", priority: 2, kind: "cloud", provider: "prov", model_id: "cm-4" },
+      ],
+    },
+    "fabric-c": {
+      enabled: false, strategy: "priority_failover",
+      allowed_locations: ["cloud"], allow_cross_location: false,
+      max_attempts: 2,
+      candidates: [
+        { id: "c11", priority: 1, kind: "cloud", provider: "prov", model_id: "cm-5" },
+      ],
+    },
+    "fabric-m": {
+      enabled: true, strategy: "priority_failover",
+      allowed_locations: ["cloud"], allow_cross_location: false,
+      max_attempts: 2,
+      candidates: [
+        { id: "c12", priority: 1, kind: "cloud", provider: "prov" },  // 缺 model_id
       ],
     },
   },
@@ -56,14 +73,16 @@ function poolsStatus(degradedB = true) {
       },
       "fabric-b": {
         openai: degradedB
-          ? { pool: "fabric-b", chosen: null, error: "no_ready_target",
-              ordered: [], decisions:
+          ? { pool: "fabric-b", chosen: { id: "c10" }, error: null,
+              ordered: [{ id: "c10" }], decisions:
                 [{ candidate_id: "c9", included: false, reason: "首选未启动" }],
-              compatible_count: 0 }
+              compatible_count: 1 }
           : { pool: "fabric-b", chosen: { id: "c9" }, error: null,
               ordered: [{ id: "c9" }], decisions: [], compatible_count: 1 },
-        anthropic: { pool: "fabric-b", chosen: null, error: "no_ready_target",
-          ordered: [], decisions: [], compatible_count: 0 },
+        anthropic: { pool: "fabric-b", chosen: { id: "c10" }, error: null,
+          ordered: [{ id: "c10" }], decisions:
+            [{ candidate_id: "c9", included: false, reason: "首选未启动" }],
+          compatible_count: 1 },
       },
     },
   };
@@ -89,6 +108,53 @@ describe("S7-② Switchboard 高密度表", () => {
     expect(within(row).getByTestId("sb-orchestrate-fabric-a")).toBeInTheDocument();
   });
 
+  it("0.1.29 F03：默认展开完整配置队列（标签/来源/顺位/状态）+ 一键可服务清单", async () => {
+    const fetches = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      if (url.pathname === "/admin/pools/servable-models") {
+        return jsonResponse({ object: "list", data: [{ id: "lm-1" }, { id: "cm-1" }] });
+      }
+      const method = init?.method ?? "GET";
+      if (url.pathname === "/admin/pools" && method === "GET") return jsonResponse(POOLS_VIEW);
+      if (url.pathname === "/admin/pools/catalog") return jsonResponse(CATALOG);
+      if (url.pathname === "/admin/pools/status") return jsonResponse(poolsStatus());
+      if (url.pathname === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal("fetch", fetches);
+    const user = userEvent.setup();
+    renderBench();
+    const row = await screen.findByTestId("sb-row-fabric-a");
+    const queue = within(row).getByTestId("sb-queue-out-fabric-a");
+    expect(queue.textContent).toContain("local:lm-1");
+    expect(queue.textContent).toContain("来源 local");
+    expect(queue.textContent).toContain("cloud:prov/cm-1");
+    expect(queue.textContent).toContain("p1");
+    await user.click(within(row).getByTestId("sb-servable-fabric-a"));
+    const out = await screen.findByTestId("sb-servable-out-fabric-a");
+    expect(out.textContent).toContain("lm-1");
+    expect(out.textContent).toContain("cm-1");
+  });
+
+  it("0.1.29 F01：缺失候选显式标注（绝不渲染 undefined 字面量）", async () => {
+    stubBase();
+    renderBench();
+    const row = await screen.findByTestId("sb-row-fabric-m");
+    expect(row.textContent).toContain("候选缺失");
+    expect(row.textContent).not.toContain("undefined");
+  });
+
+  it("0.1.29 F04：五态健康面（主力直达/自动兜底/已停用/不可用/加载）", async () => {
+    stubBase();
+    renderBench();
+    const rowA = await screen.findByTestId("sb-row-fabric-a");
+    expect(within(rowA).getByText("主力直达")).toBeInTheDocument();
+    const rowB = await screen.findByTestId("sb-row-fabric-b");
+    expect(within(rowB).getByText("自动兜底")).toBeInTheDocument();   // 首选冷却≠主力直达
+    const rowC = await screen.findByTestId("sb-row-fabric-c");
+    expect(within(rowC).getByText("已停用")).toBeInTheDocument();
+  });
+
   it("行内启停 → CAS PUT（enabled 翻转 + expected_revision）", async () => {
     const puts: unknown[] = [];
     stubBase({ onPut: puts });
@@ -100,7 +166,7 @@ describe("S7-② Switchboard 高密度表", () => {
     const body = puts[0] as { expected_revision: number; pools: Record<string, { enabled: boolean }> };
     expect(body.expected_revision).toBe(7);
     expect(body.pools["fabric-a"].enabled).toBe(false);
-    expect(body.pools["fabric-b"].enabled).toBe(false); // 另一行原样保留
+    expect(body.pools["fabric-b"].enabled).toBe(true); // 另一行原样保留（b 现为启用池）
   });
 
   it("行内 1 次点击切主力：目录新候选置 #1（priority 重编）走 CAS", async () => {

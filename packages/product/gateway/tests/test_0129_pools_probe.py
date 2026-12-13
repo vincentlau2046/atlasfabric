@@ -404,6 +404,40 @@ class PoolsProbe0129Test(unittest.TestCase):
         self.assertNotEqual(code, 200)  # 不可用态=非 200+错误体（区别 401/unknown）
         self.assertTrue(out.get("error") or out.get("message"))
 
+    # ---------- F05：管理面投影（本机管理不输数据面密钥） ----------
+
+    def test_admin_servable_models_same_view_no_dataplane_key(self):
+        s = self.stub()
+        self.provider("relay1", s.base + "/v1", models=("stub-model-a",))
+        self.put_pool({"fabric-web": _pool(candidates=[
+            _cloud("c1", 1, "relay1", "stub-model-a")])})
+        code, out = call(f"{self.gw.base_url}/admin/pools/servable-models", "POST",
+                         {"pool": "web"})
+        self.assertEqual(code, 200, out)
+        self.assertEqual([m["id"] for m in out["data"]], ["stub-model-a"])
+        code2, out2 = call_h(f"{self.gw.base_url}/pool/web/v1/models",
+                             headers={"Authorization": f"Bearer {KEY}"})
+        self.assertEqual(code2, 200)
+        self.assertEqual(out2["data"], out["data"])  # 同一投影
+
+    def test_admin_servable_models_unknown_404(self):
+        code, out = call(f"{self.gw.base_url}/admin/pools/servable-models", "POST",
+                         {"pool": "nope"})
+        self.assertEqual(code, 404)
+        self.assertEqual(out["error"], "unknown_pool")
+
+    def test_admin_servable_models_profile_pool(self):
+        seed_upstreams(self.gw.root,
+                       {"u1": {"base_url": "http://127.0.0.1:1", "api_key": "uk",
+                               "models": ["u-model-1"]}})
+        self.put_pool({"fabric-web": _pool(candidates=[
+            {"id": "c1", "priority": 1, "kind": "profile",
+             "profile": "u1", "model": "u-model-1"}])})
+        code, out = call(f"{self.gw.base_url}/admin/pools/servable-models", "POST",
+                         {"pool": "fabric-web"})
+        self.assertEqual(code, 200, out)
+        self.assertIn("u-model-1", [m["id"] for m in out["data"]])
+
     # ---------- F09：dry-run 零上游 ----------
 
     def test_dry_run_zero_upstream_requests(self):

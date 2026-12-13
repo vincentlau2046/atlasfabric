@@ -583,3 +583,50 @@ describe("S7j-4 enable 开关脱离 pinned draft", () => {
     expect((screen.getByTestId("cloud-openai-base-prov-a") as HTMLInputElement).value).toBe("https://a.example/v9");
   });
 });
+
+
+describe("0.1.29 F10 逐协议分级", () => {
+  function stubF10(providerTestBody: unknown) {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      const method = init?.method ?? "GET";
+      if (path === "/admin/cloud/providers" && method === "GET") {
+        return jsonResponse({ providers: [{ name: "prov-a", enabled: true,
+          openai_base: "http://stub/v1", api_key_set: true, enabled_models: ["m1"],
+          config_fingerprint: "fp1" }] });
+      }
+      if (path === "/admin/cloud/provider-test" && method === "POST") return jsonResponse(providerTestBody);
+      if (path === "/api/quota") return jsonResponse({ providers: {} });
+      if (path === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
+      return jsonResponse({}, 404);
+    }));
+  }
+
+  it("双协议一成一败=部分可用（逐协议 grade 行内呈现）", async () => {
+    stubF10({ ok: false, key_set: true, overall: "partial", results: [
+      { status: "ok", pass: true, base: "openai", grade: "available", message: "探测通过" },
+      { status: "rate_limited", pass: true, base: "anthropic", grade: "limited", message: "限流（key 有效性的旁证）" },
+    ] });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><CloudWorkbench /></QueryClientProvider>);
+    await user.click(await screen.findByTestId("cloud-probe-prov-a"));
+    const out = await screen.findByTestId("cloud-probe-result-prov-a");
+    expect(out.textContent).toContain("openai：可用");
+    expect(out.textContent).toContain("anthropic：限流");
+    expect(out.textContent).toContain("部分可用");
+  });
+
+  it("429=限流非正常（grade=limited 不得呈现为整体可用）", async () => {
+    stubF10({ ok: true, key_set: true, overall: "limited", results: [
+      { status: "rate_limited", pass: true, base: "openai", grade: "limited", message: "限流" },
+    ] });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><CloudWorkbench /></QueryClientProvider>);
+    await user.click(await screen.findByTestId("cloud-probe-prov-a"));
+    const out = await screen.findByTestId("cloud-probe-result-prov-a");
+    expect(out.textContent).toContain("限流");
+    expect(out.textContent).toContain("非正常");
+    expect(out.textContent).not.toContain("连通正常");
+  });
+});

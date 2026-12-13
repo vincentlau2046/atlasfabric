@@ -9,10 +9,61 @@ import { ApiError, apiFetch } from "./client";
 export interface PoolCandidate {
   id: string;
   priority: number;
-  kind: "local" | "cloud";
+  kind: "local" | "cloud" | "profile";
   model_name?: string;   // local：引擎声明模型
   provider?: string;     // cloud
   model_id?: string;     // cloud
+  profile?: string;      // profile（S5 D4 对等源）：上游/profile id
+  model?: string;        // profile：模型名
+}
+
+/** 0.1.29 F01（#128 评审）：候选缺失标注（仅本类型必填字段缺失时；绝不渲染 undefined 字面量）。 */
+export const CANDIDATE_MISSING = "候选缺失";
+
+/** 0.1.29 F01：三支映射单写口（local→model_name ｜ cloud→provider+model_id ｜
+ * profile→profile+model）——显示/搜索/去重/置顶/新增/保存回读共用。 */
+export function candidateLabel(c: PoolCandidate): string {
+  if (c.kind === "local") return c.model_name ? `local:${c.model_name}` : CANDIDATE_MISSING;
+  if (c.kind === "profile") {
+    return c.profile && c.model ? `profile:${c.profile}/${c.model}` : CANDIDATE_MISSING;
+  }
+  return c.provider && c.model_id ? `cloud:${c.provider}/${c.model_id}` : CANDIDATE_MISSING;
+}
+
+/** F01：有效候选判定（缺失≠隐藏——标注行保留原行与 ID）。 */
+export function candidateComplete(c: PoolCandidate): boolean {
+  return candidateLabel(c) !== CANDIDATE_MISSING;
+}
+
+/** F01：目录键 → 新候选（profile 支与 catalog profiles 源同构）。 */
+export function candidateFromCatalogKey(key: string, id: string, priority: number): PoolCandidate | null {
+  const colon = key.indexOf(":");
+  const kind = key.slice(0, colon);
+  const rest = key.slice(colon + 1);
+  if (kind === "local") {
+    const model = rest.split("/")[1] ?? rest;
+    if (!model) return null;
+    return { id, priority, kind: "local", model_name: model };
+  }
+  if (kind === "profile") {
+    // 首斜杠劈分：profile id 无斜杠、model 可含（org/model 形）
+    const slash = rest.indexOf("/");
+    if (slash <= 0) return null;
+    const profile = rest.slice(0, slash);
+    const model = rest.slice(slash + 1);
+    if (!profile || !model) return null;
+    return { id, priority, kind: "profile", profile, model };
+  }
+  if (kind === "cloud") {
+    // 首斜杠劈分：provider 名无斜杠、model_id 可含斜杠（带斜杠 ID 夹具）
+    const slash = rest.indexOf("/");
+    if (slash <= 0) return null;
+    const provider = rest.slice(0, slash);
+    const model = rest.slice(slash + 1);
+    if (!provider || !model) return null;
+    return { id, priority, kind: "cloud", provider, model_id: model };
+  }
+  return null;
 }
 
 export type PoolStrategy = "priority_failover" | "first_only";
@@ -38,9 +89,21 @@ export interface CatalogLocalEntry { id: string; models: string[]; }
 export interface CatalogCloudEntry {
   name: string; enabled: boolean; models: string[]; model_spec_ids: string[];
 }
+export interface CatalogProfileEntry { id: string; enabled: boolean; models: string[]; }
 export interface PoolsCatalog {
   local: CatalogLocalEntry[];
   cloud: CatalogCloudEntry[];
+  profiles?: CatalogProfileEntry[];   // S5 D4：profiles 声明进候选源
+}
+
+/** F01：全量目录键单写口（含 profile 支；带斜杠 ID 用 lastIndexOf 拆）。 */
+export function catalogKeysOf(cat: PoolsCatalog | undefined): string[] {
+  if (!cat) return [];
+  return [
+    ...(cat.local ?? []).flatMap((e) => e.models.map((m) => `local:${e.id}/${m}`)),
+    ...(cat.cloud ?? []).flatMap((e) => e.models.map((m) => `cloud:${e.name}/${m}`)),
+    ...(cat.profiles ?? []).flatMap((e) => e.models.map((m) => `profile:${e.id}/${m}`)),
+  ];
 }
 
 export interface DryRunDecision {
@@ -155,4 +218,21 @@ export interface PoolsStatusView {
 export async function fetchPoolsStatus(): Promise<PoolsStatusView> {
   const { data } = await apiFetch<PoolsStatusView>("/admin/pools/status");
   return data;
+}
+
+/* ── 0.1.29 F03/F05：池可服务模型清单（管理面投影——本机管理不输数据面密钥）── */
+
+export interface PoolServableModel {
+  id: string;
+  object: string;
+  protocols: string[];
+  sources: string[];
+}
+
+/** 管理面池可服务清单（/admin/pools/servable-models——与数据面发现同视图）。 */
+export async function fetchPoolServableModels(pool: string) {
+  return apiFetch<{ object: string; data: PoolServableModel[] }>(
+    "/admin/pools/servable-models",
+    { method: "POST", json: { pool } },
+  );
 }
