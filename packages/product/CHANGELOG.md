@@ -2,6 +2,11 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.27] - 2026-12-13（linux ELF 助手对称贡献）
+
+### 新增
+- **linux 托盘助手 ELF 工件入库（R-O6-5 对称贡献）**：`contrib/linux/af-tray-helper`（35,728 B x86-64 PIE，libgio/libgobject/libglib 动态链接；源 `af-tray-helper.c` 644 行 0.1.23 已入库）由 vince-pc gcc 15.2.0 `-O2 -Wall -Wextra` 编译，**同源同旗标双独立编译 sha256 逐字同**（`b351737c…2663`）；`build-info.json` 全记录（编译命令/依赖旗标/警告四条良性/确定性实证）+ `.sha256` + `.gitattributes` binary 钉。白名单双树双锁兑现 linux 侧：`native-allowlist.json` 增 linux-x64 条目（platform+format=elf），staging 统一双树（内容即锁：制品↔白名单交叉断言，`allowKey` 按 `rt.name` 树前缀锚定——双条目并存后泛匹配会串树的隐患顺手封堵）；magic-byte 审计 ELF 检测既有覆盖。e2e 36b 两处「helper 缺席」改显式 `ATLASFABRIC_TRAY_HELPER=/nonexistent`（ELF 入树后缺省解析恒命中）。
+
 ## [0.1.26] - 2026-12-13（runtime 升级自愈）
 
 ### 修复
