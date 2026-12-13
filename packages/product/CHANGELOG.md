@@ -2,12 +2,26 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## [0.1.27] - 2026-12-13（linux ELF 助手对称贡献）
+## [0.1.27] - 2026-12-13（正式发布） — 2026-12-13（linux ELF 助手对称贡献）
+
+### 发布链记录
+- **tag/Release**：`v0.1.27` @ main 合并提交 `aa883c9`（#119）；Release 资产 tgz+`.sha256` 首传正名。
+- **双端验收**：vince-pc 与 Mac 独立构建全件逐字节同 `sha256=30907ff245f0b78fac166c04cef7c16350ad6fb55efdcbbd34347be73329902b`（60,284,291 B；tar 层 `bb4785371585b96d8dbbd176718b29141c7457e813a77fd707c7c3fe2b0f28ec` 同）；**供应链里程碑：双 runtime tarball 跨机预送，零网络依赖对账链首次全程跑通**（对账全程 8 分钟，对照同日早间有网链路 5 次失败/3 小时——P3 镜像/缓存策略实证）。
+- **publish**：run 49095701243 success；npm latest=0.1.27，time 在册 2026-12-13T10:10:30.569Z，dist.integrity 逐字同，attestations 在场。
+- **三验**：①复合判据 PASS；②CDN 全件逐字同；③install smoke PASS（**ELF 差异点实证**：装树内 `_native/af-tray-helper` sha=`b351737c…2663` 与白名单同、真 ELF x86-64 PIE、doctor 实跑；0.1.26 装树无 native=预期差异）。
+- 评审链：Mac fabric-reviewer 复评通过（@8e5c202 无阻断，CI 四门绿+独立核）；36b env 参序根因归入 #121 平台分层 shell 语义回归组。
 
 ### 新增
 - **linux 托盘助手 ELF 工件入库（R-O6-5 对称贡献）**：`contrib/linux/af-tray-helper`（35,728 B x86-64 PIE，libgio/libgobject/libglib 动态链接；源 `af-tray-helper.c` 644 行 0.1.23 已入库）由 vince-pc gcc 15.2.0 `-O2 -Wall -Wextra` 编译，**同源同旗标双独立编译 sha256 逐字同**（`b351737c…2663`）；`build-info.json` 全记录（编译命令/依赖旗标/警告四条良性/确定性实证）+ `.sha256` + `.gitattributes` binary 钉。白名单双树双锁兑现 linux 侧：`native-allowlist.json` 增 linux-x64 条目（platform+format=elf），staging 统一双树（内容即锁：制品↔白名单交叉断言，`allowKey` 按 `rt.name` 树前缀锚定——双条目并存后泛匹配会串树的隐患顺手封堵）；magic-byte 审计 ELF 检测既有覆盖。e2e 36b 两处「helper 缺席」改显式 `ATLASFABRIC_TRAY_HELPER=/nonexistent`（ELF 入树后缺省解析恒命中）。
 
-## [0.1.26] - 2026-12-13（runtime 升级自愈）
+## [0.1.26] - 2026-12-13（正式发布） — 2026-12-13（runtime 升级自愈）
+
+### 发布链记录
+- **tag/Release**：`v0.1.26` @ main 合并提交 `2e5df7d`（#118）；Release 资产 tgz+`.sha256`（首传误名已删正名重传）。
+- **双端验收**：vince-pc 与 Mac 独立构建全件逐字节同 `sha256=114080d5efc0f8a469094f87f431f16341d6aec3700e751ed257ea16b1129c7b`（60,272,973 B；tar 层 `47afb583ce666797043a46dc5013bdc4f375bfa885725f0892854ffff1233ed9` 同）；本链遭遇单日双机 5 次 GitHub 网络失败，经跨机 runtime tarball 中继完成对账（P3 镜像/缓存策略实证）。
+- **publish**：run 49091780299 success；npm latest=0.1.26，time 在册 2026-12-13T09:29:08.977Z，dist.integrity 逐字同，attestations 在场。
+- **三验**：①复合判据 PASS；②CDN 全件逐字同（读滞后约 2min）；③install smoke PASS（正源装+双 0.1.26 版本位+doctor 实跑；装树无 linux native=预期，ELF 自 0.1.27 入树）。
+- 评审链：Mac fabric-reviewer 评审通过（独立 node --test 10/10 复跑）。
 
 ### 修复
 - **运行时解包版本戳（升级 skew 自愈）**：`ensureRuntime` 原只认 `<root>/runtime/<rt>/.extracted` 在场即复用旧 runtime——npm 升级后网关代码永不更新、控制台资产从新包现读 → **每次升级必然前后端版本 skew**（0.1.25 Mac 真机实证：后端 0.1.24 + 控制台 0.1.25 → `/admin/cloud/discover`、`/admin/cloud/provider-models` 404，用户侧「云接入无法编辑/模型不显示」）。现 `.extracted` 记包版本戳，与当前包不符即拆旧树重解包（残留文件 hygiene，权限链保持 0700）；旧版 `'ok'` 标记视为陈旧 → **0.1.26 首启自动重解包自愈一次，免手动删 runtime**。TDD 双测钉（版本戳写入 + 陈标重解包/残留清除）+ 既有幂等/0700/缺包三测不动。
