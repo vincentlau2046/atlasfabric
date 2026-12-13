@@ -2,7 +2,14 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## [0.1.25] - 2026-12-13（M1 真机缺陷修正波）
+## [0.1.25] - 2026-12-13（正式发布） — 2026-12-13（M1 真机缺陷修正波）
+
+### 发布链记录
+- **tag/Release**：`v0.1.25` @ main 合并提交 `bc11b5c`（#115+[#116]）；Release 资产 tgz+`.sha256`。
+- **双端验收（tar 层同 sha 判据之上的全件同实证）**：vince-pc 与 Mac 独立 fresh npm ci 构建全件逐字节同 `sha256=765314fd0bd09da9522e37a5045956096c1a180aec54b00f175bbf31ab625a38`（60,270,963 B；tar 层 `5a05ce582641f00a14d34c27f2b66dedcc3dabddd21acfc425a307098183f8e4` 同；构建面确定性重打 mtime 归一使跨平台全件同判据成立）；darwin 助手在包 `09698c64ff06a74f94c3f81ae37dcff3acf1cd9828119d1b0d64ce8eec58dca3` 与白名单双锁/0.1.24 工件全同。
+- **publish**：run 49069480270 success（复核步复合判据第二战通过）；npm latest=0.1.25，time 在册 2026-12-13T05:12:52.885Z，dist.integrity 逐字同 `sha512-8FKSs9zqX5JsCxPtoASyqhs1HKXFA0CH74J6CojfgZ++TqPe332G+sfYfhpeJ72Kqz5D8ptWEWJWNream4dLcg==`，attestations 在场。
+- **三验**：①复合判据 PASS；②CDN 全件逐字节同（首探 404=读滞后 2min，0.1.24 同族，等收敛后取证）；③install smoke PASS（正源 registry 安装+版本三处同+`doctor` bin 可执行；本机 npmmirror 镜像同步滞后 ETARGET 属正常读滞后）。
+- 评审链：#115 Mac fabric-reviewer 通过（无阻断）；#116 本地 fresh-context 交叉 VERDICT-PASS（Mac ssh 四度不可达降级，§5 惯例）+ 三 MINOR 全收编。
 
 ### 修复
 - **darwin 托盘无头门平台感知**：`is_headless` 原按 Linux 口径（无 DISPLAY 且无 WAYLAND_DISPLAY）判无头，而 macOS Aqua 恒不设 DISPLAY——`tray`/`start --tray` 在真机 Mac 前门静默 exit 0、托盘图标不可现（0.1.24 M1 真机实证：helper 制品 sha 三重对账完好、DISPLAY=:0 绕门后 helper 运行无错，缺陷独在门上）。darwin 一律不判无头（`platform` 显式注入供测试，同 `tray_helper.run` 惯例）；图形面可用性由 helper 在场性与降级/fail-visible 路径兜底（tray_helper.run 平台归一不变）。linux 无头口径不变；TDD 双测钉（单元面 + CLI 前门面）。Mac fabric-reviewer 评审通过（无阻断）；合入后 M1 免绕门复验 PASS（unset DISPLAY 直跑 helper 挂载存活）。
