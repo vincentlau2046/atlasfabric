@@ -258,3 +258,10 @@ a) 无头静默（R-O6-2）；b/c) helper 缺席降级链（gdbus 缺席=fail-vi
 - **#1（HIGH，build-product.mjs 审计——同面记账）**：与第十一批 #1 同面（文件终态令在效）；新增角度「保留路径按平台独立于 magic 审计+最终档案内容复核」=已收编的白名单条目 schema 升级随工件 PR 落地项（现态空白名单=保留路径语义尚未生效——helper 制品入树前无路径可保）。
 - **#3（MEDIUM，tray_state deadline——同面记账）**：与第十一批 #3 同面（文件终态令在效）；「真回环慢头回归测试」记 0.1.24 可选增强（现有上界分析≈2×timeout 有界+结构/deadline 双钉维持）。
 - 摘要级 +2 同波归并；同面再报只记账（终态令维持）。
+
+## M1 真机缺陷波处置（0.1.25：darwin 无头门 + Bug A/C，2026-12-13）
+
+- **darwin 无头门平台感知（PR #115 已合入）**：M1 真机实证 `is_headless` Linux 口径误杀 darwin（Aqua 恒不设 DISPLAY）——darwin 豁免 + `platform` 注入参；Mac fabric-reviewer 评审通过（无阻断），合入后 M1 免绕门复验 PASS（unset DISPLAY 直跑 helper 挂载存活）。
+- **Bug C 动作体接线（本波收编）**：上文「S2/S4 未实现动作体待接」挂账兑现——只读对 `open_webui`/`copy_api_base`（URL 口径与 `open` 命令同源；剪贴板件 darwin=pbcopy/wayland=wl-copy/X11=xclip；API 基址=`http://127.0.0.1:<port>/v1` 与启动器 `api_url` 同口径）+ owned `stop_gateway`（SIGTERM 父网关，随网关生灭自退）接线入 `_make_tray_handlers`；`dispatch_action` 未接线/异常改 stderr fail-visible（M1 教训：静默 no-op 不可诊断）。
+- **Ruling：`start_gateway`/`restart_gateway` 另账设计（不在本波）**——与「随网关生灭」存在张力：owned 形态父死托盘即退 ⇒ `start_gateway` 无可达状态；`restart_gateway` 需停-起-重锚舞步（重启后 parent_pid 重绑，托盘生命周期锚定重构）。菜单项暂保留（SDD:85 面），点击经 dispatch stderr 提示（fail-visible）；设计裁决（菜单撤项 vs 托盘脱离父锚定 vs 网关 API 驱动重启）留 M1 目视后与用户/Mac 定。
+- **Bug A 启动器旗标透传（本波收编）**：上文安全波十二批 #2 同文件新发现——`parseArgs` 丢 `--tray`、`buildStartArgs` 无 tray 位 ⇒ 产品入口 owned 形态不可达；全链透传 + e2e 36g（buildStartArgs 单元断言，realpath 解包路径）/36h（真启 ps 实证 argv 携旗标）双钉。

@@ -2,10 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## [0.1.25] - 2026-12-13（M1 真机缺陷修正）
+## [0.1.25] - 2026-12-13（M1 真机缺陷修正波）
 
 ### 修复
-- **darwin 托盘无头门平台感知**：`is_headless` 原按 Linux 口径（无 DISPLAY 且无 WAYLAND_DISPLAY）判无头，而 macOS Aqua 恒不设 DISPLAY——`tray`/`start --tray` 在真机 Mac 前门静默 exit 0、托盘图标不可现（0.1.24 M1 真机实证：helper 制品 sha 三重对账完好、DISPLAY=:0 绕门后 helper 运行无错，缺陷独在门上）。darwin 一律不判无头（`platform` 显式注入供测试，同 `tray_helper.run` 惯例）；图形面可用性由 helper 在场性与降级/fail-visible 路径兜底（tray_helper.run 平台归一不变）。linux 无头口径不变；TDD 双测钉（单元面 + CLI 前门面）。
+- **darwin 托盘无头门平台感知**：`is_headless` 原按 Linux 口径（无 DISPLAY 且无 WAYLAND_DISPLAY）判无头，而 macOS Aqua 恒不设 DISPLAY——`tray`/`start --tray` 在真机 Mac 前门静默 exit 0、托盘图标不可现（0.1.24 M1 真机实证：helper 制品 sha 三重对账完好、DISPLAY=:0 绕门后 helper 运行无错，缺陷独在门上）。darwin 一律不判无头（`platform` 显式注入供测试，同 `tray_helper.run` 惯例）；图形面可用性由 helper 在场性与降级/fail-visible 路径兜底（tray_helper.run 平台归一不变）。linux 无头口径不变；TDD 双测钉（单元面 + CLI 前门面）。Mac fabric-reviewer 评审通过（无阻断）；合入后 M1 免绕门复验 PASS（unset DISPLAY 直跑 helper 挂载存活）。
+- **托盘菜单动作体接线（Bug C）**：两条托盘路径（standalone `tray` / `start --tray` 伴生）此前均未向 `tray_helper.run` 传 handler——菜单动作静默 no-op、真机点击零响应不可诊断。接线只读对 `open_webui`（浏览器开控制台，与 `open` 命令同 URL 口径）与 `copy_api_base`（剪贴板写 OpenAI 兼容面 `http://127.0.0.1:<port>/v1`，与启动器 `api_url` 同口径；darwin=pbcopy/wayland=wl-copy/X11=xclip）+ owned 专属 `stop_gateway`（SIGTERM 自有子网关，托盘随网关生灭自退；独立 tray 菜单本不含此项——A08 双重防御）；`dispatch_action` 未接线动作/回调异常改 stderr 一行提示（fail-visible，不再静默）。`start/restart_gateway` 与「随网关生灭」存在设计张力（父死托盘即退：start 不可达；restart 需停-起-重锚）——另账设计（block12 SDD 补账）。
+- **JS 启动器 `start --tray` 旗标透传（Bug A）**：`parseArgs` 此前将 `--tray` 落入位置参数丢弃、`buildStartArgs` 无 tray 位——产品入口 `atlasfabric start --tray` 的 owned 托盘形态不可达。旗标全链透传（parseArgs→buildStartArgs→spawn argv）；e2e 新步 36g（buildStartArgs 单元断言）+36h（真启 `start --tray` 后 ps 实证子进程 argv 携旗标）。
 
 ## [0.1.24] - 2026-12-13（正式发布） — 2026-12-13（块13 收官审计）
 
