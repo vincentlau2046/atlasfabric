@@ -41,6 +41,7 @@ class _StubUpstream(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     seen_path: list[str] = []
     completion_posts = 0  # 探针次数观测（终审 C1：受影响目的地逐一探测）
+    listing_gets = 0      # 0.1.29 F08：列模型观测（无模型厂家→listing-only 探针）
 
     def log_message(self, *a):
         pass
@@ -50,6 +51,7 @@ class _StubUpstream(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.endswith("/models"):
+            type(self).listing_gets += 1
             self._json(200, {"data": [{"id": "stub-model-a"}, {"id": "stub-model-b"}]})
         else:
             self._json(404, {"error": "not_found"})
@@ -1115,6 +1117,7 @@ class CloudReviewFixTest(unittest.TestCase):
         self.gw = GatewayFixture()
         self.stub, self.stub_base = start_stub()
         _StubUpstream.completion_posts = 0
+        _StubUpstream.listing_gets = 0
         call(f"{self.gw.base_url}/admin/keys", "PUT",
              {"expected_revision": 0, "keys": [{"id": "t", "key": "gw-test-key"}]})
         code, out = call(f"{self.gw.base_url}/admin/cloud/providers", "POST",
@@ -1198,11 +1201,15 @@ class CloudReviewFixTest(unittest.TestCase):
               "openai_base": self.stub_base + "/v1",
               "anthropic_base": self.stub_base + "/v1"})
         _StubUpstream.completion_posts = 0
+        _StubUpstream.listing_gets = 0
         code, body = call(f"{self.gw.base_url}/admin/cloud/provider-update", "POST",
                           {"name": "duo", "expected_config_fingerprint": self._fp("duo"),
                            "key_action": "replace", "api_key": "sk-new"})
         self.assertEqual(code, 200, body)
-        self.assertEqual(_StubUpstream.completion_posts, 2)
+        # 0.1.29 F08：取值链单写口后无模型厂家=逐 base listing-only（补全 0、
+        # 列模型 2=每配置 base 各一）；「逐受影响目的地探测」语义保持
+        self.assertEqual(_StubUpstream.listing_gets, 2)
+        self.assertEqual(_StubUpstream.completion_posts, 0)
 
     def test_key_action_none_clears_managed_secret(self):
         import os
