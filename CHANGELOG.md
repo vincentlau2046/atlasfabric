@@ -10,11 +10,13 @@
 
 - 产品包 0.1.28（e2e 平台分层实施，#121 方案 A）：单体 product-e2e.sh 收敛为编排器+三层套件（common 双端同绿/linux/darwin，common 平台 lint 门 CI 化，台账 SKIP(platform) 单列，步骤编号与对账口径保全）+ pytest 平台纪律首批（headless 两测显式注入，darwin 测试债清账）——质量计划 P1 首块（Q01 前置）。
 
-## [0.1.35] - 2026-12-13
+## [0.1.35] - 2026-12-13（正式发布） - 2026-12-13
 
-- 产品包 0.1.27（linux ELF 助手对称贡献）：`contrib/linux/af-tray-helper` 工件入库（gcc 15.2.0 -O2，双独立编译逐字同 `b351737c…2663`，build-info 全记录）+ 白名单双树双锁 linux 侧兑现（staging 统一双树按 rt.name 锚定 allowKey）+ e2e 36b 缺席路径改显式覆盖——R-O6-5 linux/darwin 供应链对称收官。
+- 产品包 0.1.27（linux ELF 助手对称贡献）：`contrib/linux/af-tray-helper` 工件入库（gcc 15.2.0 -O2，双独立编译逐字同 `b351737c…2663`，build-info 全记录）+ 白名单双树双锁 linux 侧兑现（staging 统一双树按 rt.name 锚定 allowKey）+ e2e 36b 缺席路径改显式覆盖——R-O6-5 linux/darwin 供应链对称收官。发布链：tag `v0.1.27` @ aa883c9，双端验收全件逐字同（30907ff2…902b/tar 层 bb478537…8ec），publish run 49095701243 success，三验 PASS（ELF 装树差异点实证）；零网络依赖对账链首次全程跑通（双 tarball 跨机预送，8 分钟对账）。
 
-## [0.1.34] - 2026-12-13
+## [0.1.34] - 2026-12-13（正式发布） - 2026-12-13
+
+- 产品包 0.1.26（runtime 升级自愈）：`ensureRuntime` 解包标记升版本戳——原实现 `.extracted` 在场即永驻旧 runtime，npm 升级后前后端必然 skew（0.1.25 Mac 真机实证 `/admin/cloud/*` 404=用户「云接入无法编辑/模型不显示」根因）；现版本不符即拆旧树重解包，旧 `'ok'` 标记视为陈旧 → 0.1.26 首启自愈一次免手动删 runtime；TDD 双测钉+既有幂等/0700/缺包三测不动。发布链：tag `v0.1.26` @ 2e5df7d，双端验收全件逐字同（114080d5…c7b/tar 层 47afb583…3ed9；跨机 tarball 中继解网络 5 败），publish run 49091780299 success，三验 PASS（CDN 读滞后 2min 等收敛+正源 install smoke）。
 
 - 产品包 0.1.26（runtime 升级自愈）：`ensureRuntime` 解包标记升版本戳——原实现 `.extracted` 在场即永驻旧 runtime，npm 升级后前后端必然 skew（0.1.25 Mac 真机实证 `/admin/cloud/*` 404=用户「云接入无法编辑/模型不显示」根因）；现版本不符即拆旧树重解包，旧 `'ok'` 标记视为陈旧 → 0.1.26 首启自愈一次免手动删 runtime；TDD 双测钉+既有幂等/0700/缺包三测不动。
 
