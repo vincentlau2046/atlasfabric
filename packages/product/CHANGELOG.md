@@ -2,6 +2,11 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.26] - 2026-12-13（runtime 升级自愈）
+
+### 修复
+- **运行时解包版本戳（升级 skew 自愈）**：`ensureRuntime` 原只认 `<root>/runtime/<rt>/.extracted` 在场即复用旧 runtime——npm 升级后网关代码永不更新、控制台资产从新包现读 → **每次升级必然前后端版本 skew**（0.1.25 Mac 真机实证：后端 0.1.24 + 控制台 0.1.25 → `/admin/cloud/discover`、`/admin/cloud/provider-models` 404，用户侧「云接入无法编辑/模型不显示」）。现 `.extracted` 记包版本戳，与当前包不符即拆旧树重解包（残留文件 hygiene，权限链保持 0700）；旧版 `'ok'` 标记视为陈旧 → **0.1.26 首启自动重解包自愈一次，免手动删 runtime**。TDD 双测钉（版本戳写入 + 陈标重解包/残留清除）+ 既有幂等/0700/缺包三测不动。
+
 ## [0.1.25] - 2026-12-13（正式发布） — 2026-12-13（M1 真机缺陷修正波）
 
 ### 发布链记录
