@@ -60,6 +60,53 @@ function makeFakeRuntimeTarball(vendorDir, runtime) {
   return tgz;
 }
 
+test('test_ensure_runtime_marker_carries_version', () => {
+  // 0.1.26（Mac 0.1.25 真机缺陷修正）：.extracted 载包版本戳（原实现写 'ok'
+  // ——升级后永不复解包、前后端必然 skew 的根因面）
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-ensure-ver-'));
+  try {
+    const runtime = 'atlasfabric-runtime-test';
+    makeFakeRuntimeTarball(path.join(tmp, 'vendor'), runtime);
+    const root = path.join(tmp, 'root');
+    const binDir = path.join(tmp, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ version: '9.9.8-test' }));
+
+    ensureRuntime({ binDir, runtime, root });
+    const marker = path.join(root, 'runtime', runtime, '.extracted');
+    assert.equal(fs.readFileSync(marker, 'utf8'), '9.9.8-test\n');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('test_ensure_runtime_reextracts_stale_marker', () => {
+  // Mac 0.1.25 真机实证：旧标记（'ok'）在场即永驻旧 runtime（后端 0.1.24 +
+  // 控制台 0.1.25 skew、/admin/cloud/* 404）——版本不符必须重解包（一次
+  // 自愈，免手动删 runtime），重解包前拆旧树（升级残留文件 hygiene）
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-ensure-stale-'));
+  try {
+    const runtime = 'atlasfabric-runtime-test';
+    makeFakeRuntimeTarball(path.join(tmp, 'vendor'), runtime);
+    const root = path.join(tmp, 'root');
+    const binDir = path.join(tmp, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ version: '9.9.8-test' }));
+
+    ensureRuntime({ binDir, runtime, root });
+    const dest = path.join(root, 'runtime', runtime);
+    fs.writeFileSync(path.join(dest, '.extracted'), 'ok\n'); // 旧版标记
+    fs.writeFileSync(path.join(dest, 'python', 'stale.txt'), 'legacy'); // 升级残留
+
+    const second = ensureRuntime({ binDir, runtime, root });
+    assert.ok(second.extracted, '版本不符应重解包');
+    assert.equal(fs.readFileSync(path.join(dest, '.extracted'), 'utf8'), '9.9.8-test\n');
+    assert.ok(!fs.existsSync(path.join(dest, 'python', 'stale.txt')), '旧树应先拆（残留不存续）');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('test_ensure_runtime_extracts_tarball_once', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-ensure-'));
   try {

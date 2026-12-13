@@ -39,7 +39,20 @@ function extractedPythonPath(root, runtime) {
   return path.join(root, 'runtime', runtime, 'python', 'bin', 'python3.11');
 }
 
-// 首启解包（幂等）：python/bin/python3.11 已存在且带标记 → 缓存命中。
+// 首启解包（幂等 + 版本戳）：.extracted 记包版本，与当前包版本不符即重解包。
+// 0.1.26 修复（Mac 0.1.25 真机实证）：原实现只认标记在场——npm 升级后网关
+// 永驻旧 runtime、控制台资产从新包现读 → 前后端必然 skew（后端 0.1.24 +
+// 控制台 0.1.25 → /admin/cloud/* 404）。旧版 'ok' 标记视为陈旧 → 0.1.26
+// 首启自动重解包自愈一次（免手动删 runtime）；重解包前拆旧树（升级残留
+// 文件 hygiene），权限链保持 0700（0.1.10 ①）。
+function packagedVersion(binDir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(binDir, '..', 'package.json'), 'utf8')).version || '';
+  } catch {
+    return ''; // 无 package.json 环境（合成测试/异常布局）：空戳自洽——同戳缓存
+  }
+}
+
 function ensureRuntime({ binDir, runtime, root }) {
   const src = packagedRuntimeTarball(binDir, runtime);
   if (!fs.existsSync(src)) {
@@ -47,17 +60,24 @@ function ensureRuntime({ binDir, runtime, root }) {
   }
   const dest = path.join(root, 'runtime', runtime);
   const py = extractedPythonPath(root, runtime);
-  if (fs.existsSync(py) && fs.existsSync(path.join(dest, '.extracted'))) {
+  const marker = path.join(dest, '.extracted');
+  const version = packagedVersion(binDir);
+  let cached = false;
+  try {
+    cached = fs.existsSync(py) && fs.readFileSync(marker, 'utf8') === `${version}\n`;
+  } catch {
+    cached = false;
+  }
+  if (cached) {
     return { pythonPath: py, extracted: false };
   }
-  // 加固（0.1.10 ①）：全新 root 由 ensureRuntime 独创——root/runtime/<rt> 链 0700
-  // （发布门禁运行面：受管 root 除本身与四个受管子目录外不暴露；既有 root 存量不回溯）。
+  fs.rmSync(dest, { recursive: true, force: true });
   fs.mkdirSync(dest, { recursive: true, mode: 0o700 });
   const r = spawnSync('tar', ['-xzf', src, '-C', dest], { stdio: 'ignore' });
   if (r.status !== 0 || !fs.existsSync(py)) {
     throw new Error(`运行时解包失败（tar exit ${r.status}）：${src}`);
   }
-  fs.writeFileSync(path.join(dest, '.extracted'), 'ok\n');
+  fs.writeFileSync(marker, `${version}\n`);
   return { pythonPath: py, extracted: true };
 }
 
