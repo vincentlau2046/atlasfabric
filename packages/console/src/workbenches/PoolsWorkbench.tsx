@@ -85,6 +85,9 @@ export function PoolsWorkbench() {
   const [dryruns, setDryruns] = useState<Record<string, (DryRunResult | null)[]> | null>(null);
   // 0.1.29 F03：默认展开完整配置队列 + 一键可服务清单（发现接口不替代队列）
   const [queueClosed, setQueueClosed] = useState<Set<string>>(new Set());
+  // 0.1.30 MP07（D9）：批量管理——初始零选中；只对明确勾选的池生效
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [batchPending, setBatchPending] = useState<null | { location: "local" | "cloud" }>(null);
   const [servable, setServable] = useState<Record<string, string>>({});
 
   const queueOpen = (name: string) => !queueClosed.has(name);
@@ -181,13 +184,17 @@ export function PoolsWorkbench() {
     });
   };
 
-  const batchLocation = (location: "local" | "cloud") => {
+  /** MP07（D9）：确认后仅对勾选池生效（一次 CAS）；未选池零改动。 */
+  const confirmBatch = (location: "local" | "cloud") => {
+    if (!batchPending) return;
     void apply((next) => {
-      for (const name of visibleNames) {
+      for (const name of checked) {
         const pool = next[name];
         if (pool) pool.allowed_locations = [location];
       }
     });
+    setBatchPending(null);
+    setChecked(new Set()); // 提交后清零选中
   };
 
   const openDryrun = async (name: string) => {
@@ -226,10 +233,37 @@ export function PoolsWorkbench() {
             仅看降级中
           </label>
           <span className="af-sb__toolbar" style={{ marginLeft: "auto" }}>
-            <button type="button" className="af-btn" data-testid="sb-batch-local" onClick={() => void batchLocation("local")}>批量切本地</button>
-            <button type="button" className="af-btn" data-testid="sb-batch-cloud" onClick={() => void batchLocation("cloud")}>批量切云端</button>
+            <button type="button" className="af-btn" data-testid="sb-batch-local" disabled={checked.size === 0}
+              onClick={() => setBatchPending({ location: "local" })}>批量切本地</button>
+            <button type="button" className="af-btn" data-testid="sb-batch-cloud" disabled={checked.size === 0}
+              onClick={() => setBatchPending({ location: "cloud" })}>批量切云端</button>
+            <span className="af-sb__hint af-product__muted" data-testid="sb-batch-count">已选 {checked.size} 池</span>
           </span>
         </div>
+        {batchPending && (
+          <div role="dialog" aria-label="批量影响预览" data-testid="sb-batch-preview"
+            style={{ border: "1px solid currentColor", padding: 8, margin: "8px 0" }}>
+            <p className="af-sb__hint">
+              批量预览：将把 <strong>{checked.size}</strong> 个已勾选池的允许位置改为
+              「{batchPending.location === "local" ? "本地" : "云端"}」（一次提交）；未勾选池零改动。
+            </p>
+            <ul className="af-sb__hint">
+              {[...checked].sort().map((name) => {
+                const h = poolHealth(pools?.[name], statusQ.data?.pools[name]?.openai);
+                return (
+                  <li key={name}>
+                    {name} → {batchPending.location}
+                    {h.state === "unavailable" ? " · ⚠ 当前无就绪目标（切后按新位置重判）" : ""}
+                  </li>
+                );
+              })}
+            </ul>
+            <button type="button" className="af-btn af-btn--primary" data-testid="sb-batch-confirm"
+              onClick={() => confirmBatch(batchPending.location)}>确认提交</button>
+            <button type="button" className="af-btn" data-testid="sb-batch-cancel"
+              onClick={() => setBatchPending(null)}>取消</button>
+          </div>
+        )}
         {verdict?.kind === "conflict" && (
           <p className="af-product__muted" role="alert" data-testid="sb-conflict">
             配置冲突：他端已更新（revision {verdict.currentRevision ?? "未知"}）——已刷新视图，请重做改动。
@@ -262,6 +296,17 @@ export function PoolsWorkbench() {
               const existingKeys = new Set(pool.candidates.map(candidateLabel));
               return (
                 <div key={name} className="af-sb__row" data-testid={`sb-row-${name}`}>
+                  <input
+                    type="checkbox"
+                    aria-label={`勾选 ${name}`}
+                    data-testid={`sb-check-${name}`}
+                    checked={checked.has(name)}
+                    onChange={() => setChecked((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(name)) next.delete(name); else next.add(name);
+                      return next;
+                    })}
+                  />
                   <div>
                     <div className="af-sb__name">
                       {name}

@@ -230,17 +230,31 @@ describe("S7-② Switchboard 高密度表", () => {
     expect(screen.getByTestId("sb-row-fabric-b")).toBeInTheDocument();
   });
 
-  it("批量切本地：全表池 allowed_locations 置 local 单次 CAS", async () => {
+  it("0.1.30 MP07：批量=勾选才生效（预览→确认；未选池零改动；零选中禁用）", async () => {
     const puts: unknown[] = [];
     stubBase({ onPut: puts });
     const user = userEvent.setup();
     renderBench();
     await screen.findByTestId("sb-row-fabric-a");
+    // D9：初始零选中 → 批量按钮禁用
+    expect((screen.getByTestId("sb-batch-local") as HTMLButtonElement).disabled).toBe(true);
+    // 只勾 a（b 未勾）→ 预览含 a 不含 b
+    await user.click(screen.getByTestId("sb-check-fabric-a"));
+    expect(screen.getByTestId("sb-batch-count").textContent).toContain("1");
     await user.click(screen.getByTestId("sb-batch-local"));
+    const preview = screen.getByTestId("sb-batch-preview");
+    expect(preview.textContent).toContain("fabric-a");
+    expect(preview.textContent).not.toContain("fabric-b →");
+    // 取消零写入
+    await user.click(screen.getByTestId("sb-batch-cancel"));
+    expect(puts.length).toBe(0);
+    // 再走确认：仅 a 变，b 原样
+    await user.click(screen.getByTestId("sb-batch-local"));
+    await user.click(screen.getByTestId("sb-batch-confirm"));
     await waitFor(() => expect(puts.length).toBe(1));
     const body = puts[0] as { pools: Record<string, { allowed_locations: string[] }> };
     expect(body.pools["fabric-a"].allowed_locations).toEqual(["local"]);
-    expect(body.pools["fabric-b"].allowed_locations).toEqual(["local"]);
+    expect(body.pools["fabric-b"].allowed_locations).toEqual(["cloud"]); // 未选零改动
   });
 });
 
