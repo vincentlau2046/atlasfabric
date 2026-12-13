@@ -4,9 +4,14 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
-## [0.1.28] - 2026-12-13
+## [0.1.28] - 2026-12-13（正式发布） — 2026-12-14
 
-> **版本序注记（V2 方案 A 生效，用户 2026-12-13 批）**：本节起 root CHANGELOG 锚定产品版本号；0.1.35 以前为仓内序（历史条目保留不改写）。
+### 发布链记录
+- **tag/Release**：`v0.1.28` @ main 合并提交 `5f5ff8e`（#124）；Release 正名资产 tgz+`.sha256`（验收原件直发，不重 pack）。
+- **双端验收**：vince-pc 与 Mac 独立构建全件逐字节同 `sha256=9a34e3960c2398089d7aa5d50943e34879fd3752902fab123049ffe12c39ccbe`（60,286,603 B；tar 层 `6af6281fc34ef1864cbbc63ff2ca1ecabc6caeb0cf1fddccfe04006f9f1b54a0` 同）；Mac tgz 起跑 darwin e2e **PASS 60 / FAIL 0 / SKIP(platform) 3**（darwin 三套件真执行——#121 盲区双端关闭）。
+- **publish**：run 49126893905 npm publish exit 0 但服务端 staging 未 finalize（复核超窗如实报）；重跑 49129239505 撞 `E409 previously staged`——**staged 态约 40min 后自行落账**，正源 time 在册、dist.integrity 与验收件逐字同。P1 入账：publish.yml 复核判据无 staged 分支（「写未落可安全重跑」结论在 staged 态误导）。
+- **三验**：①复合判据 PASS（integrity/shasum/tag/Release 四对账全同）；②CDN 全件逐字同 PASS（完整重下 sha256 同；首测 11.8MB 截断件为下载面问题非内容面）；③install smoke PASS（正源装 0.1.28+doctor rc 0）。
+- **评审链**：Mac fabric-reviewer 三轮（ffba108 阻断 D1/D3→8bcdb29 59/1 z2 期望反转→1238c43 60/0 终验过门）；D3 字节级 lint 双钉在 CI 自抓两处收编实证（stat_mode 注释字面 uname/z2 报文 $RC1 紧邻全角）。
 
 - 产品包 0.1.28（e2e 平台分层实施，#121 方案 A）：单体 product-e2e.sh 收敛为编排器+三层套件（common 双端同绿/linux/darwin，common 平台 lint 门 CI 化，台账 SKIP(platform) 单列，步骤编号与对账口径保全）+ pytest 平台纪律首批（headless 两测显式注入，darwin 测试债清账）+ darwin 可移植性收编（Mac 复验 D1 stat_mode/D3 brace 全角 14 处+lint 双钉/M1/M2）——质量计划 P1 首块（Q01 前置）。
 

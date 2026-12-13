@@ -2,7 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## [0.1.28] - 2026-12-13（e2e 平台分层实施）
+## [0.1.28] - 2026-12-13（正式发布） — 2026-12-14（e2e 平台分层实施）
+
+### 发布链记录
+- **tag/Release**：`v0.1.28` @ `5f5ff8e`（#124）；双端验收全件逐字同 sha256=`9a34e396…ccbe`（tar 层 `6af6281f…54a0`）；Mac darwin e2e 60/0/3。
+- **publish**：npm staged 态事件（exit 0 未 finalize→409→约 40min 自行落账）；publish.yml 复核判据 staged 盲区入 P1。
+- **三验**：复合判据/CDN 全件逐字同/install smoke 全 PASS。
 
 ### 新增
 - **e2e 平台分层（#121 方案 A 实施）**：单体 `product-e2e.sh`（1604 行）收敛为**编排器+三层套件**——编排器只做平台探测/套件选择/台账汇总（自身零断言，退出码=FAIL 数）；`e2e/common/*`（双端必须同绿，14 套件）+ `e2e/linux/*`（docker 全链/36a-c 托盘 linux 语义/deploy os 断言）+ `e2e/darwin/*`（deploy os 断言/zsh 语义回归）。**common 平台 lint 门**（CI：uname/OSL/平台字符串比较命中即 fail——合成 pack-id 数据串豁免，裁决字面按语义收窄已记账）；台账 SKIP(platform) 单列不算绿不算红；步骤编号与 pass/fail 文案原样保全（外部对账口径不变）。子壳隔离+**文件账本**（.ledger）+ set -a/export -p 快照回灌过墙——**回灌必须在主循环顶层**（函数内 declare -x=局部即弃，本次调试实证入档）。
