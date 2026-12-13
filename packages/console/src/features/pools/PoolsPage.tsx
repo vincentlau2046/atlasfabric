@@ -9,8 +9,8 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card } from "@atlaswork/ui-kit";
 import {
-  candidateFromCatalogKey,
   candidateComplete,
+  candidateFromCatalogKey,
   candidateLabel,
   catalogKeysOf,
   dryRunPool,
@@ -21,6 +21,7 @@ import {
   type PoolDef,
   type DryRunResult,
 } from "../../api/pools";
+import { PoolEditorPanel, type PoolEditorDraft } from "./PoolEditorPanel";
 import { useConfigSync } from "../sync/configSync";
 
 export function poolsPageQueryOptions() {
@@ -39,6 +40,8 @@ export function PoolsPage() {
   const [verdict, setVerdict] = useState<PoolsMutationVerdict | null>(null);
   const [dryruns, setDryruns] = useState<Record<string, (DryRunResult | null)[]>>({});
   const [addSel, setAddSel] = useState<Record<string, string>>({});
+  // 0.1.30 MP05：创建/编辑同一宽面板——草稿在面板外保留（取消/冲突零丢失）
+  const [editor, setEditor] = useState<PoolEditorDraft | null>(null);
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["af-pools"] });
@@ -105,8 +108,37 @@ export function PoolsPage() {
   const pools = poolsQ.data?.pools;
   const names = pools ? Object.keys(pools).sort() : [];
 
+  /** MP05（D8）：保存=一次 CAS PUT（创建加键/编辑换 def）；冲突保草稿。 */
+  const saveEditor = async (draft: PoolEditorDraft) => {
+    if (!poolsQ.data) return;
+    const nextPools: Record<string, PoolDef> = JSON.parse(JSON.stringify(poolsQ.data.pools));
+    const key = draft.isNew
+      ? (draft.name.startsWith("fabric-") ? draft.name : `fabric-${draft.name}`)
+      : draft.name;
+    if (draft.isNew) nextPools[key] = draft.def;
+    else nextPools[draft.name] = draft.def;
+    const v = await updatePools(nextPools as unknown as Record<string, unknown>, poolsQ.data.revision);
+    setVerdict(v);
+    if (v.kind === "ok") {
+      setEditor(null);
+      refresh();
+    }
+    // conflict/invalid：草稿保留在 editor（D8——失败保留草稿，冲突提示对比）
+  };
+
   return (
     <Card title="模型池">
+      {editor && (
+        <div data-testid="pools-editor" style={{ marginBottom: 16 }}>
+          <PoolEditorPanel
+            draft={editor}
+            catalog={catalogQ.data}
+            saving={false}
+            onSave={(name, def) => void saveEditor({ ...editor, name, def })}
+            onCancel={() => setEditor(null)}
+          />
+        </div>
+      )}
       {sync.stale && (
         <p className="af-product__muted" role="alert">
           连接网关失败——池配置可能已过期；恢复后自动追平。
@@ -133,9 +165,21 @@ export function PoolsPage() {
       ) : poolsQ.isPending ? (
         <p className="af-product__muted">加载中…</p>
       ) : names.length === 0 ? (
-        <p className="af-product__muted">
-          尚无模型池——PUT /admin/pools 或经导入建立后此处呈现编辑卡。
-        </p>
+        <div>
+          <p className="af-product__muted">
+            尚无模型池——可直接新建，或经导入建立。
+          </p>
+          <button type="button" className="af-btn af-btn--primary" data-testid="pools-create"
+            onClick={() => setEditor({
+              name: "fabric-", isNew: true,
+              def: {
+                enabled: true, strategy: "priority_failover",
+                allowed_locations: ["cloud"], allow_cross_location: false,
+                max_attempts: 3, deadline_ms: 60000, candidates: [],
+              },
+            })}>新建模型池</button>
+          <p className="af-product__muted">无候选来源时先完成接入（云端/本地引擎）再回此补充。</p>
+        </div>
       ) : (
         names.map((name) => {
           const pool = pools?.[name];
@@ -145,7 +189,14 @@ export function PoolsPage() {
           const catKeys = catalogKeysOf(catalogQ.data);
           return (
             <div key={name} data-testid={`pool-card-${name}`}>
-              <h3 data-testid={`pool-name-${name}`}>{name}</h3>
+              <h3 data-testid={`pool-name-${name}`}>
+                {name}
+                <button type="button" className="af-btn" data-testid={`pool-edit-${name}`}
+                  onClick={() => setEditor({
+                    name, isNew: false,
+                    def: JSON.parse(JSON.stringify(pool)) as PoolDef,
+                  })}>编辑</button>
+              </h3>
               <label>
                 <input
                   type="checkbox"
