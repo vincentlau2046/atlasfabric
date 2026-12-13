@@ -1,0 +1,14 @@
+{
+  "artifact": "contrib/linux/af-tray-helper",
+  "sha256": "b351737cc1512d4de03106815dc9a4216ca6f93b2407209558062866b2bb2663",
+  "source": "contrib/linux/af-tray-helper.c",
+  "source_sha256": "56483da89af55ff1c76301a623b2c2803caaced5e1f9bf773c42817b85036614",
+  "compiler": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, GNU ld (GNU Binutils for Ubuntu) 2.45",
+  "command": "gcc -O2 -Wall -Wextra $(pkg-config --cflags gio-2.0) -o contrib/linux/af-tray-helper contrib/linux/af-tray-helper.c $(pkg-config --libs gio-2.0)",
+  "flags_note": "pkg-config gio-2.0: cflags=-I/usr/include/glib-2.0 -I/usr/lib/x86_64-linux-gnu/glib-2.0/include -I/usr/include/sysprof-6 -I/usr/include/libmount -I/usr/include/blkid -I/usr/include/gio-2.0 -pthread; libs=-lgio-2.0 -lgobject-2.0 -lglib-2.0",
+  "target": "x86_64-linux-gnu（ELF 64-bit LSB pie executable，dynamically linked libgio/libgobject/libglib）",
+  "determinism": "同源同旗标双独立编译 sha256 逐字同（b351737c…2663 ×2）；产物未 strip（与 darwin 工件形态一致）",
+  "warnings": "4 条良性（-Wcast-function-type GFunc 惯用 cast / -Wunused-parameter dbus vtable 签名要求 / -Wmissing-field-initializers GDBusInterfaceVTable padding×2）",
+  "built_by": "vince-pc linux-x64 编译位（块12 O6 R-O6-5 对称贡献 / 块13 #11 双树双锁 linux 侧）",
+  "date": "2026-12-13"
+}

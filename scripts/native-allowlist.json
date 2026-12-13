@@ -3,5 +3,10 @@
     "sha256": "09698c64ff06a74f94c3f81ae37dcff3acf1cd9828119d1b0d64ce8eec58dca3",
     "platform": "darwin-arm64",
     "format": "macho"
+  },
+  "vendor/atlasfabric-runtime-linux-x64/gateway/atlasfabric_gateway/_native/af-tray-helper": {
+    "sha256": "b351737cc1512d4de03106815dc9a4216ca6f93b2407209558062866b2bb2663",
+    "platform": "linux-x64",
+    "format": "elf"
   }
 }
