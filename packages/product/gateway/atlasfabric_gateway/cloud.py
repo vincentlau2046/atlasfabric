@@ -311,6 +311,16 @@ def probe_target_reject_reason(url: str) -> str | None:
     return None
 
 
+def upstream_face_path(base: str, suffix: str) -> str:
+    """0.1.30 首项（#129 实测后续，Mac fabric-reviewer）：探测面路径单写口——
+    AF 裸 base 约定（base 不带 /v1；路由桥自拼 /v1 前缀）与 /v1 尾缀 base
+    双约定下，探测面（列模型/补全 × openai/anthropic 四位）与路由桥路径
+    永不分叉（R2 验收③「探测⇔路由一致」的路径层前提）。
+    规则：base 尾 /v1 → 直拼 suffix；裸 base → 拼 /v1 + suffix。"""
+    tail_base = base.rstrip("/")
+    return tail_base + (suffix if tail_base.endswith("/v1") else "/v1" + suffix)
+
+
 def masked_auth(api_key: str, protocol: str) -> str:
     """0.1.29 F07：分阶段记录用脱敏头型（零明文 key）。"""
     if not api_key:
@@ -354,8 +364,7 @@ def probe(url: str, api_key: str, protocol: str, probe_model: str | None,
     stages: dict[str, Any] = {}
     listed = 0
     listing_ok = False
-    listing_path = base + ("/v1/models" if (protocol == "anthropic"
-                                            and not base.endswith("/v1")) else "/models")
+    listing_path = upstream_face_path(base, "/models")
     try:
         req = _ur.Request(listing_path, headers=headers)
         with _ur.urlopen(req, timeout=timeout) as r:
@@ -396,15 +405,12 @@ def probe(url: str, api_key: str, protocol: str, probe_model: str | None,
         return {"status": "error", "pass": False, "message": "列模型不可用（未指定 probe_model）",
                 "stages": stages, "grade": "error"}
     # 1-token 补全
-    if protocol == "anthropic":
-        # A-B11（R-T9-3）：anthropic base 双约定，与直路/池路径同构（IF
-        # forwarder.py:375-379）——尾 /v1 → 拼 /messages；裸 base → 拼 /v1/messages。
-        tail = "/messages" if base.rstrip("/").endswith("/v1") else "/v1/messages"
-        probe_url, body = base + tail, {"model": probe_model, "max_tokens": 1,
-                                        "messages": [{"role": "user", "content": "ping"}]}
-    else:
-        probe_url, body = base + "/chat/completions", {"model": probe_model, "max_tokens": 1,
-                                                       "messages": [{"role": "user", "content": "ping"}]}
+    # A-B11（R-T9-3）双约定经 upstream_face_path 单写口归一（0.1.30 首项：
+    # openai 面 /v1 前缀镜像补齐—— anthropic 注释语义不变，IF forwarder 同构）
+    completion_suffix = "/messages" if protocol == "anthropic" else "/chat/completions"
+    probe_url, body = upstream_face_path(base, completion_suffix), {
+        "model": probe_model, "max_tokens": 1,
+        "messages": [{"role": "user", "content": "ping"}]}
     try:
         req = _ur.Request(probe_url, data=json.dumps(body).encode(), headers=headers)
         with _ur.urlopen(req, timeout=timeout) as r:

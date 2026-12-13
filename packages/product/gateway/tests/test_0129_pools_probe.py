@@ -299,11 +299,31 @@ class PoolsProbe0129Test(unittest.TestCase):
         self.ptest("relay1")
         self.assertEqual(s.gets()[0]["path"], "/v1/models")  # 免双前缀
 
-    def test_openai_models_path_unchanged(self):
+    def test_openai_v1_tail_models_total_path(self):
         s = self.stub(with_v1=True)
         self.provider("relay1", s.base, models=("stub-model-a",))
         self.ptest("relay1")
-        self.assertEqual(s.gets()[0]["path"], "/v1/models")  # openai 约定不动
+        self.assertEqual(s.gets()[0]["path"], "/v1/models")  # 尾 /v1 base → suffix 直拼
+
+    def test_openai_bare_base_models_v1_prefix(self):
+        # 0.1.30 首项（#129 实测后续）：AF 裸 base 约定——openai 列模型也要 /v1 前缀
+        s = self.stub()
+        self.provider("relay1", s.base, models=("stub-model-a",))
+        self.ptest("relay1")
+        self.assertEqual(s.gets()[0]["path"], "/v1/models")
+
+    def test_openai_bare_base_completion_v1_prefix(self):
+        # 同上：补全面路径镜像（路由桥 /v1/chat/completions 同形——路径层一致门）
+        s = self.stub()
+        self.provider("relay1", s.base, models=("stub-model-a",))
+        self.ptest("relay1")
+        self.assertEqual(s.posts()[0]["path"], "/v1/chat/completions")
+
+    def test_openai_v1_tail_completion_no_double(self):
+        s = self.stub(with_v1=True)
+        self.provider("relay1", s.base, models=("stub-model-a",))
+        self.ptest("relay1")
+        self.assertEqual(s.posts()[0]["path"], "/v1/chat/completions")  # 免双前缀
 
     # ---------- F06①：测试期一致性对照（同源锁定，防回落掩盖） ----------
 
