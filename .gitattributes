@@ -1,2 +1,4 @@
 # 块13 #11（R-O6-1 钉6）：托盘助手工件字节保护——防未来 filter/eol 触碰
 contrib/macos/af-tray-helper binary
+# 0.1.27（R-O6-5 对称贡献）：linux ELF 工件同保护
+contrib/linux/af-tray-helper binary
