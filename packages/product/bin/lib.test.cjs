@@ -32,6 +32,11 @@ test('test_build_start_args', () => {
     buildStartArgs({ root: '/tmp/r', host: '127.0.0.1', port: 9200 }),
     ['-m', 'atlasfabric_gateway', '--root', '/tmp/r', '--host', '127.0.0.1', '--port', '9200'],
   );
+  // tray 位（Bug A 修正钉）：请求时追加 --tray，未请求不携带
+  assert.deepEqual(
+    buildStartArgs({ root: '/tmp/r', host: '127.0.0.1', port: 9200, tray: true }),
+    ['-m', 'atlasfabric_gateway', '--root', '/tmp/r', '--host', '127.0.0.1', '--port', '9200', '--tray'],
+  );
 });
 
 test('test_console_index_path', () => {

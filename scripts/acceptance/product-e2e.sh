@@ -1587,14 +1587,15 @@ pass "36g 启动器 buildStartArgs --tray 旗标透传（Bug A 修正钉）"
 
 # 36h Bug A 端到端：launcher start --tray → 子进程 argv 实携 --tray（ps 实证）
 TH36H="$T/r36h"
+cleanup_36h() { "$GATEWAY_BIN" stop --root "$TH36H" >/dev/null 2>&1 || true; \
+  pkill -f "atlasfabric_gateway --root $TH36H" 2>/dev/null || true; rm -rf "$TH36H"; }
 OUT36H="$(env -u DISPLAY -u WAYLAND_DISPLAY "$GATEWAY_BIN" start --root "$TH36H" --port 9193 --tray)" \
-  || fail_exit "36h start --tray 应 rc 0"
+  || { cleanup_36h; fail_exit "36h start --tray 应 rc 0"; }
 PID36H="$(printf '%s' "$OUT36H" | node -pe 'JSON.parse(require("fs").readFileSync(0, "utf8")).pid')"
 ps -o args= -p "$PID36H" | grep -q -- '--tray' \
-  || fail_exit "36h 网关子进程 argv 未携 --tray（旗标仍被丢弃）"
+  || { cleanup_36h; fail_exit "36h 网关子进程 argv 未携 --tray（旗标仍被丢弃）"; }
 pass "36h launcher start --tray 端到端（子进程 argv 实携旗标）"
-"$GATEWAY_BIN" stop --root "$TH36H" >/dev/null 2>&1 || true
-rm -rf "$TH36H"
+cleanup_36h
 
 rm -rf "$TH36"
 

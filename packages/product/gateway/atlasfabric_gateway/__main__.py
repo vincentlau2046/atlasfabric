@@ -134,8 +134,20 @@ def _make_tray_handlers(root: Path, port: int,
         subprocess.run(argv, input=url.encode("utf-8"), check=True, timeout=5)
 
     def stop_gateway() -> None:
-        if parent_pid is not None:
-            os.kill(parent_pid, signal.SIGTERM)
+        if parent_pid is None:
+            return
+        # PID 复用防御（评审 MINOR）：父死后 ≤1 节拍窗口内，kill 前经 ps
+        # 探针核目标仍为本网关命令行；目标换壳/探测失败 → 保守不杀
+        # （托盘自身随网关生灭自退兜底，无误杀面）。
+        try:
+            probe = subprocess.run(["ps", "-p", str(parent_pid), "-o", "args="],
+                                   capture_output=True, timeout=5)
+            if "atlasfabric_gateway" not in probe.stdout.decode(
+                    "utf-8", errors="replace"):
+                return
+        except Exception:  # noqa: BLE001 — 探测面防御：保守不杀
+            return
+        os.kill(parent_pid, signal.SIGTERM)
 
     return {"open_webui": open_webui, "copy_api_base": copy_api_base,
             "stop_gateway": stop_gateway}

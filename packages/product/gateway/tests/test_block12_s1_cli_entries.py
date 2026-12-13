@@ -191,16 +191,38 @@ class TrayActionHandlersTest(unittest.TestCase):
                          b"http://127.0.0.1:9313/v1")
 
     def test_stop_gateway_kills_parent(self):
-        # owned 专属：SIGTERM 自有子网关（父进程），托盘随网关生灭自退
-        with unittest.mock.patch("atlasfabric_gateway.__main__.os.kill") as kill_:
+        # owned 专属：SIGTERM 自有子网关（父进程），托盘随网关生灭自退；
+        # kill 前经 ps 探针核目标命令行（评审 MINOR：PID 复用理论面）
+        with unittest.mock.patch("atlasfabric_gateway.__main__.subprocess.run") as run_, \
+             unittest.mock.patch("atlasfabric_gateway.__main__.os.kill") as kill_:
+            run_.return_value = unittest.mock.Mock(
+                stdout=b"python -m atlasfabric_gateway --root /r --port 9200")
             self._handlers(parent_pid=4242)["stop_gateway"]()
         kill_.assert_called_once_with(4242, signal.SIGTERM)
 
+    def test_stop_gateway_skips_reused_pid(self):
+        # 父死后 PID 复用（ps args 不含网关特征）→ 不杀，交随网关生灭自退
+        with unittest.mock.patch("atlasfabric_gateway.__main__.subprocess.run") as run_, \
+             unittest.mock.patch("atlasfabric_gateway.__main__.os.kill") as kill_:
+            run_.return_value = unittest.mock.Mock(stdout=b"bash -c something-else")
+            self._handlers(parent_pid=4242)["stop_gateway"]()
+        kill_.assert_not_called()
+
+    def test_stop_gateway_probe_failure_conservative(self):
+        # 探测异常（ps 缺席/超时）→ 保守不杀
+        with unittest.mock.patch("atlasfabric_gateway.__main__.subprocess.run",
+                                 side_effect=OSError("no ps")), \
+             unittest.mock.patch("atlasfabric_gateway.__main__.os.kill") as kill_:
+            self._handlers(parent_pid=4242)["stop_gateway"]()
+        kill_.assert_not_called()
+
     def test_stop_gateway_noop_without_parent(self):
-        # A08 红线防御：独立 tray（parent_pid=None）不得杀任何进程
-        with unittest.mock.patch("atlasfabric_gateway.__main__.os.kill") as kill_:
+        # A08 红线防御：独立 tray（parent_pid=None）不得杀任何进程、不发探针
+        with unittest.mock.patch("atlasfabric_gateway.__main__.subprocess.run") as run_, \
+             unittest.mock.patch("atlasfabric_gateway.__main__.os.kill") as kill_:
             self._handlers(parent_pid=None)["stop_gateway"]()
         kill_.assert_not_called()
+        run_.assert_not_called()
 
 
 class StartTrayTest(unittest.TestCase):
