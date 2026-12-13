@@ -26,6 +26,7 @@ import {
   type PoolDef,
   type PoolsMutationVerdict,
 } from "../api/pools";
+import { moveIfChanged, type MoveOp } from "../features/pools/reorder";
 import { apiErrorMessage } from "../api/client";
 import { buildConnectSnippet } from "./connectSnippets";
 import "./workbenches.css";
@@ -86,6 +87,18 @@ export function PoolsWorkbench() {
   const [servable, setServable] = useState<Record<string, string>>({});
 
   const queueOpen = (name: string) => !queueClosed.has(name);
+  /** MP03（D3/D12）：首页队列行内排序——共享单写口，无实际变化不发 PUT。 */
+  const reorderCand = (name: string, op: MoveOp) => {
+    const cur = pools?.[name];
+    if (!cur) return;
+    const moved = moveIfChanged(cur.candidates, op);
+    if (!moved) return; // no-op → 不进 CAS（免空写）
+    void apply((next) => {
+      const p = next[name];
+      if (p) p.candidates = moved;
+    });
+  };
+
   const toggleQueue = (name: string) => {
     setQueueClosed((prev) => {
       const next = new Set(prev);
@@ -277,6 +290,16 @@ export function PoolsWorkbench() {
                           <li key={c.id}>
                             {candidateLabel(c)} · 来源 {c.kind} · p{c.priority}
                             {d && !d.included ? ` · ${d.reason}` : d ? " · 就绪" : ""}
+                            {" "}
+                            <button type="button" className="af-btn" aria-label={`上移 ${candidateLabel(c)}`}
+                              data-testid={`sb-cand-up-${name}-${c.id}`}
+                              onClick={() => reorderCand(name, { kind: "up", id: c.id })}>↑</button>
+                            <button type="button" className="af-btn" aria-label={`下移 ${candidateLabel(c)}`}
+                              data-testid={`sb-cand-down-${name}-${c.id}`}
+                              onClick={() => reorderCand(name, { kind: "down", id: c.id })}>↓</button>
+                            <button type="button" className="af-btn" aria-label={`置首 ${candidateLabel(c)}`}
+                              data-testid={`sb-cand-top-${name}-${c.id}`}
+                              onClick={() => reorderCand(name, { kind: "top", id: c.id })}>置首</button>
                           </li>
                         );
                       })}
@@ -400,16 +423,20 @@ function OrchestrateDrawer(props: {
   const existing = new Set(def.candidates.map((c) => c.id));
 
   const reorder = (cid: string, dir: -1 | 1) => {
+    // MP03：共享单写口（原内联 splice 收敛；no-op 不发 PUT）
     void props.onApply((next) => {
       const p = next[pool];
       if (!p) return;
-      const cands = [...p.candidates].sort((a, b) => a.priority - b.priority);
-      const i = cands.findIndex((c) => c.id === cid);
-      const j = i + dir;
-      if (i < 0 || j < 0 || j >= cands.length) return;
-      [cands[i], cands[j]] = [cands[j], cands[i]];
-      p.candidates = cands;
-      cands.forEach((c, k) => { c.priority = k + 1; });
+      const moved = moveIfChanged(p.candidates, { kind: dir === -1 ? "up" : "down", id: cid });
+      if (moved) p.candidates = moved;
+    });
+  };
+  const moveToTop = (cid: string) => {
+    void props.onApply((next) => {
+      const p = next[pool];
+      if (!p) return;
+      const moved = moveIfChanged(p.candidates, { kind: "top", id: cid });
+      if (moved) p.candidates = moved;
     });
   };
   const removeCand = (cid: string) => {
@@ -474,6 +501,10 @@ function OrchestrateDrawer(props: {
               <button type="button" className="af-btn" aria-label={`下移 ${candidateLabel(c)}`}
                 data-testid={`orch-cand-down-${pool}-${c.id}`}
                 disabled={idx === sorted.length - 1} onClick={() => reorder(c.id, 1)}>↓</button>
+              {" "}
+              <button type="button" className="af-btn" aria-label={`置首 ${candidateLabel(c)}`}
+                data-testid={`orch-cand-top-${pool}-${c.id}`}
+                disabled={idx === 0} onClick={() => moveToTop(c.id)}>置首</button>
               {" "}
               <button type="button" className="af-btn af-btn--danger"
                 data-testid={`orch-cand-remove-${pool}-${c.id}`}

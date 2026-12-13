@@ -136,6 +136,27 @@ describe("S7-② Switchboard 高密度表", () => {
     expect(out.textContent).toContain("cm-1");
   });
 
+  it("0.1.30 MP03：队列行内排序走共享口 CAS（重编+no-op 免 PUT）", async () => {
+    const puts: unknown[] = [];
+    stubBase({ onPut: puts });
+    const user = userEvent.setup();
+    renderBench();
+    const row = await screen.findByTestId("sb-row-fabric-a");
+    // no-op：c1 已在首 → 上移不发 PUT（D8/D12）
+    await user.click(within(row).getByTestId("sb-cand-up-fabric-a-c1"));
+    expect(puts.length).toBe(0);
+    // 下移 c1 → PUT 候选序 [c2, c1] 且 priority 重编
+    await user.click(within(row).getByTestId("sb-cand-down-fabric-a-c1"));
+    await waitFor(() => expect(puts.length).toBe(1));
+    const body = puts[0] as { expected_revision: number; pools: Record<string, { candidates: { id: string; priority: number }[] }> };
+    expect(body.pools["fabric-a"].candidates.map((c) => c.id)).toEqual(["c2", "c1"]);
+    expect(body.pools["fabric-a"].candidates.map((c) => c.priority)).toEqual([1, 2]);
+    expect(body.expected_revision).toBe(7);
+    // 置首恢复原序（第二次 PUT）
+    await user.click(within(row).getByTestId("sb-cand-top-fabric-a-c1"));
+    await waitFor(() => expect(puts.length).toBe(2));
+  });
+
   it("0.1.29 F01：缺失候选显式标注（绝不渲染 undefined 字面量）", async () => {
     stubBase();
     renderBench();
@@ -277,15 +298,23 @@ describe("S7-② 编排抽屉", () => {
 
 /* ── stub 基座 ── */
 function stubBase(opts: { onPut?: unknown[]; dryRun?: unknown; status?: unknown } = {}) {
+  // 0.1.30 MP03：有状态仓——PUT 后 GET 服新态（真服务端契约；重编后续操作的
+  // 前置读不再是旧样）。revision 随 PUT 递增。
+  let store: { pools: unknown; revision: number } = {
+    pools: JSON.parse(JSON.stringify(POOLS_VIEW.pools)), revision: POOLS_VIEW.revision,
+  };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
     const path = url.pathname;
     const method = init?.method ?? "GET";
-    if (path === "/admin/pools" && method === "GET") return jsonResponse(POOLS_VIEW);
+    if (path === "/admin/pools" && method === "GET") {
+      return jsonResponse({ ...POOLS_VIEW, revision: store.revision, pools: store.pools });
+    }
     if (path === "/admin/pools" && method === "PUT") {
       opts.onPut?.push(JSON.parse(String(init?.body)));
       const body = JSON.parse(String(init?.body)) as { pools: unknown };
-      return jsonResponse({ revision: 8, pools: body.pools });
+      store = { pools: body.pools, revision: store.revision + 1 };
+      return jsonResponse({ revision: store.revision, pools: body.pools });
     }
     if (path === "/admin/pools/catalog") return jsonResponse(CATALOG);
     if (path === "/admin/pools/status") return jsonResponse(opts.status ?? poolsStatus());
