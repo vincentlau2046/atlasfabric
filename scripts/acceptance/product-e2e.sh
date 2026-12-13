@@ -32,7 +32,7 @@ run_suite_file() {
   CURRENT_SUITE="$(basename "$1")"
   export CURRENT_SUITE
   set +e
-  ( set -ea; source "$E2E_DIR/lib.sh"; source "$1"; declare -px > "$T/.env.last" )
+  ( set -ea; source "$E2E_DIR/lib.sh"; trap 'declare -px > "$T/.env.last"' EXIT; source "$1" )
   rc=$?
   set -e
   echo "== suite $CURRENT_SUITE rc=$rc"
@@ -41,9 +41,6 @@ run_suite_file() {
     [ "$last_suite" = "$CURRENT_SUITE" ] || \
       printf '%s|套件 rc=%s（set -e 止住，未走 fail_exit）\n' "$CURRENT_SUITE" "$rc" >> "$T/.ledger/fail"
   fi
-  # 跨套件状态过墙（通用）：套件内全部赋值经 set -a 导出并快照，父壳回灌。
-  # 回灌 source 在主循环顶层执行（函数内 declare -x = 局部，return 即弃）。
-    if [ -f "$T/.gwroot" ]; then GW_ROOT="$(cat "$T/.gwroot")"; export GW_ROOT; fi
   return 0
 }
 

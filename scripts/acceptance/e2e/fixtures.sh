@@ -8,7 +8,7 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[1]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # 块6 T3（F-4①）：缺省 TGZ 版本随 packages/product/package.json 动态取。
-TGZ="${E2E_TGZ:-$ROOT_DIR/.product-cache/atlaswork-atlasfabric-$(node -p "require('$ROOT_DIR/packages/product/package.json').version").tgz}"
+TGZ="${1:-${E2E_TGZ:-$ROOT_DIR/.product-cache/atlaswork-atlasfabric-$(node -p "require('$ROOT_DIR/packages/product/package.json').version").tgz}}"
 GW_PORT=9185
 STUB_PORT=9186
 PF_PORT=9190   # 块4 步 30：池首选桩（模式可注入）

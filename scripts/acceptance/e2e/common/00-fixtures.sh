@@ -44,5 +44,3 @@ for _ in $(seq 1 50); do
 done
 pass "5 stub upstream :$STUB_PORT"
 
-echo "DBG GW_ROOT=[${GW_ROOT:-UNSET}] exported=[]" "${GW_ROOT:+y}" >&2
-declare -px 2>/dev/null | grep -c GW_ROOT >&2 || echo "DBG declare-px:0" >&2

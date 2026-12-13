@@ -97,9 +97,10 @@ jobs:
         run: |
           # 铁律收窄注记（#121 实施裁决）：字面 grep darwin 会误伤合成 pack-id
           # 数据串（llm.darwin-stub 等——目录清单平台无关实测）——本门钉平台
-          # **逻辑**（uname 调用/OSL 变量/platform.os 取值/平台字符串比较）。
-          if grep -rnE '\buname\b|\bOSL\b|platform\.os|== ?"(darwin|linux)"|!= ?"(darwin|linux)"' scripts/acceptance/e2e/common/; then
-            echo "common 套件含平台逻辑（#121 铁律——平台期望值入 e2e/darwin|linux/）" >&2; exit 1
+          # **逻辑**（uname 调用/OSL 变量/平台 os 字段取值/双等与单等比较/case
+          # 分支/OSTYPE）；扫程含被每套件 source 的 lib.sh/fixtures.sh（评审 F7）。
+          if grep -rnE '\buname\b|\bOSL\b|platform\.[oO]s|== ?["'"'"']?(darwin|linux)|!= ?["'"'"']?(darwin|linux)|case .*(darwin|linux)|\$OSTYPE' scripts/acceptance/e2e/common/ scripts/acceptance/e2e/lib.sh scripts/acceptance/e2e/fixtures.sh; then
+            echo "common 层含平台逻辑（#121 铁律——平台期望值入 e2e/darwin|linux/）" >&2; exit 1
           fi
-      - name: product e2e (block 1-5a regression matrix, platform=$OSTYPE)
+      - name: product e2e (block 1-5a regression matrix)
         run: bash scripts/acceptance/product-e2e.sh

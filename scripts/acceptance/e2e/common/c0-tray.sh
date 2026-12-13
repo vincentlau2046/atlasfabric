@@ -7,7 +7,8 @@
 #     运行态网关全链 rc 0；f) open 经 BROWSER=/bin/true 消费 URL。
 # 36a-c 已拆至 linux/z1-tray-linux.sh（#121 平台分层——36a=linux 无头语义/
 #     36b-c=gdbus 降级链）；本套件保留平台无关的 d) 在场即坏 e) 协议链 f) open。
-TH36="$(mktemp -d)"
+TH36="$T/th36"
+mkdir -p "$TH36"
 GATEWAY_BIN="$T/prefix/bin/atlasfabric"
 
 printf '#!/bin/sh\nexit 1\n' > "$TH36/broken-helper"
