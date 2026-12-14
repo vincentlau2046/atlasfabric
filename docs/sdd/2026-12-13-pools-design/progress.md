@@ -22,3 +22,9 @@
 - 教训入账：进程级冷却注册表跨 GatewayFixture 存续——测试 provider 重名会被前轮 401 冷却指纹污染（改名规避；fixture 级重置提案挂 P3 与 Mac 商）。
 - 2026-12-14 MP06 全落（895fa05，730/730）：网关侧排除+validate 透传（1569 绿）+前端六预设/启停行（32 绿）。
 - 待办：MP08（server 管理面实发端点设计：admin-surface 1-token 内部执行+账行对照——实现在下迭代，账本承状态）；MP09 联合验收（四视口双主题/升级重启/CLI 对照——需 Mac 协同）；CI 监控 895fa05。
+- 2026-12-14 MP09 升级重启测试完成（vince-pc 自营，released 0.1.29 → 0.1.30 候选 tgz，前缀升级同 root）：
+  - 升级链：npm install 候选件 ✓ → ensureRuntime 重萃取（版本戳 0.1.29→0.1.30，自愈 trigger 兑现）✓ → doctor CLI runtime_error=null ✓；
+  - 0.1.29 所写配置逐字保留：稀疏 priority [2,7] 不重编（D12 ✓）、strategy/max_attempts 保留 ✓；
+  - 边界实证：`enabled:false` 在 0.1.29 写入时即被 0.1.29 自身写路径剥离（盘上 pools.json 无该字段）——0.1.29 既有局限（MP06① 已修），非 0.1.30 升级缺陷；
+  - 同版本写→重启持久性（0.1.30，CAS expected_revision=1→2）：c1.enabled=false 落盘 ✓ → 重启逐字保留（revision 2+稀疏 [2,7]）✓ → dry-run 两轮均 `candidate_disabled`（MP06① 网关侧排除持久）✓，c2 no_evidence（ghost provider 预期）。
+  - 余项：CLI 对照（bin 写面=同端点已实证，实际口径待验）；Mac 联合验收回执。
