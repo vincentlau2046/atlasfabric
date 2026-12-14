@@ -14,6 +14,7 @@ import { Badge, Card, Drawer } from "@atlaswork/ui-kit";
 import {
   candidateLabel,
   candidateFromCatalogKey,
+  realTestPool,
   catalogKeysOf,
   dryRunPool,
   fetchPoolServableModels,
@@ -501,7 +502,21 @@ function OrchestrateDrawer(props: {
   };
 
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [realTest, setRealTest] = useState<string | null>(null);
   const [openaiRun, anthropicRun] = props.dryrun ?? [null, null];
+
+  /** MP08（D10）：实发测试——显式触发（费用提示）；1-token；结果对照账行。 */
+  const runRealTest = async () => {
+    setRealTest("实发中…（将产生 1 次真实推理调用，可能计费）");
+    try {
+      const { data } = await realTestPool(pool);
+      setRealTest(data.status === "ok"
+        ? `实发 OK（${data.duration_ms ?? "?"}ms）：${data.content || "(空响应)"}——账行见 /api/requests`
+        : `实发失败（HTTP ${data.http_status ?? "?"}）：${data.detail || ""}`);
+    } catch (e) {
+      setRealTest(`实发失败：${apiErrorMessage(e)}`);
+    }
+  };
 
   /** MP04（D4）：确认插入——append/first/position 三态经共享排序口落草稿。 */
   const addPicked = (keys: string[], insert: PickerInsert) => {
@@ -574,6 +589,17 @@ function OrchestrateDrawer(props: {
           />
         )}
 
+        <h4 className="af-md__title">路由测试</h4>
+        <p className="af-sb__hint af-product__muted">
+          模拟（dry-run）零推理；实发测试将产生真实调用（可能计费）——单独触发。
+        </p>
+        <button type="button" className="af-btn" data-testid={`orch-realtest-${pool}`}
+          onClick={() => void runRealTest()}>
+          实发测试（1-token，真实调用）
+        </button>
+        {realTest && (
+          <p className="af-sb__hint" data-testid={`orch-realtest-out-${pool}`}>{realTest}</p>
+        )}
         <h4 className="af-md__title">dry-run 模拟（三协议）</h4>
         <button type="button" className="af-btn af-btn--primary" data-testid={`orch-dryrun-${pool}`} onClick={props.onDryrun}>
           运行 dry-run

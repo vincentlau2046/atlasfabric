@@ -1557,6 +1557,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path == "/admin/pools/servable-models":
                 # 0.1.29 F05：管理面池可服务清单投影（与数据面发现同视图）
                 self._handle_pools_servable_models(self._read_body())
+            elif path == "/admin/pools/real-test":
+                # 0.1.30 MP08（D10，#133 契约已批）：管理面实发测试——显式触发、
+                # 1-token 强制、走池路径全链（选择/回退/桥/记账真实发生）
+                self._handle_pools_real_test(self._read_body())
             elif path == "/admin/packs/install":
                 self._handle_packs_install(self._read_body())
             elif path == "/admin/packs/uninstall":
@@ -2941,6 +2945,70 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                     "pool": pool_name})
                 return
             self._json(200, body)
+
+        def _handle_pools_real_test(self, body: bytes) -> None:
+            """0.1.30 MP08（D10，#133 契约已批）：管理面池实发测试——**显式触发**
+            （UI 费用提示），内部经本机数据面池路径执行 1-token 推理（max_tokens
+            强制 1）：选择/回退/桥/记账全链真实发生，结果与 /api/requests 账行
+            对照（R2 探测⇔路由一致性的管理面兑现）。零推理 dry-run 语义不变。
+            未知池 404；无数据面 key 409 no_dataplane_key；上游结果原样分级回。"""
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid_json"})
+                return
+            pool_name = payload.get("pool")
+            if not isinstance(pool_name, str) or not pool_name:
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["pool must be non-empty string"]})
+                return
+            logical = pool_name if pool_name.startswith("fabric-") else f"fabric-{pool_name}"
+            if not isinstance(config.read_pools(root)["pools"].get(logical), dict):
+                self._json(404, {"error": "unknown_pool", "pool": pool_name})
+                return
+            key_entry = next((k for k in config.read_keys(root)["keys"]
+                              if k.get("enabled", True)), None)
+            api_key = config.key_value(root, key_entry) if key_entry else None
+            if not api_key:
+                self._json(409, {"error": "no_dataplane_key",
+                                 "message": "未配置数据面 key——实发测试不可用"})
+                return
+            port = self.server.server_address[1]
+            url = f"http://127.0.0.1:{port}/pool/{logical[len('fabric-'):]}/v1/chat/completions"
+            req_body = {"model": logical, "max_tokens": 1,
+                        "messages": [{"role": "user", "content": "ping"}]}
+            import urllib.error as _ue
+            import urllib.request as _ur
+            t0 = time.monotonic()
+            try:
+                req = _ur.Request(url, data=json.dumps(req_body).encode(),
+                                  headers={"Content-Type": "application/json",
+                                           "Authorization": f"Bearer {api_key}"})
+                with _ur.urlopen(req, timeout=90) as r:
+                    resp = json.loads(r.read())
+                    duration = int((time.monotonic() - t0) * 1000)
+                    content = ((resp.get("choices") or [{}])[0].get("message") or {}).get("content", "")
+                    self._json(200, {"status": "ok", "http_status": r.status,
+                                     "duration_ms": duration,
+                                     "content": str(content)[:200],
+                                     "usage": resp.get("usage") or {}})
+                    return
+            except _ue.HTTPError as e:
+                duration = int((time.monotonic() - t0) * 1000)
+                detail = ""
+                try:
+                    detail = e.read().decode()[:300]
+                except Exception:
+                    pass
+                self._json(e.code if e.code >= 400 else 502,
+                           {"status": "error", "http_status": e.code,
+                            "duration_ms": duration, "detail": detail})
+                return
+            except Exception as e:
+                duration = int((time.monotonic() - t0) * 1000)
+                self._json(502, {"status": "error", "http_status": None,
+                                 "duration_ms": duration,
+                                 "detail": f"实发失败：{e}"})
 
         def _handle_v1_models(self) -> None:
             """块4 T6（R7/N5）：数据面模型发现——四源合并视图全量投影

@@ -237,3 +237,22 @@ export async function fetchPoolServableModels(pool: string) {
     { method: "POST", json: { pool } },
   );
 }
+
+/* ── 0.1.30 MP08（D10）：管理面实发测试——显式触发；1-token 强制；全链记账 ── */
+
+export interface PoolRealTestResult {
+  status: string;
+  http_status?: number;
+  duration_ms?: number;
+  content?: string;
+  usage?: Record<string, unknown>;
+  detail?: string;
+}
+
+/** 实发测试（管理面内部走池路径全链——结果对照 /api/requests）。 */
+export async function realTestPool(pool: string) {
+  return apiFetch<PoolRealTestResult>("/admin/pools/real-test", {
+    method: "POST",
+    json: { pool },
+  });
+}

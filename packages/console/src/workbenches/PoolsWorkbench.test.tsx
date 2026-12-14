@@ -321,6 +321,21 @@ describe("S7-② 编排抽屉", () => {
     expect(cands.map((c) => c.priority)).toEqual([1, 2, 3]);
   });
 
+  it("0.1.30 MP08：实发测试显式触发（1-token 费用提示+结果呈现）", async () => {
+    stubBase({
+      realTest: { status: "ok", http_status: 200, duration_ms: 120, content: "pool-ok" },
+    });
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByTestId("sb-row-fabric-a");
+    await user.click(screen.getByTestId("sb-orchestrate-fabric-a"));
+    await user.click(screen.getByTestId("orch-realtest-fabric-a"));
+    const out = await screen.findByTestId("orch-realtest-out-fabric-a");
+    expect(out.textContent).toContain("实发 OK");
+    expect(out.textContent).toContain("120ms");
+    expect(screen.getByTestId("orch-realtest-fabric-a").textContent).toContain("真实调用");
+  });
+
   it("dry-run 三协议行（openai/anthropic + responses 桥语义标注）", async () => {
     stubBase({
       dryRun: { pool: "fabric-a", chosen: { id: "c1" }, error: null,
@@ -341,7 +356,7 @@ describe("S7-② 编排抽屉", () => {
 });
 
 /* ── stub 基座 ── */
-function stubBase(opts: { onPut?: unknown[]; dryRun?: unknown; status?: unknown } = {}) {
+function stubBase(opts: { onPut?: unknown[]; dryRun?: unknown; status?: unknown; realTest?: unknown } = {}) {
   // 0.1.30 MP03：有状态仓——PUT 后 GET 服新态（真服务端契约；重编后续操作的
   // 前置读不再是旧样）。revision 随 PUT 递增。
   let store: { pools: unknown; revision: number } = {
@@ -363,6 +378,7 @@ function stubBase(opts: { onPut?: unknown[]; dryRun?: unknown; status?: unknown 
     if (path === "/admin/pools/catalog") return jsonResponse(CATALOG);
     if (path === "/admin/pools/status") return jsonResponse(opts.status ?? poolsStatus());
     if (path === "/admin/pools/dry-run") return jsonResponse(opts.dryRun ?? null);
+    if (path === "/admin/pools/real-test") return jsonResponse(opts.realTest ?? { status: "error", detail: "stub" });
     if (path === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
     return jsonResponse({}, 404);
   }));

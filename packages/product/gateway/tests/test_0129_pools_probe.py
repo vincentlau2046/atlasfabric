@@ -517,6 +517,51 @@ class PoolsProbe0129Test(unittest.TestCase):
                            headers={"Authorization": f"Bearer {KEY}"})
         self.assertNotEqual(code, 200)  # 全停=无就绪目标（面板据 dry-run 提示影响）
 
+    # ---------- MP08（D10，#133 契约已批）：管理面实发测试 ----------
+
+    def test_real_test_one_token_via_pool_path(self):
+        s = self.stub()
+        self.provider("relay-mp08a", s.base + "/v1", models=("stub-model-a",))
+        self.put_pool({"fabric-web": _pool(candidates=[
+            _cloud("c1", 1, "relay-mp08a", "stub-model-a")])})
+        n0 = len(s.posts())
+        code, out = call(f"{self.gw.base_url}/admin/pools/real-test", "POST",
+                         {"pool": "web"})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["status"], "ok")
+        # 1-token 强制：桩收到的补全体 max_tokens==1
+        self.assertEqual(s.posts()[-1]["body"]["max_tokens"], 1)
+        self.assertEqual(len(s.posts()), n0 + 1)  # 恰一次实发
+        # 记账对照：账行上游=池:c1（全链真实发生）
+        _, rows = call_h(f"{self.gw.base_url}/api/requests?limit=5",
+                         headers={"Authorization": f"Bearer {KEY}"})
+        self.assertEqual(rows["requests"][0]["upstream"], "pool:c1")
+
+    def test_real_test_unknown_pool_404(self):
+        code, out = call(f"{self.gw.base_url}/admin/pools/real-test", "POST",
+                         {"pool": "nope"})
+        self.assertEqual(code, 404)
+
+    def test_real_test_no_key_409(self):
+        # 无数据面 key 的网关：实发不可用（fail-closed，不静默降级 dry-run）
+        gw = GatewayFixture()
+        try:
+            s = self.stub()
+            call(f"{gw.base_url}/admin/cloud/providers", "POST",
+                 {"name": "relay-nk", "api_key": "k", "openai_base": s.base + "/v1"})
+            call(f"{gw.base_url}/admin/cloud/provider-models", "POST",
+                 {"provider": "relay-nk", "action": "enable", "model": "stub-model-a"})
+            code, out = call(f"{gw.base_url}/admin/pools", "PUT",
+                             {"expected_revision": 0, "pools": {"fabric-web": _pool(candidates=[
+                                 _cloud("c1", 1, "relay-nk", "stub-model-a")])}})
+            self.assertEqual(code, 200, out)
+            code, out = call(f"{gw.base_url}/admin/pools/real-test", "POST",
+                             {"pool": "web"})
+            self.assertEqual(code, 409)
+            self.assertEqual(out["error"], "no_dataplane_key")
+        finally:
+            gw.stop(); gw.cleanup()
+
     # ---------- F09：dry-run 零上游 ----------
 
     def test_dry_run_zero_upstream_requests(self):
