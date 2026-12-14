@@ -29,3 +29,10 @@
   - 同版本写→重启持久性（0.1.30，CAS expected_revision=1→2）：c1.enabled=false 落盘 ✓ → 重启逐字保留（revision 2+稀疏 [2,7]）✓ → dry-run 两轮均 `candidate_disabled`（MP06① 网关侧排除持久）✓，c2 no_evidence（ghost provider 预期）。
   - 余项：CLI 对照（bin 写面=同端点已实证，实际口径待验）；Mac 联合验收回执。
 - 2026-12-14 MP09 CLI 对照完成（同 root 运行中网关）：CLI status（running/0.1.30/port 9186/pid 与 start JSON、/api/status 三方一致）✓；doctor runtime_error=null（升级轮已证）✓；config diff ok:true drift:[]——MP06① 新增候选 enabled 字段不触发 CLI 漂移 ✓。MP09 自营面（控制台矩阵 24/24+升级重启+CLI 对照）全闭环——余 Mac 联合验收回执（MP03-08 终评+MP06① darwin 复验）。
+- 2026-12-14 MP09/0.1.30 链收口：
+  - Mac 联合验收 PASS（302135c 终评+MP06① darwin 复验绿+0d43cc2 头动复核沿用+CLI 对照互补：bin 只读、/admin/pools 单写口）；破案=验收进程早于 vendor 更新 1min 仍跑旧校验器——SOP 建议：候选验收前核对进程启动时间>vendor mtime（待入 SOP 文档）。
+  - #133 合入（077db2b）+#134 合入（41a7571）；tag v0.1.30（41a7571，annotated）；Release 传验收原件（回读 sha 一致）。
+  - 最终候选双端对账：两端口立重建 @0d43cc2 逐字同 sha256=0fadf459acc7ff322948cff35a12d3ef21091378920165b53e1f42b0899f1406（60,306,953B）——node zlib 确定性重打三连实证（0.1.28/29/30）；Mac 端 319a3ad2 为其 pre-bump 302135c 树重建（version 戳差），非冲突。
+  - publish run 49239420871 success（首个走 #134 新判据的链）；三验全 PASS：①正源在册（integrity+provenance+latest）②正源 tarball 逐字同原件 ③正源装机起服 version=0.1.30/doctor null。
+  - 事件备案：publish success 后 tarball 资产端点 ~10min 404（metadata 已在册、资产面滞后、自行出账）——#134 修的是 metadata 复核窗；资产窗滞后为同族新观察，publish.yml 不动（metadata 三要件齐=写已落账的权威证据，资产窗属 CDN 传播面）。
+  - MP09 三件（控制台矩阵 24/24+升级重启+CLI 对照）+ Mac 终评=联合验收闭环；MP03-09 全块完成，0.1.30 发布链闭环。
