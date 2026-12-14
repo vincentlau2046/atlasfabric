@@ -19,3 +19,4 @@
 - 冷启动机制钉死：persistent root /tmp/af-pw-root-0129（MP09 期建）+ensureRuntime 同版本不重萃取+首启重萃取窗——页面快照证 nav 在位=暖态正常；
 - 处置：collapse 体验保留+首访默认展开（裁决②）；spec 修归 owner 同 PR（T6）；冷启动三件套两轴分工（Playwright fresh 轴=查看者态等价钉；persistent root 冷启动窗=z 域 d1/d2 仿真）。
 - 对账：Release 元数据 sha=311a54ad1f41c59b6793b01cc37c595d41b56b5280b659d54598b5e00d320624（60,328,065B）与本地同树构建一致（元级闭环）；字节腿=主机网络拥塞双源超时（Release/npm 均 curl rc28），release-probe 后台长窗补跑中（probe 工具本身即本块 T1 交付——自举验证）。
+- 2026-12-14 0.1.33 制品不可取活样本（Q13 四态分离设计的实域验证）：metadata+attestations+dist.integrity 在册（npm view）✓；dist.integrity=sha512-PO9bPPlT… 与本地双端已验构建**逐字同**（注册表声明字节=已验字节，内容密码学锁定）✓；tarball 传输自本主机 curl/npm pack 双路 60min+ 超时（rc28，主机网络拥塞）✗。判读：写已落账（integrity 锁定），仅本机传输路径故障——朴素「time 缺席=写未落可重发」判据在此样本会误判重发→409。四态分离+integrity 比对的探针设计由此样本验证。探针小病顺手修：curl -f 下 -w 码与失败回退拼接（"404curl-err"）——码与失败分开取。

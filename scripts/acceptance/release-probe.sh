@@ -60,7 +60,9 @@ while [ "$SECONDS" -lt "$DEADLINE" ]; do
     if printf '%s' "$META" | grep -q 'attestations'; then
       GOT_META=true; META_NOTE="在册（第 $TRIES 试）"
       # ②制品可取
-      CODE="$(curl -sfL --max-time 60 -o "$TMP" -w '%{http_code}' "$TARBALL_URL" 2>/dev/null || echo curl-err)"
+      # 注意：-f 下 HTTP 错误态也会经 -w 打印码再以非零退出——码与失败分开取，防拼接
+    CODE="$(curl -sfL --max-time 60 -o "$TMP" -w '%{http_code}' "$TARBALL_URL" 2>/dev/null)" || true
+    [ -n "$CODE" ] || CODE=curl-err
       ART_NOTE="末次 HTTP=${CODE}（第 ${TRIES} 试）"
       if [ "$CODE" = "200" ]; then
         GOT_ART=1
