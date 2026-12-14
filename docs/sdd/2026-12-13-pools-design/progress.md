@@ -28,3 +28,4 @@
   - 边界实证：`enabled:false` 在 0.1.29 写入时即被 0.1.29 自身写路径剥离（盘上 pools.json 无该字段）——0.1.29 既有局限（MP06① 已修），非 0.1.30 升级缺陷；
   - 同版本写→重启持久性（0.1.30，CAS expected_revision=1→2）：c1.enabled=false 落盘 ✓ → 重启逐字保留（revision 2+稀疏 [2,7]）✓ → dry-run 两轮均 `candidate_disabled`（MP06① 网关侧排除持久）✓，c2 no_evidence（ghost provider 预期）。
   - 余项：CLI 对照（bin 写面=同端点已实证，实际口径待验）；Mac 联合验收回执。
+- 2026-12-14 MP09 CLI 对照完成（同 root 运行中网关）：CLI status（running/0.1.30/port 9186/pid 与 start JSON、/api/status 三方一致）✓；doctor runtime_error=null（升级轮已证）✓；config diff ok:true drift:[]——MP06① 新增候选 enabled 字段不触发 CLI 漂移 ✓。MP09 自营面（控制台矩阵 24/24+升级重启+CLI 对照）全闭环——余 Mac 联合验收回执（MP03-08 终评+MP06① darwin 复验）。
