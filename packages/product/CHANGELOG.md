@@ -2,6 +2,23 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.31] - 2026-12-14（Q01 双机验收收口 + Q02 数据恢复 + H1/H2 硬化）
+
+### 新增
+- **Q02 数据恢复 verify-then-switch**（#136 C1，Mac 裁决）：`restore_data_root` 三相化——暂存（候选整体落 `.restore-stage-<pid>/`，陈旧代先清）→ 验证（manifest 对账 + 库候选 TRUNCATE checkpoint 折叠 wal 帧后 `quick_check`）→ 切换（pre-restore 快照 + 逐文件原子落位）。损坏备份拒切、目标零变更、原始备份保留（fail-closed）。
+- **Q02-F01 修复**：备份成对捕 `-wal` 入 manifest（0.1.30 及以前只拷不回）——restore 补全同代 wal（未 checkpoint 已提交帧随恢复存续；旧代备份按文件在位对账；manifest wal 条目越界/无主库 fail-closed）。
+- **Q02 pre-restore 快照**（D3）：切换前快照失败前受管集 + sidecar + secrets 现场至 `data/backups/pre-restore-<ts>/`；成功后清上一代，中断轮由下一次成功 restore 清（恢复永不成功时失败前现场仍存）。
+- **Q01 终态判据门**（D6/F04）：`scripts/acceptance/require_terminal.sh`——被测脚本退出 0 且末行恰为 `PRODUCT-E2E PASS` 才绿（失败/超时/缺行/尾噪全红）；CI product-e2e 步骤经门；六态自测（含 tee/pipe 子进程形态）。
+- **H1 secrets 模板形态双写口拒收**（C3，Mac M1 提案强制修正）：`config.write_secret` + `cloud.secrets_set` 同则拒收 `${` 形态（IF 代模板串非密值，入 secrets 必假红）；单值面精判 400 `invalid_secret_template`（probe 前 fail-fast），PUT 多值面 CAS 前整批拒；`$` 非 `${` 形态放行；读路径不追溯。
+- **H2 provider-update 未知字段 400**（C2，Mac M1 提案）：白名单外字段回 `400 {error:unknown_field,fields:[...]}`——此前静默 no-op 回 200（IF 时代字段名 `replace_key`/`new_key` 假成功，Mac M1 实证）。
+
+### 变更
+- **Q01 清理归属收敛**（D7/F12）：e2e docker 镜像 tag 本轮 token 化（`e2e-$RUN_TOKEN`）——trap 不再 `rmi` 固定 tag（他任务在用不受伤）；容器 ID start 后登记、trap 按 ID 清 + 固定名兜底扫；stub PID `.pids` 登记保持主路。
+- **28b 回退演练代数断言**改数 `pre-upgrade-*`（`pre-restore` 域为 D3 快照另计）。
+
+### 验收
+- Q01 判据（spec）：双机适用用例通过 + 跳过有原因 + 末行 `PRODUCT-E2E PASS`——Linux 侧本地全链 PASS 63 / FAIL 0 / SKIP(platform) 3 + 终态门 PASS（含 z0 token 化镜像真 docker 全链、28b 三相回退演练）；darwin 侧同则 Mac 出证（C4）。
+
 ## [0.1.30] - 2026-12-14（池重设计主块 MP03-09 + 探针路径首项）
 
 ### 新增
