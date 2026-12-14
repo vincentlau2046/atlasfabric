@@ -47,3 +47,12 @@
 
 - Mac T7 darwin 同件验收 **PASS**+交互面实测（API 层）4/4 绿：create 缺省=x-api-key（现行为不变）/update→bearer 200 生效/非枚举 400 fail-closed/探针 grade·auth·http 形态如实。候选 tgz aaabf885…（60,342,172B）；darwin e2e 69/0/3+GATE PASS；新增测试面本地 58/58；console bundle 两枚举下拉预览复核。
 - 观察项（Mac，不阻）收编即修：masked_auth 掩码文案感知 scheme（bearer 模式探针掩码不再误写 x-api-key——实发头正确、仅展示文案误导运维）。RED→GREEN（契约 9/9+探针/云域回归 101 绿）。
+
+## 0.1.35 发布链收口（2026-12-15）
+
+- 合入：#145→main 2d7d9d3（四 CI 检查全绿后 merge）。
+- 双端对账**确定性八连**：3ac8efd23b9bc16dbe643b8e7822bfc48806926dac703fbaf9ac7425f41eec5a（60,342,714B）。时序分歧勘明：Mac T7 候选 aaabf885… 逐字节复现于掩码修前树 b837519 重建（542B 差=masked_auth 修压缩形变）——非构建不确定；Mac 重建最终树逐字同。
+- tag v0.1.35（2d7d9d3，annotated）→ Release 传验收原件（资产字节数 API 核验 60,342,714B）→ publish run 49391386787 success（expected_sha256 门）。
+- **三验 3/3**：①元数据在册（version/integrity/latest ✓）②③制品可取+散列一致=npm-pack 旁路（**CDN 直链 404 持续 45min+/87 试——滞后样本序列延至 0.1.35：0.1.30 ~10min/0.1.31 ~8min/0.1.32 即出/0.1.33 60min+/0.1.34 15min+/0.1.35 45min+**；registry API/npm 路径始终可用）④隔离装机起服（start exit 0→marker **0.1.35**→healthz 200+console 200→净停 ok）。
+- 探针经验注记：doctor root 走 `--root` 旗标（ATLASFABRIC_HOME 仅 serve 面——误用落缺省根读旧 marker 的现场教训）；fresh-root marker 首启才落=探针④判据 backlog 项再证。
+- 遗留：Mac darwin 同件验收随链（回执待）；backlog 三项不变（探针④判据/npm-pack 旁路自动化/CDN 滞后监控——本链三度实证其常态性）。
