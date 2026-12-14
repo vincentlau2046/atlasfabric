@@ -2,6 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.32] - 2026-12-14（known-limitations 九项三态处置批）
+
+### 变更
+- **known-limitations 三态处置**（#138，逐条对照 0.1.31 后代码实证复核）：8 项**保留**（接受态：①四窗累计归 Q08/O5 窗 ②responses dry-run 桥语义等价（0.1.29/30 单写口强化）③声明面 floor 语义（缓解面更新：MP06 候选级 enabled 在位）⑤托盘凭据同信任域（R-O6-4）⑥轮询上界有界 ⑦池 429 冷却独立（R-O4-1）⑧revoke 窄窗可恢复 ⑨docker denylist v1 对抗性加固位）；1 项**失效**（④requested_model 显式闭环记录完成使命——v6 schema+单点脱敏在案，历史暴露行不存在于任何已发布版本）。
+- 九项处置 stamps 入 docs/known-limitations.md（每项=三态+依据+代码实证位）；V3 出口判据③「known-limitations 仅存接受态」达成基线。
+
 ## [0.1.31] - 2026-12-14（Q01 双机验收收口 + Q02 数据恢复 + H1/H2 硬化）
 
 ### 新增
