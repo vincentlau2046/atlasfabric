@@ -15,6 +15,7 @@ export interface PoolCandidate {
   model_id?: string;     // cloud
   profile?: string;      // profile（S5 D4 对等源）：上游/profile id
   model?: string;        // profile：模型名
+  enabled?: boolean;     // MP06①（0.1.30）：候选级启停（缺省=启用；网关侧排除语义）
 }
 
 /** 0.1.29 F01（#128 评审）：候选缺失标注（仅本类型必填字段缺失时；绝不渲染 undefined 字面量）。 */
@@ -235,4 +236,23 @@ export async function fetchPoolServableModels(pool: string) {
     "/admin/pools/servable-models",
     { method: "POST", json: { pool } },
   );
+}
+
+/* ── 0.1.30 MP08（D10）：管理面实发测试——显式触发；1-token 强制；全链记账 ── */
+
+export interface PoolRealTestResult {
+  status: string;
+  http_status?: number;
+  duration_ms?: number;
+  content?: string;
+  usage?: Record<string, unknown>;
+  detail?: string;
+}
+
+/** 实发测试（管理面内部走池路径全链——结果对照 /api/requests）。 */
+export async function realTestPool(pool: string) {
+  return apiFetch<PoolRealTestResult>("/admin/pools/real-test", {
+    method: "POST",
+    json: { pool },
+  });
 }

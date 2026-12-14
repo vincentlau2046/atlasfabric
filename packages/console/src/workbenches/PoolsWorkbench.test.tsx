@@ -136,6 +136,27 @@ describe("S7-② Switchboard 高密度表", () => {
     expect(out.textContent).toContain("cm-1");
   });
 
+  it("0.1.30 MP03：队列行内排序走共享口 CAS（重编+no-op 免 PUT）", async () => {
+    const puts: unknown[] = [];
+    stubBase({ onPut: puts });
+    const user = userEvent.setup();
+    renderBench();
+    const row = await screen.findByTestId("sb-row-fabric-a");
+    // no-op：c1 已在首 → 上移不发 PUT（D8/D12）
+    await user.click(within(row).getByTestId("sb-cand-up-fabric-a-c1"));
+    expect(puts.length).toBe(0);
+    // 下移 c1 → PUT 候选序 [c2, c1] 且 priority 重编
+    await user.click(within(row).getByTestId("sb-cand-down-fabric-a-c1"));
+    await waitFor(() => expect(puts.length).toBe(1));
+    const body = puts[0] as { expected_revision: number; pools: Record<string, { candidates: { id: string; priority: number }[] }> };
+    expect(body.pools["fabric-a"].candidates.map((c) => c.id)).toEqual(["c2", "c1"]);
+    expect(body.pools["fabric-a"].candidates.map((c) => c.priority)).toEqual([1, 2]);
+    expect(body.expected_revision).toBe(7);
+    // 置首恢复原序（第二次 PUT）
+    await user.click(within(row).getByTestId("sb-cand-top-fabric-a-c1"));
+    await waitFor(() => expect(puts.length).toBe(2));
+  });
+
   it("0.1.29 F01：缺失候选显式标注（绝不渲染 undefined 字面量）", async () => {
     stubBase();
     renderBench();
@@ -209,17 +230,31 @@ describe("S7-② Switchboard 高密度表", () => {
     expect(screen.getByTestId("sb-row-fabric-b")).toBeInTheDocument();
   });
 
-  it("批量切本地：全表池 allowed_locations 置 local 单次 CAS", async () => {
+  it("0.1.30 MP07：批量=勾选才生效（预览→确认；未选池零改动；零选中禁用）", async () => {
     const puts: unknown[] = [];
     stubBase({ onPut: puts });
     const user = userEvent.setup();
     renderBench();
     await screen.findByTestId("sb-row-fabric-a");
+    // D9：初始零选中 → 批量按钮禁用
+    expect((screen.getByTestId("sb-batch-local") as HTMLButtonElement).disabled).toBe(true);
+    // 只勾 a（b 未勾）→ 预览含 a 不含 b
+    await user.click(screen.getByTestId("sb-check-fabric-a"));
+    expect(screen.getByTestId("sb-batch-count").textContent).toContain("1");
     await user.click(screen.getByTestId("sb-batch-local"));
+    const preview = screen.getByTestId("sb-batch-preview");
+    expect(preview.textContent).toContain("fabric-a");
+    expect(preview.textContent).not.toContain("fabric-b →");
+    // 取消零写入
+    await user.click(screen.getByTestId("sb-batch-cancel"));
+    expect(puts.length).toBe(0);
+    // 再走确认：仅 a 变，b 原样
+    await user.click(screen.getByTestId("sb-batch-local"));
+    await user.click(screen.getByTestId("sb-batch-confirm"));
     await waitFor(() => expect(puts.length).toBe(1));
     const body = puts[0] as { pools: Record<string, { allowed_locations: string[] }> };
     expect(body.pools["fabric-a"].allowed_locations).toEqual(["local"]);
-    expect(body.pools["fabric-b"].allowed_locations).toEqual(["local"]);
+    expect(body.pools["fabric-b"].allowed_locations).toEqual(["cloud"]); // 未选零改动
   });
 });
 
@@ -256,6 +291,51 @@ describe("S7-② 编排抽屉", () => {
     expect(body.pools["fabric-a"].candidates.map((c) => c.priority)).toEqual([1, 2]);
   });
 
+  it("0.1.30 MP04：选择器多选+首位插入 → CAS PUT（已在池标识/取消零写入）", async () => {
+    const puts: unknown[] = [];
+    stubBase({ onPut: puts });
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByTestId("sb-row-fabric-a");
+    await user.click(screen.getByTestId("sb-orchestrate-fabric-a"));
+    await screen.findByTestId("orch-drawer");
+    await user.click(screen.getByTestId("orch-cand-pick"));
+    // 已在池中：cloud:prov/cm-1 禁选标注
+    expect(screen.getByTestId("orch-candpick-inpool-cloud:prov/cm-1")).toBeInTheDocument();
+    const box = screen.getByTestId("orch-candpick-item-cloud:prov/cm-3") as HTMLInputElement;
+    expect(box.disabled).toBe(false);
+    await user.click(box);
+    await user.selectOptions(screen.getByTestId("orch-candpick-insert-mode"), "first");
+    // 取消零写入
+    await user.click(screen.getByTestId("orch-candpick-cancel"));
+    expect(puts.length).toBe(0);
+    // 再开 → 选择 → 首位确认 → PUT 新候选在 #1
+    await user.click(screen.getByTestId("orch-cand-pick"));
+    await user.click(screen.getByTestId("orch-candpick-item-cloud:prov/cm-3"));
+    await user.selectOptions(screen.getByTestId("orch-candpick-insert-mode"), "first");
+    await user.click(screen.getByTestId("orch-candpick-confirm"));
+    await waitFor(() => expect(puts.length).toBe(1));
+    const body = puts[0] as { pools: Record<string, { candidates: { id: string; priority: number; kind: string; provider?: string; model_id?: string }[] }> };
+    const cands = body.pools["fabric-a"].candidates;
+    expect(cands[0]).toMatchObject({ priority: 1, kind: "cloud", provider: "prov", model_id: "cm-3" });
+    expect(cands.map((c) => c.priority)).toEqual([1, 2, 3]);
+  });
+
+  it("0.1.30 MP08：实发测试显式触发（1-token 费用提示+结果呈现）", async () => {
+    stubBase({
+      realTest: { status: "ok", http_status: 200, duration_ms: 120, content: "pool-ok" },
+    });
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByTestId("sb-row-fabric-a");
+    await user.click(screen.getByTestId("sb-orchestrate-fabric-a"));
+    await user.click(screen.getByTestId("orch-realtest-fabric-a"));
+    const out = await screen.findByTestId("orch-realtest-out-fabric-a");
+    expect(out.textContent).toContain("实发 OK");
+    expect(out.textContent).toContain("120ms");
+    expect(screen.getByTestId("orch-realtest-fabric-a").textContent).toContain("真实调用");
+  });
+
   it("dry-run 三协议行（openai/anthropic + responses 桥语义标注）", async () => {
     stubBase({
       dryRun: { pool: "fabric-a", chosen: { id: "c1" }, error: null,
@@ -276,20 +356,29 @@ describe("S7-② 编排抽屉", () => {
 });
 
 /* ── stub 基座 ── */
-function stubBase(opts: { onPut?: unknown[]; dryRun?: unknown; status?: unknown } = {}) {
+function stubBase(opts: { onPut?: unknown[]; dryRun?: unknown; status?: unknown; realTest?: unknown } = {}) {
+  // 0.1.30 MP03：有状态仓——PUT 后 GET 服新态（真服务端契约；重编后续操作的
+  // 前置读不再是旧样）。revision 随 PUT 递增。
+  let store: { pools: unknown; revision: number } = {
+    pools: JSON.parse(JSON.stringify(POOLS_VIEW.pools)), revision: POOLS_VIEW.revision,
+  };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
     const path = url.pathname;
     const method = init?.method ?? "GET";
-    if (path === "/admin/pools" && method === "GET") return jsonResponse(POOLS_VIEW);
+    if (path === "/admin/pools" && method === "GET") {
+      return jsonResponse({ ...POOLS_VIEW, revision: store.revision, pools: store.pools });
+    }
     if (path === "/admin/pools" && method === "PUT") {
       opts.onPut?.push(JSON.parse(String(init?.body)));
       const body = JSON.parse(String(init?.body)) as { pools: unknown };
-      return jsonResponse({ revision: 8, pools: body.pools });
+      store = { pools: body.pools, revision: store.revision + 1 };
+      return jsonResponse({ revision: store.revision, pools: body.pools });
     }
     if (path === "/admin/pools/catalog") return jsonResponse(CATALOG);
     if (path === "/admin/pools/status") return jsonResponse(opts.status ?? poolsStatus());
     if (path === "/admin/pools/dry-run") return jsonResponse(opts.dryRun ?? null);
+    if (path === "/admin/pools/real-test") return jsonResponse(opts.realTest ?? { status: "error", detail: "stub" });
     if (path === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
     return jsonResponse({}, 404);
   }));

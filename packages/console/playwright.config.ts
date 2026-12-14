@@ -10,6 +10,16 @@ export default defineConfig({
   testDir: "./e2e",
   timeout: 60_000,
   retries: process.env.CI ? 1 : 0,
+  // MP09（#127 联合验收）：四视口×双主题矩阵（CLAUDE.md e2e 门禁口径）
+  projects: (["chrome-light", "chrome-dark"] as const).flatMap((theme) => {
+    const colorScheme = theme.endsWith("dark") ? ("dark" as const) : ("light" as const);
+    return [
+      { name: `${theme}-desktop`, use: { browserChannel: undefined, channel: process.env.PLAYWRIGHT_CHANNEL ?? "chrome", colorScheme, viewport: { width: 1440, height: 900 } } },
+      { name: `${theme}-laptop`, use: { channel: process.env.PLAYWRIGHT_CHANNEL ?? "chrome", colorScheme, viewport: { width: 1280, height: 800 } } },
+      { name: `${theme}-tablet`, use: { channel: process.env.PLAYWRIGHT_CHANNEL ?? "chrome", colorScheme, viewport: { width: 834, height: 1112 } } },
+      { name: `${theme}-mobile`, use: { channel: process.env.PLAYWRIGHT_CHANNEL ?? "chrome", colorScheme, viewport: { width: 390, height: 844 } } },
+    ];
+  }),
   use: {
     baseURL: `http://127.0.0.1:${PORT}`,
     channel: process.env.PLAYWRIGHT_CHANNEL ?? "chrome",

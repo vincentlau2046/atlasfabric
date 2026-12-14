@@ -14,6 +14,7 @@ import { Badge, Card, Drawer } from "@atlaswork/ui-kit";
 import {
   candidateLabel,
   candidateFromCatalogKey,
+  realTestPool,
   catalogKeysOf,
   dryRunPool,
   fetchPoolServableModels,
@@ -25,7 +26,10 @@ import {
   type PoolCandidate,
   type PoolDef,
   type PoolsMutationVerdict,
+  type PoolsCatalog,
 } from "../api/pools";
+import { moveIfChanged, displayOrder, type MoveOp } from "../features/pools/reorder";
+import { CandidatePicker, type PickerInsert } from "../features/pools/CandidatePicker";
 import { apiErrorMessage } from "../api/client";
 import { buildConnectSnippet } from "./connectSnippets";
 import "./workbenches.css";
@@ -79,13 +83,27 @@ export function PoolsWorkbench() {
   const [degradedOnly, setDegradedOnly] = useState(false);
   const [drawerPool, setDrawerPool] = useState<string | null>(null);
   const [verdict, setVerdict] = useState<PoolsMutationVerdict | null>(null);
-  const [addSel, setAddSel] = useState<Record<string, string>>({});
   const [dryruns, setDryruns] = useState<Record<string, (DryRunResult | null)[]> | null>(null);
   // 0.1.29 F03：默认展开完整配置队列 + 一键可服务清单（发现接口不替代队列）
   const [queueClosed, setQueueClosed] = useState<Set<string>>(new Set());
+  // 0.1.30 MP07（D9）：批量管理——初始零选中；只对明确勾选的池生效
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [batchPending, setBatchPending] = useState<null | { location: "local" | "cloud" }>(null);
   const [servable, setServable] = useState<Record<string, string>>({});
 
   const queueOpen = (name: string) => !queueClosed.has(name);
+  /** MP03（D3/D12）：首页队列行内排序——共享单写口，无实际变化不发 PUT。 */
+  const reorderCand = (name: string, op: MoveOp) => {
+    const cur = pools?.[name];
+    if (!cur) return;
+    const moved = moveIfChanged(cur.candidates, op);
+    if (!moved) return; // no-op → 不进 CAS（免空写）
+    void apply((next) => {
+      const p = next[name];
+      if (p) p.candidates = moved;
+    });
+  };
+
   const toggleQueue = (name: string) => {
     setQueueClosed((prev) => {
       const next = new Set(prev);
@@ -167,13 +185,17 @@ export function PoolsWorkbench() {
     });
   };
 
-  const batchLocation = (location: "local" | "cloud") => {
+  /** MP07（D9）：确认后仅对勾选池生效（一次 CAS）；未选池零改动。 */
+  const confirmBatch = (location: "local" | "cloud") => {
+    if (!batchPending) return;
     void apply((next) => {
-      for (const name of visibleNames) {
+      for (const name of checked) {
         const pool = next[name];
         if (pool) pool.allowed_locations = [location];
       }
     });
+    setBatchPending(null);
+    setChecked(new Set()); // 提交后清零选中
   };
 
   const openDryrun = async (name: string) => {
@@ -212,10 +234,37 @@ export function PoolsWorkbench() {
             仅看降级中
           </label>
           <span className="af-sb__toolbar" style={{ marginLeft: "auto" }}>
-            <button type="button" className="af-btn" data-testid="sb-batch-local" onClick={() => void batchLocation("local")}>批量切本地</button>
-            <button type="button" className="af-btn" data-testid="sb-batch-cloud" onClick={() => void batchLocation("cloud")}>批量切云端</button>
+            <button type="button" className="af-btn" data-testid="sb-batch-local" disabled={checked.size === 0}
+              onClick={() => setBatchPending({ location: "local" })}>批量切本地</button>
+            <button type="button" className="af-btn" data-testid="sb-batch-cloud" disabled={checked.size === 0}
+              onClick={() => setBatchPending({ location: "cloud" })}>批量切云端</button>
+            <span className="af-sb__hint af-product__muted" data-testid="sb-batch-count">已选 {checked.size} 池</span>
           </span>
         </div>
+        {batchPending && (
+          <div role="dialog" aria-label="批量影响预览" data-testid="sb-batch-preview"
+            style={{ border: "1px solid currentColor", padding: 8, margin: "8px 0" }}>
+            <p className="af-sb__hint">
+              批量预览：将把 <strong>{checked.size}</strong> 个已勾选池的允许位置改为
+              「{batchPending.location === "local" ? "本地" : "云端"}」（一次提交）；未勾选池零改动。
+            </p>
+            <ul className="af-sb__hint">
+              {[...checked].sort().map((name) => {
+                const h = poolHealth(pools?.[name], statusQ.data?.pools[name]?.openai);
+                return (
+                  <li key={name}>
+                    {name} → {batchPending.location}
+                    {h.state === "unavailable" ? " · ⚠ 当前无就绪目标（切后按新位置重判）" : ""}
+                  </li>
+                );
+              })}
+            </ul>
+            <button type="button" className="af-btn af-btn--primary" data-testid="sb-batch-confirm"
+              onClick={() => confirmBatch(batchPending.location)}>确认提交</button>
+            <button type="button" className="af-btn" data-testid="sb-batch-cancel"
+              onClick={() => setBatchPending(null)}>取消</button>
+          </div>
+        )}
         {verdict?.kind === "conflict" && (
           <p className="af-product__muted" role="alert" data-testid="sb-conflict">
             配置冲突：他端已更新（revision {verdict.currentRevision ?? "未知"}）——已刷新视图，请重做改动。
@@ -248,6 +297,17 @@ export function PoolsWorkbench() {
               const existingKeys = new Set(pool.candidates.map(candidateLabel));
               return (
                 <div key={name} className="af-sb__row" data-testid={`sb-row-${name}`}>
+                  <input
+                    type="checkbox"
+                    aria-label={`勾选 ${name}`}
+                    data-testid={`sb-check-${name}`}
+                    checked={checked.has(name)}
+                    onChange={() => setChecked((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(name)) next.delete(name); else next.add(name);
+                      return next;
+                    })}
+                  />
                   <div>
                     <div className="af-sb__name">
                       {name}
@@ -277,6 +337,16 @@ export function PoolsWorkbench() {
                           <li key={c.id}>
                             {candidateLabel(c)} · 来源 {c.kind} · p{c.priority}
                             {d && !d.included ? ` · ${d.reason}` : d ? " · 就绪" : ""}
+                            {" "}
+                            <button type="button" className="af-btn" aria-label={`上移 ${candidateLabel(c)}`}
+                              data-testid={`sb-cand-up-${name}-${c.id}`}
+                              onClick={() => reorderCand(name, { kind: "up", id: c.id })}>↑</button>
+                            <button type="button" className="af-btn" aria-label={`下移 ${candidateLabel(c)}`}
+                              data-testid={`sb-cand-down-${name}-${c.id}`}
+                              onClick={() => reorderCand(name, { kind: "down", id: c.id })}>↓</button>
+                            <button type="button" className="af-btn" aria-label={`置首 ${candidateLabel(c)}`}
+                              data-testid={`sb-cand-top-${name}-${c.id}`}
+                              onClick={() => reorderCand(name, { kind: "top", id: c.id })}>置首</button>
                           </li>
                         );
                       })}
@@ -351,9 +421,8 @@ export function PoolsWorkbench() {
         <OrchestrateDrawer
           pool={drawerPool}
           def={pools[drawerPool]}
+          catalog={catalogQ.data}
           catalogKeys={catalogKeys}
-          addSel={addSel[drawerPool] ?? ""}
-          onAddSel={(v) => setAddSel((prev) => ({ ...prev, [drawerPool]: v }))}
           onClose={() => setDrawerPool(null)}
           onApply={apply}
           onDryrun={() => void openDryrun(drawerPool)}
@@ -384,9 +453,8 @@ function FallbackCell({ pool, sel }: {
 function OrchestrateDrawer(props: {
   pool: string;
   def: PoolDef;
+  catalog: PoolsCatalog | undefined;
   catalogKeys: string[];
-  addSel: string;
-  onAddSel: (v: string) => void;
   onClose: () => void;
   onApply: (mutate: (pools: Record<string, PoolDef>) => void) => Promise<void>;
   onDryrun: () => void;
@@ -397,19 +465,22 @@ function OrchestrateDrawer(props: {
   const unified = buildConnectSnippet({ target: "openai", origin: props.origin, pool: null });
   const perPool = buildConnectSnippet({ target: "openai", origin: props.origin, pool });
   const sorted = primarySorted(def);
-  const existing = new Set(def.candidates.map((c) => c.id));
 
   const reorder = (cid: string, dir: -1 | 1) => {
+    // MP03：共享单写口（原内联 splice 收敛；no-op 不发 PUT）
     void props.onApply((next) => {
       const p = next[pool];
       if (!p) return;
-      const cands = [...p.candidates].sort((a, b) => a.priority - b.priority);
-      const i = cands.findIndex((c) => c.id === cid);
-      const j = i + dir;
-      if (i < 0 || j < 0 || j >= cands.length) return;
-      [cands[i], cands[j]] = [cands[j], cands[i]];
-      p.candidates = cands;
-      cands.forEach((c, k) => { c.priority = k + 1; });
+      const moved = moveIfChanged(p.candidates, { kind: dir === -1 ? "up" : "down", id: cid });
+      if (moved) p.candidates = moved;
+    });
+  };
+  const moveToTop = (cid: string) => {
+    void props.onApply((next) => {
+      const p = next[pool];
+      if (!p) return;
+      const moved = moveIfChanged(p.candidates, { kind: "top", id: cid });
+      if (moved) p.candidates = moved;
     });
   };
   const removeCand = (cid: string) => {
@@ -421,22 +492,6 @@ function OrchestrateDrawer(props: {
       p.candidates.forEach((c, k) => { c.priority = k + 1; });
     });
   };
-  const addCand = () => {
-    if (!props.addSel) return;
-    void props.onApply((next) => {
-      const p = next[pool];
-      if (!p) return;
-      let n = p.candidates.length + 1;
-      let id = `cand-${n}`;
-      while (existing.has(id)) { n += 1; id = `cand-${n}`; }
-      const c = candidateFromCatalogKey(props.addSel, id, p.candidates.length + 1);
-      if (c) {
-        p.candidates.push(c);
-        p.candidates.sort((a, b) => a.priority - b.priority);
-        p.candidates.forEach((c2, k) => { c2.priority = k + 1; });
-      }
-    });
-  };
   const presetLocalFirst = () => {
     void props.onApply((next) => {
       const p = next[pool];
@@ -446,7 +501,40 @@ function OrchestrateDrawer(props: {
     });
   };
 
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [realTest, setRealTest] = useState<string | null>(null);
   const [openaiRun, anthropicRun] = props.dryrun ?? [null, null];
+
+  /** MP08（D10）：实发测试——显式触发（费用提示）；1-token；结果对照账行。 */
+  const runRealTest = async () => {
+    setRealTest("实发中…（将产生 1 次真实推理调用，可能计费）");
+    try {
+      const { data } = await realTestPool(pool);
+      setRealTest(data.status === "ok"
+        ? `实发 OK（${data.duration_ms ?? "?"}ms）：${data.content || "(空响应)"}——账行见 /api/requests`
+        : `实发失败（HTTP ${data.http_status ?? "?"}）：${data.detail || ""}`);
+    } catch (e) {
+      setRealTest(`实发失败：${apiErrorMessage(e)}`);
+    }
+  };
+
+  /** MP04（D4）：确认插入——append/first/position 三态经共享排序口落草稿。 */
+  const addPicked = (keys: string[], insert: PickerInsert) => {
+    void props.onApply((next) => {
+      const p = next[pool];
+      if (!p) return;
+      const built = keys
+        .map((k, i) => candidateFromCatalogKey(k, `cand-new-${Date.now()}-${i}`, 0))
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+      const ordered = displayOrder(p.candidates);
+      const at = insert.mode === "append" ? ordered.length
+        : insert.mode === "first" ? 0
+        : Math.min(Math.max(insert.position, 1), ordered.length + 1) - 1;
+      p.candidates = [...ordered.slice(0, at), ...built, ...ordered.slice(at)];
+      p.candidates.forEach((c, k) => { c.priority = k + 1; });
+    });
+    setPickerOpen(false);
+  };
 
   return (
     <Drawer open onClose={props.onClose} title={`编排 ${pool}`} ariaLabel={`编排 ${pool}`}>
@@ -475,6 +563,10 @@ function OrchestrateDrawer(props: {
                 data-testid={`orch-cand-down-${pool}-${c.id}`}
                 disabled={idx === sorted.length - 1} onClick={() => reorder(c.id, 1)}>↓</button>
               {" "}
+              <button type="button" className="af-btn" aria-label={`置首 ${candidateLabel(c)}`}
+                data-testid={`orch-cand-top-${pool}-${c.id}`}
+                disabled={idx === 0} onClick={() => moveToTop(c.id)}>置首</button>
+              {" "}
               <button type="button" className="af-btn af-btn--danger"
                 data-testid={`orch-cand-remove-${pool}-${c.id}`}
                 onClick={() => removeCand(c.id)}>移除</button>
@@ -482,22 +574,32 @@ function OrchestrateDrawer(props: {
           ))}
         </ol>
         <div className="af-conn__row">
-          <select
-            className="af-select"
-            data-testid="orch-cand-add-source"
-            aria-label="候选来源"
-            value={props.addSel}
-            onChange={(e) => props.onAddSel(e.target.value)}
-          >
-            <option value="">从全量目录选择…</option>
-            {props.catalogKeys.filter((k) => !def.candidates.some((c) => candidateLabel(c) === k))
-              .map((k) => <option key={k} value={k}>{k}</option>)}
-          </select>
-          <button type="button" className="af-btn" data-testid="orch-cand-add" disabled={!props.addSel} onClick={addCand}>
-            添加
+          <button type="button" className="af-btn" data-testid="orch-cand-pick"
+            onClick={() => setPickerOpen((v) => !v)}>
+            {pickerOpen ? "收起选择器" : "从全量目录选择（多选）"}
           </button>
         </div>
+        {pickerOpen && (
+          <CandidatePicker
+            catalog={props.catalog}
+            existingKeys={new Set(def.candidates.map((c) => candidateLabel(c)))}
+            onConfirm={addPicked}
+            onCancel={() => setPickerOpen(false)}
+            testPrefix="orch-candpick"
+          />
+        )}
 
+        <h4 className="af-md__title">路由测试</h4>
+        <p className="af-sb__hint af-product__muted">
+          模拟（dry-run）零推理；实发测试将产生真实调用（可能计费）——单独触发。
+        </p>
+        <button type="button" className="af-btn" data-testid={`orch-realtest-${pool}`}
+          onClick={() => void runRealTest()}>
+          实发测试（1-token，真实调用）
+        </button>
+        {realTest && (
+          <p className="af-sb__hint" data-testid={`orch-realtest-out-${pool}`}>{realTest}</p>
+        )}
         <h4 className="af-md__title">dry-run 模拟（三协议）</h4>
         <button type="button" className="af-btn af-btn--primary" data-testid={`orch-dryrun-${pool}`} onClick={props.onDryrun}>
           运行 dry-run
