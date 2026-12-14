@@ -76,6 +76,16 @@ class PoolsDomainTest(unittest.TestCase):
         with self.assertRaises(config.PoolsValidationError):
             config.validate_pools({"a/b": _pool()})
 
+    def test_validate_accepts_slashed_model_id_roundtrip(self):
+        # Q03 T5 矩阵（写入/重读 × 含斜杠 ID）：池名禁 / 但候选物理模型 ID
+        # 合法含 /（如 "Qwen/Qwen3" 形）——写侧收、round-trip 保留（A03 原则）
+        slashed = _pool(candidates=[
+            {"id": "c1", "priority": 1, "kind": "cloud",
+             "provider": "prov", "model_id": "Qwen/Qwen3-synth"}])
+        norm = config.validate_pools({"fabric-s": slashed})
+        self.assertEqual(norm["fabric-s"]["candidates"][0]["model_id"],
+                         "Qwen/Qwen3-synth")
+
     def test_validate_strict_types_reject_coercion(self):
         for over in ({"enabled": "true"}, {"max_attempts": "3"},
                      {"max_attempts": True}, {"deadline_ms": 60.5}):

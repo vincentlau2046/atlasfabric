@@ -1294,3 +1294,169 @@ class PoolVisionSelectionTest(unittest.TestCase):
             status = e.code
         self.assertEqual(status, 200)
         self.assertEqual(self.stub_no.received, [], "anthropic image 块未触发排除")
+
+
+class PoolSlashedModelIdTest(unittest.TestCase):
+    """Q03 T5 矩阵（实发/试算/请求记录 × 含斜杠 ID）：池名禁 / 但候选物理
+    模型 ID 合法含 /——实发 body 逐字携带、试算零副作用、请求账物理目标列
+    含 /（记账物理形态与 selector cloud_models 同形）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub = BodyStub({CHAT: ("json", (200, _UPSTREAM_OK))})
+        self.stub.start()
+        rev = cloud_mod.read_cloud(self.gw.root)["revision"]
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {"prov-slash": {"enabled": True,
+                                         "openai_base": self.stub.base_url,
+                                         "anthropic_base": None,
+                                         "enabled_models": ["a/b-synth"],
+                                         "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, rev)
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 0,
+                          "pools": {"fabric-s": _pool(candidates=[
+                              _cloud("c1", 1, "prov-slash", "a/b-synth")])}})
+        self.assertEqual(code, 200, out)
+
+    def tearDown(self):
+        self.stub.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_forward_carries_slashed_model_id_verbatim(self):
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-s", "messages": [{"role": "user",
+                                                             "content": "hi"}]})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(len(self.stub.received), 1)
+        self.assertEqual(json.loads(self.stub.received[0]["body"])["model"],
+                         "a/b-synth")  # 逐字携带（无改写/无剥离）
+
+    def test_request_log_records_slashed_physical_target(self):
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-s", "messages": [{"role": "user",
+                                                             "content": "hi"}]})
+        self.assertEqual(code, 200, out)
+        row = _latest_row(self, self.gw)
+        self.assertEqual(row["model"], "prov-slash/a/b-synth")
+
+    def test_dry_run_slashed_id_zero_side_effect(self):
+        code, out = call(f"{self.gw.base_url}/admin/pools/dry-run", "POST",
+                         {"pool": "fabric-s", "protocol": "openai"})
+        self.assertEqual(code, 200, out)
+        decisions = out.get("decisions") or []
+        self.assertEqual([d["candidate_id"] for d in decisions], ["c1"])
+        self.assertEqual(decisions[0]["reason"], "ok")
+        self.assertEqual(self.stub.received, [])  # 零上游请求
+
+
+class Pool429OAuthNonLinkageTest(unittest.TestCase):
+    """Q03 T5 矩阵（#7 出证）：池路径 429 记账=端点/目标级冷却（既有 O1
+    语义）；OAuth 账号冷却账本不受池 429 触发（R-O4-1 语义独立——账号级
+    冷却唯一写口=直路面 429）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub = BodyStub()
+        self.stub.start()
+        self.auths = []
+        outer = self
+
+        class _AuthSnoop(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length", 0) or 0)
+                self.rfile.read(n)
+                outer.auths.append(self.headers.get("Authorization"))
+                if len(outer.auths) == 1:
+                    body = json.dumps({"error": {"message": "rate"}}).encode()
+                    self.send_response(429)
+                    self.send_header("Retry-After", "7200")
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    payload = json.dumps(_UPSTREAM_OK).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+
+        import threading as _th
+        self._snoop_srv = ThreadingHTTPServer(("127.0.0.1", 0), _AuthSnoop)
+        self._snoop_srv.daemon_threads = True
+        _th.Thread(target=self._snoop_srv.serve_forever, daemon=True).start()
+        from atlasfabric_gateway import oauth as oauth_mod
+        from atlasfabric_gateway import cloud as cm
+        self.oauth_mod = oauth_mod
+        rev = cloud_mod.read_cloud(self.gw.root)["revision"]
+        cm.write_cloud(self.gw.root, {
+            "providers": {"prov-oa": {"enabled": True,
+                                      "openai_base": f"http://127.0.0.1:{self._snoop_srv.server_address[1]}",
+                                      "anthropic_base": None,
+                                      "enabled_models": ["oa-model"],
+                                      "model_specs": {}, "aliases": {},
+                                      "key_env_var": "ATLASFABRIC_PROV_OA_KEY"}},
+            "retired_aliases": {}}, rev)
+        cm.secrets_set(self.gw.root, "ATLASFABRIC_PROV_OA_KEY", "synth-static")
+        oauth_mod.save_account(self.gw.root, "acct-a", provider="prov-oa",
+                               access_token="synthetic-oauth-a",
+                               refresh_token="synthetic-refresh-a",
+                               expires_at=int(time.time()) + 3600)
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 0,
+                          "pools": {"fabric-oa": _pool(candidates=[
+                              _cloud("c1", 1, "prov-oa", "oa-model")])}})
+        self.assertEqual(code, 200, out)
+
+    def tearDown(self):
+        self._snoop_srv.shutdown()
+        self._snoop_srv.server_close()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_pool_429_cools_endpoint_not_account(self):
+        # 池请求 → 429（Retry-After 7200）→ 端点/目标冷却记账（池面语义）
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-oa", "messages": [{"role": "user",
+                                                              "content": "hi"}]})
+        self.assertEqual(code, 503, out)  # 单候选 429 → 冷却+无就绪目标
+        self.assertEqual(self.auths, ["Bearer synthetic-oauth-a"])  # OAuth 注入
+        # #7 核心：池 429 不写账号冷却账本——直路同 provider 立即请求仍选
+        # 同账号（若账号被误冷 → 直路切静态 key，auths 第二条变 Bearer synth-static）
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "oa-model", "messages": [{"role": "user",
+                                                             "content": "hi"}]})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(self.auths[-1], "Bearer synthetic-oauth-a")
+
+    def test_pool_429_inrequest_only_no_crossrequest_cool(self):
+        # 429 语义钉（动作表 §6.2）：池 429=请求内动作（等/切），不写跨请求
+        # 冷却（401/403/404 才写）——紧随的第二请求重新实发同候选（200 收）。
+        # 与 #7 互证：池 429 在账号账本与跨请求冷却面双双零痕迹。
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-oa", "messages": [{"role": "user",
+                                                              "content": "hi"}]})
+        self.assertEqual(code, 503, out)  # 单候选 429（7200>30s 上限）→ 切无候选 → 503
+        self.assertEqual(self.auths, ["Bearer synthetic-oauth-a"])
+        code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
+                         {"model": "fabric-oa", "messages": [{"role": "user",
+                                                              "content": "hi"}]})
+        self.assertEqual(code, 200, out)  # 无跨请求冷却：重新实发（桩次态 200）
+        self.assertEqual(len(self.auths), 2)
+        self.assertEqual(self.auths[-1], "Bearer synthetic-oauth-a")
