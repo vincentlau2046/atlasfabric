@@ -102,13 +102,15 @@ pools/providers/upstreams 配置域（既有 CAS）+请求账（只增）。外�
 
 ---
 
-## 附：六核对面矩阵（D6——评审时补全为终表）
+## 附：六核对面矩阵（D6——T5 终表）
 
 | 面 | 失效候选 | 媒体回落 | 含斜杠 ID | 同名跨源/池 | 开关×策略 |
 |---|---|---|---|---|---|
-| 选择 | ✅ 杀首选切投（80-pools 30c）+冷却排除（selector 19） | N13 现状钉（T4） | 待盘（T5） | 待盘（T5） | ✅ pf/fo（selector+80-pools 30c） |
-| 写入 | ✅ 409 零写入（admin 10） | 不适用 | ✅ 池名拒斜杠（config 24）；候选 model_id 含 / 待盘 | 待盘（T5） | ✅ CAS+开关语义（MP06） |
-| 重读 | ✅ round-trip 保留（config） | 不适用 | 待盘（T5） | 待盘（T5） | ✅ status 双协议（selector http） |
-| 试算 | ✅ dry-run=实发落点相等（80-pools 30a）+零上游请求（probe 38） | N13 同选择面 | 待盘（T5） | 待盘（T5） | ✅ 决策表（dry-run decision table） |
-| 实发 | ✅ 动作表 20 例（forward 41） | N13 现状钉 | 待盘（T5） | 待盘（T5） | ✅ max_attempts/deadline/cooldown |
-| 请求记录 | ✅ 物理目标列（dataplane） | 不适用 | 待盘（T5） | ✅ 逻辑名恒记（dataplane 池不可用行） | ✅ 记账语义（include_usage 4） |
+| 选择 | ✅ 杀首选切投（80-pools 30c）+冷却排除（selector 19） | ✅ vision_unsupported 排除（T4 dataplane 4 例） | ✅ 选择器以 model_id 透传（T5 实发例同面） | ✅ D4 寻址 12+ 例（test_d4_source_addressing：引擎>profile>cloud 层序/显式寻址/跨源同名 accepted） | ✅ pf/fo（selector+80-pools 30c） |
+| 写入 | ✅ 409 零写入（admin 10） | 不适用（caps 为 provider 声明面） | ✅ 池名拒斜杠+候选 model_id 收斜杠 round-trip（T5 config 例） | ✅ 跨 profile 同名 accepted（d4 :84） | ✅ CAS+开关语义（MP06） |
+| 重读 | ✅ round-trip 保留（config） | 不适用 | ✅ round-trip 保留（同 T5 config 例） | ✅ read 视图跨源并存（d4 same-generation :106） | ✅ status 双协议（selector http） |
+| 试算 | ✅ dry-run=实发落点相等（80-pools 30a）+零上游请求（probe 38） | ✅ dry-run 零副作用同选择函数（T4 面共享 select_pool） | ✅ dry-run 决策表斜杠 ID（T5 dataplane 例） | ✅ 决策表按池（dry-run decision table selector http） | ✅ 决策表（dry-run decision table） |
+| 实发 | ✅ 动作表 20 例（forward 41） | ✅ 带图排除实发（T4） | ✅ body 逐字携带（T5 dataplane 例） | ✅ D4 裸名层序实发（d4 :155-265） | ✅ max_attempts/deadline/cooldown |
+| 请求记录 | ✅ 物理目标列（dataplane） | 不适用 | ✅ 物理目标列含 /（T5 dataplane 例） | ✅ 逻辑名恒记（dataplane 池不可用行） | ✅ 记账语义（include_usage 4） |
+
+T5 附加出证：#7 池 429 双零痕迹（账号账本+跨请求冷却面，Pool429OAuthNonLinkageTest 2 例）。
