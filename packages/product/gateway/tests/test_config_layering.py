@@ -119,6 +119,18 @@ class SecretStoreTest(unittest.TestCase):
         with self.assertRaises(config.ConfigError):
             config.write_secret(self.root, "../escape", "v")
 
+    def test_write_secret_rejects_if_template_shape(self):
+        # H1（0.1.31 D4/C3）：secrets 第一写口拒收 ${ 模板形态（IF 代模板
+        # 串非密值，AF 不解析）；$ 非 ${ 形态=明文合法值放行。双写口
+        # 同则（cloud.secrets_set 见 test_cloud）。
+        with self.assertRaises(config.SecretTemplateError):
+            config.write_secret(self.root, "upstreams/p1", "${RELAY_KEY}")
+        with self.assertRaises(config.SecretTemplateError):
+            config.write_secret(self.root, "upstreams/p1", "sk-${x}-tail")
+        config.write_secret(self.root, "upstreams/p1", "sk-$plain-dollar")
+        self.assertEqual(config.read_secret(self.root, "upstreams/p1"),
+                         "sk-$plain-dollar")
+
 
 class MigrationTest(unittest.TestCase):
     """0.1.7 upstreams.json → 首启自动拆分；.bak 保留；回滚闭环。"""

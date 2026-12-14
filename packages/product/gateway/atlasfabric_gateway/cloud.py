@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import (  # noqa: F401  (load_root/cloud_path 复用导出)
+    SecretTemplateError,
     _atomic_write,
     _read_json,
     cloud_path,
@@ -96,6 +97,13 @@ def secrets_set(root: Path, name: str, value: str) -> None:
         raise ValueError(f"非法 secret 名（须形如 ATLASFABRIC_*_KEY）：{name!r}")
     if not isinstance(value, str) or "\n" in value or "\r" in value:
         raise ValueError("secret 值不得包含换行")
+    if "${" in value:
+        # H1（0.1.31 D4/C3 强制修正=双写口）：本口为 provider 创建/替换的
+        # 独立第二写口，与 config.write_secret 同则拒收模板形态（Mac M1
+        # 实测踩点即此口——单门会漏）。
+        raise SecretTemplateError(
+            "secret 值含 ${ 模板形态（IF 代模板串，AF 不解析）——"
+            "请写入明文密值或在 IF 侧展开后再录入")
     with _secrets_lock:
         secrets = secrets_all(root)
         secrets[name] = value

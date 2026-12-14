@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from atlasfabric_gateway import cloud
+from atlasfabric_gateway import cloud, config
 from atlasfabric_gateway.config import ConfigError, RevisionConflict, load_root
 
 
@@ -71,6 +71,20 @@ class SecretsStoreTest(unittest.TestCase):
     def test_set_then_read_secret(self):
         cloud.secrets_set(self.root, "ATLASFABRIC_DEEPSEEK_KEY", "sk-test-123")
         self.assertEqual(cloud.secrets_get(self.root, "ATLASFABRIC_DEEPSEEK_KEY"), "sk-test-123")
+
+    def test_secrets_set_rejects_if_template_shape(self):
+        # H1（0.1.31 D4/C3，Mac M1 提案强制修正=双写口）：IF 代模板串
+        # （${...}）非密值——AF 不解析模板，模板串入 secrets 必假红。
+        # cloud.secrets_set 为 provider 创建/替换的独立第二写口，与
+        # config.write_secret 同则拒收（SecretTemplateError）。
+        with self.assertRaises(config.SecretTemplateError):
+            cloud.secrets_set(self.root, "ATLASFABRIC_A_KEY", "${DEEPSEEK_KEY}")
+        with self.assertRaises(config.SecretTemplateError):
+            cloud.secrets_set(self.root, "ATLASFABRIC_A_KEY", "sk-${x}-tail")
+        # $ 非 ${ 形态=明文合法值，放行
+        cloud.secrets_set(self.root, "ATLASFABRIC_A_KEY", "sk-$plain-dollar")
+        self.assertEqual(cloud.secrets_get(self.root, "ATLASFABRIC_A_KEY"),
+                         "sk-$plain-dollar")
 
     def test_missing_secret_returns_none(self):
         self.assertIsNone(cloud.secrets_get(self.root, "ATLASFABRIC_NOPE_KEY"))
