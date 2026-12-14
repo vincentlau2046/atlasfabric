@@ -42,3 +42,8 @@
 
 - Linux（vince-pc）：网关全量 1592 passed, 1 skipped（T2 后）+池族 155+console 735；
 - Mac darwin：待 T7 同件验收。
+
+## T7 回执与收尾（2026-12-15）
+
+- Mac T7 darwin 同件验收 **PASS**+交互面实测（API 层）4/4 绿：create 缺省=x-api-key（现行为不变）/update→bearer 200 生效/非枚举 400 fail-closed/探针 grade·auth·http 形态如实。候选 tgz aaabf885…（60,342,172B）；darwin e2e 69/0/3+GATE PASS；新增测试面本地 58/58；console bundle 两枚举下拉预览复核。
+- 观察项（Mac，不阻）收编即修：masked_auth 掩码文案感知 scheme（bearer 模式探针掩码不再误写 x-api-key——实发头正确、仅展示文案误导运维）。RED→GREEN（契约 9/9+探针/云域回归 101 绿）。

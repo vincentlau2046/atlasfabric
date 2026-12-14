@@ -351,6 +351,10 @@ class ProbeBearerContractTest(_ContractBase):
         self.assertEqual(anth[0].get("grade"), "available", out)  # RED：auth_failed
         self.assertEqual(self.stub.auth_of("/models"),
                          f"Bearer {self.upstream_key}")
+        # T7 回执观察项：掩码文案感知 scheme——bearer 模式探针掩码不再误写
+        # x-api-key（实发头正确、仅展示文案误导运维）
+        self.assertIn("Bearer ****",
+                      anth[0]["stages"]["listing"]["auth"], anth[0])
 
 
 class DefaultCompatPinTest(_ContractBase):

@@ -331,12 +331,18 @@ def upstream_face_path(base: str, suffix: str) -> str:
     return tail_base + (suffix if tail_base.endswith("/v1") else "/v1" + suffix)
 
 
-def masked_auth(api_key: str, protocol: str) -> str:
-    """0.1.29 F07：分阶段记录用脱敏头型（零明文 key）。"""
+def masked_auth(api_key: str, protocol: str,
+                anthropic_auth: str | None = None) -> str:
+    """0.1.29 F07：分阶段记录用脱敏头型（零明文 key）。
+    Q03 #21（T7 回执观察项收编）：anthropic 面掩码文案感知 scheme——
+    bearer 模式写 Bearer 形（实发头同源 apply_upstream_auth；x-api-key
+    缺省文案不变）。"""
     if not api_key:
         return "unset"
     tail = api_key[-4:] if len(api_key) >= 4 else "****"
     if protocol == "anthropic":
+        if normalise_anthropic_auth(anthropic_auth) == "bearer":
+            return f"Bearer ****{tail} + anthropic-version: 2023-06-01"
         return f"x-api-key ****{tail} + anthropic-version: 2023-06-01"
     return f"Bearer ****{tail}"
 
@@ -412,7 +418,7 @@ def probe(url: str, api_key: str, protocol: str, probe_model: str | None,
             apply_upstream_auth(headers, False, True, api_key, anthropic_auth)
         else:
             apply_upstream_auth(headers, False, False, api_key)
-    auth_masked = masked_auth(api_key, protocol)
+    auth_masked = masked_auth(api_key, protocol, anthropic_auth)
     stages: dict[str, Any] = {}
     listed = 0
     listing_ok = False
