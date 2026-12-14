@@ -13,7 +13,9 @@ cat > "$D1_PKGF" <<'JSOND1'
    "dist":{"tarball":"http://127.0.0.1:D1PORT/@atlaswork/atlasfabric/-/atlasfabric-0.1.99.tgz",
            "attestations":{"url":"http://127.0.0.1:D1PORT/attestations"}}}}}
 JSOND1
-sed -i "s/D1PORT/$D1_PORT/g" "$D1_PKGF"
+# BSD sed（darwin）`-i` 必带空后缀参（GNU 裸 `-i` 即原地）——#124 D1 同族
+# 平台差异第 N 例；portable 形：先写替换后件再 mv（零平台分叉）。
+sed "s/D1PORT/$D1_PORT/g" "$D1_PKGF" > "$D1_PKGF.new" && mv "$D1_PKGF.new" "$D1_PKGF"
 python3 - "$D1_PORT" "$D1_SCEN" "$D1_PKGF" <<'PYD1' &
 import json, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

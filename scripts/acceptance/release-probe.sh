@@ -34,7 +34,7 @@ while [ "$#" -gt 0 ]; do
     *) usage ;;
   esac
 done
-case "$VERSION" in ''|*[!0-9A-Za-z.\-]*) echo "FATAL: version 形态非法: $VERSION" >&2; exit 3;; esac
+case "$VERSION" in ''|*[!0-9A-Za-z.\-]*) echo "FATAL: version 形态非法: ${VERSION}" >&2; exit 3;; esac
 
 hash_file() { # 跨平台散列（darwin 无 sha256sum）
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
@@ -58,7 +58,7 @@ while [ "$SECONDS" -lt "$DEADLINE" ]; do
   META="$(npm view "$PKG@$VERSION" dist.tarball dist.attestations.url --json --registry="$REGISTRY" 2>/dev/null || true)"
   if [ -n "$META" ] && printf '%s' "$META" | grep -q 'tarball'; then
     if printf '%s' "$META" | grep -q 'attestations'; then
-      GOT_META=true; META_NOTE="在册（第 $TRIES 试）"
+      GOT_META=true; META_NOTE="在册（第 ${TRIES} 试）"
       # ②制品可取
       CODE="$(curl -sfL --max-time 60 -o "$TMP" -w '%{http_code}' "$TARBALL_URL" 2>/dev/null || echo curl-err)"
       ART_NOTE="末次 HTTP=${CODE}（第 ${TRIES} 试）"
@@ -82,11 +82,11 @@ while [ "$SECONDS" -lt "$DEADLINE" ]; do
                 --root "$IPREFIX/afroot" | grep -q '"runtime_marker_version": "'"$VERSION"'"'; then
           rm -rf "$IPREFIX"
           echo "④安装成功（doctor runtime_marker_version=${VERSION}）"
-          echo "RELEASE-PROBE PASS: $VERSION 四态齐"
+          echo "RELEASE-PROBE PASS: ${VERSION} 四态齐"
           exit 0
         fi
         rm -rf "$IPREFIX"
-        echo "④安装核验未过（第 $TRIES 试）——重试窗内" >&2
+        echo "④安装核验未过（第 ${TRIES} 试）——重试窗内" >&2
       fi
     else
       META_NOTE="tarball 在册而 attestations 缺（provenance 读滞后——继续等，第 $TRIES 试）"
