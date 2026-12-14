@@ -112,4 +112,6 @@ jobs:
             echo "common 层 GNU stat -c（darwin 必挂——改调 lib.sh stat_mode）" >&2; exit 1
           fi
       - name: product e2e (block 1-5a regression matrix)
-        run: bash scripts/acceptance/product-e2e.sh
+        # Q01 D6（0.1.31 #136）：终态判据门——退出 0 且末行 PRODUCT-E2E PASS
+        # 才绿（F04：报错退出却返回 0 的验收不得判绿）
+        run: bash scripts/acceptance/require_terminal.sh bash scripts/acceptance/product-e2e.sh

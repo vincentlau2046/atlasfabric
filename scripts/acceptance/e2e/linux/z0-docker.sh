@@ -23,7 +23,7 @@ else
     echo "SKIP 34 docker 容器引擎全链（docker 在场但本地无 python 基础镜像；离线约束不外拉——预拉 python:3-alpine 后可跑）"
   else
     INST34="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/packs/install" -H 'Content-Type: application/json' \
-      -d '{"pack_id":"llm.stub-docker","image_override":"af-synthetic/stub-engine:0.1.20"}' | PACKS_JQ "j=>[j.pack_id,j.status].join(' ')")"
+      -d "{\"pack_id\":\"llm.stub-docker\",\"image_override\":\"af-synthetic/stub-engine:e2e-$RUN_TOKEN\"}" | PACKS_JQ "j=>[j.pack_id,j.status].join(' ')")"
     expect_eq "$INST34" "llm.stub-docker preflight" "34 安装受理缺项"
     STAGE34=""
     for _ in $(seq 1 60); do
@@ -34,7 +34,7 @@ else
     done
     expect_eq "$STAGE34" "installed" "34 安装未达 installed"
     SPEC34="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/engines" | PACKS_JQ "j=>{const e=j.engines['llm.stub-docker'];return e?[e.type,e.image,e.pull_policy].join(' '):'missing'}")"
-    expect_eq "$SPEC34" "docker af-synthetic/stub-engine:0.1.20 never" "34 桥写 docker spec 缺项"
+    expect_eq "$SPEC34" "docker af-synthetic/stub-engine:e2e-$RUN_TOKEN never" "34 桥写 docker spec 缺项"
     PORT34="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/engines" | PACKS_JQ "j=>j.engines['llm.stub-docker'].port")"
     case "$PORT34" in ''|*[!0-9]*) fail_exit "34 spec 端口异常: $PORT34";; esac
     # 合成镜像本地构建（Base 取本机已存在的 python 基础镜像；端口按 spec 烘焙）
@@ -90,13 +90,15 @@ if __name__ == "__main__":
 PYEOF
     docker build --pull=false --build-arg BASE_IMG="$BASE_IMG" \
       --build-arg LISTEN_PORT="$PORT34" \
-      -t af-synthetic/stub-engine:0.1.20 "$CTX34" >/dev/null \
+      -t "af-synthetic/stub-engine:e2e-$RUN_TOKEN" "$CTX34" >/dev/null \
       || fail_exit "34 合成镜像构建失败（BASE=${BASE_IMG}）"
     START34="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/admin/engines/llm.stub-docker/start" \
       | PACKS_JQ "j=>[j.status,String(j.container_id||'').length>0].join(' ')")"
     expect_eq "$START34" "started true" "34 容器启动缺项"
     CTN34="$(docker ps --filter "name=^af-llm.stub-docker$" --format '{{.Names}}')"
     expect_eq "$CTN34" "af-llm.stub-docker" "34 自有容器名缺项（af-<id> 红线）"
+    # Q01 D7（F12）：本轮容器 ID 登记——trap 按 ID 清，不按固定名扫他轮
+    docker ps --filter "name=^af-llm.stub-docker$" --format '{{.ID}}' >> "$T/.containers"
     CHAT34="$(curl -sf -X POST "http://127.0.0.1:$GW_PORT/v1/chat/completions" \
       -H 'Authorization: Bearer sk-e2e-local-0000000000000000' -H 'Content-Type: application/json' \
       -d '{"model":"stub-docker-model","messages":[]}' | PACKS_JQ "j=>j.choices[0].message.content")"

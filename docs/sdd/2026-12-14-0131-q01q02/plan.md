@@ -47,7 +47,8 @@
 - **D5（H2=未知字段 400）**：已知字段集=白名单推导字段+name/expected_config_fingerprint/
   key_action/api_key；未知字段回 `400 {"error":"unknown_field","fields":[...]}`。
   console 前端仅发已知字段（核实后不破坏）。
-- **D6（Q01 终态判据）**：新增 `scripts/acceptance/e2e/common/require_terminal.sh` 门：
+- **D6（Q01 终态判据）**：新增 `scripts/acceptance/require_terminal.sh` 门（置顶层——
+  e2e/common/ 为套件 glob 面，工具件入内会被编排器当套件 source）：
   被测脚本退出 0 **且** 末行恰为 `PRODUCT-E2E PASS` 才绿；超时/缺行/非零一概红。
   z1/z2 末尾仅在全部断言过后 echo 该行；跨平台契约（darwin 脚本同则，C4）。
 - **D7（F12 清理归属）**：z 脚本起跑即记录本轮 spawn PID 清单与 `RUN_TOKEN`（容器名

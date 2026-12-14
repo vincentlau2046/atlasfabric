@@ -24,6 +24,10 @@ export TGZ GW_PORT STUB_PORT PF_PORT FO_PORT DUAL_PORT RL_PORT OAUTH_PORT
 
 T="$(mktemp -d)"
 export T
+# Q01 D7（0.1.31 F12）：本轮资源令牌（docker 镜像 tag 后缀）——清理只碰
+# 本轮自建资源，不按固定名扫全局（并发/他任务不受伤）。
+RUN_TOKEN="$(basename "$T" | tr -cd 'a-zA-Z0-9._-')"
+export RUN_TOKEN
 mkdir -p "$T/.ledger"
 echo "== e2e root: $T"
 echo "== tarball: $TGZ"
@@ -38,7 +42,14 @@ trap 'if [ -f "$T/.gwroot" ]; then GW_ROOT="$(cat "$T/.gwroot")"; "$T/prefix/bin
       pkill -f "stub-upstream.py --port $DUAL_PORT" 2>/dev/null || true
       pkill -f "$T/home.*atlasfabric_gateway._stub_engine" 2>/dev/null || true
       if command -v docker >/dev/null 2>&1; then
-        docker rm -f af-llm.stub-docker >/dev/null 2>&1 || true
-        docker rmi -f af-synthetic/stub-engine:0.1.20 >/dev/null 2>&1 || true
+        # Q01 D7（F12）：容器按本轮登记 ID 清（z0 start 后登记）+ 固定名
+        # 兜底扫（af-<pack> 为产品命名空间；固定端口已序列化同机轮次）；
+        # 镜像按本轮 token tag 清——不再 rmi 固定 tag（他任务在用不受伤）。
+        if [ -f "$T/.containers" ]; then
+          while read -r _cid; do docker rm -f "$_cid" >/dev/null 2>&1 || true; done < "$T/.containers"
+        fi
+        docker ps -a --filter "name=^af-llm.stub-docker$" --format '{{.ID}}' \
+          | while read -r _cid; do docker rm -f "$_cid" >/dev/null 2>&1 || true; done
+        docker rmi -f "af-synthetic/stub-engine:e2e-$RUN_TOKEN" >/dev/null 2>&1 || true
       fi
       [ -n "${E2E_KEEP_T:-}" ] || rm -rf "$T"' EXIT
