@@ -32,6 +32,13 @@ class _AuthEnforcingAnthropicStub:
     def __init__(self, mode="bearer"):
         self.mode = mode
         self.received = []
+        # Anthropic SSE 事件族（T3 形状契约：透传逐字节——message_start/
+        # content_block_delta/message_delta/message_stop）
+        self.sse_chunks = [
+            b'event: message_start\ndata: {"type": "message_start", "message": {"id": "msg-s2"}}\n\n',
+            b'event: content_block_delta\ndata: {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "ok"}}\n\n',
+            b'event: message_stop\ndata: {"type": "message_stop"}\n\n',
+        ]
         self._srv = None
 
     @property
@@ -92,14 +99,26 @@ class _AuthEnforcingAnthropicStub:
 
             def do_POST(self):  # /v1/messages 补全面
                 n = int(self.headers.get("Content-Length", 0) or 0)
-                self.rfile.read(n)
+                raw = self.rfile.read(n)
                 self.server.owner.received.append(
                     {"path": self.path,
                      "headers": {k.lower(): v for k, v in self.headers.items()}})
                 if not self._auth_ok():
                     self._reject()
                 elif self.path.endswith("/messages"):
-                    self._anth_reply()
+                    try:
+                        wants_stream = bool(json.loads(raw).get("stream"))
+                    except json.JSONDecodeError:
+                        wants_stream = False
+                    if wants_stream:
+                        body = b"".join(outer.sse_chunks)
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    else:
+                        self._anth_reply()
                 else:
                     self._reject()
 
@@ -224,6 +243,64 @@ class DirectFaceBearerContractTest(_ContractBase):
         self.assertEqual(self.stub.auth_of("/messages"),
                          f"Bearer {self.upstream_key}")
         self.assertEqual(self.stub.version_of("/messages"), "2023-06-01")
+
+
+class PassthroughSseBearerContractTest(_ContractBase):
+    """T3 形状契约：anthropic 原生直通 SSE × bearer——事件流逐字节透传
+    （非流式同面另一钉在 DirectFaceBearerContractTest）。"""
+
+    def test_direct_face_bearer_sse_passthrough(self):
+        self._seed()
+        data = json.dumps({"model": "synth-anth-model", "max_tokens": 16,
+                           "stream": True,
+                           "messages": [{"role": "user", "content": "hi"}]}).encode()
+        req = urllib.request.Request(f"{self.gw.base_url}{MSG}", data=data,
+                                     method="POST")
+        req.add_header("Content-Type", "application/json")
+        req.add_header("Authorization", f"Bearer {KEY}")
+        with urllib.request.urlopen(req, timeout=15) as r:
+            ctype = r.headers.get("Content-Type")
+            body = r.read()
+        self.assertEqual(status_ctype_ok(ctype), True, ctype)
+        self.assertEqual(body, b"".join(self.stub.sse_chunks))  # 逐字节保真
+        self.assertEqual(self.stub.auth_of("/messages"),
+                         f"Bearer {self.upstream_key}")
+        self.assertEqual(self.stub.version_of("/messages"), "2023-06-01")
+
+    def test_pool_face_bearer_sse_passthrough(self):
+        name = self._seed()
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 0,
+                          "pools": {"fabric-sse": {
+                              "enabled": True,
+                              "strategy": "priority_failover",
+                              "allowed_locations": ["cloud"],
+                              "allow_cross_location": False,
+                              "max_attempts": 3, "deadline_ms": 60000,
+                              "candidates": [
+                                  {"id": "c1", "priority": 1, "kind": "cloud",
+                                   "provider": name,
+                                   "model_id": "synth-anth-model"}]}}})
+        self.assertEqual(code, 200, out)
+        data = json.dumps({"model": "fabric-sse", "max_tokens": 16,
+                           "stream": True,
+                           "messages": [{"role": "user", "content": "hi"}]}).encode()
+        req = urllib.request.Request(f"{self.gw.base_url}/pool/sse{MSG}",
+                                     data=data, method="POST")
+        req.add_header("Content-Type", "application/json")
+        req.add_header("Authorization", f"Bearer {KEY}")
+        with urllib.request.urlopen(req, timeout=15) as r:
+            ctype = r.headers.get("Content-Type")
+            body = r.read()
+        self.assertEqual(status_ctype_ok(ctype), True, ctype)
+        self.assertEqual(body, b"".join(self.stub.sse_chunks))
+        self.assertEqual(self.stub.auth_of("/messages"),
+                         f"Bearer {self.upstream_key}")
+        self.assertEqual(self.stub.version_of("/messages"), "2023-06-01")
+
+
+def status_ctype_ok(ctype):
+    return ctype is not None and ctype.startswith("text/event-stream")
 
 
 class ReverseBridgeBearerContractTest(_ContractBase):
