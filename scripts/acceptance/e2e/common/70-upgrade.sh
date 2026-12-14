@@ -86,7 +86,7 @@ PY
 
 "$T/prefix/bin/atlasfabric" start --port $GW_PORT --root "$GW_ROOT" >/dev/null
 curl -sf "http://127.0.0.1:$GW_PORT/healthz" | grep -q '"ok": true' || fail_exit "28b 回退后重启健康检查失败"
-[ "$(ls "$GW_ROOT/data/backups" | wc -l | tr -d ' ')" = "2" ] || fail_exit "28b 回退后应再备份一代（共 2 代）"
+[ "$(ls "$GW_ROOT/data/backups" | grep -c '^pre-upgrade')" = "2" ] || fail_exit "28b 回退后应再备份一代（共 2 代 pre-upgrade；pre-restore 域为 0.1.31 D3 快照另计）"
 S28B="$(python3 - "$GW_ROOT" <<'PY'
 import sqlite3, sys
 con = sqlite3.connect(sys.argv[1] + "/data/requests.db")

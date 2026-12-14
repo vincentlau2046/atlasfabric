@@ -124,10 +124,13 @@ def backup_data_root(root: Path) -> Path:
                 shutil.copy2(src, dst)
                 members[rel] = True
                 # SQLite -wal 成对副本：未 checkpoint 的已提交帧随快照保留
-                # （安全复审⑤；-shm 不拷，打开时由 SQLite 自行重建）
+                # （安全复审⑤；-shm 不拷，打开时由 SQLite 自行重建）。
+                # 0.1.31 D1（F01）：成员入 manifest——restore 侧据此回填
+                # 同代 wal（此前只捕不回，未 checkpoint 帧被静默丢弃）。
                 wal = src.with_name(src.name + "-wal")
                 if wal.is_file():
                     shutil.copy2(wal, tmp / (rel + "-wal"))
+                    members[rel + "-wal"] = True
             else:
                 members[rel] = False
         # A2（安全评审 #10 收编）：secrets 域逐文件动态入代——
@@ -191,13 +194,38 @@ def _mkdirs_0700(path: Path) -> None:
         d.mkdir(mode=0o700, exist_ok=True)
 
 
-def restore_data_root(root: Path, backup: Path) -> None:
-    """整代回退（终审 C1）：按备份 manifest 对账——
+def _verify_staged_sqlite(path: Path, rel: str) -> None:
+    """D2 Phase B：暂存库候选验证——TRUNCATE checkpoint 先折叠 wal 未
+    checkpoint 帧（验证的是恢复后实际生效的字节），quick_check 须 ok。
+    损坏备份在此拒切（目标零变更，原始备份保留，Q02 fail-closed）。"""
+    try:
+        con = sqlite3.connect(path)
+        try:
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            row = con.execute("PRAGMA quick_check").fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        raise ValueError(f"备份候选库损坏：{rel}（{exc}）") from exc
+    if row is None or row[0] != "ok":
+        raise ValueError(f"备份候选库损坏：{rel}"
+                         f"（quick_check={row[0] if row else '无结果'}）")
 
-    - 在册成员：逐文件临时件 + os.replace 原子回填；
-    - 缺席成员（该代不存在此存储，含后写的导入台账）：移除目标同位文件
-      与 sidecar——保留即混代；
-    - 回填前先摘目标 sidecar（旧库配新 wal 会腐蚀恢复库）；
+
+def restore_data_root(root: Path, backup: Path) -> None:
+    """整代回退（终审 C1；0.1.31 D2/D3 三相化）：按备份 manifest 对账——
+
+    - 暂存（Phase A）：候选整体落 root/.restore-stage-<pid>/；陈旧暂存代
+      先清（中断重跑收敛）；
+    - 验证（Phase B）：manifest 对账（越界/在册位/secrets 少记/wal 无主库
+      fail-closed）+ 库候选 TRUNCATE checkpoint 折叠 wal 帧后 quick_check
+      ——全过才动目标，验证失败零目标变更（损坏备份拒切）；
+    - 切换（Phase C）：先快照现行受管集（含将缺席删除者）与 sidecar、
+      secrets 现场至 data/backups/pre-restore-<ts>/（失败前数据保留，
+      D3：成功后清上一代 prev，中断轮由下一次成功 restore 清），再逐文件
+      原子 os.replace 落位；
+    - 缺席成员（该代不存在此存储）：移除目标同位文件与 sidecar——保留即
+      混代；回填前先摘目标 sidecar（旧库配新 wal 会腐蚀恢复库）；
     - 幂等：中断后重跑 restore 收敛到备份代。
     """
     root = Path(root)
@@ -209,9 +237,24 @@ def restore_data_root(root: Path, backup: Path) -> None:
         # A2：secrets 成员（动态文件名）从 manifest 逐条对账
         manifest.update({rel: bool(raw.get(rel)) for rel in raw
                          if rel.startswith("secrets/")})
+        # 0.1.31 D1（F01）：wal 成员入对账——仅接受受管存储的精确 wal 形；
+        # 其余 *-wal 形条目=清单不可信，fail-closed（同 secrets 少记判则）。
+        _managed = set(MANAGED_STORES)
+        for rel in raw:
+            if rel.endswith("-wal") and not rel.startswith("secrets/"):
+                if rel[:-4] not in _managed:
+                    raise ValueError(f"备份 manifest wal 条目越界：{rel}")
+                manifest[rel] = bool(raw.get(rel))
+                # wal 成员以主库成员在册为前提（无库之 wal=世代不自洽）
+                if manifest[rel] and not manifest.get(rel[:-4]):
+                    raise ValueError(f"备份 manifest wal 无主库成员：{rel}")
     else:
         # 旧格式备份（无 manifest）：按备份内实际文件对账
         manifest = {rel: (backup / rel).is_file() for rel in MANAGED_STORES}
+        # 0.1.31 D1：旧代 wal 按文件在位对账（配对语义与新一代一致）
+        for rel in MANAGED_STORES:
+            if manifest.get(rel) and (backup / (rel + "-wal")).is_file():
+                manifest[rel + "-wal"] = True
         sec_b = backup / "secrets"
         if sec_b.is_dir():
             for p in sec_b.rglob("*"):
@@ -238,53 +281,101 @@ def restore_data_root(root: Path, backup: Path) -> None:
                 raise ValueError(f"备份 manifest 成员名越界：{rel}")
         if not (backup / rel).is_file():
             raise FileNotFoundError(f"备份缺在册成员: {rel}")
-    for rel in MANAGED_STORES:
-        dst = root / rel
-        _drop_sidecars(dst)
-        if manifest.get(rel):
+    # ---- Phase A：暂存（陈旧暂存代先清——中断重跑收敛） ----
+    for stale in root.glob(".restore-stage-*"):
+        shutil.rmtree(stale, ignore_errors=True)
+    stage = root / f".restore-stage-{os.getpid()}"
+    stage.mkdir(mode=0o700)
+    try:
+        for rel, ok in manifest.items():
+            if not ok:
+                continue
+            sdst = stage / rel
+            sdst.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            shutil.copy2(backup / rel, sdst)
+        # ---- Phase B：暂存库候选验证（wal 帧折叠后 quick_check） ----
+        for rel, ok in manifest.items():
+            if not ok or not rel.startswith("data/") or not rel.endswith(".db"):
+                continue
+            _verify_staged_sqlite(stage / rel, rel)
+        # ---- Phase C-1：prev 快照（失败前数据保留，D3） ----
+        backups = root / "data" / "backups"
+        prev = backups / (f"pre-restore-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+                          f"-{os.getpid()}")
+        live_rels = [rel for rel in MANAGED_STORES if (root / rel).is_file()]
+        sec = root / "secrets"
+        has_live_secrets = sec.is_dir() and any(
+            p.is_file() for p in sec.rglob("*"))
+        if live_rels or has_live_secrets:
+            prev.mkdir(parents=True, mode=0o700, exist_ok=True)
+            for rel in live_rels:
+                pdst = prev / rel
+                pdst.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+                shutil.copy2(root / rel, pdst)
+                for suf in ("-wal", "-shm"):
+                    sc = Path(str(root / rel) + suf)
+                    if sc.is_file():
+                        shutil.copy2(sc, Path(str(pdst) + suf))
+            if has_live_secrets:
+                for p in sorted(sec.rglob("*")):
+                    if p.is_file():
+                        prel = p.relative_to(root).as_posix()
+                        pdst = prev / prel
+                        pdst.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+                        shutil.copy2(p, pdst)
+            _fsync_path(prev)
+            _fsync_path(backups)
+        # ---- Phase C-2：逐文件原子落位（-shm 不回填，打开时重建） ----
+        for rel in MANAGED_STORES:
+            dst = root / rel
+            _drop_sidecars(dst)
+            if manifest.get(rel):
+                _mkdirs_0700(dst.parent)
+                os.replace(stage / rel, dst)
+                # D1（F01）：同代 -wal 跟回；验证期 checkpoint 可能已把帧
+                # 折叠进暂存主库并删去暂存 wal——此时主库即完整态，不回填。
+                if manifest.get(rel + "-wal") and (stage / (rel + "-wal")).is_file():
+                    os.replace(stage / (rel + "-wal"), Path(str(dst) + "-wal"))
+            else:
+                dst.unlink(missing_ok=True)
+        # A2：secrets 世代对账——备份在册的回填；目标有而备份无的（快照后新增槽位）
+        # ＝混代残留，移除（旧代明文在 keys.json/upstreams.json 内，与 secrets 无关）。
+        # 终审 I3：对账只在备份代「枚举过 secrets 域」时进行——manifest 零 secrets
+        # 成员 = 该代未枚举（0.1.8 代备份、或备份时本无 secrets），缺席 ≠ 备份时
+        # 为空，现场 secrets（如升级后配置的 cloud_secrets.env）不得当残留删除。
+        backup_secrets = {rel for rel, ok in manifest.items()
+                          if ok and rel.startswith("secrets/")}
+        secrets_domain_captured = any(rel.startswith("secrets/") for rel in manifest)
+        sec = root / "secrets"
+        if sec.is_dir() and secrets_domain_captured:
+            for p in sorted(sec.rglob("*")):
+                if p.is_file() and p.relative_to(root).as_posix() not in backup_secrets:
+                    p.unlink()
+            # R-O4-7：oauth 子域不入备份——restore 后整目录不出现（回退丢号，
+            # 重新 device 授权恢复）；空目录残留会让「该代无 oauth」事实失真。
+            oauth_sub = sec / "oauth"
+            if oauth_sub.is_dir() and not any(oauth_sub.iterdir()):
+                oauth_sub.rmdir()
+        for rel in sorted(backup_secrets):
             src = backup / rel
-            if not src.is_file():
-                raise FileNotFoundError(f"备份缺在册成员: {rel}")
+            dst = root / rel
+            # S6b-4：secrets 子树重建逐级 0700（含 oauth/ 旧代成员回填形态）
             _mkdirs_0700(dst.parent)
-            tmp = dst.with_name(f"{dst.name}.restore-{os.getpid()}")
-            try:
-                shutil.copy2(src, tmp)
-                os.replace(tmp, dst)
-            except BaseException:
-                tmp.unlink(missing_ok=True)
-                raise
-        else:
-            dst.unlink(missing_ok=True)
-    # A2：secrets 世代对账——备份在册的回填；目标有而备份无的（快照后新增槽位）
-    # ＝混代残留，移除（旧代明文在 keys.json/upstreams.json 内，与 secrets 无关）。
-    # 终审 I3：对账只在备份代「枚举过 secrets 域」时进行——manifest 零 secrets
-    # 成员 = 该代未枚举（0.1.8 代备份、或备份时本无 secrets），缺席 ≠ 备份时
-    # 为空，现场 secrets（如升级后配置的 cloud_secrets.env）不得当残留删除。
-    backup_secrets = {rel for rel, ok in manifest.items()
-                      if ok and rel.startswith("secrets/")}
-    secrets_domain_captured = any(rel.startswith("secrets/") for rel in manifest)
-    sec = root / "secrets"
-    if sec.is_dir() and secrets_domain_captured:
-        for p in sorted(sec.rglob("*")):
-            if p.is_file() and p.relative_to(root).as_posix() not in backup_secrets:
-                p.unlink()
-        # R-O4-7：oauth 子域不入备份——restore 后整目录不出现（回退丢号，
-        # 重新 device 授权恢复）；空目录残留会让「该代无 oauth」事实失真。
-        oauth_sub = sec / "oauth"
-        if oauth_sub.is_dir() and not any(oauth_sub.iterdir()):
-            oauth_sub.rmdir()
-    for rel in sorted(backup_secrets):
-        src = backup / rel
-        dst = root / rel
-        # S6b-4：secrets 子树重建逐级 0700（含 oauth/ 旧代成员回填形态）
-        _mkdirs_0700(dst.parent)
-        rtmp = dst.with_name(f"{dst.name}.restore-{os.getpid()}")
-        shutil.copy2(src, rtmp)
-        os.replace(rtmp, dst)
-    for sub in ("data", "config", "secrets"):
-        d = root / sub
-        if d.is_dir():
-            _fsync_path(d)
+            rtmp = dst.with_name(f"{dst.name}.restore-{os.getpid()}")
+            shutil.copy2(src, rtmp)
+            os.replace(rtmp, dst)
+        for sub in ("data", "config", "secrets"):
+            d = root / sub
+            if d.is_dir():
+                _fsync_path(d)
+        # D3：成功后清上一代 prev（保留本轮——中断/失败轮的 prev 由下一次
+        # 成功 restore 清；恢复永不成功时失败前现场仍存）
+        if prev.is_dir():
+            for old in backups.glob("pre-restore-*"):
+                if old != prev:
+                    shutil.rmtree(old, ignore_errors=True)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
 
 
 def ensure_backup(root: Path) -> Path | None:

@@ -1658,6 +1658,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if issues:
                 self._json(400, {"error": "invalid_config", "issues": issues})
                 return
+            # H1（0.1.31 C3）：模板形态 CAS 前整批拒（写入中途拒会留已提交无键态）
+            tpl = config.scan_template_secrets(keys_in)
+            if tpl:
+                self._json(400, {"error": "invalid_config",
+                                 "issues": [f"secrets 值含 ${{ 模板形态"
+                                            f"（IF 代模板串，AF 不解析）：{tpl}"]})
+                return
             issues = _validate_profiles(payload.get("profiles"))
             if not issues:
                 # 大小写歧义 id fail-closed（安全评审）：不区分大小写文件系统上
@@ -1758,6 +1765,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if amb:
                 self._json(400, {"error": "invalid_config",
                                  "issues": [f"id 重复或大小写歧义（secrets 槽位互撞风险）：{amb}"]})
+                return
+            # H1（0.1.31 C3）：模板形态 CAS 前整批拒（同 profiles 面）
+            tpl = config.scan_template_secrets(
+                {e.get("id", "?"): e.get("key") for e in keys_in
+                 if isinstance(e, dict)})
+            if tpl:
+                self._json(400, {"error": "invalid_config",
+                                 "issues": [f"secrets 值含 ${{ 模板形态"
+                                            f"（IF 代模板串，AF 不解析）：{tpl}"]})
                 return
             # A2：管理面写路径 =「存引用 + 写 secrets」——输入契约不变
             #（条目仍带明文 key），落盘条目只存 ref + 识别摘要。
@@ -1867,6 +1883,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 amb = config.case_collisions([e.get("id") for e in keys_in])
                 if amb:
                     issues.append(f"id 重复或大小写歧义（secrets 槽位互撞风险）：{amb}")
+            if not issues:
+                # H1（0.1.31 C3）：模板形态整批预检（CAS 前拒，同两单域 PUT 面）
+                kv: dict[str, str] = dict(prof_keys_in)
+                if isinstance(keys_in, list):
+                    for e in keys_in:
+                        if isinstance(e, dict) and isinstance(e.get("key"), str):
+                            kv[f"keys/{e.get('id', '?')}"] = e["key"]
+                tpl = config.scan_template_secrets(kv)
+                if tpl:
+                    issues.append(f"secrets 值含 ${{ 模板形态"
+                                  f"（IF 代模板串，AF 不解析）：{tpl}")
             if not issues and stripped_profiles is not None:
                 # D4 裁决（#92；ledger S5，与单域 PUT 同则）：跨域（engine×profile）
                 # 与跨 profile 同名硬写禁已删除——寻址与裸名确定性解析消解；
@@ -4014,6 +4041,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 先写 secret 后落配置（IF 顺序）：secret 写失败 → 配置不动
                 try:
                     cloud_mod.secrets_set(root, env_name, api_key)
+                except config.SecretTemplateError as exc:
+                    # H1（0.1.31 C3）：模板形态精判 400（先于泛 ValueError）
+                    self._json(400, {"error": "invalid_secret_template",
+                                     "detail": str(exc)})
+                    return
                 except ValueError as exc:
                     self._json(400, {"error": "invalid_secret", "detail": str(exc)})
                     return
@@ -4240,6 +4272,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if payload is None:
                 self._json(400, {"error": "invalid_json"})
                 return
+            # H2（0.1.31 C2，Mac M1 实证）：未知字段 fail-closed——此前
+            # 白名单外字段静默 no-op 回 200（IF 时代字段名 replace_key/
+            # new_key 假成功），契约错误必须显性暴露。
+            _known = {"name", "expected_config_fingerprint", "enabled",
+                      "display_name", "timeout", "discovery_enabled",
+                      "discovery_interval", "openai_base", "anthropic_base",
+                      "include_pattern", "key_action", "api_key", "probe_model"}
+            unknown = sorted(set(payload) - _known)
+            if unknown:
+                self._json(400, {"error": "unknown_field", "fields": unknown})
+                return
             name = payload.get("name")
             body_now = self._cloud_body()
             rec = body_now["providers"].get(name)
@@ -4277,6 +4320,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if replace_key:
                 if not isinstance(new_key, str) or not new_key:
                     self._json(400, {"error": "api_key_required", "kind": "probe"})
+                    return
+                if "${" in new_key:
+                    # H1（0.1.31 C3）：模板形态 probe 前 fail-fast（不发网）
+                    self._json(400, {"error": "invalid_secret_template",
+                                     "detail": "secret 值含 ${ 模板形态"
+                                               "（IF 代模板串，AF 不解析）——"
+                                               "请写入明文密值或在 IF 侧展开后再录入"})
                     return
                 if cloud_mod.key_source_of(rec, cloud_mod.secrets_all(root)) == "external":
                     self._json(400, {"error": "external_key_managed", "kind": "probe",
@@ -4335,7 +4385,14 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                      "config_fingerprint": current_fp})
                     return
             if replace_key and rec.get("key_env_var"):
-                cloud_mod.secrets_set(root, rec["key_env_var"], new_key)
+                try:
+                    cloud_mod.secrets_set(root, rec["key_env_var"], new_key)
+                except config.SecretTemplateError as exc:
+                    # H1（0.1.31 C3）：换键路径同门精判——此处 CAS 未提交，
+                    # 400 零副作用（probe 只读在前）
+                    self._json(400, {"error": "invalid_secret_template",
+                                     "detail": str(exc)})
+                    return
             if clear_key and rec.get("key_env_var"):
                 cloud_mod.secrets_delete(root, rec["key_env_var"])
 

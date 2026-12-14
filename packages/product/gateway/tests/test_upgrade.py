@@ -114,6 +114,131 @@ class UpgradeUnitTest(unittest.TestCase):
         finally:
             con.close()
 
+    def test_restore_restores_committed_wal_frames(self):
+        # F01（0.1.31 Q02）：备份成对捕 wal（未 checkpoint 已提交帧），但
+        # restore 只回填主库并摘目标 sidecar——备份 wal 的已提交帧被静默
+        # 丢弃（对读 1 行、恢复 0 行）。修法（D1）：manifest 增记 wal 成员，
+        # restore 主库回填后同代 wal 跟回。注意：本用例在 restore 前不得
+        # 打开备份对——打开即自愈（恢复读会 checkpoint 备份自身），红会假绿。
+        dbp = self.root / "data" / "requests.db"
+        dbp.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(dbp)
+        con.execute("PRAGMA journal_mode=wal")
+        con.execute("CREATE TABLE requests (ts TEXT)")
+        con.execute("INSERT INTO requests VALUES ('2026-12-01T00:00:00Z')")
+        con.commit()  # 不 close、不 checkpoint → 行仍在 -wal
+        try:
+            out = upgrade.backup_data_root(self.root)
+        finally:
+            con.close()  # close 只 checkpoint 活库，不动备份
+        self.assertTrue((out / "data" / "requests.db-wal").is_file())
+        # 现场毁损（Q02 矩阵格：临时库覆盖普通库）——有效空库覆盖+摘 sidecar
+        empty = sqlite3.connect(dbp)
+        empty.execute("DROP TABLE IF EXISTS requests")
+        empty.commit()
+        empty.close()
+        # restore：全程不打开备份对
+        upgrade.restore_data_root(self.root, out)
+        # 恢复后对读：已提交帧必须随配对回填存续（表与行同在 wal 帧——
+        # RED 时整表消失，防御式读为 0 行断言而非 OperationalError）
+        rcon = sqlite3.connect(dbp)
+        tbl = rcon.execute("SELECT name FROM sqlite_master "
+                           "WHERE type='table' AND name='requests'").fetchone()
+        rows = (rcon.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
+                if tbl else 0)
+        rcon.close()
+        self.assertEqual(rows, 1)
+
+    def test_restore_refuses_corrupt_candidate_before_switch(self):
+        # Q02 矩阵（损坏备份）+D2 verify-then-switch：暂存候选 quick_check
+        # 失败 → 拒绝切换、目标零变更、原始备份保留（fail-closed；
+        # 备份向字节级镜像哲学不变，恢复向增验证门）
+        dbp = self.root / "data" / "requests.db"
+        dbp.parent.mkdir(parents=True, exist_ok=True)
+        live_bytes = b"corrupt-but-mine-live-content"
+        dbp.write_bytes(live_bytes)
+        out = upgrade.backup_data_root(self.root)  # 损坏库照常备份
+        (out / "data" / "requests.db").write_bytes(b"truncated-not-sqlite")
+        with self.assertRaises(ValueError):
+            upgrade.restore_data_root(self.root, out)
+        self.assertEqual(dbp.read_bytes(), live_bytes)  # 目标零变更
+        self.assertTrue((out / "data" / "requests.db").is_file())  # 备份保留
+
+    def test_restore_stage_cleaned_on_verify_failure(self):
+        # Q02 中断面：验证失败后无 .restore-stage-* 残留
+        dbp = self.root / "data" / "requests.db"
+        dbp.parent.mkdir(parents=True, exist_ok=True)
+        dbp.write_bytes(b"live")
+        out = upgrade.backup_data_root(self.root)
+        (out / "data" / "requests.db").write_bytes(b"truncated-not-sqlite")
+        with self.assertRaises(ValueError):
+            upgrade.restore_data_root(self.root, out)
+        self.assertEqual(list(self.root.glob(".restore-stage-*")), [])
+
+    def test_restore_keeps_pre_restore_snapshot_and_prunes_on_next(self):
+        # Q02（D3）：切换前快照失败前数据 → data/backups/pre-restore-<ts>/；
+        # 下一次成功 restore 清理上一代 prev（保留最新一代）
+        dbp = self.root / "data" / "requests.db"
+        dbp.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(dbp)
+        con.execute("CREATE TABLE t(v TEXT)")
+        con.execute("INSERT INTO t VALUES ('gen1')")
+        con.commit()
+        con.close()
+        backup1 = upgrade.backup_data_root(self.root)
+        con = sqlite3.connect(dbp)
+        con.execute("UPDATE t SET v='gen2'")
+        con.commit()
+        con.close()
+        upgrade.restore_data_root(self.root, backup1)
+        rcon = sqlite3.connect(dbp)
+        self.assertEqual(rcon.execute("SELECT v FROM t").fetchone()[0], "gen1")
+        rcon.close()
+        prevs = sorted((self.root / "data" / "backups").glob("pre-restore-*"))
+        self.assertEqual(len(prevs), 1)
+        snap = sqlite3.connect(prevs[0] / "data" / "requests.db")
+        self.assertEqual(snap.execute("SELECT v FROM t").fetchone()[0], "gen2")
+        snap.close()
+        # 第二轮：新 prev 生成、旧 prev 清理（保留最新）
+        backup2 = upgrade.backup_data_root(self.root)
+        con = sqlite3.connect(dbp)
+        con.execute("UPDATE t SET v='gen3'")
+        con.commit()
+        con.close()
+        upgrade.restore_data_root(self.root, backup2)
+        prevs = sorted((self.root / "data" / "backups").glob("pre-restore-*"))
+        self.assertEqual(len(prevs), 1)
+        snap = sqlite3.connect(prevs[0] / "data" / "requests.db")
+        self.assertEqual(snap.execute("SELECT v FROM t").fetchone()[0], "gen3")
+        snap.close()
+
+    def test_pre_restore_dir_not_managed_store(self):
+        # Mac T5 建议（非阻塞收编）：pre-restore 快照域不是受管存储——
+        # restore 不回填其内容入目标树。存续期由 D3 剪枝策略治理
+        # （成功 restore 清旧代保新代），非「跨代必然存续」。
+        self.assertFalse(any(r.startswith("data/backups")
+                             for r in upgrade.MANAGED_STORES))
+        dbp = self.root / "data" / "requests.db"
+        dbp.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(dbp)
+        con.execute("CREATE TABLE t(v TEXT)")
+        con.execute("INSERT INTO t VALUES ('v1')")
+        con.commit()
+        con.close()
+        backup = upgrade.backup_data_root(self.root)
+        prev = self.root / "data" / "backups" / "pre-restore-earlier"
+        (prev / "data").mkdir(parents=True, exist_ok=True)
+        (prev / "data" / "requests.db").write_bytes(b"prev-is-not-a-member")
+        con = sqlite3.connect(dbp)
+        con.execute("UPDATE t SET v='v2'")
+        con.commit()
+        con.close()
+        upgrade.restore_data_root(self.root, backup)
+        # 目标树回填的是备份代（v1）——prev 内容永不入受管位
+        rcon = sqlite3.connect(dbp)
+        self.assertEqual(rcon.execute("SELECT v FROM t").fetchone()[0], "v1")
+        rcon.close()
+
     def test_backup_includes_pools_json(self):
         # A-PS5（块6 T9，pools-storage audit #5）：池域入整代备份——pools.json
         # 已是第一类配置域（版本令牌分量/integrity/CAS 均含池），备份漏池域 =

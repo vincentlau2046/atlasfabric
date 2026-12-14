@@ -20,6 +20,12 @@ class ConfigError(Exception):
     """用户可读的配置层错误（含损坏、半写、非法形态）。"""
 
 
+class SecretTemplateError(ConfigError, ValueError):
+    """H1（0.1.31 D4/C3）：secrets 值含 ${ 模板形态（IF 代模板串非密值，
+    AF 不解析，入 secrets 必假红）。ConfigError+ValueError 双谱——两写口
+    管理面既有映射均可接；专用 400 invalid_secret_template 由调用面精判。"""
+
+
 class RevisionConflict(ConfigError):
     def __init__(self, current_revision: int):
         self.current_revision = current_revision
@@ -492,11 +498,24 @@ def case_collisions(ids) -> list[str]:
     return dups
 
 
+def scan_template_secrets(values: dict[str, str]) -> list[str]:
+    """H1（0.1.31 D4/C3）预检：返回值含 ${ 模板形态的键名列表。PUT 多值
+    面在 CAS 前整批拒收用（写入中途拒收会留「已提交无键」态）；单值面
+    直接由 write_secret/secrets_set 的门兜底。"""
+    return [k for k, v in values.items()
+            if isinstance(v, str) and "${" in v]
+
+
 def write_secret(root: Path, ref: str, value: str) -> None:
     if not secret_ref_valid(ref):
         raise ConfigError(f"secrets 相对名非法：{ref!r}")
     if not isinstance(value, str):
         raise ConfigError("secrets 值必须是字符串")
+    if "${" in value:
+        # H1（0.1.31 D4/C3，Mac M1 提案）：模板串非密值，fail-closed 拒收
+        raise SecretTemplateError(
+            "secrets 值含 ${ 模板形态（IF 代模板串，AF 不解析）——"
+            "请写入明文密值或在 IF 侧展开后再录入")
     path = root / "secrets" / ref
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name, suffix=".tmp")
