@@ -3516,7 +3516,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             sel = pools_mod.select_pool(
                 {**pool_body, "name": model}, cand_view,
-                pools_mod.RequestRequirements(protocol), runtime)
+                pools_mod.RequestRequirements(
+                    protocol,
+                    vision=pools_mod.request_needs_vision(payload)), runtime)
             if sel.error is not None:
                 # A-PS1/A-PS2：状态按契约归位（no_compatible_target=400）、
                 # 信封按入站协议成形、503 类附 Retry-After: 10
