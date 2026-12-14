@@ -409,3 +409,21 @@ it("正式工作台可新建、取消和编辑，调序在保存时只提交一�
     candidates: [{ id: "c2", priority: 1 }, { id: "c1", priority: 2 }],
   } } });
 });
+
+it("标题折叠保留首选，重载记忆，支持全部收放", async () => {
+  stubBase();
+  const user = userEvent.setup();
+  const view = renderBench();
+  const row = await screen.findByTestId("sb-row-fabric-a");
+  await user.click(within(row).getByRole("button", { name: "收起 fabric-a" }));
+  expect(row).toHaveTextContent("首选：lm-1");
+  expect(within(row).queryByRole("list")).toBeNull();
+  expect(screen.getByTestId("sb-queue-out-fabric-b")).toBeVisible();
+  view.unmount();
+  renderBench();
+  expect(await screen.findByTestId("sb-queue-fabric-a")).toHaveAttribute("aria-expanded", "false");
+  await user.click(screen.getByText("全部收起"));
+  expect(screen.queryByTestId("sb-queue-out-fabric-b")).toBeNull();
+  await user.click(screen.getByText("全部展开"));
+  expect(screen.getByTestId("sb-queue-out-fabric-a")).toBeVisible();
+});

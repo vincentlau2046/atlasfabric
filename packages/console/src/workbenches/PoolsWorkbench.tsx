@@ -59,6 +59,15 @@ export function poolHealth(
   return { state: "direct" };
 }
 
+const collapsedKey = "atlasfabric.pools.collapsed.v1";
+function readCollapsed(): Set<string> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(collapsedKey) ?? "[]");
+    if (Array.isArray(saved) && saved.every(item => typeof item === "string")) return new Set(saved);
+  } catch { /* Storage may be unavailable. */ }
+  return new Set();
+}
+
 export function PoolsWorkbench() {
   const qc = useQueryClient();
   const poolsQ = useQuery({ queryKey: ["af-pools"], queryFn: fetchPoolsView });
@@ -90,7 +99,7 @@ export function PoolsWorkbench() {
   const [verdict, setVerdict] = useState<PoolsMutationVerdict | null>(null);
   const [dryruns, setDryruns] = useState<Record<string, (DryRunResult | null)[]> | null>(null);
   // 0.1.29 F03：默认展开完整配置队列 + 一键可服务清单（发现接口不替代队列）
-  const [queueClosed, setQueueClosed] = useState<Set<string>>(new Set());
+  const [queueClosed, setQueueClosed] = useState(readCollapsed);
   // 0.1.30 MP07（D9）：批量管理——初始零选中；只对明确勾选的池生效
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [batchPending, setBatchPending] = useState<null | { location: "local" | "cloud" }>(null);
@@ -109,12 +118,14 @@ export function PoolsWorkbench() {
     });
   };
 
-  const toggleQueue = (name: string) => {
-    setQueueClosed((prev) => {
-      const next = new Set(prev);
-      if (next.has(name)) next.delete(name); else next.add(name);
-      return next;
-    });
+  const setExpanded = (targets: string[], open: boolean) => {
+    const next = new Set(queueClosed);
+    for (const name of targets) {
+      if (open) next.delete(name); else next.add(name);
+    }
+    setQueueClosed(next);
+    try { localStorage.setItem(collapsedKey, JSON.stringify([...next])); }
+    catch { /* Keep in-memory state when storage is blocked. */ }
   };
   const loadServable = async (name: string) => {
     try {
@@ -273,6 +284,12 @@ export function PoolsWorkbench() {
             />
             仅看降级中
           </label>
+          <div className="pool-fold-tools">
+            <button type="button" className="af-btn" disabled={visibleNames.every(queueOpen)}
+              onClick={() => setExpanded(visibleNames, true)}>全部展开</button>
+            <button type="button" className="af-btn" disabled={!visibleNames.some(queueOpen)}
+              onClick={() => setExpanded(visibleNames, false)}>全部收起</button>
+          </div>
           <span className="af-sb__toolbar" hidden={checked.size === 0} style={{ marginLeft: "auto" }}>
             <button type="button" className="af-btn" data-testid="sb-batch-local" disabled={checked.size === 0}
               onClick={() => setBatchPending({ location: "local" })}>批量切本地</button>
@@ -333,6 +350,8 @@ export function PoolsWorkbench() {
               if (!pool) return null;
               const sel = statusQ.data?.pools[name]?.openai;
               const ordered = primarySorted(pool);
+              const first = ordered[0];
+              const expanded = queueOpen(name);
               const hit = ordered.findIndex((item) => item.id === sel?.chosen?.id);
               const degraded = isDegraded(name);
               const existingKeys = new Set(pool.candidates.map(candidateLabel));
@@ -350,16 +369,21 @@ export function PoolsWorkbench() {
                       return next;
                     })}
                   />
-                  <div>
-                    <div className="af-sb__name">
-                      {name}
-                      <FallbackCell pool={pool} sel={sel} />
-                    </div>
-                    <div className="af-sb__hint af-product__muted">
-                      {ordered.length} 个模型 · {pool.strategy === "first_only" ? "固定首选" : "按顺序回退"} · 最多 {pool.max_attempts} 次 · {(pool.deadline_ms ?? 60000) / 1000} 秒 · {pool.allowed_locations.map((l) => l === "local" ? "本地" : l === "cloud" ? "云端" : l).join(" / ")}
-                      {pool.allow_cross_location && " · 允许跨来源"}
-                    </div>
-                  </div>
+                  <button type="button" className="pool-disclosure" aria-expanded={expanded}
+                    aria-label={(expanded ? "收起 " : "展开 ") + name} data-testid={`sb-queue-${name}`}
+                    onClick={() => setExpanded([name], !expanded)}>
+                    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none">
+                      <path d="M6.5 4l5 5-5 5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                    <span>
+                      <span className="af-sb__name">{name}<FallbackCell pool={pool} sel={sel} /></span>
+                      <span className="af-sb__hint af-product__muted">
+                        {ordered.length} 个模型
+                        {expanded ? <> · {pool.strategy === "first_only" ? "固定首选" : "按顺序回退"} · 最多 {pool.max_attempts} 次 · {(pool.deadline_ms ?? 60000) / 1000} 秒 · {pool.allowed_locations.map((l) => l === "local" ? "本地" : l === "cloud" ? "云端" : l).join(" / ")}
+                      {pool.allow_cross_location && " · 允许跨来源"}</> : first && <> · 首选：{first.model_name || first.model_id || first.model || candidateLabel(first)}</>}
+                      </span>
+                    </span>
+                  </button>
 
                   <label className="af-switch" aria-label={`启停 ${name}`}>
                     <input
@@ -371,13 +395,13 @@ export function PoolsWorkbench() {
                     <span className="af-switch__track"><span className="af-switch__thumb" /></span>
                   </label>
                   </header>
+                  {expanded && <>
                   {degraded && sel && (
                     <p className="af-product__warn af-sb__hint" data-testid={`sb-fallback-hint-${name}`}>
                       {hit >= 0 ? `OpenAI 预计命中第 ${hit + 1} 位` : "预计命中其他候选"}
                       {sel.decisions.filter((d) => !d.included).map((d) => " · " + d.reason).join("")}
                     </p>
                   )}
-                  {queueOpen(name) && (
                     <ol className="pool-list" data-testid={`sb-queue-out-${name}`}>
                       {ordered.map((c, index) => {
                         const d = sel?.decisions.find((x) => x.candidate_id === c.id);
@@ -408,7 +432,6 @@ export function PoolsWorkbench() {
                         );
                       })}
                     </ol>
-                  )}
                   {servable[name] && (
                     <p className="af-sb__hint" data-testid={`sb-servable-out-${name}`}>
                       可服务模型：{servable[name]}
@@ -437,14 +460,6 @@ export function PoolsWorkbench() {
                   <button
                     type="button"
                     className="af-btn"
-                    aria-expanded={queueOpen(name)} data-testid={`sb-queue-${name}`}
-                    onClick={() => toggleQueue(name)}
-                  >
-                    {queueOpen(name) ? "收起队列" : "展开队列"}
-                  </button>
-                  <button
-                    type="button"
-                    className="af-btn"
                     data-testid={`sb-servable-${name}`}
                     onClick={() => void loadServable(name)}
                   >
@@ -460,6 +475,7 @@ export function PoolsWorkbench() {
                   </button>
                   <button type="button" className="af-btn" onClick={() => beginEdit(name)}>编辑模型池</button>
                   </footer>
+                  </>}
                 </div>
               );
             })}

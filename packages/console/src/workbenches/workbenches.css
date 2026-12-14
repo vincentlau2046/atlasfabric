@@ -224,7 +224,15 @@
 .af-sb__row { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 0 22px; }
 .pool-head,.pool-tools,.pool-moves,.af-sb__name { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .pool-head { padding: 18px 0; flex-wrap: nowrap; gap: 14px; }
-.pool-head > div { flex: 1; min-width: 0; }
+.pool-fold-tools { display: flex; gap: 6px; }
+.pool-disclosure {
+  flex: 1; min-width: 0; min-height: 44px; display: grid; grid-template-columns: 18px minmax(0,1fr);
+  align-items: center; gap: 8px; padding: 0; border: 0; background: transparent; color: inherit;
+  font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer;
+}
+.pool-disclosure[aria-expanded=true] svg { transform: rotate(90deg); }
+.pool-disclosure:hover .af-sb__name { text-decoration: underline; text-underline-offset: 3px; }
+.pool-disclosure:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
 .pool-head .af-switch { flex: none; }
 .af-sb__name { font-size: 17px; margin-bottom: 5px; }
 .pool-list,[data-testid=poledit-candidates] { list-style: none; padding: 0; margin: 0; }
