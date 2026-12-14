@@ -114,6 +114,41 @@ class UpgradeUnitTest(unittest.TestCase):
         finally:
             con.close()
 
+    def test_restore_restores_committed_wal_frames(self):
+        # F01（0.1.31 Q02）：备份成对捕 wal（未 checkpoint 已提交帧），但
+        # restore 只回填主库并摘目标 sidecar——备份 wal 的已提交帧被静默
+        # 丢弃（对读 1 行、恢复 0 行）。修法（D1）：manifest 增记 wal 成员，
+        # restore 主库回填后同代 wal 跟回。注意：本用例在 restore 前不得
+        # 打开备份对——打开即自愈（恢复读会 checkpoint 备份自身），红会假绿。
+        dbp = self.root / "data" / "requests.db"
+        dbp.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(dbp)
+        con.execute("PRAGMA journal_mode=wal")
+        con.execute("CREATE TABLE requests (ts TEXT)")
+        con.execute("INSERT INTO requests VALUES ('2026-12-01T00:00:00Z')")
+        con.commit()  # 不 close、不 checkpoint → 行仍在 -wal
+        try:
+            out = upgrade.backup_data_root(self.root)
+        finally:
+            con.close()  # close 只 checkpoint 活库，不动备份
+        self.assertTrue((out / "data" / "requests.db-wal").is_file())
+        # 现场毁损（Q02 矩阵格：临时库覆盖普通库）——有效空库覆盖+摘 sidecar
+        empty = sqlite3.connect(dbp)
+        empty.execute("DROP TABLE IF EXISTS requests")
+        empty.commit()
+        empty.close()
+        # restore：全程不打开备份对
+        upgrade.restore_data_root(self.root, out)
+        # 恢复后对读：已提交帧必须随配对回填存续（表与行同在 wal 帧——
+        # RED 时整表消失，防御式读为 0 行断言而非 OperationalError）
+        rcon = sqlite3.connect(dbp)
+        tbl = rcon.execute("SELECT name FROM sqlite_master "
+                           "WHERE type='table' AND name='requests'").fetchone()
+        rows = (rcon.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
+                if tbl else 0)
+        rcon.close()
+        self.assertEqual(rows, 1)
+
     def test_backup_includes_pools_json(self):
         # A-PS5（块6 T9，pools-storage audit #5）：池域入整代备份——pools.json
         # 已是第一类配置域（版本令牌分量/integrity/CAS 均含池），备份漏池域 =
