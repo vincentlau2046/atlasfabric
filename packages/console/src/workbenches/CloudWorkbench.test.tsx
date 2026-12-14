@@ -374,6 +374,30 @@ describe("S7i-4 探测结果过期绑定", () => {
   });
 });
 
+describe("Q03 T4b：anthropic_auth 编辑面（#21 契约① console 最小面）", () => {
+  it("scheme 下拉渲染（缺省 x-api-key）+ 置 bearer 保存体携带；未触碰不携带", async () => {
+    const posts: { path: string; body: unknown }[] = [];
+    stubAll(posts);
+    const user = userEvent.setup();
+    renderBench();
+    await user.click(await screen.findByTestId("cloud-item-prov-a"));
+    await screen.findByTestId("cloud-detail-prov-a");
+    // 缺省显式 x-api-key（网关投影归一）
+    const sel = screen.getByTestId("cloud-anthropic-auth-prov-a") as HTMLSelectElement;
+    expect(sel.value).toBe("x-api-key");
+    // 未触碰 → 保存体不带 anthropic_auth（dirty-only 提交契约）
+    await user.type(screen.getByTestId("cloud-openai-base-prov-a"), "9");
+    await user.click(screen.getByTestId("cloud-save-prov-a"));
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/cloud/provider-update")).toBe(true));
+    expect(posts.some((p) => (p.body as Record<string, unknown>).anthropic_auth !== undefined)).toBe(false);
+    // 置 bearer → 保存体携带 anthropic_auth
+    await user.selectOptions(sel, "bearer");
+    await user.click(screen.getByTestId("cloud-save-prov-a"));
+    await waitFor(() => expect(posts.some((p) =>
+      (p.body as Record<string, unknown>).anthropic_auth === "bearer")).toBe(true));
+  });
+});
+
 describe("S7i-5 spec 模型开关无效面（核出语义）", () => {
   it("声明面模型（model_specs 键）恒可路由 → 锁定呈现不给无效控件；user-added 模型才有效勾选", async () => {
     const posts: { path: string; body: unknown }[] = [];
