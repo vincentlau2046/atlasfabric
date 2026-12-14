@@ -28,3 +28,9 @@
   - 事件备案：tarball 资产窗滞后 ~8min 复现（0.1.30 ~10min/0.1.31 ~8min——publish success 后 metadata 在册、资产端点滞后、自行出账；量级 stable，维持 publish.yml 不动裁决）。
   - Q01 双机验收：Linux 侧 e2e 63/0/3+终态门 PASS；darwin 侧 64/0/3+门 PASS——**3 托盘/4 挂载/1 引擎断言双端核对闭环**；F04（退出 0 无终态）机器化清账；F12（清理归属）token 化清账。
   - 待 Mac 装机/M1 回执后本链完全收口。
+- 2026-12-14 0.1.32 链收口（known-limitations 三态处置批，#138）：
+  - #138 合入（767ee81，Mac 复核无异议：九处实证位核验+darwin 域⑤⑥⑧一致+④失效成立）；零产品代码，版本位随处置记录推进。
+  - 候选重建 sha256=3cc094217219ac4666021496054f1478c73abeaa99d129dd4a410af2a913eedf（60,321,312B）；tag v0.1.32（767ee81）+Release 传原件（回读一致）；publish run 49272799360 success。
+  - 三验 3/3 PASS：①在册（integrity+provenance+latest）②tarball 逐字同（本轮无滞后窗即出——资产窗非必然，仍留预案）③装机起服 version=0.1.32/doctor null。
+  - V3 出口判据③「known-limitations 仅存接受态」达成基线（8 保留/1 失效）。
+  - 排期余量：0.1.33=Q13 发布链韧性（vince-pc）、0.1.34-35=P4、0.1.36=Q14 文档收口、0.2.0=V3 四条复核→用户明示裁决。
