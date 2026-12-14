@@ -47,12 +47,9 @@ test.describe("0.1.29 池页 Playwright（首页队列与异常态）", () => {
     await expect(queue.locator("li").last()).toContainText("dead-two");
     await expect(queue.locator("li").last()).toContainText("ghost-two");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    expect(await row.evaluate((el) => {
-      const rects = Array.from(el.querySelectorAll("button, select, .af-badge, .af-switch"),
-        (node) => node.getBoundingClientRect()).filter((r) => r.width > 0);
-      return rects.every((a, i) => rects.slice(i + 1).every((b) =>
-        a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top));
-    })).toBe(true);
+    // 0.1.34 Q13 T6（#140 裁决）：旧内嵌矩形互斥断言（曾混查标记+父交互控件，
+    // collapse 设计下假红）已由 pools-f03.spec.ts 三独立断言接替——此处保留
+    // 队列内容/编辑保存/重载链，布局面归 pools-f03 F03c。
     await row.getByRole("button", { name: "编辑模型池" }).click();
     await page.getByTestId("poledit-cand-down-c1").click();
     await page.getByTestId("poledit-save").click();

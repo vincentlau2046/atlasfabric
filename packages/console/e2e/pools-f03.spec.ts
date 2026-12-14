@@ -106,8 +106,10 @@ test.describe("0.1.34 池页 F03 语义修（默认态/记忆/布局三独立）
       probe.style.cssText = `position:absolute;left:${r.left - el.getBoundingClientRect().left + 4}px;top:${r.top - el.getBoundingClientRect().top + 4}px;width:40px;height:20px;z-index:1`;
       el.style.position = "relative";
       el.appendChild(probe);
+      // 零控件空转守卫（#142 复核注）：无控件=判定无意义，直接红
       const nodes = Array.from(el.querySelectorAll<HTMLButtonElement>(
         ".pool-disclosure, .af-switch, [data-testid^='sb-check-'], [data-testid='f03c-overlap-probe']"));
+      if (nodes.length < 2) return true;
       const rects = nodes.map((n) => n.getBoundingClientRect()).filter((r) => r.width > 0);
       const overlapped = rects.some((a, i) => rects.slice(i + 1).some((b) =>
         !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)));
