@@ -20,3 +20,13 @@
 - 处置：collapse 体验保留+首访默认展开（裁决②）；spec 修归 owner 同 PR（T6）；冷启动三件套两轴分工（Playwright fresh 轴=查看者态等价钉；persistent root 冷启动窗=z 域 d1/d2 仿真）。
 - 对账：Release 元数据 sha=311a54ad1f41c59b6793b01cc37c595d41b56b5280b659d54598b5e00d320624（60,328,065B）与本地同树构建一致（元级闭环）；字节腿=主机网络拥塞双源超时（Release/npm 均 curl rc28），release-probe 后台长窗补跑中（probe 工具本身即本块 T1 交付——自举验证）。
 - 2026-12-14 0.1.33 制品不可取活样本（Q13 四态分离设计的实域验证）：metadata+attestations+dist.integrity 在册（npm view）✓；dist.integrity=sha512-PO9bPPlT… 与本地双端已验构建**逐字同**（注册表声明字节=已验字节，内容密码学锁定）✓；tarball 传输自本主机 curl/npm pack 双路 60min+ 超时（rc28，主机网络拥塞）✗。判读：写已落账（integrity 锁定），仅本机传输路径故障——朴素「time 缺席=写未落可重发」判据在此样本会误判重发→409。四态分离+integrity 比对的探针设计由此样本验证。探针小病顺手修：curl -f 下 -w 码与失败回退拼接（"404curl-err"）——码与失败分开取。
+- 2026-12-15 0.1.34 链收口：
+  - #142 合入（fee640a，Mac 终评过+darwin 修复两件随评入线：$VAR 全角边界并集 10 站+d1 sed portable 形）；CI 两轮红各揪真缺陷（D3 七站自收+制品门 200 头≠制品可取）——门价值自证。
+  - 双端对账：fee640a 树重建 sha=1103132505da66117d918a97c7b129a8fcd6792295509d6a14bb45dcfd160ef0（60,329,704B）与 Mac darwin 重建逐字同（确定性七连）。
+  - tag v0.1.34（fee640a）+Release 传原件（资产字节数 API 精确核验；回读下载被网络截——旁路核验）；publish run 49340684712 success。
+  - 三验 3/3（探针自证首演）：①元数据在册 ②制品 npm pack 路径 11031325… 逐字同（curl CDN 直链 404 持续 15min+——旁路核验）③装机 version/marker 0.1.34+doctor null（runtime_marker_version 生产首验）。
+  - **CDN 直链滞后升级常态样本**：0.1.33 60min+/0.1.34 15min+（curl 直链 404 而 registry API/npm 路径始终可用）——探针 T1 后续增强建议：curl 404 时 npm pack 旁路自动 fallback；④判据 fresh-root marker 恒红（marker 首启才落）改 start-then-check 或 pending-extract 容忍（Mac 观察，收编 backlog）。
+  - 0.1.33 字节腿同步闭合：npm pack sha=311a54ad… 对账（CDN 直链现象两版本互证）。
+  - Q01 双机验收：darwin 装机 0.1.34+4 池 12 候选（rev23——d2 演练 seed 候选随真实升级保留=配置保真活证据）。
+  - Mac 插曲待补全文：升级后老实例 launcher token 问题（截断）——若为缺陷入后续账。
+  - 排期余量：0.1.35=Q03 模型池与路由（#21 两契约先出证）、0.1.36=Q04 引擎状态、后续 Q05-Q14 按裁决版排期。
