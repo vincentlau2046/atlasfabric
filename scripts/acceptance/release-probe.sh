@@ -61,16 +61,16 @@ while [ "$SECONDS" -lt "$DEADLINE" ]; do
       GOT_META=true; META_NOTE="在册（第 $TRIES 试）"
       # ②制品可取
       CODE="$(curl -sfL --max-time 60 -o "$TMP" -w '%{http_code}' "$TARBALL_URL" 2>/dev/null || echo curl-err)"
-      ART_NOTE="末次 HTTP=$CODE（第 $TRIES 试）"
+      ART_NOTE="末次 HTTP=${CODE}（第 ${TRIES} 试）"
       if [ "$CODE" = "200" ]; then
         GOT_ART=1
         # ③散列一致
         GOT="$(hash_file "$TMP")"
         if [ -n "$SHA" ] && [ "$GOT" != "$SHA" ]; then
-          echo "HASH-MISMATCH: 本地=$GOT 期望=$SHA（确定性错误，勿重试勿重发）" >&2
+          echo "HASH-MISMATCH: 本地=${GOT} 期望=${SHA}（确定性错误，勿重试勿重发）" >&2
           exit 2
         fi
-        echo "①元数据在册 ②制品可取（$ART_NOTE） ③散列一致（$GOT）"
+        echo "①元数据在册 ②制品可取（${ART_NOTE}） ③散列一致（${GOT}）"
         # ④安装成功（隔离 prefix；散列已验字节装机——更强于 registry 重下）
         if [ "$SKIP_INSTALL" = "1" ]; then
           echo "四态前三齐（--skip-install 跳过④）"
@@ -81,7 +81,7 @@ while [ "$SECONDS" -lt "$DEADLINE" ]; do
            && node "$IPREFIX/node_modules/@atlaswork/atlasfabric/bin/atlasfabric.cjs" doctor \
                 --root "$IPREFIX/afroot" | grep -q '"runtime_marker_version": "'"$VERSION"'"'; then
           rm -rf "$IPREFIX"
-          echo "④安装成功（doctor runtime_marker_version=$VERSION）"
+          echo "④安装成功（doctor runtime_marker_version=${VERSION}）"
           echo "RELEASE-PROBE PASS: $VERSION 四态齐"
           exit 0
         fi

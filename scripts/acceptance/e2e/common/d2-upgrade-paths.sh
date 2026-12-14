@@ -58,7 +58,7 @@ if [ -f "$D2_NEW" ]; then
   d2_start >/dev/null || fail_exit "d2 跨版本启动失败"
   d2_healthy || fail_exit "d2 跨版本健康检查失败"
   MV="$(node "$D2_BIN" doctor --root "$D2_ROOT" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).runtime_marker_version)})")"
-  [ "$MV" = "0.1.34" ] || fail_exit "d2 跨版本版本戳应 0.1.34（实得 $MV）"
+  [ "$MV" = "0.1.34" ] || fail_exit "d2 跨版本版本戳应 0.1.34（实得 ${MV}）"
   curl -sf "http://127.0.0.1:$D2_PORT/admin/keys" | grep -q 'd2-keeper' || fail_exit "d2 跨版本后 seed 钥应保留"
   d2_stop
   pass "d2 ③跨版本升级 0.1.33→0.1.34：版本戳/健康面/配置保留（真链不跳版）"

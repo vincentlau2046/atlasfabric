@@ -74,7 +74,7 @@ sleep 2
 kill "$D1_SRV" 2>/dev/null || true
 wait "$D1_P1" || D1_RC1=$?
 D1_RC1=${D1_RC1:-0}
-[ "$D1_RC1" -eq 1 ] || fail_exit "d1 景1 断网应 rc1 未知状态（实得 $D1_RC1——rc0=假绿，rc2=误判确定性错误）"
+[ "$D1_RC1" -eq 1 ] || fail_exit "d1 景1 断网应 rc1 未知状态（实得 ${D1_RC1}——rc0=假绿，rc2=误判确定性错误）"
 grep -q "TIMEOUT" "$T/d1a.log" || fail_exit "d1 景1 应留超窗标记"
 grep -q "在册" "$T/d1a.log" || fail_exit "d1 景1 诊断应含最后已知状态「在册」（元级先行证据）"
 pass "d1 景1 在册后断网→rc1 未知状态+最后状态诊断（不误判写未落）"
@@ -119,7 +119,7 @@ done
 D1_RC2=0
 RELEASE_PROBE_STEP=1 bash "$PROBE_D1" 0.1.99 --skip-install --timeout 6 \
   --registry "http://127.0.0.1:$D1_PORT" >"$T/d1b.log" 2>&1 || D1_RC2=$?
-[ "$D1_RC2" -eq 1 ] || fail_exit "d1 景2 制品不可取应 rc1（实得 $D1_RC2）"
+[ "$D1_RC2" -eq 1 ] || fail_exit "d1 景2 制品不可取应 rc1（实得 ${D1_RC2}）"
 grep -q "末次 HTTP=404" "$T/d1b.log" || fail_exit "d1 景2 诊断应留末次 HTTP=404"
 grep -q "在册" "$T/d1b.log" || fail_exit "d1 景2 诊断应含元数据在册（区分①②两态）"
 pass "d1 景2 制品暂不可取→rc1+「末次 HTTP=404」诊断（元/制品两态分列）"
