@@ -20,3 +20,11 @@
 - **probe 先于写口的 fail-fast 序**：update 换键的模板拒收若放写口层，probe（发网）先行——网络成本+误报面；提至解析层。
 - **28b 全目录计数断言的脆弱性**：`ls | wc -l` 计数隐含「该目录只有一类域」——域扩展（D3 pre-restore）即碎；改按域前缀计数。
 - **e2e 套件 glob 面即 API**：common/ 下任何 .sh 都会被编排器当套件 source——工具件必须置顶层。
+- 2026-12-14 0.1.31 链收口：
+  - #136 合入（e79aaa6，Mac 终评过：C1-C4 逐条符合+restore checkpoint 折叠细化属实义强化）；darwin 出证（e2e 64/0/3 末行 PASS+require_terminal 门 darwin 同则 GATE PASS+静态审计：stat_mode darwin 安全/bash -n 全绿/未引展开 0 命中）。
+  - 双端对账：1c38247 树两端独立重建逐字同 sha256=dd32a23c18af4145dac3170991c85a25fafe0fdc4d8f20ea5a4f3c3494acef33（60,320,864B）——node zlib 确定性四连实证（0.1.28/29/30/31）。
+  - tag v0.1.31（e79aaa6，annotated）；Release 传原件（回读 sha 一致）；publish run 49261741935 success（#134 新判据第二链）。
+  - 三验全 PASS：①正源在册（integrity+provenance+latest）②正源 tarball 逐字同原件 ③正源装机起服 version=0.1.31/doctor null。
+  - 事件备案：tarball 资产窗滞后 ~8min 复现（0.1.30 ~10min/0.1.31 ~8min——publish success 后 metadata 在册、资产端点滞后、自行出账；量级 stable，维持 publish.yml 不动裁决）。
+  - Q01 双机验收：Linux 侧 e2e 63/0/3+终态门 PASS；darwin 侧 64/0/3+门 PASS——**3 托盘/4 挂载/1 引擎断言双端核对闭环**；F04（退出 0 无终态）机器化清账；F12（清理归属）token 化清账。
+  - 待 Mac 装机/M1 回执后本链完全收口。
