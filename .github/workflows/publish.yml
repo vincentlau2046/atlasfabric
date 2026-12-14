@@ -54,16 +54,24 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           VERSION="${TAG#v}"
-          # 块13 #9（第五例+写路径静默失败实证；评审定见：复合判据+20min 窗）：
+          # 块13 #9（第五例+写路径静默失败实证；评审定见：复合判据+超时窗）：
           # 探针=curl packument 复合三要件——①time 表含本版本（写路径权威
           # 在册证据）②dist.integrity ③dist.attestations.url。三件齐即止；
           # time 在册而 ②③ 未达=读路径滞后（继续等）；time 缺席=写未落
           # （publish exit 0 亦可能服务端静默未落——0.1.23 run1 实证）。
-          # 总窗 20min（第六例实证读滞后可 >10min 跨 run）。超窗报文区分：
-          # 「写未落=可安全重跑 publish（409 无风险）」vs「读滞后=勿动」vs
-          # 「探针自身网络失败=结果未知」（从未取得 packument——0.1.24 落地
-          # 当日本端实测：探针网络慢窗不得误判为「写未落」）。
-          DEADLINE=$((SECONDS + 1200))
+          # 总窗 60min：第六例实证读滞后可 >10min 跨 run；0.1.28 第七例
+          # （staged 分支）实证 publish exit 0 可为服务端 staged 未 finalize
+          # ——time 缺席 ~40min 后自行落账，原 20min 窗会以「写未落=可安全
+          # 重跑」误判收场（重跑实测 E409 previously staged，无实害但误导）。
+          # 服务端无 staged 公开查询面，time 缺席无法在环内区分「写未落」与
+          # 「staged 在途」——以加长窗让 staged 案例环内自愈（三要件齐即
+          # exit 0），超窗报文改为 staged 感知判据。超窗报文区分：
+          # 「写未落或 staged 在途=先重跑探测（E409 previously staged=在途，
+          # 勿连续重发）」vs「读滞后=勿动」vs「探针自身网络失败=结果未知」
+          # （从未取得 packument——0.1.24 落地当日本端实测：探针网络慢窗
+          # 不得误判为「写未落」）。
+          WINDOW_MIN=60
+          DEADLINE=$((SECONDS + WINDOW_MIN * 60))
           GOT_BODY=false
           while [ "$SECONDS" -lt "$DEADLINE" ]; do
             BODY="$(curl -sf --max-time 30 \
@@ -89,10 +97,10 @@ jobs:
           if [ -n "$BODY" ]; then GOT_BODY=true; fi
           TIME_FINAL="$(printf '%s' "$BODY" | jq -r --arg v "$VERSION" '.time[$v] != null' 2>/dev/null || echo false)"
           if [ "$TIME_FINAL" = "true" ]; then
-            echo "复核超窗（20min）：写路径已在册、读路径滞后——请本地 npm view 复核后再判，勿重发（409 碰撞）" >&2
+            echo "复核超窗（${WINDOW_MIN}min）：写路径已在册、读路径滞后——请本地 npm view 复核后再判，勿重发（409 碰撞）" >&2
           elif [ "$GOT_BODY" != "true" ]; then
-            echo "复核超窗（20min）：探针自身从未取得 packument（网络失败）——结果未知，请本地 curl 复核后再判" >&2
+            echo "复核超窗（${WINDOW_MIN}min）：探针自身从未取得 packument（网络失败）——结果未知，请本地 curl 复核后再判" >&2
           else
-            echo "复核超窗（20min）：time 表无收录=写未落（publish exit 0 不代表服务端落账）——可安全重跑 publish（无 409 风险）" >&2
+            echo "复核超窗（${WINDOW_MIN}min）：time 表无收录=写未落或 staged 未 finalize（0.1.28 实证：publish exit 0 亦可 staged 在途、~40min 自行落账）——先本地 npm view 复核；重跑 publish 若遇 E409 previously staged 即为 staged 在途（勿连续重发，等待落账）；重跑成功=原写未落" >&2
           fi
           exit 1
