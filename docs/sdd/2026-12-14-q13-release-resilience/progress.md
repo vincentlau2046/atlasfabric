@@ -28,5 +28,5 @@
   - **CDN 直链滞后升级常态样本**：0.1.33 60min+/0.1.34 15min+（curl 直链 404 而 registry API/npm 路径始终可用）——探针 T1 后续增强建议：curl 404 时 npm pack 旁路自动 fallback；④判据 fresh-root marker 恒红（marker 首启才落）改 start-then-check 或 pending-extract 容忍（Mac 观察，收编 backlog）。
   - 0.1.33 字节腿同步闭合：npm pack sha=311a54ad… 对账（CDN 直链现象两版本互证）。
   - Q01 双机验收：darwin 装机 0.1.34+4 池 12 候选（rev23——d2 演练 seed 候选随真实升级保留=配置保真活证据）。
-  - Mac 插曲待补全文：升级后老实例 launcher token 问题（截断）——若为缺陷入后续账。
+  - Mac 插曲全文补入（2026-12-15 inbox）：升级后老实例 launcher token 问题——0.1.34 装包后对 0.1.33 运行实例 stop 被拒（「无法核验实例归属（launcher.json 缺失或 token 不匹配，pid 63588）」）。机制=stop 前核验运行实例归属（token 比对），跨版本换代 token 不匹配=保护性拒绝防误杀（设计正确非缺陷）。处置=kill 63588→start 正常（PID 14070）。定性：设计内行为+升级 SOP 已知形态（同版本不触发、跨版本必触发）——已录 docs/runbooks/upgrade.md §2，不入缺陷账。
   - 排期余量：0.1.35=Q03 模型池与路由（#21 两契约先出证）、0.1.36=Q04 引擎状态、后续 Q05-Q14 按裁决版排期。
