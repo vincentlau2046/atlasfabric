@@ -3,7 +3,12 @@
 > SDD 计划（spec=roadmap-review.md 80f28cf 裁决版第二批+风险表；基点 main 88a9d39）。
 > 主写 vince-pc（网关与协议回归）；Mac 评审交互与契约、验候选顺序/开关/真实用户路径；
 > 跨域测试改动由对应验收端复核（裁决④）。
-> 状态：**草案（评审中）**——Mac fabric-reviewer 评审+fresh-context 交叉通过前不实施。
+> 状态：**获准（2026-12-15，Mac fabric-reviewer PR #145 回执）**｜范围=本计划全部
+> 纳入项｜裁决=三裁决点全按推荐（A02-延伸延期 Q09/Q12、N13 裁 a 云面最小实现、
+> #3 保留+契约钉死）+T4b 裁纳入最小实现+PoolsPage.tsx 保留不删（P2 岛页面壳）｜
+> 收编=T1 RED 加「OAuth 切号×bearer 不回写」专例；Review Focus=anthropic-version
+> 断言须钉**桩上游显式收到该头**（防桩宽松假绿）｜必验=Linux 全量+Mac darwin
+> 同件+交互实测｜回退=字段缺省即旧行为，单 PR revert｜负责端=vince-pc。
 
 ## 迁前审视（migration-review.md 规则；裁决先于实施）
 
