@@ -3143,8 +3143,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             否则经桥）。池候选恒需模型改写——请求 model=池名 ≠ 目标模型，
             重组 body。"""
             c = cand.candidate
+            # Q03 #21 契约①：目标 record 的 anthropic 面鉴权 scheme（local
+            # 分支用缺省=D1；cloud/profile 分支随 record）
+            auth_scheme = "x-api-key"
             if c.get("kind") == "cloud":
                 crec = cproviders.get(c.get("provider")) or {}
+                # Q03 #21：provider record 的 anthropic 面鉴权 scheme
+                auth_scheme = crec.get("anthropic_auth") or "x-api-key"
                 target_model = c.get("model_id")
                 # 块10 O4 S3 注入点（池路径同面）：OAuth 账号替换静态 api_key
                 #（R-O4-1 对池透明——账号冷却不进池动作表，仅注入层记账）
@@ -3189,6 +3194,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # enforce；未准入不计预算/不冷却，交动作表切下一候选。
                 up = (upstreams_cfg or {}).get(c.get("profile")) or {}
                 target_model = c.get("model")
+                # Q03 #21：upstream record 的 anthropic 面鉴权 scheme
+                auth_scheme = up.get("anthropic_auth") or "x-api-key"
                 if not up or not isinstance(up, dict):
                     return pools_mod.AttemptResult(status=None,
                                                    error="unreachable")
@@ -3283,25 +3290,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     opts.setdefault("include_usage", True)
                     pl["stream_options"] = opts
                 upstream_body = json.dumps(pl).encode()
-            if bridge == "reverse":
-                # 反向桥：候选上游原生 Anthropic → anthropic 头形（直通同形）
-                headers = {"Content-Type": "application/json",
-                           "anthropic-version": "2023-06-01"}
-                if eng_key:
-                    headers["x-api-key"] = eng_key
-            elif bridge:
-                headers = {"Content-Type": "application/json"}
-                if eng_key:
-                    headers["Authorization"] = f"Bearer {eng_key}"
-            elif path == ANTHROPIC_MESSAGES:
-                headers = {"Content-Type": "application/json",
-                           "anthropic-version": "2023-06-01"}
-                if eng_key:
-                    headers["x-api-key"] = eng_key
-            else:
-                headers = {"Content-Type": "application/json"}
-                if eng_key:
-                    headers["Authorization"] = f"Bearer {eng_key}"
+            # Q03 #21：四站单写口（同直路面 cloud.apply_upstream_auth）——
+            # anthropic 原生面 version 恒发+凭据头按 auth_scheme；openai 面/
+            # 正向桥恒 Bearer
+            headers = {"Content-Type": "application/json"}
+            cloud_mod.apply_upstream_auth(headers, bridge,
+                                          path == ANTHROPIC_MESSAGES,
+                                          eng_key, auth_scheme)
             if c.get("kind") == "cloud":
                 # A-B1（块6 T9，D3-6）：池云候选同属云出口（IF forward_to_cloud
                 # 恒带显式 UA，suppress 池模式同一组装）——缺 UA 同样暴露于
@@ -3910,17 +3905,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
         @staticmethod
         def _set_auth_header(headers: dict, bridge, path: str,
-                             credential: str) -> None:
-            """S3 切号：按转发形态改写凭据头（与直路 4392-4417 组装同判定）。
-            bridge=False 且 anthropic 入站 → x-api-key；reverse → x-api-key；
-            其余（正向桥/openai 直通）→ Authorization Bearer。"""
-            headers.pop("Authorization", None)
-            headers.pop("x-api-key", None)
-            if bridge == "reverse" or (bridge is False
-                                       and path == ANTHROPIC_MESSAGES):
-                headers["x-api-key"] = credential
-            else:
-                headers["Authorization"] = f"Bearer {credential}"
+                             credential: str,
+                             anthropic_auth: str | None = None) -> None:
+            """S3 切号：按转发形态改写凭据头——Q03 #21 起为四站单写口薄委托
+            （cloud.apply_upstream_auth；scheme=本请求目标 record 的
+            auth_scheme，缺省 x-api-key=现行为逐字节不变——bearer 时切号
+            改写不再把 Bearer 回写成 x-api-key）。"""
+            cloud_mod.apply_upstream_auth(headers, bridge,
+                                          path == ANTHROPIC_MESSAGES,
+                                          credential, anthropic_auth)
 
         # ---------- 块10 O4 S2：OAuth 管理面 ----------
 
@@ -4016,6 +4009,14 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                           or not v.startswith(("http://", "https://"))):
                         self._json(400, {"error": "invalid_base", "detail": attr})
                         return
+                # Q03 #21 契约①：anthropic_auth 枚举 fail-closed（缺省不落字段）
+                if payload.get("anthropic_auth") is not None:
+                    try:
+                        cloud_mod.normalise_anthropic_auth(payload["anthropic_auth"])
+                    except ValueError as exc:
+                        self._json(400, {"error": "invalid_config",
+                                         "issues": [str(exc)]})
+                        return
                 rec = {"openai_base": payload.get("openai_base"),
                        "anthropic_base": payload.get("anthropic_base"),
                        "timeout": payload.get("timeout", 600),
@@ -4024,6 +4025,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                        "discovery_interval": payload.get("discovery_interval", 3600),
                        "include_pattern": payload.get("include_pattern"),
                        "key_env_var": cloud_mod.env_key_for_provider(name)}
+                if payload.get("anthropic_auth") is not None:
+                    rec["anthropic_auth"] = payload["anthropic_auth"]
             if name in self._cloud_body()["providers"]:
                 self._json(400, {"error": "duplicate_provider", "provider": name})
                 return
@@ -4178,8 +4181,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 results.append(dict(cloud_mod.probe(rec["openai_base"], key, "openai",
                                                     probe_model, timeout), base="openai"))
             if rec.get("anthropic_base"):
-                results.append(dict(cloud_mod.probe(rec["anthropic_base"], key, "anthropic",
-                                                    probe_model, timeout), base="anthropic"))
+                results.append(dict(cloud_mod.probe(
+                    rec["anthropic_base"], key, "anthropic",
+                    probe_model, timeout,
+                    anthropic_auth=rec.get("anthropic_auth")), base="anthropic"))
             if not results:
                 results = [{"status": "error", "pass": False, "message": "未配置任何 base",
                             "grade": "unconfigured"}]
@@ -4278,6 +4283,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             _known = {"name", "expected_config_fingerprint", "enabled",
                       "display_name", "timeout", "discovery_enabled",
                       "discovery_interval", "openai_base", "anthropic_base",
+                      "anthropic_auth",
                       "include_pattern", "key_action", "api_key", "probe_model"}
             unknown = sorted(set(payload) - _known)
             if unknown:
@@ -4303,10 +4309,19 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                       or not v.startswith(("http://", "https://"))):
                     self._json(400, {"error": "invalid_base", "detail": attr})
                     return
+            # Q03 #21 契约①：anthropic_auth 枚举 fail-closed（缺省 x-api-key）
+            if "anthropic_auth" in payload:
+                try:
+                    cloud_mod.normalise_anthropic_auth(payload["anthropic_auth"])
+                except ValueError as exc:
+                    self._json(400, {"error": "invalid_config",
+                                     "issues": [str(exc)]})
+                    return
             # 终审 I-E7：enabled 入白名单（此前被静默丢弃）
             changes = {attr: payload[attr] for attr in
                        ("display_name", "timeout", "discovery_enabled", "discovery_interval",
-                        "openai_base", "anthropic_base", "include_pattern", "enabled")
+                        "openai_base", "anthropic_base", "anthropic_auth",
+                        "include_pattern", "enabled")
                        if attr in payload and payload[attr] != rec.get(attr)}
             base_changed = any(a in changes for a in ("openai_base", "anthropic_base"))
             key_action = payload.get("key_action") or "keep"
@@ -4660,6 +4675,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             bridge = False
             cloud_route = False  # A-B1/A-B3：云分支旗标（显式 UA / 同目标重试）
             req_provider = None  # 块10 O4 S6：provider 归属记账（云端转发）
+            # Q03 #21 契约①：目标 record 的 anthropic 面鉴权 scheme（engine
+            # 分支用缺省=D1 引擎不入 MaaS 鉴权面；cloud/upstream 分支随 record）
+            auth_scheme = "x-api-key"
             engines_cfg = config.read_engines(root)["engines"]
             cproviders = cloud_mod.read_cloud(root)["providers"]
             resolved = self._resolve_direct_target(
@@ -4795,6 +4813,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     target_id = f"cloud:{provider_name}"
                     cloud_route = True
                     req_provider = provider_name  # S6：provider 归属记账
+                    # Q03 #21：provider record 的 anthropic 面鉴权 scheme
+                    auth_scheme = crec.get("anthropic_auth") or "x-api-key"
                     # 块10 O4 S3 注入点：OAuth 账号池选号替换静态 api_key
                     eng_key, oauth_account_id = self._cloud_credential(
                         provider_name, crec)
@@ -4886,6 +4906,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 else:
                     target_id, upstream = found
                     eng_key = upstream["api_key"]
+                    # Q03 #21：upstream record 的 anthropic 面鉴权 scheme
+                    auth_scheme = upstream.get("anthropic_auth") or "x-api-key"
                     # D4 寻址改写：转发模型名 = profile 声明形（<profile>/<m> →
                     # <m>；记账 model 列保留客户端请求名——云别名同则）
                     addr_aliased = resolved[3] != model
@@ -4952,27 +4974,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         upstream_path = path
                         bridge = False
 
-            if bridge == "reverse":
-                # 反向桥：上游原生 Anthropic → anthropic-version + x-api-key
-                #（原生直通同形；bridge 取值 False|True|"reverse"，True=正向桥）
-                headers = {"Content-Type": "application/json",
-                           "anthropic-version": "2023-06-01"}
-                if eng_key:
-                    headers["x-api-key"] = eng_key
-            elif bridge:
-                # 上游实际说 OpenAI → Bearer（不发 anthropic-version/x-api-key）
-                headers = {"Content-Type": "application/json"}
-                if eng_key:
-                    headers["Authorization"] = f"Bearer {eng_key}"
-            elif path == ANTHROPIC_MESSAGES:
-                headers = {"Content-Type": "application/json",
-                           "anthropic-version": "2023-06-01"}
-                if eng_key:
-                    headers["x-api-key"] = eng_key
-            else:
-                headers = {"Content-Type": "application/json"}
-                if eng_key:
-                    headers["Authorization"] = f"Bearer {eng_key}"
+            # Q03 #21：四站单写口（cloud.apply_upstream_auth）——anthropic
+            # 原生面 version 恒发+凭据头按 auth_scheme（x-api-key 缺省|bearer）；
+            # openai 面/正向桥恒 Bearer。bridge 取值 False|True|"reverse"。
+            headers = {"Content-Type": "application/json"}
+            cloud_mod.apply_upstream_auth(headers, bridge,
+                                          path == ANTHROPIC_MESSAGES,
+                                          eng_key, auth_scheme)
             if cloud_route:
                 # A-B1（块6 T9，D3-6）：云出站显式 UA（缺 UA 被云入口边缘
                 # CDN 判客户端签名封禁，IF 实证）；本地/引擎/upstream 直路
@@ -5084,7 +5092,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         nxt = self._cloud_oauth_pick(provider_name)
                         if nxt is not None:
                             self._set_auth_header(headers, bridge, path,
-                                                  nxt["access_token"])
+                                                  nxt["access_token"],
+                                                  auth_scheme)
                             _oauth_switch["account_id"] = nxt["account_id"]
                             resp.close()  # M2：弃置响应不读 body 直接关
                             resp = None
@@ -5564,7 +5573,8 @@ _PROFILE_KINDS = ("engine", "cloud")
 _PROFILE_SOURCES = ("builtin", "if-import", "user")
 _PROFILE_KEYS = {"kind", "models", "credential_ref", "ingress", "enabled", "source", "note",
                  "default_route"}   # 块7 O1 S5（D4）：裸名解析 tier2 显式默认路由旗标
-_BINDING_KEYS = {"openai_base_url", "anthropic_base_url", "host_scope"}
+_BINDING_KEYS = {"openai_base_url", "anthropic_base_url", "host_scope",
+                 "anthropic_auth"}   # Q03 #21：anthropic 面鉴权 scheme（枚举校验下同）
 
 
 def _validate_profiles(profiles) -> list[str]:
@@ -5635,6 +5645,12 @@ def _validate_bindings(bindings) -> list[str]:
         if anth is not None and not (isinstance(anth, str) and
                                      (anth.startswith("http://") or anth.startswith("https://"))):
             issues.append(f"{pid}: anthropic_base_url 缺省或 http(s)（双端点直通声明）")
+        # Q03 #21 契约①：anthropic_auth 枚举（缺省 x-api-key=现行为）
+        if spec.get("anthropic_auth") is not None:
+            try:
+                cloud_mod.normalise_anthropic_auth(spec.get("anthropic_auth"))
+            except ValueError as exc:
+                issues.append(f"{pid}: {exc}")
         if spec.get("host_scope") != "this-host":
             issues.append(f'{pid}: host_scope must be "this-host"（bindings 机器绑定）')
     return issues

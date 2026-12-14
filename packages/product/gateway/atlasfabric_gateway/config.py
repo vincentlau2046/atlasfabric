@@ -568,6 +568,11 @@ def read_effective_upstreams(root: Path) -> dict[str, Any]:
         anth = bnd.get("anthropic_base_url")
         if isinstance(anth, str) and anth:
             entry["anthropic_base_url"] = anth
+        # Q03 #21：anthropic 面鉴权 scheme 随 binding 端点声明（缺省 x-api-key
+        # =现行为；验证面 _BINDING_KEYS 枚举 fail-closed）
+        anth_auth = bnd.get("anthropic_auth")
+        if isinstance(anth_auth, str) and anth_auth:
+            entry["anthropic_auth"] = anth_auth
         if isinstance(bnd.get("host_scope"), str):
             entry["host_scope"] = bnd["host_scope"]
         ref = prof.get("credential_ref")
