@@ -4,8 +4,11 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
-## [0.1.34] - 2026-12-14
+## [0.1.35] - 2026-12-15
 
+- 产品包 0.1.35（Q03 模型池与路由，#145，roadmap-review 80f28cf 裁决第二批）：#21 两契约出证落地——上游鉴权 scheme 可配置（per-provider `anthropic_auth: x-api-key(缺省)|bearer`，池/直路/OAuth 切号/探针四站单写口，缺省逐字节兼容；Bearer-only MaaS 网关真实故障修复）+anthropic 原生面响应形状契约矩阵（passthrough SSE×双 scheme 逐字节透传钉+anthropic-version 恒发）；N13 媒体回落裁 a（带图请求排除显式 supports_vision=false 云候选，caps 未知不排除=保守缺省）；console provider 编辑器 Anthropic 鉴权头下拉；六核对面矩阵出证（斜杠 ID 三面+#7 池 429 双零痕迹）；known-limitations #2/#3/#7 Q03 复审收口。
+
+## [0.1.34] - 2026-12-14
 - 产品包 0.1.34（Q13 发布链韧性+0.1.33 验收收口，#142，roadmap-review 80f28cf 裁决第一批）：发布四态探针（元数据/制品/散列/安装；att 滞后单列；15min 有界退避；散列不符即停）/d1-release 断网与制品不可取仿真两景/d2-upgrade-paths 同件升级演练（同版本重装保留+残树自愈+跨版本真链腿）/doctor 补 runtime_marker_version 字段（C2 改判形）/runtime 版本戳机制复核无缺口/0.1.33 验收收口（collapse 裁决②+F03 spec 修归 owner 跨域件）。
 
 ## [0.1.33] - 2026-12-14

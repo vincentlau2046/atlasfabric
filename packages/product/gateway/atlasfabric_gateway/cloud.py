@@ -270,6 +270,8 @@ def serialize_providers(
             "display_name": rec.get("display_name"),
             "openai_base": rec.get("openai_base"),
             "anthropic_base": rec.get("anthropic_base"),
+            # Q03 #21：鉴权 scheme 投影（缺省显式化——console 编辑面回显用）
+            "anthropic_auth": rec.get("anthropic_auth") or "x-api-key",
             "timeout": rec.get("timeout", 600),
             "discovery_enabled": rec.get("discovery_enabled", True),
             "discovery_interval": rec.get("discovery_interval", 3600),
@@ -329,14 +331,60 @@ def upstream_face_path(base: str, suffix: str) -> str:
     return tail_base + (suffix if tail_base.endswith("/v1") else "/v1" + suffix)
 
 
-def masked_auth(api_key: str, protocol: str) -> str:
-    """0.1.29 F07：分阶段记录用脱敏头型（零明文 key）。"""
+def masked_auth(api_key: str, protocol: str,
+                anthropic_auth: str | None = None) -> str:
+    """0.1.29 F07：分阶段记录用脱敏头型（零明文 key）。
+    Q03 #21（T7 回执观察项收编）：anthropic 面掩码文案感知 scheme——
+    bearer 模式写 Bearer 形（实发头同源 apply_upstream_auth；x-api-key
+    缺省文案不变）。"""
     if not api_key:
         return "unset"
     tail = api_key[-4:] if len(api_key) >= 4 else "****"
     if protocol == "anthropic":
+        if normalise_anthropic_auth(anthropic_auth) == "bearer":
+            return f"Bearer ****{tail} + anthropic-version: 2023-06-01"
         return f"x-api-key ****{tail} + anthropic-version: 2023-06-01"
     return f"Bearer ****{tail}"
+
+
+ANTHROPIC_AUTH_SCHEMES = ("x-api-key", "bearer")
+
+
+def normalise_anthropic_auth(value: Any) -> str:
+    """Q03 #21 契约①：anthropic_auth 字段规范化——None/缺省 → "x-api-key"
+    （现行为逐字节不变）；枚举外 fail-closed（写面拒收）。"""
+    if value is None:
+        return "x-api-key"
+    if value not in ANTHROPIC_AUTH_SCHEMES:
+        raise ValueError(
+            f"anthropic_auth 须为 {'|'.join(ANTHROPIC_AUTH_SCHEMES)}"
+            f"（或缺省=x-api-key）：{value!r}")
+    return value
+
+
+def apply_upstream_auth(headers: dict, bridge, anthropic_path: bool,
+                        credential: str,
+                        anthropic_auth: str | None = None) -> None:
+    """Q03 #21 契约①四站单写口（池面/直路面/OAuth 切号/探针同源——评审
+    fresh-context 收编第四站 _set_auth_header）：anthropic 原生面（reverse 桥
+    或非桥 anthropic 入站）恒发 anthropic-version（协议版本头非鉴权头，两
+    scheme 同发），凭据头按 anthropic_auth 选（x-api-key 缺省=现行为逐字节
+    不变 | bearer=#21 Bearer-only MaaS 形）；openai 面/正向桥恒 Authorization
+    Bearer（openai 协议无 x-api-key 形，anthropic_auth 不管辖）。先清双头
+    再写（切号改写站语义保持）。"""
+    headers.pop("Authorization", None)
+    headers.pop("x-api-key", None)
+    if bridge == "reverse" or (bridge is False and anthropic_path):
+        headers["anthropic-version"] = "2023-06-01"
+        scheme = normalise_anthropic_auth(anthropic_auth)
+        if credential:
+            if scheme == "bearer":
+                headers["Authorization"] = f"Bearer {credential}"
+            else:
+                headers["x-api-key"] = credential
+    else:
+        if credential:
+            headers["Authorization"] = f"Bearer {credential}"
 
 
 def _probe_grade(status: str) -> str:
@@ -347,13 +395,16 @@ def _probe_grade(status: str) -> str:
 
 
 def probe(url: str, api_key: str, protocol: str, probe_model: str | None,
-          timeout: float = 30.0) -> dict[str, Any]:
+          timeout: float = 30.0,
+          anthropic_auth: str | None = None) -> dict[str, Any]:
     """对 base 探测：列模型 + 1-token 补全。pass = ok|ok_no_listing|rate_limited（IF 词族）。
     probe_model=None → listing-only（onboarding 连通性：列模型 200 即通过，不猜补全）。
     0.1.29（#128 评审 F07/F10/④）：签名去硬编码默认（取值链单写口在 server 侧
     _cloud_probe_model）；结果增 `stages`（发现/补全分阶段：路径+码+脱敏头型）与
     `grade`（available/limited/auth_failed/unavailable/unverified_inference/error）；
-    列模型 URL 按协议适配（anthropic 裸 base → /v1/models，尾 /v1 与 openai 不变）。"""
+    列模型 URL 按协议适配（anthropic 裸 base → /v1/models，尾 /v1 与 openai 不变）。
+    Q03 #21：anthropic 面鉴权头经 apply_upstream_auth 单写口（anthropic_auth
+    缺省 x-api-key=现行为；bearer=#21 形）——探测⇔路由一致（D4）。"""
     import urllib.error as _ue
     import urllib.request as _ur
 
@@ -364,11 +415,10 @@ def probe(url: str, api_key: str, protocol: str, probe_model: str | None,
     headers = {"Content-Type": "application/json"}
     if api_key:
         if protocol == "anthropic":
-            headers["x-api-key"] = api_key
-            headers["anthropic-version"] = "2023-06-01"
+            apply_upstream_auth(headers, False, True, api_key, anthropic_auth)
         else:
-            headers["Authorization"] = f"Bearer {api_key}"
-    auth_masked = masked_auth(api_key, protocol)
+            apply_upstream_auth(headers, False, False, api_key)
+    auth_masked = masked_auth(api_key, protocol, anthropic_auth)
     stages: dict[str, Any] = {}
     listed = 0
     listing_ok = False

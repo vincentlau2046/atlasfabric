@@ -30,7 +30,27 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class RequestRequirements:
     protocol: str          # "openai" | "anthropic"
-    vision: bool = False   # N13 延期：恒 False（无 VL 元数据源，不排序不排除）
+    vision: bool = False   # Q03 T4（N13 裁 a）：带图请求旗标——云候选按
+    # model_specs caps 显式无视觉排除（未知不排除=保守缺省；local 不适用）
+
+
+def request_needs_vision(payload) -> bool:
+    """Q03 T4：入站请求是否携带图像内容——openai content parts
+    （type=image_url）与 anthropic content blocks（type=image）同判；非列表
+    content（纯文本）恒 False。/v1/responses 形不在此判（经 openai 桥面）。"""
+    if not isinstance(payload, dict):
+        return False
+    for msg in payload.get("messages") or []:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and part.get("type") in ("image",
+                                                               "image_url"):
+                return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -39,6 +59,8 @@ class RuntimeView:
     cloud_models: frozenset = frozenset()      # "provider/model_id" 在场集
     profile_models: frozenset = frozenset()    # S5 D4："profile/model" 在场集
     cooling_fingerprints: frozenset = frozenset()  # T4 CooldownStore 注入
+    vision_known_no: frozenset = frozenset()   # Q03 T4：显式声明无视觉的
+    # "provider/model" 集（model_specs caps supports_vision=false；未知不入集）
 
 
 @dataclass(frozen=True)
@@ -237,6 +259,13 @@ def select_pool(pool_body: dict, cand_view: dict, req: RequestRequirements,
                   and f"{cand.get('provider')}/{cand.get('model_id')}"
                   not in runtime.cloud_models):
                 reason = "cloud_model_missing"
+            elif (cand.get("kind") == "cloud" and req.vision
+                  and f"{cand.get('provider')}/{cand.get('model_id')}"
+                  in runtime.vision_known_no):
+                # Q03 T4（N13 裁 a）：带图请求 × 显式声明无视觉云候选 → 排除
+                #（仅排除无排序偏好；caps 未知不排除=保守缺省；协议兼容
+                # 排除族计数——全排除 → no_ready_target 同族）
+                reason = "vision_unsupported"
             elif (cand.get("kind") == "profile"
                   and f"{cand.get('profile')}/{cand.get('model')}"
                   not in runtime.profile_models):
@@ -247,10 +276,12 @@ def select_pool(pool_body: dict, cand_view: dict, req: RequestRequirements,
                 reason = "ok"
 
         # 「协议兼容但未就绪」才计入 no_ready_target 面；cross_location_disabled
-        # 的候选协议兼容，只是位置被策略关掉——计入未就绪类（IF 同判）
+        # 的候选协议兼容，只是位置被策略关掉——计入未就绪类（IF 同判）；
+        # vision_unsupported 同族（Q03 T4：显式声明排除，非协议面不可服务）
         if reason in ("local_not_ready", "cloud_model_missing",
                       "profile_model_missing", "cooldown",
-                      "cross_location_disabled", "candidate_disabled"):
+                      "cross_location_disabled", "candidate_disabled",
+                      "vision_unsupported"):
             had_protocol_compatible = True
 
         included = reason == "ok"
@@ -323,6 +354,26 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
                 cloud_models.add(f"{pname}/{m}")
     except Exception:  # noqa: BLE001 — 云域损坏 = 全部云候选 cloud_model_missing
         cloud_models = set()
+    # Q03 T4（N13 裁 a）：显式声明无视觉的模型集（model_specs caps
+    # supports_vision=false）——spec 键与 spec.model_id 双键都标（候选可引用
+    # 任一形）；caps 缺失不入集（保守缺省：元数据缺失≠无能力）
+    vision_known_no: set[str] = set()
+    try:
+        from . import cloud as cloud_mod
+        provs_v = (cloud_mod.read_cloud(root)["providers"]
+                   if providers is None else providers)
+        for pname, rec in provs_v.items():
+            if not isinstance(rec, dict) or not rec.get("enabled"):
+                continue
+            for short, spec in (rec.get("model_specs") or {}).items():
+                if not isinstance(spec, dict) or spec.get("supports_vision") is not False:
+                    continue
+                vision_known_no.add(f"{pname}/{short}")
+                mid = spec.get("model_id")
+                if isinstance(mid, str) and mid and mid != short:
+                    vision_known_no.add(f"{pname}/{mid}")
+    except Exception:  # noqa: BLE001 — 视觉元数据读失败 = 不排除（保守缺省）
+        vision_known_no = set()
     # S5 D4：profiles∘bindings 有效上游在场集（enabled ∧ openai 端点绑定）；
     # 域损坏 = 全部 profile 候选 profile_model_missing（云域同判）
     profile_models: set[str] = set()
@@ -339,7 +390,8 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
     return RuntimeView(active_services=frozenset(active),
                        cloud_models=frozenset(cloud_models),
                        profile_models=frozenset(profile_models),
-                       cooling_fingerprints=cooling_fingerprints)
+                       cooling_fingerprints=cooling_fingerprints,
+                       vision_known_no=frozenset(vision_known_no))
 
 
 # ---------- 转发与回退（T4：IF pool_forward.py @35aeb10 移植，方案 R4） ----------

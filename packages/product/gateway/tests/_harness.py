@@ -95,6 +95,8 @@ def seed_upstreams(root, entries: dict) -> None:
             e["base_url"] if e.get("anthropic_native") else None)
         if anth:
             bnd["anthropic_base_url"] = anth
+        if e.get("anthropic_auth"):
+            bnd["anthropic_auth"] = e["anthropic_auth"]   # Q03 #21（T2b）
         bnds[pid] = bnd
     config.write_profiles(root, profs, cur["revision"])
     config.write_bindings(root, bnds, curb["revision"])

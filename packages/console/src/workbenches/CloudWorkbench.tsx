@@ -268,6 +268,8 @@ function ProviderDetail({ provider, quota }: {
     enabled: serverEnabled,
     openaiBase: provider.openai_base ?? "",
     anthropicBase: provider.anthropic_base ?? "",
+    // Q03 T4b（#21 契约①）：anthropic 面鉴权 scheme（网关投影归一显式）
+    anthropicAuth: provider.anthropic_auth ?? "x-api-key",
     apiKey: "",
   });
   const [probe, setProbe] = useState<{ text: string; fp: string } | null>(null);
@@ -378,6 +380,16 @@ function ProviderDetail({ provider, quota }: {
           <input className="af-input" data-testid={`cloud-anthropic-base-${name}`} value={draft.anthropicBase}
             onChange={(e) => setDraft((d) => ({ ...d, anthropicBase: e.target.value }))} />
         </label>
+        {/* Q03 T4b（#21 契约①）：anthropic 面鉴权 scheme——仅认 Bearer 的
+            MaaS 网关（真实故障 #21）经此置 bearer；缺省 x-api-key=现行为 */}
+        <label>Anthropic 鉴权头
+          <select className="af-input" data-testid={`cloud-anthropic-auth-${name}`}
+            value={draft.anthropicAuth}
+            onChange={(e) => setDraft((d) => ({ ...d, anthropicAuth: e.target.value }))}>
+            <option value="x-api-key">x-api-key（缺省）</option>
+            <option value="bearer">Authorization: Bearer</option>
+          </select>
+        </label>
         <label>API Key（write-only：留空保持现值，GET 永不回显）
           <input className="af-input" type="password" data-testid={`cloud-api-key-${name}`} value={draft.apiKey}
             placeholder={provider.key_env_set ? "已由 env 配置" : "sk-…"}
@@ -394,6 +406,9 @@ function ProviderDetail({ provider, quota }: {
               // 被移除端点零请求零凭据替换）
               ...(draft.anthropicBase !== (provider.anthropic_base ?? "")
                 ? { anthropic_base: draft.anthropicBase || null } : {}),
+              // Q03 T4b：scheme dirty-only（缺省=投影归一值——未触碰不携带）
+              ...(draft.anthropicAuth !== (provider.anthropic_auth ?? "x-api-key")
+                ? { anthropic_auth: draft.anthropicAuth } : {}),
               ...(draft.apiKey.trim()
                 // S7i-1：非空替换键 → key_action:"replace"
                 ? { api_key: draft.apiKey.trim(), key_action: "replace" } : {}),

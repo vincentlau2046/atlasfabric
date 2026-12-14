@@ -44,6 +44,8 @@ export interface CloudProvider {
   preset_id?: string;
   openai_base?: string;
   anthropic_base?: string;
+  /** Q03 #21：anthropic 面鉴权 scheme（网关投影归一显式；x-api-key|bearer） */
+  anthropic_auth?: string;
   discovery_enabled?: boolean;
   discovery_interval?: number;
   enabled_models?: string[];
