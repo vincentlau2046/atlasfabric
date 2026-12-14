@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, consoleIndexPath, postUpgradeCheck } = require('./lib.cjs');
+const { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, consoleIndexPath, runtimeMarkerVersion } = require('./lib.cjs');
 
 test('test_pick_runtime_known_platforms', () => {
   assert.equal(pickRuntime('darwin', 'arm64'), 'atlasfabric-runtime-darwin-arm64');
@@ -170,63 +170,28 @@ test('test_resolve_python_env_bridge_wins', () => {
   assert.deepEqual(got, { path: '/opt/py311', source: 'env:ATLASFABRIC_PYTHON' });
 });
 
-// ---------- Q13 T3（0.1.34 #142 D4）：doctor --post-upgrade 升级后核验 ----------
-// 缺口实证：cmdDoctor 既有面（platform/runtime_error/python/lock/port）无版本戳、
-// 无存储域检查——升级后「版本戳==期望 && 配置可解析 && 库 magic 在」为升级完成
-// 的第一证据面，postUpgradeCheck 纯函数供 cmdDoctor --post-upgrade 接线。
+// ---------- Q13 T3（0.1.34 #142 C2 改判形）：doctor 补 runtime_marker_version
+// 字段（不加 flag——本端实测既有面 runtime_error+python.source 三态够用，缺的
+// 只是显式版本戳；升级后验证=doctor 对版本戳+T5 演练断言）。 ----------
 
-test('test_post_upgrade_check_ok_root', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-pu-ok-'));
-  try {
-    const root = path.join(tmp, 'root');
-    const rt = path.join(root, 'runtime', 'atlasfabric-runtime-x');
-    fs.mkdirSync(path.join(root, 'config'), { recursive: true });
-    fs.mkdirSync(path.join(root, 'data'), { recursive: true });
-    fs.mkdirSync(rt, { recursive: true });
-    fs.writeFileSync(path.join(rt, '.extracted'), '0.1.34\n');
-    fs.writeFileSync(path.join(root, 'config', 'pools.json'), '{"revision":1,"pools":{}}');
-    const db = Buffer.concat([Buffer.from('SQLite format 3\0'), Buffer.alloc(40, 0)]);
-    fs.writeFileSync(path.join(root, 'data', 'requests.db'), db);
-    const r = postUpgradeCheck({ root, runtime: 'atlasfabric-runtime-x', expectVersion: '0.1.34' });
-    assert.equal(r.ok, true);
-    assert.equal(r.version.ok, true);
-    assert.equal(r.version.stamp, '0.1.34');
-    assert.deepEqual(r.issues, []);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test('test_post_upgrade_check_detects_corrupt_config_and_bad_db', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-pu-bad-'));
-  try {
-    const root = path.join(tmp, 'root');
-    fs.mkdirSync(path.join(root, 'config'), { recursive: true });
-    fs.mkdirSync(path.join(root, 'data'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'config', 'pools.json'), '{broken json');
-    fs.writeFileSync(path.join(root, 'data', 'requests.db'), Buffer.alloc(64, 0x41));
-    const r = postUpgradeCheck({ root, runtime: 'atlasfabric-runtime-x', expectVersion: '0.1.34' });
-    assert.equal(r.ok, false);
-    assert.ok(r.issues.some((i) => i.includes('config/pools.json')), r.issues);
-    assert.ok(r.issues.some((i) => i.includes('data/requests.db')), r.issues);
-    // 版本戳缺失亦入账（未解包/异常布局不算升级完成）
-    assert.ok(r.issues.some((i) => i.includes('版本戳')), r.issues);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test('test_post_upgrade_check_version_mismatch', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-pu-ver-'));
+test('test_runtime_marker_version_reads_stamp', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-rmv-ok-'));
   try {
     const root = path.join(tmp, 'root');
     const rt = path.join(root, 'runtime', 'atlasfabric-runtime-x');
     fs.mkdirSync(rt, { recursive: true });
     fs.writeFileSync(path.join(rt, '.extracted'), '0.1.33\n');
-    const r = postUpgradeCheck({ root, runtime: 'atlasfabric-runtime-x', expectVersion: '0.1.34' });
-    assert.equal(r.ok, false);
-    assert.equal(r.version.ok, false);
-    assert.equal(r.version.stamp, '0.1.33');
+    assert.equal(runtimeMarkerVersion({ root, runtime: 'atlasfabric-runtime-x' }), '0.1.33');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('test_runtime_marker_version_missing_returns_null', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-rmv-miss-'));
+  try {
+    assert.equal(runtimeMarkerVersion({ root: path.join(tmp, 'root'), runtime: 'atlasfabric-runtime-x' }), null);
+    assert.equal(runtimeMarkerVersion({ root: path.join(tmp, 'root'), runtime: '' }), null);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

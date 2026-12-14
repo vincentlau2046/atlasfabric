@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { pickRuntime, buildStartArgs, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, postUpgradeCheck, packagedVersion } = require('./lib.cjs');
+const { pickRuntime, buildStartArgs, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion } = require('./lib.cjs');
 
 const HOST = '127.0.0.1';
 const HEALTHZ_TIMEOUT_MS = 15000;
@@ -21,8 +21,6 @@ function parseArgs(argv) {
     if (argv[i] === '--port') out.port = Number(argv[++i]);
     else if (argv[i] === '--root') out.root = argv[++i];
     else if (argv[i] === '--tray') out.tray = true; // Bug A：start --tray 旗标（此前落入 _ 丢弃）
-    else if (argv[i] === '--post-upgrade') out.postUpgrade = true; // Q13 T3：升级后核验
-    else if (argv[i] === '--expect-version') out.expectVersion = argv[++i];
     else out._.push(argv[i]);
   }
   return out;
@@ -221,16 +219,8 @@ async function cmdDoctor(args) {
     lock: lock ? { present: true, pid: lock.pid, port: lock.port, holder_alive: pidAlive(lock.pid) } : { present: false },
     default_port: port,
     default_port_in_use: await portInUse(port),
+    runtime_marker_version: runtimeMarkerVersion({ root, runtime }), // Q13 T3（C2）：显式版本戳
   };
-  if (args.postUpgrade) {
-    // Q13 T3（0.1.34 #142 D4）：升级后核验——版本戳+存储域只读体检。
-    // expect-version 缺省=包版本（升级完成=戳与包一致）。
-    out.post_upgrade = postUpgradeCheck({
-      root,
-      runtime,
-      expectVersion: args.expectVersion || packagedVersion(__dirname),
-    });
-  }
   process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
 }
 

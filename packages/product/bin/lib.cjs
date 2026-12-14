@@ -119,52 +119,16 @@ function gatewaySourceDir({ binDir, runtime }) {
   return path.join(binDir, '..', 'gateway');
 }
 
-// Q13 T3（0.1.34 #142 D4）：升级后核验——版本戳+存储域只读体检。
-// 版本戳=runtime/<rt>/.extracted（ensureRuntime 落）；存储域=config/*.json
-// 可解析 + data/*.db SQLite magic（JS 侧无 sqlite 依赖，深检归网关 doctor 面）。
-// expectVersion 缺省=任意在册戳即过（升级后验证通常显式传期望版）。
-function postUpgradeCheck({ root, runtime, expectVersion }) {
-  const issues = [];
-  const stampPath = path.join(root, 'runtime', runtime || '', '.extracted');
-  let stamp = null;
+// Q13 T3（0.1.34 #142 C2 改判形）：doctor 补 runtime_marker_version 字段——
+// 显式版本戳（runtime/<rt>/.extracted，ensureRuntime 落）。升级后验证=
+// doctor 对版本戳 + T5 演练断言（存储域深检归网关面/演练，不加 flag）。
+function runtimeMarkerVersion({ root, runtime }) {
+  if (!root || !runtime) return null;
   try {
-    stamp = fs.readFileSync(stampPath, 'utf8').trim();
+    return fs.readFileSync(path.join(root, 'runtime', runtime, '.extracted'), 'utf8').trim() || null;
   } catch {
-    stamp = null; // 缺失=未解包/异常布局——不算升级完成
+    return null;
   }
-  const versionOk = stamp !== null && (!expectVersion || stamp === expectVersion);
-  if (!versionOk) {
-    issues.push(`版本戳不符：${stamp === null ? '缺失' : stamp}（期望 ${expectVersion || '任意在册戳'}）`);
-  }
-  const cfgDir = path.join(root, 'config');
-  if (fs.existsSync(cfgDir)) {
-    for (const f of fs.readdirSync(cfgDir).sort()) {
-      if (!f.endsWith('.json') || f.startsWith('.')) continue;
-      try {
-        JSON.parse(fs.readFileSync(path.join(cfgDir, f), 'utf8'));
-      } catch (e) {
-        issues.push(`config/${f} 不可解析：${e.message}`);
-      }
-    }
-  }
-  const dataDir = path.join(root, 'data');
-  if (fs.existsSync(dataDir)) {
-    for (const f of fs.readdirSync(dataDir).sort()) {
-      if (!f.endsWith('.db')) continue;
-      const p = path.join(dataDir, f);
-      const fd = fs.openSync(p, 'r');
-      const buf = Buffer.alloc(16);
-      try {
-        fs.readSync(fd, buf, 0, 16, 0);
-      } finally {
-        fs.closeSync(fd);
-      }
-      if (buf.toString('utf8', 0, 15) !== 'SQLite format 3') {
-        issues.push(`data/${f} 非 SQLite 形（magic 不符）`);
-      }
-    }
-  }
-  return { ok: issues.length === 0, version: { stamp, ok: versionOk }, issues };
 }
 
-module.exports = { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, postUpgradeCheck, packagedVersion };
+module.exports = { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion };
