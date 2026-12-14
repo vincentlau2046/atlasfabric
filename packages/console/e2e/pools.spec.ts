@@ -30,6 +30,10 @@ async function seedPools(request: import("@playwright/test").APIRequestContext) 
   }
 }
 
+test.beforeEach(async ({ page }, info) => {
+  await page.addInitScript((theme) => localStorage.setItem("theme", theme), info.project.use.colorScheme ?? "dark");
+});
+
 test.describe("0.1.29 池页 Playwright（首页队列与异常态）", () => {
   test("首页默认展开完整配置队列（标签/来源/顺位）——F03", async ({ page, request }) => {
     await seedPools(request);
@@ -38,10 +42,23 @@ test.describe("0.1.29 池页 Playwright（首页队列与异常态）", () => {
     const row = page.getByTestId("sb-row-fabric-web");
     await expect(row).toBeVisible();
     const queue = row.getByTestId("sb-queue-out-fabric-web");
-    await expect(queue).toContainText("cloud:ghost-provider/dead-model");
-    await expect(queue).toContainText("来源 cloud");
-    await expect(queue).toContainText("p1");
-    await expect(queue).toContainText("cloud:ghost-two/dead-two");
+    await expect(queue.locator("li").first()).toContainText("dead-model");
+    await expect(queue.locator("li").first()).toContainText("云端 · ghost-provider · 首选");
+    await expect(queue.locator("li").last()).toContainText("dead-two");
+    await expect(queue.locator("li").last()).toContainText("ghost-two");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(await row.evaluate((el) => {
+      const rects = Array.from(el.querySelectorAll("button, select, .af-badge, .af-switch"),
+        (node) => node.getBoundingClientRect()).filter((r) => r.width > 0);
+      return rects.every((a, i) => rects.slice(i + 1).every((b) =>
+        a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top));
+    })).toBe(true);
+    await row.getByRole("button", { name: "编辑模型池" }).click();
+    await page.getByTestId("poledit-cand-down-c1").click();
+    await page.getByTestId("poledit-save").click();
+    await expect(page.getByTestId("poledit")).toBeHidden();
+    await page.reload();
+    await expect(queue.locator("li").first()).toContainText("dead-two");
   });
 
   test("异常态：候选上游不存在 → 不可用/排除原因如实呈现（不掩盖）——F04/F05", async ({ page, request }) => {

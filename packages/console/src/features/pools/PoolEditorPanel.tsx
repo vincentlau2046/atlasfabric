@@ -25,10 +25,11 @@ export function PoolEditorPanel(props: {
   onSave: (name: string, def: PoolDef) => void;   // 父面执行 CAS（单次 PUT）
   onCancel: () => void;                            // 取消零写入（草稿由父面保留）
   saving?: boolean;
+  error?: string;
   testPrefix?: string;
 }) {
   const prefix = props.testPrefix ?? "poledit";
-  const [def, setDef] = useState<PoolDef>(props.draft.def);
+  const [def, setDef] = useState<PoolDef>(() => structuredClone(props.draft.def));
   const [name, setName] = useState(props.draft.name);
   const [pickerOpen, setPickerOpen] = useState(false);
 
@@ -99,12 +100,12 @@ export function PoolEditorPanel(props: {
           <select className="af-select" value={def.strategy}
             onChange={(e) => patch({ strategy: e.target.value as PoolDef["strategy"] })}
             data-testid={`${prefix}-strategy`}>
-            <option value="priority_failover">priority_failover（按当前顺序回退）</option>
-            <option value="first_only">first_only（固定首选）</option>
+            <option value="priority_failover">按顺序回退</option>
+            <option value="first_only">固定首选</option>
           </select>
         </label>
         <label className="af-sb__hint">
-          预设（MP06②：映射到策略/位置/排序，不改网关枚举）
+          快速预设
           <select className="af-select" value="" onChange={(e) => {
             const preset = e.target.value;
             if (!preset) return;
@@ -138,22 +139,26 @@ export function PoolEditorPanel(props: {
           }} data-testid={`${prefix}-preset`}>
             <option value="">选择预设…</option>
             <option value="fallback_order">按当前顺序回退</option>
-            <option value="local_first">本地优先（稳定分组）</option>
-            <option value="cloud_first">云端优先（稳定分组）</option>
+            <option value="local_first">本地优先</option>
+            <option value="cloud_first">云端优先</option>
             <option value="local_only">仅本地</option>
             <option value="cloud_only">仅云端</option>
             <option value="fixed_first">固定首选</option>
           </select>
         </label>
         <label className="af-sb__hint">
-          允许位置
-          <input className="af-input" style={{ width: 200 }}
-            value={def.allowed_locations.join(",")}
-            onChange={(e) => patch({ allowed_locations: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })}
-            data-testid={`${prefix}-locations`} />
+          允许来源
+          <select className="af-select" value={def.allowed_locations.length === 2 ? "both" : def.allowed_locations[0]}
+            onChange={(e) => patch(e.target.value === "both" ? { allowed_locations: ["local","cloud"] }
+              : { allowed_locations: [e.target.value], allow_cross_location: false })}
+            data-testid={`${prefix}-locations`}>
+            <option value="both">本地和云端</option>
+            <option value="local">仅本地</option>
+            <option value="cloud">仅云端</option>
+          </select>
         </label>
         <label className="af-conn__check">
-          <input type="checkbox" checked={def.allow_cross_location}
+          <input type="checkbox" disabled={def.allowed_locations.length < 2} checked={def.allow_cross_location}
             onChange={(e) => patch({ allow_cross_location: e.target.checked })}
             data-testid={`${prefix}-cross`} />
           跨来源回退
@@ -177,8 +182,19 @@ export function PoolEditorPanel(props: {
       </div>
       <h4 className="af-md__title">模型与优先级（{displayOrder(def.candidates).length}）</h4>
       <ol data-testid={`${prefix}-candidates`}>
-        {displayOrder(def.candidates).map((c) => (
-          <li key={c.id}>
+        {displayOrder(def.candidates).map((c, index) => (
+          <li key={c.id} className="edit-model"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              reorderCand({ kind: "to", id: e.dataTransfer.getData("application/x-pool-candidate"), position: index + 1 });
+            }}>
+            <span draggable onDragStart={(e) => e.dataTransfer.setData("application/x-pool-candidate", c.id)}
+              title="拖动排序" className="pool-grip">⠿</span>
+            <select className="af-select" aria-label={`位置 ${candidateLabel(c)}`} value={index + 1}
+              onChange={(e) => reorderCand({ kind: "to", id: c.id, position: Number(e.target.value) })}>
+              {def.candidates.map((_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+            </select>
             <label className="af-conn__check" aria-label={`启停 ${candidateLabel(c)}`}>
               <input type="checkbox" checked={c.enabled !== false}
                 onChange={(e) => setDef((d) => ({
@@ -188,11 +204,12 @@ export function PoolEditorPanel(props: {
                 }))}
                 data-testid={`${prefix}-cand-toggle-${c.id}`} />
             </label>
-            {candidateLabel(c)} · 来源 {c.kind} · p{c.priority}
+            <span className="edit-label">{candidateLabel(c)}
             {c.enabled === false && (
-              <span data-testid={`${prefix}-cand-off-${c.id}`}>【已停用——不参与路由（网关侧排除）】</span>
+              <span data-testid={`${prefix}-cand-off-${c.id}`}> · 已停用</span>
             )}
-            {" "}
+            </span>
+            <div className="pool-moves">
             <button type="button" className="af-btn" aria-label={`上移 ${candidateLabel(c)}`}
               data-testid={`${prefix}-cand-up-${c.id}`}
               onClick={() => reorderCand({ kind: "up", id: c.id })}>↑</button>
@@ -203,25 +220,26 @@ export function PoolEditorPanel(props: {
               data-testid={`${prefix}-cand-top-${c.id}`}
               onClick={() => reorderCand({ kind: "top", id: c.id })}>置首</button>
             <button type="button" className="af-btn af-btn--danger" data-testid={`${prefix}-cand-remove-${c.id}`}
-              onClick={() => removeCand(c.id)}>移除</button>
+              onClick={() => removeCand(c.id)}>移除</button></div>
           </li>
         ))}
         {def.candidates.length === 0 && (
           <li className="af-product__muted" data-testid={`${prefix}-empty`}>
-            尚无候选——从目录选择，或先完成接入（云端/本地引擎）再回此补充。
+            点击「添加模型」从目录选择。目录为空时，请先在云端接入或本地推理中添加来源。
           </li>
         )}
       </ol>
       <div className="af-conn__row">
         <button type="button" className="af-btn" data-testid={`${prefix}-pick`}
           onClick={() => setPickerOpen((v) => !v)}>
-          {pickerOpen ? "收起选择器" : "从全量目录选择（多选）"}
+          {pickerOpen ? "收起选择器" : "添加模型"}
         </button>
       </div>
       {pickerOpen && (
         <CandidatePicker
           catalog={props.catalog}
           existingKeys={existingKeys}
+          currentOrder={displayOrder(def.candidates).map(candidateLabel)}
           onConfirm={addPicked}
           onCancel={() => setPickerOpen(false)}
           testPrefix={`${prefix}-pick`}
@@ -229,18 +247,19 @@ export function PoolEditorPanel(props: {
       )}
       <h4 className="af-md__title">接入与测试</h4>
       <p className="af-sb__hint af-product__muted" data-testid={`${prefix}-testnote`}>
-        dry-run 模拟与真实测试在保存后于池行/编排抽屉使用（D10：模拟零推理；真实请求单独触发）。
+        保存后可从「接入与测试」模拟路由。真实调用可能产生费用。
       </p>
-      <div className="af-conn__row">
+      <div className="af-conn__row edit-footer">
+        {props.error && <span role="alert">{props.error}</span>}
         <button
           type="button" className="af-btn af-btn--primary" data-testid={`${prefix}-save`}
-          disabled={props.saving || !nameValid}
+          disabled={props.saving || !nameValid || pickerOpen}
           onClick={() => props.onSave(name.trim(), def)}
-        >保存（一次提交）</button>
-        <button type="button" className="af-btn" data-testid={`${prefix}-cancel`} onClick={props.onCancel}>
-          取消（零写入）
+        >保存更改</button>
+        <button type="button" className="af-btn" data-testid={`${prefix}-cancel`} disabled={props.saving} onClick={props.onCancel}>
+          取消
         </button>
-        <span className="af-sb__hint af-product__muted">草稿保留；保存冲突时草稿不丢（父面横幅对比）。</span>
+        <span className="af-sb__hint af-product__muted">保存前不会影响正在使用的配置。</span>
       </div>
     </div>
   );

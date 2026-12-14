@@ -34,7 +34,7 @@ describe("Shell（S6 六区工作台骨架）", () => {
   it("六区导航渲染（O5 设计 §1 四字名）", () => {
     stubGateway();
     renderWithProviders(<Shell />);
-    for (const zone of ["网关总览", "模型池控", "本地推理", "云端接入", "用量观测", "系统设置"]) {
+    for (const zone of ["网关总览", "模型池", "本地推理", "云端接入", "用量观测", "系统设置"]) {
       expect(screen.getByRole("button", { name: zone })).toBeInTheDocument();
     }
     // 旧十二区标签不再出现在主壳导航
@@ -47,7 +47,7 @@ describe("Shell（S6 六区工作台骨架）", () => {
     stubGateway();
     const user = userEvent.setup();
     renderWithProviders(<Shell />);
-    await user.click(screen.getByRole("button", { name: "模型池控" }));
+    await user.click(screen.getByRole("button", { name: "模型池" }));
     expect(window.location.hash).toBe("#/pools");
     expect(await screen.findByTestId("workbench-pools")).toBeInTheDocument();
   });

@@ -1,13 +1,5 @@
-// S7-② 模型池控工作台（O5 设计 §3.2）：
-// - 高密度 Switchboard 表：按池名/模型搜索、「全部/降级中」筛选、批量切
-//   本地/切云端（单次 CAS 全域 PUT）、行内启停（af-switch）。
-// - 行内 1 次点击切主力：候选集 = 池内已有候选 ∪ 全量可用目录；选定即把
-//   目标置 #1（CAS PUT /admin/pools 原子提交，priority 重编）。
-// - 降级琥珀提示：消费 /admin/pools/status（同一选择函数零副作用面）——
-//   首选未就绪 → 当前由 #2 接流 / 无就绪目标，具体原因入提示。
-// - 右侧编排抽屉（ui-kit Drawer，Esc/遮罩关闭）：统一 /v1 与 /pool/<name>/v1
-//   双接入复制、「本地优先·云端兜底」预设（自动置 allow_cross_location），
-//   候选 ↑/↓/移除/添加、三协议 dry-run（responses 经 openai 形桥——同一选择）。
+import { PoolEditorPanel, type PoolEditorDraft } from "../features/pools/PoolEditorPanel";
+// 首页快捷操作即时应用。编辑从打开时的版本保存，接入与测试不修改配置。
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge, Card, Drawer } from "@atlaswork/ui-kit";
@@ -26,10 +18,8 @@ import {
   type PoolCandidate,
   type PoolDef,
   type PoolsMutationVerdict,
-  type PoolsCatalog,
 } from "../api/pools";
 import { moveIfChanged, displayOrder, type MoveOp } from "../features/pools/reorder";
-import { CandidatePicker, type PickerInsert } from "../features/pools/CandidatePicker";
 import { apiErrorMessage } from "../api/client";
 import { buildConnectSnippet } from "./connectSnippets";
 import "./workbenches.css";
@@ -61,7 +51,7 @@ export function poolHealth(
     return {
       state: "degraded",
       reason: [
-        `首选未就绪 → 当前由（${sel.chosen.id}）接流`,
+        `首选未命中，预计使用 ${sel.chosen.id}`,
         ...excluded,
       ].filter(Boolean).join("；"),
     };
@@ -78,6 +68,21 @@ export function PoolsWorkbench() {
     queryFn: fetchPoolsStatus,
     refetchInterval: 5000,
   });
+
+  const [editing, setEditing] = useState<{ draft: PoolEditorDraft; revision: number } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [editError, setEditError] = useState("");
+  const beginEdit = (name = "") => {
+    if (!poolsQ.data) return;
+    setEditError("");
+    setEditing({ revision: poolsQ.data.revision, draft: {
+      name, isNew: !name,
+      def: name ? structuredClone(poolsQ.data.pools[name]) : {
+        enabled: true, strategy: "priority_failover", allowed_locations: ["local", "cloud"],
+        allow_cross_location: false, max_attempts: 3, deadline_ms: 60000, candidates: [],
+      },
+    } });
+  };
 
   const [search, setSearch] = useState("");
   const [degradedOnly, setDegradedOnly] = useState(false);
@@ -142,6 +147,38 @@ export function PoolsWorkbench() {
     void qc.invalidateQueries({ queryKey: ["af-pools-status"] });
   };
 
+  const saveDraft = async (name: string, def: PoolDef) => {
+    if (!editing || !poolsQ.data || saving) return;
+    if (editing.draft.isNew && Object.hasOwn(poolsQ.data.pools, name)) {
+      setEditError("池名已存在，请换一个名称。");
+      return;
+    }
+    if (editing.revision !== poolsQ.data.revision) {
+      setEditError("配置已更新。请记录当前修改，关闭后重新编辑。");
+      return;
+    }
+    setSaving(true);
+    try {
+      const result = await updatePools({ ...poolsQ.data.pools, [name]: def }, editing.revision);
+      if (result.kind === "ok") {
+        setEditing(null);
+        setVerdict(null);
+        setSearch("");
+        setDegradedOnly(false);
+        refresh();
+      } else if (result.kind === "conflict") {
+        setEditError("其他设备更新了配置。请记录当前修改，关闭后重新编辑。");
+        refresh();
+      } else {
+        setEditError(result.kind === "invalid" ? result.issues.join("；") : "保存失败，请检查配置后重试。");
+      }
+    } catch (e) {
+      setEditError(apiErrorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   /** CAS 全域应用：next = 视图池表结构化副本经 mutate 后的下一态。 */
   const apply = async (mutate: (pools: Record<string, PoolDef>) => void) => {
     if (!poolsQ.data) return;
@@ -164,6 +201,7 @@ export function PoolsWorkbench() {
       if (!pool) return;
       if (value.startsWith("cand:")) {
         const cid = value.slice(5);
+        pool.candidates = displayOrder(pool.candidates);
         const i = pool.candidates.findIndex((c) => c.id === cid);
         if (i > 0) {
           const [c] = pool.candidates.splice(i, 1);
@@ -212,8 +250,10 @@ export function PoolsWorkbench() {
   return (
     <div className="af-product" style={{ maxWidth: "none" }} data-testid="workbench-pools">
       <Card
-        title="模型池控"
-        actions={<Badge tone="neutral">{visibleNames.length}/{names.length} 池</Badge>}
+        title="OpenAI 路由预估 · 首页调整立即生效"
+        actions={<><span className="af-product__muted">{visibleNames.length} / {names.length} 个池</span>
+          <button type="button" className="af-btn af-btn--primary" disabled={!poolsQ.data}
+            onClick={() => beginEdit()}>新建模型池</button></>}
       >
         <div className="af-sb__toolbar">
           <input
@@ -233,7 +273,7 @@ export function PoolsWorkbench() {
             />
             仅看降级中
           </label>
-          <span className="af-sb__toolbar" style={{ marginLeft: "auto" }}>
+          <span className="af-sb__toolbar" hidden={checked.size === 0} style={{ marginLeft: "auto" }}>
             <button type="button" className="af-btn" data-testid="sb-batch-local" disabled={checked.size === 0}
               onClick={() => setBatchPending({ location: "local" })}>批量切本地</button>
             <button type="button" className="af-btn" data-testid="sb-batch-cloud" disabled={checked.size === 0}
@@ -284,7 +324,7 @@ export function PoolsWorkbench() {
           <p className="af-product__muted">加载中…</p>
         ) : visibleNames.length === 0 ? (
           <p className="af-product__muted">
-            {names.length === 0 ? "尚无模型池——PUT /admin/pools 或经导入建立。" : "无匹配行（调整搜索/筛选）。"}
+            {names.length === 0 ? "点击「新建模型池」，选择模型并排列调用顺序。" : "无匹配行（调整搜索/筛选）。"}
           </p>
         ) : (
           <div className="af-sb">
@@ -292,11 +332,13 @@ export function PoolsWorkbench() {
               const pool = pools?.[name];
               if (!pool) return null;
               const sel = statusQ.data?.pools[name]?.openai;
-              const first = sel?.ordered[0]?.id;
+              const ordered = primarySorted(pool);
+              const hit = ordered.findIndex((item) => item.id === sel?.chosen?.id);
               const degraded = isDegraded(name);
               const existingKeys = new Set(pool.candidates.map(candidateLabel));
               return (
                 <div key={name} className="af-sb__row" data-testid={`sb-row-${name}`}>
+                  <header className="pool-head">
                   <input
                     type="checkbox"
                     aria-label={`勾选 ${name}`}
@@ -311,42 +353,57 @@ export function PoolsWorkbench() {
                   <div>
                     <div className="af-sb__name">
                       {name}
-                      {degraded && <Badge tone="warn">降级中</Badge>}
+                      <FallbackCell pool={pool} sel={sel} />
                     </div>
                     <div className="af-sb__hint af-product__muted">
-                      策略 {pool.strategy} · 预算 {pool.max_attempts} 次 / {pool.deadline_ms ?? 60000}ms ·
-                      {" "}{pool.allowed_locations.join("+")}{pool.allow_cross_location ? "（跨域兜底）" : ""}
+                      {ordered.length} 个模型 · {pool.strategy === "first_only" ? "固定首选" : "按顺序回退"} · 最多 {pool.max_attempts} 次 · {(pool.deadline_ms ?? 60000) / 1000} 秒 · {pool.allowed_locations.map((l) => l === "local" ? "本地" : l === "cloud" ? "云端" : l).join(" / ")}
+                      {pool.allow_cross_location && " · 允许跨来源"}
                     </div>
-                    {degraded && sel && (
-                      <p className="af-product__warn af-sb__hint" data-testid={`sb-fallback-hint-${name}`}>
-                        {[
-                          sel.chosen && first && sel.chosen.id !== first
-                            ? `首选未就绪 → 当前由 #2（${sel.chosen.id}）接流`
-                            : null,
-                          sel.error,
-                          ...sel.decisions.filter((d) => !d.included).map((d) => d.reason),
-                        ].filter(Boolean).join("；") || "当前实际接流与声明首选不一致"}
-                      </p>
-                    )}
                   </div>
+
+                  <label className="af-switch" aria-label={`启停 ${name}`}>
+                    <input
+                      type="checkbox"
+                      data-testid={`sb-toggle-${name}`}
+                      checked={pool.enabled}
+                      onChange={() => void apply((next) => { next[name].enabled = !next[name].enabled; })}
+                    />
+                    <span className="af-switch__track"><span className="af-switch__thumb" /></span>
+                  </label>
+                  </header>
+                  {degraded && sel && (
+                    <p className="af-product__warn af-sb__hint" data-testid={`sb-fallback-hint-${name}`}>
+                      {hit >= 0 ? `OpenAI 预计命中第 ${hit + 1} 位` : "预计命中其他候选"}
+                      {sel.decisions.filter((d) => !d.included).map((d) => " · " + d.reason).join("")}
+                    </p>
+                  )}
                   {queueOpen(name) && (
-                    <ol className="af-sb__hint" data-testid={`sb-queue-out-${name}`}>
-                      {primarySorted(pool).map((c) => {
+                    <ol className="pool-list" data-testid={`sb-queue-out-${name}`}>
+                      {ordered.map((c, index) => {
                         const d = sel?.decisions.find((x) => x.candidate_id === c.id);
                         return (
                           <li key={c.id}>
-                            {candidateLabel(c)} · 来源 {c.kind} · p{c.priority}
-                            {d && !d.included ? ` · ${d.reason}` : d ? " · 就绪" : ""}
-                            {" "}
+                            <span className="pool-rank">{String(index + 1).padStart(2, "0")}</span>
+                            <div className="pool-model" title={candidateLabel(c)}>
+                              <strong>{c.model_name || c.model_id || c.model || candidateLabel(c)}</strong>
+                              <small>{c.kind === "local" ? "本地" : c.kind === "cloud" ? "云端" : "配置源"}
+                                {c.provider || c.profile ? ` · ${c.provider || c.profile}` : ""}
+                                {index === 0 && " · 首选"}</small>
+                            </div>
+                            <span className="pool-state" data-hit={pool.enabled && c.enabled !== false && hit === index}>
+                              {c.enabled === false ? "候选已关闭" : !pool.enabled ? "暂停路由" : hit === index ? "预计命中" : d?.included ? "就绪" : d?.reason || "待确认"}
+                            </span>
+                            <div className="pool-moves" hidden={ordered.length < 2}>
                             <button type="button" className="af-btn" aria-label={`上移 ${candidateLabel(c)}`}
-                              data-testid={`sb-cand-up-${name}-${c.id}`}
+                              disabled={index === 0} data-testid={`sb-cand-up-${name}-${c.id}`}
                               onClick={() => reorderCand(name, { kind: "up", id: c.id })}>↑</button>
                             <button type="button" className="af-btn" aria-label={`下移 ${candidateLabel(c)}`}
-                              data-testid={`sb-cand-down-${name}-${c.id}`}
+                              disabled={index === ordered.length - 1} data-testid={`sb-cand-down-${name}-${c.id}`}
                               onClick={() => reorderCand(name, { kind: "down", id: c.id })}>↓</button>
                             <button type="button" className="af-btn" aria-label={`置首 ${candidateLabel(c)}`}
-                              data-testid={`sb-cand-top-${name}-${c.id}`}
+                              disabled={index === 0} data-testid={`sb-cand-top-${name}-${c.id}`}
                               onClick={() => reorderCand(name, { kind: "top", id: c.id })}>置首</button>
+                            </div>
                           </li>
                         );
                       })}
@@ -357,24 +414,15 @@ export function PoolsWorkbench() {
                       可服务模型：{servable[name]}
                     </p>
                   )}
-                  <label className="af-switch" aria-label={`启停 ${name}`}>
-                    <input
-                      type="checkbox"
-                      data-testid={`sb-toggle-${name}`}
-                      checked={pool.enabled}
-                      onChange={() => void apply((next) => { next[name].enabled = !next[name].enabled; })}
-                    />
-                    <span className="af-switch__track"><span className="af-switch__thumb" /></span>
-                  </label>
+                  <footer className="pool-tools">
                   <label className="af-sb__hint">
-                    主力
                     <select
                       className="af-select"
-                      data-testid={`sb-primary-${name}`}
+                      aria-label={`切换首选 ${name}`} data-testid={`sb-primary-${name}`}
                       value=""
                       onChange={(e) => promotePrimary(name, e.target.value)}
                     >
-                      <option value="">1 次点击切主力…</option>
+                      <option value="">切换首选…</option>
                       {primarySorted(pool).map((c) => (
                         <option key={c.id} value={`cand:${c.id}`}>
                           {candidateLabel(c)}（现 p{c.priority}）
@@ -385,11 +433,11 @@ export function PoolsWorkbench() {
                       ))}
                     </select>
                   </label>
-                  <FallbackCell pool={pool} sel={sel} />
+
                   <button
                     type="button"
                     className="af-btn"
-                    data-testid={`sb-queue-${name}`}
+                    aria-expanded={queueOpen(name)} data-testid={`sb-queue-${name}`}
                     onClick={() => toggleQueue(name)}
                   >
                     {queueOpen(name) ? "收起队列" : "展开队列"}
@@ -408,8 +456,10 @@ export function PoolsWorkbench() {
                     data-testid={`sb-orchestrate-${name}`}
                     onClick={() => { setDrawerPool(name); setDryruns(null); }}
                   >
-                    编排
+                    接入与测试
                   </button>
+                  <button type="button" className="af-btn" onClick={() => beginEdit(name)}>编辑模型池</button>
+                  </footer>
                 </div>
               );
             })}
@@ -417,14 +467,17 @@ export function PoolsWorkbench() {
         )}
       </Card>
 
+      {editing && (
+        <Drawer open onClose={() => { if (!saving) setEditing(null); }}
+          title={editing.draft.isNew ? "新建模型池" : `编辑 ${editing.draft.name}`} ariaLabel="模型池配置">
+          <PoolEditorPanel draft={editing.draft} catalog={catalogQ.data} saving={saving}
+            onCancel={() => setEditing(null)} onSave={saveDraft} error={editError} />
+        </Drawer>
+      )}
       {drawerPool && pools?.[drawerPool] && (
         <OrchestrateDrawer
           pool={drawerPool}
-          def={pools[drawerPool]}
-          catalog={catalogQ.data}
-          catalogKeys={catalogKeys}
           onClose={() => setDrawerPool(null)}
-          onApply={apply}
           onDryrun={() => void openDryrun(drawerPool)}
           dryrun={dryruns?.[drawerPool] ?? null}
           origin={origin}
@@ -449,59 +502,16 @@ function FallbackCell({ pool, sel }: {
   return <span className="af-sb__hint"><Badge tone="ok">主力直达</Badge></span>;
 }
 
-/** 右侧编排抽屉（双接入复制 / 预设 / 候选编辑 / 三协议 dry-run）。 */
 function OrchestrateDrawer(props: {
   pool: string;
-  def: PoolDef;
-  catalog: PoolsCatalog | undefined;
-  catalogKeys: string[];
   onClose: () => void;
-  onApply: (mutate: (pools: Record<string, PoolDef>) => void) => Promise<void>;
   onDryrun: () => void;
   dryrun: (DryRunResult | null)[] | null;
   origin: string;
 }) {
-  const { pool, def } = props;
+  const { pool } = props;
   const unified = buildConnectSnippet({ target: "openai", origin: props.origin, pool: null });
   const perPool = buildConnectSnippet({ target: "openai", origin: props.origin, pool });
-  const sorted = primarySorted(def);
-
-  const reorder = (cid: string, dir: -1 | 1) => {
-    // MP03：共享单写口（原内联 splice 收敛；no-op 不发 PUT）
-    void props.onApply((next) => {
-      const p = next[pool];
-      if (!p) return;
-      const moved = moveIfChanged(p.candidates, { kind: dir === -1 ? "up" : "down", id: cid });
-      if (moved) p.candidates = moved;
-    });
-  };
-  const moveToTop = (cid: string) => {
-    void props.onApply((next) => {
-      const p = next[pool];
-      if (!p) return;
-      const moved = moveIfChanged(p.candidates, { kind: "top", id: cid });
-      if (moved) p.candidates = moved;
-    });
-  };
-  const removeCand = (cid: string) => {
-    void props.onApply((next) => {
-      const p = next[pool];
-      if (!p) return;
-      p.candidates = p.candidates.filter((c) => c.id !== cid);
-      p.candidates.sort((a, b) => a.priority - b.priority);
-      p.candidates.forEach((c, k) => { c.priority = k + 1; });
-    });
-  };
-  const presetLocalFirst = () => {
-    void props.onApply((next) => {
-      const p = next[pool];
-      if (!p) return;
-      p.allowed_locations = ["local", "cloud"];
-      p.allow_cross_location = true;   // 本地优先·云端兜底预设
-    });
-  };
-
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [realTest, setRealTest] = useState<string | null>(null);
   const [openaiRun, anthropicRun] = props.dryrun ?? [null, null];
 
@@ -518,80 +528,18 @@ function OrchestrateDrawer(props: {
     }
   };
 
-  /** MP04（D4）：确认插入——append/first/position 三态经共享排序口落草稿。 */
-  const addPicked = (keys: string[], insert: PickerInsert) => {
-    void props.onApply((next) => {
-      const p = next[pool];
-      if (!p) return;
-      const built = keys
-        .map((k, i) => candidateFromCatalogKey(k, `cand-new-${Date.now()}-${i}`, 0))
-        .filter((x): x is NonNullable<typeof x> => x !== null);
-      const ordered = displayOrder(p.candidates);
-      const at = insert.mode === "append" ? ordered.length
-        : insert.mode === "first" ? 0
-        : Math.min(Math.max(insert.position, 1), ordered.length + 1) - 1;
-      p.candidates = [...ordered.slice(0, at), ...built, ...ordered.slice(at)];
-      p.candidates.forEach((c, k) => { c.priority = k + 1; });
-    });
-    setPickerOpen(false);
-  };
-
   return (
-    <Drawer open onClose={props.onClose} title={`编排 ${pool}`} ariaLabel={`编排 ${pool}`}>
+    <Drawer open onClose={props.onClose} title={`接入与测试 · ${pool}`} ariaLabel={`接入与测试 · ${pool}`}>
       <div data-testid="orch-drawer">
-        <h4 className="af-md__title">接入复制</h4>
+        <h4 className="af-md__title">接入地址</h4>
         <p className="af-sb__hint af-product__muted">统一入口（全池路由）</p>
         <pre className="af-try-output" data-testid="orch-copy-unified">{unified.endpoint_base}</pre>
         <p className="af-sb__hint af-product__muted">池独立入口（池锁定路由）</p>
         <pre className="af-try-output" data-testid="orch-copy-pool">{perPool.endpoint_base}</pre>
 
-        <h4 className="af-md__title">策略预设</h4>
-        <button type="button" className="af-btn" data-testid="orch-preset-local-first" onClick={presetLocalFirst}>
-          本地优先·云端兜底（allow_cross_location）
-        </button>
-
-        <h4 className="af-md__title">候选链（{sorted.length}）</h4>
-        <ol className="af-product__list">
-          {sorted.map((c, idx) => (
-            <li key={c.id}>
-              {candidateLabel(c)}（p{c.priority}）{" "}
-              <button type="button" className="af-btn" aria-label={`上移 ${candidateLabel(c)}`}
-                data-testid={`orch-cand-up-${pool}-${c.id}`}
-                disabled={idx === 0} onClick={() => reorder(c.id, -1)}>↑</button>
-              {" "}
-              <button type="button" className="af-btn" aria-label={`下移 ${candidateLabel(c)}`}
-                data-testid={`orch-cand-down-${pool}-${c.id}`}
-                disabled={idx === sorted.length - 1} onClick={() => reorder(c.id, 1)}>↓</button>
-              {" "}
-              <button type="button" className="af-btn" aria-label={`置首 ${candidateLabel(c)}`}
-                data-testid={`orch-cand-top-${pool}-${c.id}`}
-                disabled={idx === 0} onClick={() => moveToTop(c.id)}>置首</button>
-              {" "}
-              <button type="button" className="af-btn af-btn--danger"
-                data-testid={`orch-cand-remove-${pool}-${c.id}`}
-                onClick={() => removeCand(c.id)}>移除</button>
-            </li>
-          ))}
-        </ol>
-        <div className="af-conn__row">
-          <button type="button" className="af-btn" data-testid="orch-cand-pick"
-            onClick={() => setPickerOpen((v) => !v)}>
-            {pickerOpen ? "收起选择器" : "从全量目录选择（多选）"}
-          </button>
-        </div>
-        {pickerOpen && (
-          <CandidatePicker
-            catalog={props.catalog}
-            existingKeys={new Set(def.candidates.map((c) => candidateLabel(c)))}
-            onConfirm={addPicked}
-            onCancel={() => setPickerOpen(false)}
-            testPrefix="orch-candpick"
-          />
-        )}
-
         <h4 className="af-md__title">路由测试</h4>
         <p className="af-sb__hint af-product__muted">
-          模拟（dry-run）零推理；实发测试将产生真实调用（可能计费）——单独触发。
+          模拟不会调用模型。真实测试会发送一次请求，可能产生费用。
         </p>
         <button type="button" className="af-btn" data-testid={`orch-realtest-${pool}`}
           onClick={() => void runRealTest()}>
@@ -600,9 +548,9 @@ function OrchestrateDrawer(props: {
         {realTest && (
           <p className="af-sb__hint" data-testid={`orch-realtest-out-${pool}`}>{realTest}</p>
         )}
-        <h4 className="af-md__title">dry-run 模拟（三协议）</h4>
+        <h4 className="af-md__title">模拟三种协议的路由</h4>
         <button type="button" className="af-btn af-btn--primary" data-testid={`orch-dryrun-${pool}`} onClick={props.onDryrun}>
-          运行 dry-run
+          模拟路由
         </button>
         {props.dryrun && (
           <div data-testid={`orch-dryrun-out-${pool}`} className="af-sb__hint">

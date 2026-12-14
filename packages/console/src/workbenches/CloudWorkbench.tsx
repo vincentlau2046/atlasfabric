@@ -89,12 +89,16 @@ export function CloudWorkbench() {
       >
         <div className="af-md">
           <div className="af-md__list" data-testid="cloud-list">
-            <p className="af-sb__hint af-product__muted">远程厂商</p>
+            <p className="af-sb__hint af-product__muted">服务商</p>
             {providers.map((p) => (
               <button key={p.name} type="button"
                 className={`af-md__item${active === `provider:${p.name}` ? " is-active" : ""}`}
                 data-testid={`cloud-item-${p.name}`}
-                onClick={() => setSelected(`provider:${p.name}`)}>
+                onClick={(event) => {
+                      setSelected(`provider:${p.name}`);
+                      const detail = event.currentTarget.closest(".af-md")?.lastElementChild;
+                      if (window.innerWidth <= 900) requestAnimationFrame(() => detail?.scrollIntoView?.({ block: "start" }));
+                    }}>
                 <span className="af-md__title">
                   {p.display_name || p.name}
                   {p.enabled === false && <Badge tone="neutral">停用</Badge>}
@@ -107,7 +111,11 @@ export function CloudWorkbench() {
               <button key={prov} type="button"
                 className={`af-md__item${active === `oauth:${prov}` ? " is-active" : ""}`}
                 data-testid={`cloud-oauth-${prov}`}
-                onClick={() => setSelected(`oauth:${prov}`)}>
+                onClick={(event) => {
+                      setSelected(`oauth:${prov}`);
+                      const detail = event.currentTarget.closest(".af-md")?.lastElementChild;
+                      if (window.innerWidth <= 900) requestAnimationFrame(() => detail?.scrollIntoView?.({ block: "start" }));
+                    }}>
                 <span className="af-md__title">{prov} 账号池</span>
                 <span className="af-md__meta">
                   {oauthAccounts.filter((a) => (a.provider || "(unknown)") === prov).length} 账号 ·
@@ -115,7 +123,7 @@ export function CloudWorkbench() {
                 </span>
               </button>
             ))}
-            <p className="af-sb__hint af-product__muted">profiles / bindings 兼容项</p>
+            <p className="af-sb__hint af-product__muted">兼容配置</p>
             {(profilesQ.data?.rows ?? []).map((row) => (
               <div key={row.id} className="af-md__item" data-testid={`cloud-profile-${row.id}`} style={{ cursor: "default" }}>
                 <span className="af-md__title">{row.id} {row.enabled ? "" : <Badge tone="neutral">停用</Badge>}</span>

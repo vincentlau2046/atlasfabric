@@ -126,10 +126,10 @@ describe("S7-② Switchboard 高密度表", () => {
     renderBench();
     const row = await screen.findByTestId("sb-row-fabric-a");
     const queue = within(row).getByTestId("sb-queue-out-fabric-a");
-    expect(queue.textContent).toContain("local:lm-1");
-    expect(queue.textContent).toContain("来源 local");
-    expect(queue.textContent).toContain("cloud:prov/cm-1");
-    expect(queue.textContent).toContain("p1");
+    expect(within(queue).getByTitle("local:lm-1")).toHaveTextContent("lm-1");
+    expect(queue.textContent).toContain("本地");
+    expect(within(queue).getByTitle("cloud:prov/cm-1")).toHaveTextContent("cm-1");
+    expect(queue.textContent).toContain("首选");
     await user.click(within(row).getByTestId("sb-servable-fabric-a"));
     const out = await screen.findByTestId("sb-servable-out-fabric-a");
     expect(out.textContent).toContain("lm-1");
@@ -269,7 +269,12 @@ describe("S7-② 编排抽屉", () => {
     const drawer = await screen.findByTestId("orch-drawer");
     expect(drawer.textContent).toContain("/v1");
     expect(drawer.textContent).toContain("/pool/a/v1");  // S7g-2 剥一层
-    await user.click(screen.getByTestId("orch-preset-local-first"));
+    expect(within(drawer).queryByTestId("orch-preset-local-first")).toBeNull();
+    await user.keyboard("{Escape}");
+    await user.click(within(screen.getByTestId("sb-row-fabric-a")).getByRole("button", { name: "编辑模型池" }));
+    await user.selectOptions(screen.getByTestId("poledit-preset"), "local_first");
+    expect(puts).toHaveLength(0);
+    await user.click(screen.getByTestId("poledit-save"));
     await waitFor(() => expect(puts.length).toBe(1));
     const body = puts[0] as { pools: Record<string, { allow_cross_location: boolean; allowed_locations: string[] }> };
     expect(body.pools["fabric-a"].allow_cross_location).toBe(true);
@@ -282,9 +287,10 @@ describe("S7-② 编排抽屉", () => {
     const user = userEvent.setup();
     renderBench();
     await screen.findByTestId("sb-row-fabric-a");
-    await user.click(screen.getByTestId("sb-orchestrate-fabric-a"));
-    await screen.findByTestId("orch-drawer");
-    await user.click(screen.getByTestId("orch-cand-down-fabric-a-c1"));
+    await user.click(within(screen.getByTestId("sb-row-fabric-a")).getByRole("button", { name: "编辑模型池" }));
+    await user.click(screen.getByTestId("poledit-cand-down-c1"));
+    expect(puts).toHaveLength(0);
+    await user.click(screen.getByTestId("poledit-save"));
     await waitFor(() => expect(puts.length).toBe(1));
     const body = puts[0] as { pools: Record<string, { candidates: { id: string; priority: number }[] }> };
     expect(body.pools["fabric-a"].candidates.map((c) => c.id)).toEqual(["c2", "c1"]);
@@ -297,23 +303,24 @@ describe("S7-② 编排抽屉", () => {
     const user = userEvent.setup();
     renderBench();
     await screen.findByTestId("sb-row-fabric-a");
-    await user.click(screen.getByTestId("sb-orchestrate-fabric-a"));
-    await screen.findByTestId("orch-drawer");
-    await user.click(screen.getByTestId("orch-cand-pick"));
+    await user.click(within(screen.getByTestId("sb-row-fabric-a")).getByRole("button", { name: "编辑模型池" }));
+    await user.click(screen.getByTestId("poledit-pick"));
     // 已在池中：cloud:prov/cm-1 禁选标注
-    expect(screen.getByTestId("orch-candpick-inpool-cloud:prov/cm-1")).toBeInTheDocument();
-    const box = screen.getByTestId("orch-candpick-item-cloud:prov/cm-3") as HTMLInputElement;
+    expect(screen.getByTestId("poledit-pick-inpool-cloud:prov/cm-1")).toBeInTheDocument();
+    const box = screen.getByTestId("poledit-pick-item-cloud:prov/cm-3") as HTMLInputElement;
     expect(box.disabled).toBe(false);
     await user.click(box);
-    await user.selectOptions(screen.getByTestId("orch-candpick-insert-mode"), "first");
+    await user.selectOptions(screen.getByTestId("poledit-pick-insert-mode"), "first");
     // 取消零写入
-    await user.click(screen.getByTestId("orch-candpick-cancel"));
+    await user.click(screen.getByTestId("poledit-pick-cancel"));
     expect(puts.length).toBe(0);
     // 再开 → 选择 → 首位确认 → PUT 新候选在 #1
-    await user.click(screen.getByTestId("orch-cand-pick"));
-    await user.click(screen.getByTestId("orch-candpick-item-cloud:prov/cm-3"));
-    await user.selectOptions(screen.getByTestId("orch-candpick-insert-mode"), "first");
-    await user.click(screen.getByTestId("orch-candpick-confirm"));
+    await user.click(screen.getByTestId("poledit-pick"));
+    await user.click(screen.getByTestId("poledit-pick-item-cloud:prov/cm-3"));
+    await user.selectOptions(screen.getByTestId("poledit-pick-insert-mode"), "first");
+    await user.click(screen.getByTestId("poledit-pick-confirm"));
+    expect(puts).toHaveLength(0);
+    await user.click(screen.getByTestId("poledit-save"));
     await waitFor(() => expect(puts.length).toBe(1));
     const body = puts[0] as { pools: Record<string, { candidates: { id: string; priority: number; kind: string; provider?: string; model_id?: string }[] }> };
     const cands = body.pools["fabric-a"].candidates;
@@ -383,3 +390,22 @@ function stubBase(opts: { onPut?: unknown[]; dryRun?: unknown; status?: unknown;
     return jsonResponse({}, 404);
   }));
 }
+
+it("正式工作台可新建、取消和编辑，调序在保存时只提交一次", async () => {
+  const puts: unknown[] = [];
+  stubBase({ onPut: puts });
+  const user = userEvent.setup();
+  renderBench();
+  const row = await screen.findByTestId("sb-row-fabric-a");
+  await user.click(screen.getByRole("button", { name: "新建模型池" }));
+  expect(screen.getByTestId("poledit-name")).toBeVisible();
+  await user.click(screen.getByTestId("poledit-cancel"));
+  await user.click(within(row).getByRole("button", { name: "编辑模型池" }));
+  await user.selectOptions(screen.getByTestId("poledit-preset"), "cloud_first");
+  expect(puts).toHaveLength(0);
+  await user.click(screen.getByTestId("poledit-save"));
+  await waitFor(() => expect(puts).toHaveLength(1));
+  expect(puts[0]).toMatchObject({ expected_revision: 7, pools: { "fabric-a": {
+    candidates: [{ id: "c2", priority: 1 }, { id: "c1", priority: 2 }],
+  } } });
+});

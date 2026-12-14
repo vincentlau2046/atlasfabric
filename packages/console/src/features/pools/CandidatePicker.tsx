@@ -2,7 +2,7 @@
 // 标识、首位/指定位置/默认追加插入；取消零写入（D8），父面草稿天然保留。
 // 结果队列的实时预览由父面（持有完整队列）结合 pickKeys+insert 呈现。
 import { useMemo, useState } from "react";
-import { catalogKeysOf, type PoolsCatalog } from "../../api/pools";
+import { candidateFromCatalogKey, candidateLabel, catalogKeysOf, type PoolsCatalog } from "../../api/pools";
 
 export interface PickerInsert {
   mode: "append" | "first" | "position";
@@ -13,6 +13,7 @@ export function CandidatePicker(props: {
   catalog: PoolsCatalog | undefined;
   /** 已在池中的目录键集合——标注「已在池」，不可重复加入（D4）。 */
   existingKeys: Set<string>;
+  currentOrder?: string[];
   onConfirm: (keys: string[], insert: PickerInsert) => void;
   onCancel: () => void;
   testPrefix?: string;
@@ -30,8 +31,17 @@ export function CandidatePicker(props: {
     ? sourceKeys.filter((k) => k.toLowerCase().includes(query.trim().toLowerCase()))
     : sourceKeys;
 
+  const order = props.currentOrder ?? Array.from(props.existingKeys);
+  const at = insert.mode === "append" ? order.length : insert.mode === "first" ? 0 : insert.position - 1;
+  const preview = [...order.slice(0, at), ...picked, ...order.slice(at)];
+  const valid = insert.mode !== "position" || (Number.isInteger(Number(posText)) && Number(posText) >= 1
+    && Number(posText) <= order.length + 1);
+  const alreadyAdded = (key: string) => {
+    const candidate = candidateFromCatalogKey(key, "preview", 1);
+    return props.existingKeys.has(key) || (!!candidate && props.existingKeys.has(candidateLabel(candidate)));
+  };
   const toggle = (k: string) => {
-    if (props.existingKeys.has(k)) return; // 已在池中不可重复加入（D4）
+    if (alreadyAdded(k)) return; // 已在池中不可重复加入（D4）
     setPicked((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
   };
 
@@ -61,7 +71,7 @@ export function CandidatePicker(props: {
       </div>
       <ul data-testid={`${prefix}-list`} style={{ maxHeight: 220, overflowY: "auto", margin: 0, paddingLeft: 16 }}>
         {visible.map((k) => {
-          const inPool = props.existingKeys.has(k);
+          const inPool = alreadyAdded(k);
           return (
             <li key={k}>
               <label className="af-conn__check">
@@ -111,22 +121,25 @@ export function CandidatePicker(props: {
         )}
       </div>
       {picked.length > 0 && (
-        <p className="af-sb__hint af-product__muted" data-testid={`${prefix}-preview`}>
-          预览：新增 {picked.length} 项——{insert.mode === "append"
-            ? "追加到队尾"
-            : insert.mode === "first" ? "插入队列首位" : `插入第 ${insert.position} 位`}（确认前完整队列在父面预览）
-        </p>
+        <div className="af-sb__hint" data-testid={`${prefix}-preview`} aria-live="polite">
+          {valid ? <>
+            调整后顺序 · 新增 {picked.length} 项
+            <ol>{preview.map((key, index) => (
+              <li key={index}>{index >= at && index < at + picked.length ? <strong>{key} · 新增</strong> : key}</li>
+            ))}</ol>
+          </> : <span role="alert">请输入 1 到 {order.length + 1} 之间的整数</span>}
+        </div>
       )}
       <div className="af-conn__row">
         <button
-          type="button" className="af-btn af-btn--primary" disabled={picked.length === 0}
+          type="button" className="af-btn af-btn--primary" disabled={picked.length === 0 || !valid}
           data-testid={`${prefix}-confirm`}
           onClick={() => props.onConfirm(picked, insert)}
         >加入候选（{picked.length}）</button>
         <button type="button" className="af-btn" data-testid={`${prefix}-cancel`} onClick={props.onCancel}>
           取消
         </button>
-        <span className="af-sb__hint af-product__muted">取消零写入；进入选择器前的草稿保留。</span>
+        <span className="af-sb__hint af-product__muted">取消选择不会修改队列。</span>
       </div>
     </div>
   );
