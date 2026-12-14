@@ -35,7 +35,7 @@ class H(BaseHTTPRequestHandler):
         if body:
             self.wfile.write(body)
     def do_GET(self):
-        scen = open(scen_path).read() if __import__("os").path.exists(scen_path) else "up"
+        scen = open(scen_path).read().strip() if __import__("os").path.exists(scen_path) else "stall"
         if ".tgz" in self.path:
             if scen == "art404":
                 self._send(404, b'{"error":"Not found"}')
@@ -72,7 +72,12 @@ PROBE_D1="$SCRIPT_DIR/release-probe.sh"
 RELEASE_PROBE_STEP=1 bash "$PROBE_D1" 0.1.99 --skip-install --timeout 6 \
   --registry "http://127.0.0.1:$D1_PORT" >"$T/d1a.log" 2>&1 &
 D1_P1=$!
-sleep 2
+# 确定时序：等 probe 日志出现「①元数据在册」（≤8s）再断网——CI npm 冷启慢
+# 不得让断网先于元数据确认（否则探针死于元数据期=测不到制品挂起面）
+for _ in $(seq 1 80); do
+  grep -q "①元数据在册" "$T/d1a.log" 2>/dev/null && break
+  sleep 0.1
+done
 kill "$D1_SRV" 2>/dev/null || true
 wait "$D1_P1" || D1_RC1=$?
 D1_RC1=${D1_RC1:-0}

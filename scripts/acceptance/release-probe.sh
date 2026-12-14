@@ -61,10 +61,14 @@ while [ "$SECONDS" -lt "$DEADLINE" ]; do
       GOT_META=true; META_NOTE="在册（第 ${TRIES} 试）"
       # ②制品可取
       # 注意：-f 下 HTTP 错误态也会经 -w 打印码再以非零退出——码与失败分开取，防拼接
-    CODE="$(curl -sfL --max-time 60 -o "$TMP" -w '%{http_code}' "$TARBALL_URL" 2>/dev/null)" || true
+    # 双坑注记：①-f 下 HTTP 错误态也经 -w 先印码再非零退出（防拼接）；
+    # ②制品可取=**传输完成**（curl exit 0）而非「见到 200 头」——200 头后挂起
+    # 的传输（d1 景1 实证）exit 28/56 且 -w 仍印 200，入账即假绿。
+    CODE="$(curl -sfL --max-time 60 -o "$TMP" -w '%{http_code}' "$TARBALL_URL" 2>/dev/null)"
+    CURL_RC=$?   # 传输退出码（28=超时/56=reset…）；本探针仅 set -u，直取无碍
     [ -n "$CODE" ] || CODE=curl-err
-      ART_NOTE="末次 HTTP=${CODE}（第 ${TRIES} 试）"
-      if [ "$CODE" = "200" ]; then
+      ART_NOTE="末次 HTTP=${CODE}（传输rc=${CURL_RC}，第 ${TRIES} 试）"
+      if [ "$CODE" = "200" ] && [ "$CURL_RC" -eq 0 ]; then
         GOT_ART=1
         # ③散列一致
         GOT="$(hash_file "$TMP")"
