@@ -6,6 +6,20 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.35] - 2026-12-15（Q03 模型池与路由）
+
+### 新增
+- **上游鉴权 scheme 可配置**（#21 契约①）：per-provider `anthropic_auth: x-api-key(缺省)|bearer`——anthropic 原生面（直通/反向桥）与探针面按 scheme 选头；池/直路/OAuth 切号/探针四站单写口（`cloud.apply_upstream_auth`），缺省=现行为逐字节不变；仅认 Bearer 的 MaaS 网关（#21 真实故障：x-api-key 恒 401）经 provider 编辑器下拉或 API 可配。binding/profile 面同字段。
+- **N13 媒体回落（裁 a）**：带图请求排除显式声明 `supports_vision: false` 的云候选（`vision_unsupported` 排除族）；caps 未知不排除（保守缺省）；local 候选不适用。
+- **console**：provider 编辑器增「Anthropic 鉴权头」下拉（x-api-key 缺省 | Authorization: Bearer）。
+
+### 契约出证
+- anthropic 原生面响应形状矩阵：passthrough SSE×双 scheme 逐字节透传（池/直路双面）+`anthropic-version` 恒发钉死（协议版本头，两 scheme 同发）。
+- 六核对面矩阵（选择/写入/重读/试算/实发/请求记录 × 失效候选/媒体回落/含斜杠 ID/同名跨源/开关策略）全格有锚；含斜杠物理模型 ID 三面补例；#7 池 429 双零痕迹出证（账号冷却账本+跨请求冷却面均零写）。
+
+### 变更
+- known-limitations #2 行号修正（T6 终修漂移）；#3 契约钉死（floor 变更留 Q09）；#7 出证完成（O5 窗口联动裁决仍开放）。
+
 ## [0.1.34] - 2026-12-14（Q13 发布链韧性 + 0.1.33 验收收口）
 
 ### 新增
