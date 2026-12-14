@@ -16,8 +16,9 @@ FO_PORT=9191   # 块4 步 30：池次选桩
 DUAL_PORT=9192 # 块7 O1 步 32：/pool 路径入口桩（S4 双入口冒烟）
 RL_PORT=9193   # 块10 O4 步 35：限流响应头桩（ratelimit 模式）
 D1_PORT=9194   # Q13 T2（0.1.34 #142）：发布链韧性仿真 stub registry（d1-release）
+D2_PORT=9195   # Q13 T5（0.1.34 #142）：同件升级与恢复演练网关口（d2-upgrade-paths）
 OAUTH_PORT=""  # 步 35：合成 OAuth 桩实际端口（随机端口 stdout 取；套件内赋值）
-export TGZ GW_PORT STUB_PORT PF_PORT FO_PORT DUAL_PORT RL_PORT OAUTH_PORT D1_PORT
+export TGZ GW_PORT STUB_PORT PF_PORT FO_PORT DUAL_PORT RL_PORT OAUTH_PORT D1_PORT D2_PORT
 
 # M1（#124 Mac 复验）：此处先于 lib.sh source（lib source 时即需 ${T}），
 # 不可用 lib 的 fatal_exit——行为对齐（FATAL+exit 2），不等账本面。
