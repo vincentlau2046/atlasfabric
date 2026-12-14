@@ -124,10 +124,13 @@ def backup_data_root(root: Path) -> Path:
                 shutil.copy2(src, dst)
                 members[rel] = True
                 # SQLite -wal 成对副本：未 checkpoint 的已提交帧随快照保留
-                # （安全复审⑤；-shm 不拷，打开时由 SQLite 自行重建）
+                # （安全复审⑤；-shm 不拷，打开时由 SQLite 自行重建）。
+                # 0.1.31 D1（F01）：成员入 manifest——restore 侧据此回填
+                # 同代 wal（此前只捕不回，未 checkpoint 帧被静默丢弃）。
                 wal = src.with_name(src.name + "-wal")
                 if wal.is_file():
                     shutil.copy2(wal, tmp / (rel + "-wal"))
+                    members[rel + "-wal"] = True
             else:
                 members[rel] = False
         # A2（安全评审 #10 收编）：secrets 域逐文件动态入代——
@@ -209,9 +212,24 @@ def restore_data_root(root: Path, backup: Path) -> None:
         # A2：secrets 成员（动态文件名）从 manifest 逐条对账
         manifest.update({rel: bool(raw.get(rel)) for rel in raw
                          if rel.startswith("secrets/")})
+        # 0.1.31 D1（F01）：wal 成员入对账——仅接受受管存储的精确 wal 形；
+        # 其余 *-wal 形条目=清单不可信，fail-closed（同 secrets 少记判则）。
+        _managed = set(MANAGED_STORES)
+        for rel in raw:
+            if rel.endswith("-wal") and not rel.startswith("secrets/"):
+                if rel[:-4] not in _managed:
+                    raise ValueError(f"备份 manifest wal 条目越界：{rel}")
+                manifest[rel] = bool(raw.get(rel))
+                # wal 成员以主库成员在册为前提（无库之 wal=世代不自洽）
+                if manifest[rel] and not manifest.get(rel[:-4]):
+                    raise ValueError(f"备份 manifest wal 无主库成员：{rel}")
     else:
         # 旧格式备份（无 manifest）：按备份内实际文件对账
         manifest = {rel: (backup / rel).is_file() for rel in MANAGED_STORES}
+        # 0.1.31 D1：旧代 wal 按文件在位对账（配对语义与新一代一致）
+        for rel in MANAGED_STORES:
+            if manifest.get(rel) and (backup / (rel + "-wal")).is_file():
+                manifest[rel + "-wal"] = True
         sec_b = backup / "secrets"
         if sec_b.is_dir():
             for p in sec_b.rglob("*"):
@@ -253,6 +271,17 @@ def restore_data_root(root: Path, backup: Path) -> None:
             except BaseException:
                 tmp.unlink(missing_ok=True)
                 raise
+            # 0.1.31 D1（F01）：同代 -wal 跟回（先库后 wal，同代配对自洽）
+            # ——未 checkpoint 已提交帧随对存续；-shm 不回填（打开时重建）。
+            if manifest.get(rel + "-wal"):
+                wsrc = backup / (rel + "-wal")
+                wtmp = dst.with_name(f"{dst.name}-wal.restore-{os.getpid()}")
+                try:
+                    shutil.copy2(wsrc, wtmp)
+                    os.replace(wtmp, Path(str(dst) + "-wal"))
+                except BaseException:
+                    wtmp.unlink(missing_ok=True)
+                    raise
         else:
             dst.unlink(missing_ok=True)
     # A2：secrets 世代对账——备份在册的回填；目标有而备份无的（快照后新增槽位）
