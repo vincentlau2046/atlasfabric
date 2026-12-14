@@ -84,7 +84,7 @@ export function SettingsWorkbench() {
         {s && (
           <>
             <Badge tone={s.policy === "all" ? "info" : s.policy === "off" ? "warn" : "neutral"}>
-              策略 {s.policy ?? "未设置"}
+              {s.policy === "all" ? "全部请求鉴权" : s.policy === "off" ? "新策略关闭" : s.policy ?? "未设置"}
             </Badge>
             <Badge tone={s.active ? "ok" : "crit"}>{s.active ? "密钥存储可用" : "未初始化"}</Badge>
             <Badge tone={s.enforced ? "ok" : "neutral"}>{s.enforced ? "已拦截" : "未拦截"}</Badge>
@@ -97,9 +97,10 @@ export function SettingsWorkbench() {
         {s && (
           <>
             <div className="af-conn__row">
-              <Button variant="primary" disabled={busy} onClick={() => void onEnable(true)}>开启鉴权（policy all）</Button>
-              <Button disabled={busy} onClick={() => void onEnable(false)}>关闭新策略（policy off）</Button>
+              <Button variant="primary" disabled={busy} onClick={() => void onEnable(true)}>开启鉴权</Button>
+              <Button disabled={busy} onClick={() => void onEnable(false)}>关闭新策略</Button>
             </div>
+            <p className="af-product__muted">开启前，请先为客户端配置有效密钥，避免调用中断。</p>
             <table className="af-table">
               <thead><tr><th>ID</th><th>名称</th><th>创建时间</th><th></th></tr></thead>
               <tbody>
@@ -120,7 +121,7 @@ export function SettingsWorkbench() {
             </table>
             <div className="af-conn__row">
               <Button variant="primary" data-testid="settings-key-create" disabled={busy} onClick={() => void onCreate()}>
-                签发新密钥（sk-af-*）
+                创建访问密钥
               </Button>
             </div>
           </>
@@ -140,11 +141,11 @@ export function SettingsWorkbench() {
 
       <TryBench tryKey={tryKey} onKeyChange={setTryKey} />
 
-      <Card title="高级诊断（默认折叠）">
+      <Card title="高级诊断">
         <button type="button" className="af-fold__toggle" data-testid="settings-advanced-toggle"
           aria-expanded={advancedOpen}
           onClick={() => setAdvancedOpen((v) => !v)}>
-          {advancedOpen ? "▾" : "▸"} .integrity.json 六域 / InferFabric 配置导入 / reconcile·reset
+          {advancedOpen ? "▾" : "▸"} 检查配置完整性、导入配置或维护引擎
         </button>
         {advancedOpen && (
           <div className="af-fold__body">

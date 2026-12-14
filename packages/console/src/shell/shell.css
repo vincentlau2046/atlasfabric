@@ -201,3 +201,48 @@
   overflow: auto;
   margin: 8px 0 0;
 }
+
+/* The navigation and the work area shrink independently. */
+.af-shell__side { position: sticky; top: 0; height: 100vh; flex-basis: 204px; padding: 32px 16px 20px; background: var(--surface); }
+.af-shell__brand { margin: 0 8px 30px; font-size: 16px; letter-spacing: -.4px; }
+.af-shell__nav { gap: 5px; }
+.af-shell__navbtn { gap: 13px; padding: 12px 14px; color: var(--ink-2); font-size: 14px; }
+.af-shell__navbtn.is-active { color: var(--accent); background: color-mix(in srgb,var(--accent) 9%,transparent); }
+.af-shell__theme { margin-top: auto; }
+.af-shell__foot { margin: 6px 0 0; text-align: center; }
+.af-shell__main { box-sizing: border-box; min-width: 0; margin-inline: auto; padding: 30px clamp(20px,3.2vw,54px) 64px; }
+.page-title { font-size: 25px; line-height: 1.4; letter-spacing: -.03em; margin: 0 0 21px; }
+.af-product { grid-template-columns: minmax(0,1fr); gap: 20px; overflow-wrap: anywhere; }
+.af-product :is(.af-card,.af-card__head,.af-card__actions,.af-md>*,.af-grid2>*,.af-conn__row>*) { min-width: 0; }
+.af-product .af-card { padding: 21px 23px; border-radius: 12px; box-shadow: none; }
+.af-product .af-card__head { flex-wrap: wrap; margin-bottom: 16px; gap: 10px; }
+.af-product .af-card__actions { flex-wrap: wrap; align-items: center; gap: 12px; font-size: 13px; }
+.af-product .af-card__title { font-size: 16px; }
+.af-product :is(input,select,textarea,pre) { max-width: 100%; box-sizing: border-box; }
+.af-shell :is(button,select,input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.af-shell input[type=checkbox] { accent-color: var(--accent); }
+.af-product .af-btn { border-radius: 7px; min-height: 32px; padding-inline: 12px; }
+.af-product .af-md__item { padding: 13px; border: 0; border-radius: 5px; gap: 5px; }
+.af-product .af-md__list { gap: 3px; grid-template-columns: minmax(0,1fr); }
+.af-product .af-md__item.is-active { box-shadow: inset 3px 0 var(--accent); }
+.af-product .af-md__item:hover { background: var(--surface-2); }
+.usage-scroll { max-width: 100%; overflow-x: auto; }
+.usage-scroll .af-table { min-width: 540px; overflow-wrap: normal; }
+.usage-scroll :is(td,th):first-child { position: sticky; left: 0; background: var(--surface); overflow-wrap: anywhere; min-width: 85px; }
+@media(max-width: 900px) {
+  .af-shell { flex-direction: column; }
+  .af-shell__side { position: static; flex: none; height: auto; width: 100%; display: grid; grid-template-columns: 1fr auto; padding: 12px 16px; border: 0; border-bottom: 1px solid var(--border); }
+  .af-shell__brand,.af-shell__theme { margin: 0; width: auto; }
+  .af-shell__nav { grid-column: 1/-1; grid-row: 2; display: grid; grid-template-columns: repeat(6,1fr); gap: 2px; }
+  .af-shell__navbtn { padding: 9px 0; gap: 6px; justify-content: center; font-size: 13px; }
+  .af-shell__foot { display: none; }
+  .af-shell__main { width: 100%; padding: 20px 14px 48px; }
+  .page-title { margin-bottom: 14px; font-size: 21px; }
+  .af-product .af-card { padding: 15px; }
+  .af-product :is(.af-md,.af-grid2) { grid-template-columns: minmax(0,1fr); }
+}
+@media(max-width: 610px) {
+  .af-shell__nav { grid-template-columns: repeat(3,1fr); }
+  .af-product .af-seg { flex-wrap: wrap; }
+  .af-product .af-conn__row { row-gap: 10px; }
+}

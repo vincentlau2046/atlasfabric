@@ -271,7 +271,7 @@ export function LocalWorkbench() {
           <p className="af-product__muted" role="alert">读取引擎配置失败：{apiErrorMessage(configQ.error)}</p>
         ) : ids.length === 0 ? (
           <p className="af-product__muted">
-            尚无引擎声明——经能力包安装或 PUT /admin/engines 建立；能力包目录见下方。
+            尚无引擎声明。请在下方选择适配本机的能力包，安装后即可配置模型。
           </p>
         ) : (
           <div className="af-md" data-testid="local-master">
@@ -285,7 +285,11 @@ export function LocalWorkbench() {
                     type="button"
                     className={`af-md__item${activeId === id ? " is-active" : ""}`}
                     data-testid={`engine-item-${id}`}
-                    onClick={() => setSelected(id)}
+                    onClick={(event) => {
+                      setSelected(id);
+                      const detail = event.currentTarget.closest(".af-md")?.lastElementChild;
+                      if (window.innerWidth <= 900) requestAnimationFrame(() => detail?.scrollIntoView?.({ block: "start" }));
+                    }}
                   >
                     <span className="af-md__title">
                       {id}
@@ -424,7 +428,7 @@ export function LocalWorkbench() {
                       <Badge tone="info">原生推荐</Badge>
                     </span>
                   )}
-                  {e.synthetic_placeholder && <Badge tone="warn">占位条目（须 image_override）</Badge>}
+                  {e.synthetic_placeholder && <Badge tone="warn">需指定镜像</Badge>}
                 </div>
                 <div className="af-sb__hint af-product__muted">
                   {e.pack_id} · 平台 {(e.platforms ?? ["全平台"]).join("/")} · {e.summary ?? ""}
@@ -433,7 +437,7 @@ export function LocalWorkbench() {
               <input
                 className="af-input"
                 style={{ width: 200 }}
-                placeholder="image_override（占位条目必填）"
+                placeholder="镜像地址（按需填写）"
                 aria-label={`image_override ${e.pack_id}`}
                 data-testid={`pack-override-${e.pack_id}`}
                 value={overrides[e.pack_id] ?? ""}

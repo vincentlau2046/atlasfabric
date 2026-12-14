@@ -73,3 +73,13 @@ describe("MP04 候选选择器", () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 });
+
+it("加入前展示插入后的完整顺序，更改插入位置立即更新", async () => {
+  const user = userEvent.setup();
+  renderPicker();
+  await user.click(screen.getByTestId("candpick-item-cloud:prov/cm-1"));
+  const preview = screen.getByTestId("candpick-preview");
+  expect(preview).toHaveTextContent(/cm-2.*cm-1/);
+  await user.selectOptions(screen.getByTestId("candpick-insert-mode"), "first");
+  expect(preview).toHaveTextContent(/cm-1.*cm-2/);
+});

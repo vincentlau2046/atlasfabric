@@ -179,6 +179,42 @@ export function StatusWorkbench() {
           releasePending={runtimeQ.isFetching} />
       </Card>
 
+
+
+      <div className="af-grid2">
+        <Card title="近 1h 流量">
+          {one ? (
+            <dl className="af-product__kv" data-testid="traffic-1h">
+              <div><dt>请求</dt><dd className="af-num">{one.totals.requests}</dd></div>
+              <div><dt>成功率</dt><dd className="af-num">{successRate}%</dd></div>
+              <div><dt>Token 缓存命中率</dt><dd className="af-num">{cacheHit === null ? "—" : `${cacheHit}%`}</dd></div>
+              <div><dt>TTFT p50</dt><dd className="af-num">{ttftLabel}</dd></div>
+              <div><dt>错误率</dt><dd className="af-num">{(one.totals.error_rate * 100).toFixed(1)}%</dd></div>
+            </dl>
+          ) : (
+            <p className="af-product__muted">加载中…</p>
+          )}
+        </Card>
+
+        <Card title="近 7 天调用趋势">
+          <div className="af-trend" data-testid="trend-strip">
+            {TREND_WINDOWS.map(({ window, label }) => {
+              const n = trendQs[window].data?.totals.requests ?? 0;
+              return (
+                <div key={window} className="af-trend__col">
+                  <div className="af-trend__barbox">
+                    <div className="af-trend__bar" style={{ height: `${Math.max(4, (n / trendMax) * 100)}%` }} />
+                  </div>
+                  <span className="af-num af-trend__n">{n}</span>
+                  <span className="af-trend__label">{label}</span>
+                </div>
+              );
+            })}
+          </div>
+          <p className="af-product__muted">口径 = 网关窗口聚合（1h/24h/今日自然窗/7d）；逐日序列端点未提供。</p>
+        </Card>
+      </div>
+
       <Card title="一键接入">
         <div className="af-conn__targets" role="tablist" aria-label="接入目标">
           {CONNECT_TARGETS.map((t) => (
@@ -226,40 +262,6 @@ export function StatusWorkbench() {
           </span>
         </div>
       </Card>
-
-      <div className="af-grid2">
-        <Card title="近 1h 流量">
-          {one ? (
-            <dl className="af-product__kv" data-testid="traffic-1h">
-              <div><dt>请求</dt><dd className="af-num">{one.totals.requests}</dd></div>
-              <div><dt>成功率</dt><dd className="af-num">{successRate}%</dd></div>
-              <div><dt>Token 缓存命中率</dt><dd className="af-num">{cacheHit === null ? "—" : `${cacheHit}%`}</dd></div>
-              <div><dt>TTFT p50</dt><dd className="af-num">{ttftLabel}</dd></div>
-              <div><dt>错误率</dt><dd className="af-num">{(one.totals.error_rate * 100).toFixed(1)}%</dd></div>
-            </dl>
-          ) : (
-            <p className="af-product__muted">加载中…</p>
-          )}
-        </Card>
-
-        <Card title="近 7 天调用趋势">
-          <div className="af-trend" data-testid="trend-strip">
-            {TREND_WINDOWS.map(({ window, label }) => {
-              const n = trendQs[window].data?.totals.requests ?? 0;
-              return (
-                <div key={window} className="af-trend__col">
-                  <div className="af-trend__barbox">
-                    <div className="af-trend__bar" style={{ height: `${Math.max(4, (n / trendMax) * 100)}%` }} />
-                  </div>
-                  <span className="af-num af-trend__n">{n}</span>
-                  <span className="af-trend__label">{label}</span>
-                </div>
-              );
-            })}
-          </div>
-          <p className="af-product__muted">口径 = 网关窗口聚合（1h/24h/今日自然窗/7d）；逐日序列端点未提供。</p>
-        </Card>
-      </div>
 
       <Card title="今日活跃模型分布">
         <div data-testid="today-models">

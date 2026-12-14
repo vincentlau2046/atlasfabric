@@ -13,12 +13,21 @@ import "./shell.css";
  * 旧 src/islands/* 暂留不删（R-O5-2，旧 IF 宿主兼容）——主壳只挂六工作台。 */
 const ZONES: { route: string; label: string }[] = [
   { route: "status", label: "网关总览" },
-  { route: "pools", label: "模型池控" },
+  { route: "pools", label: "模型池" },
   { route: "local", label: "本地推理" },
   { route: "cloud", label: "云端接入" },
   { route: "usage", label: "用量观测" },
   { route: "settings", label: "系统设置" },
 ];
+
+const icons: Record<string, string> = {
+  status: "M2 12h5l3-8 4 16 3-8h5",
+  pools: "m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+  local: "M4 4h16v12H4zM12 16v4m-5 0h10",
+  cloud: "M6 18a4 4 0 0 1 0-8 6 6 0 0 1 12-1 4.5 4.5 0 0 1 0 9z",
+  usage: "M4 20V10m8 10V4m8 16v-7",
+  settings: "M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zm6 10h4v4h-4z",
+};
 
 const WORKBENCHES: Record<string, () => JSX.Element> = {
   status: () => <StatusWorkbench />,
@@ -64,11 +73,16 @@ export function Shell() {
           {ZONES.map((z) => (
             <button
               key={z.route}
+              aria-current={active === z.route ? "page" : undefined}
               type="button"
               data-testid={`nav-${z.route}`}
               className={`af-shell__navbtn${active === z.route ? " is-active" : ""}`}
               onClick={() => navigate(z.route)}
             >
+              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
+                stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
+                <path d={icons[z.route]} />
+              </svg>
               {z.label}
             </button>
           ))}
@@ -87,6 +101,7 @@ export function Shell() {
         </footer>
       </aside>
       <main className="af-shell__main">
+        <h2 className="page-title">{ZONES.find((z) => z.route === active)?.label}</h2>
         <Workbench />
       </main>
     </div>

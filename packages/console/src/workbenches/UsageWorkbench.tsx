@@ -200,7 +200,7 @@ export function UsageWorkbench() {
       ) : (
         <>
           <Card title={<span data-testid="by-pool-title">模型池聚合性能（by_pool · 用户视角）</span>}>
-            <table className="af-table" data-testid="by-pool-table">
+            <div className="usage-scroll" tabIndex={0}><table className="af-table" data-testid="by-pool-table">
               <thead>
                 <tr>
                   <th>池</th><th>总请求</th><th>成功率</th><th>主力直达</th><th>自动兜底</th>
@@ -215,11 +215,11 @@ export function UsageWorkbench() {
                   <tr><td colSpan={8}>窗口内无池路由请求（{metrics?.by_pool_note ?? "口径：仅 pool_summary 在场行"}）。</td></tr>
                 )}
               </tbody>
-            </table>
+            </table></div>
           </Card>
 
           <Card title={<span data-testid="by-model-title">物理模型用量（by_model · 模型本身）</span>}>
-            <table className="af-table" data-testid="by-model-table">
+            <div className="usage-scroll" tabIndex={0}><table className="af-table" data-testid="by-model-table">
               <thead>
                 <tr>
                   <th>模型（物理落点）</th><th>调用</th><th>错误</th>
@@ -241,7 +241,7 @@ export function UsageWorkbench() {
                   <tr><td colSpan={6}>窗口内无模型调用。</td></tr>
                 )}
               </tbody>
-            </table>
+            </table></div>
           </Card>
         </>
       )}
@@ -252,7 +252,7 @@ export function UsageWorkbench() {
             行骨架计数面（ts/route/status/耗时/tokens）——逐跳轨迹与身份列接入钥匙后可见。
           </p>
         )}
-        <table className="af-table" data-testid="requests-table">
+        <div className="usage-scroll" tabIndex={0}><table className="af-table" data-testid="requests-table">
           <thead>
             <tr><th></th><th>时间</th><th>路由</th><th>状态</th><th>耗时</th><th>TTFT</th><th>Tokens 入/出</th></tr>
           </thead>
@@ -268,7 +268,7 @@ export function UsageWorkbench() {
             ))}
             {requests.length === 0 && <tr><td colSpan={7}>窗口内暂无请求。</td></tr>}
           </tbody>
-        </table>
+        </table></div>
       </Card>
 
       <Card title="异常事件">
