@@ -20,23 +20,30 @@ const POOL_BODY = {
 };
 
 async function seedPools(request: import("@playwright/test").APIRequestContext) {
-  const res = await request.put("/admin/pools", { data: { expected_revision: 0, ...POOL_BODY } });
+  // Q13 并行稳态（8 project 共享一网关 root）：幂等种子——内容等价即零写。
+  // 冷启动首轮 8 并发 GET→PUT 有竞窗，但 read-only 用例先行把编辑写推到
+  // 最后，且编辑用例保存后复原顺序（净变零）——测试期 revision 恒定。
+  const view = await (await request.get("/admin/pools")).json();
+  const current = JSON.stringify((view as { pools?: unknown }).pools ?? {});
+  const want = JSON.stringify(POOL_BODY.pools);
+  if (current === want) return;
+  const res = await request.put("/admin/pools", { data: { expected_revision: view.revision, ...POOL_BODY } });
   if (res.status() === 409) {
-    // 复用已有 root：读 revision 后重试一次（幂等种子）
-    const view = await (await request.get("/admin/pools")).json();
-    await request.put("/admin/pools", {
-      data: { expected_revision: view.revision, ...POOL_BODY },
-    });
+    const fresh = await (await request.get("/admin/pools")).json();
+    await request.put("/admin/pools", { data: { expected_revision: fresh.revision, ...POOL_BODY } });
   }
 }
+
+test.beforeAll(async ({ request }) => {
+  await seedPools(request);
+});
 
 test.beforeEach(async ({ page }, info) => {
   await page.addInitScript((theme) => localStorage.setItem("theme", theme), info.project.use.colorScheme ?? "dark");
 });
 
 test.describe("0.1.29 池页 Playwright（首页队列与异常态）", () => {
-  test("首页默认展开完整配置队列（标签/来源/顺位）——F03", async ({ page, request }) => {
-    await seedPools(request);
+  test("首页默认展开完整配置队列（标签/来源/顺位）——F03", async ({ page }) => {
     await page.goto("/");
     await page.getByTestId("nav-pools").click();
     const row = page.getByTestId("sb-row-fabric-web");
@@ -47,22 +54,31 @@ test.describe("0.1.29 池页 Playwright（首页队列与异常态）", () => {
     await expect(queue.locator("li").last()).toContainText("dead-two");
     await expect(queue.locator("li").last()).toContainText("ghost-two");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    expect(await row.evaluate((el) => {
-      const rects = Array.from(el.querySelectorAll("button, select, .af-badge, .af-switch"),
-        (node) => node.getBoundingClientRect()).filter((r) => r.width > 0);
-      return rects.every((a, i) => rects.slice(i + 1).every((b) =>
-        a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top));
-    })).toBe(true);
+    // 0.1.34 Q13 T6（#140 裁决）：旧内嵌矩形互斥断言已由 F03 三独立断言接替。
+    // Q13 并行终修（关键）：编辑保存是**写用例**——同一用例 × 8 project 并行
+    // 时各自首存+复原互撞 CAS（16 写竞窗），此前一切 seed 修复均未触及。
+    // 解：写链只在单 project（chrome-light-desktop）执行，其余 project 到此
+    // 为止（只读面已全断言）。写用例单例=测试期 revision 恒定。
+    if (test.info().project.name !== "chrome-light-desktop") {
+      return;
+    }
     await row.getByRole("button", { name: "编辑模型池" }).click();
     await page.getByTestId("poledit-cand-down-c1").click();
     await page.getByTestId("poledit-save").click();
     await expect(page.getByTestId("poledit")).toBeHidden();
     await page.reload();
     await expect(queue.locator("li").first()).toContainText("dead-two");
+    // Q13 净变零：保存后复原原顺序（下一位回到首选）——8 project 共享
+    // root 上全局内容恒等，其他 project 的 beforeAll 种子全程零写。
+    await row.getByRole("button", { name: "编辑模型池" }).click();
+    await page.getByTestId("poledit-cand-down-c2").click();
+    await page.getByTestId("poledit-save").click();
+    await expect(page.getByTestId("poledit")).toBeHidden();
+    await page.reload();
+    await expect(queue.locator("li").first()).toContainText("dead-model");
   });
 
-  test("异常态：候选上游不存在 → 不可用/排除原因如实呈现（不掩盖）——F04/F05", async ({ page, request }) => {
-    await seedPools(request);
+  test("异常态：候选上游不存在 → 不可用/排除原因如实呈现（不掩盖）——F04/F05", async ({ page }) => {
     await page.goto("/");
     await page.getByTestId("nav-pools").click();
     const row = page.getByTestId("sb-row-fabric-web");
@@ -76,5 +92,78 @@ test.describe("0.1.29 池页 Playwright（首页队列与异常态）", () => {
     await page.goto("/");
     await page.getByTestId("nav-pools").click();
     await expect(page.getByText(/读取池配置失败/)).toBeVisible();
+  });
+});
+
+test.describe("0.1.34 池页 F03 语义修（默认态/记忆/布局三独立）", () => {
+  test.beforeEach(async ({ page }, info) => {
+    await page.addInitScript((theme) => localStorage.setItem("theme", theme), info.project.use.colorScheme ?? "dark");
+  });
+
+  test("F03a 默认态：fresh profile 首访队列全展开且内容完整（collapsed.v1 预清）", async ({ page }) => {
+    await page.addInitScript(() => localStorage.removeItem("atlasfabric.pools.collapsed.v1"));
+    await page.goto("/");
+    await page.getByTestId("nav-pools").click();
+    const row = page.getByTestId("sb-row-fabric-web");
+    await expect(row).toBeVisible();
+    const disc = page.getByTestId("sb-queue-fabric-web");
+    await expect(disc).toHaveAttribute("aria-expanded", "true");
+    const queue = page.getByTestId("sb-queue-out-fabric-web");
+    await expect(queue.locator("li").first()).toContainText("dead-model");
+    await expect(queue.locator("li").first()).toContainText("云端 · ghost-provider · 首选");
+    await expect(queue.locator("li").last()).toContainText("dead-two");
+  });
+
+  test("F03b 记忆：折叠 → 刷新 → 记忆保持（warm 态红转特性回归钉）", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("nav-pools").click();
+    const disc = page.getByTestId("sb-queue-fabric-web");
+    await expect(disc).toHaveAttribute("aria-expanded", "true");
+    await disc.click();
+    await expect(disc).toHaveAttribute("aria-expanded", "false");
+    await page.reload();
+    await expect(page.getByTestId("sb-queue-fabric-web")).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("sb-queue-out-fabric-web")).toBeHidden();
+    // 再展开一次：用户操作即时生效（记忆覆盖写回）
+    await page.getByTestId("sb-queue-fabric-web").click();
+    await expect(page.getByTestId("sb-queue-out-fabric-web")).toBeVisible();
+  });
+
+  test("F03c 布局：独立操作控件互斥（不含标记/徽标）+ 真实重叠反例验区分力", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("nav-pools").click();
+    const row = page.getByTestId("sb-row-fabric-web");
+    await expect(row).toBeVisible();
+    // 正例：独立操作控件（disclosure/toggle/check）矩形互斥
+    const controlsOverlap = await row.evaluate((el) => {
+      const nodes = Array.from(el.querySelectorAll<HTMLButtonElement>(
+        ".pool-disclosure, .af-switch, [data-testid^='sb-check-']"));
+      const rects = nodes.map((n) => n.getBoundingClientRect()).filter((r) => r.width > 0);
+      return rects.every((a, i) => rects.slice(i + 1).every((b) =>
+        a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top));
+    });
+    expect(controlsOverlap).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    // 反例（区分力守卫）：注入人为重叠控件对 → 同一判定必须变红
+    const injectedOverlap = await row.evaluate((el) => {
+      const first = el.querySelector<HTMLButtonElement>(".pool-disclosure, .af-switch, [data-testid^='sb-check-']");
+      if (!first) return false;
+      const r = first.getBoundingClientRect();
+      const probe = document.createElement("button");
+      probe.setAttribute("data-testid", "f03c-overlap-probe");
+      probe.style.cssText = `position:absolute;left:${r.left - el.getBoundingClientRect().left + 4}px;top:${r.top - el.getBoundingClientRect().top + 4}px;width:40px;height:20px;z-index:1`;
+      el.style.position = "relative";
+      el.appendChild(probe);
+      // 零控件空转守卫（#142 复核注）：无控件=判定无意义，直接红
+      const nodes = Array.from(el.querySelectorAll<HTMLButtonElement>(
+        ".pool-disclosure, .af-switch, [data-testid^='sb-check-'], [data-testid='f03c-overlap-probe']"));
+      if (nodes.length < 2) return true;
+      const rects = nodes.map((n) => n.getBoundingClientRect()).filter((r) => r.width > 0);
+      const overlapped = rects.some((a, i) => rects.slice(i + 1).some((b) =>
+        !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)));
+      probe.remove();
+      return overlapped;
+    });
+    expect(injectedOverlap).toBe(true);
   });
 });

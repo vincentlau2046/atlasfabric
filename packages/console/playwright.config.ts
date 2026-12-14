@@ -30,5 +30,12 @@ export default defineConfig({
     url: `http://127.0.0.1:${PORT}/api/status`,
     reuseExistingServer: true,
     timeout: 120_000,
+    // Q13 冷启动三件套（#142 裁决①）：webServer stdout/stderr 落文件，
+    // 用例失败时经 trace/报告可查首启重萃取窗输出（stderr 快照位）。
+    stdout: "pipe",
+    stderr: "pipe",
   },
+  reporter: process.env.AF_PW_REPORTER
+    ? [process.env.AF_PW_REPORTER as "list"]
+    : [["list"], ["html", { open: "never", outputFolder: "playwright-report" }]],
 });

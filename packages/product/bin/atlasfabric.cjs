@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { pickRuntime, buildStartArgs, resolvePython, describePython, gatewaySourceDir, consoleIndexPath } = require('./lib.cjs');
+const { pickRuntime, buildStartArgs, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion } = require('./lib.cjs');
 
 const HOST = '127.0.0.1';
 const HEALTHZ_TIMEOUT_MS = 15000;
@@ -208,7 +208,7 @@ async function cmdDoctor(args) {
   const py = describePython({ binDir: __dirname, env: process.env, runtime, root });
   const lock = readJson(path.join(root, 'gateway.lock'));
   const port = Number.isInteger(args.port) ? args.port : 9200;
-  process.stdout.write(`${JSON.stringify({
+  const out = {
     platform: process.platform,
     arch: process.arch,
     runtime,
@@ -219,7 +219,9 @@ async function cmdDoctor(args) {
     lock: lock ? { present: true, pid: lock.pid, port: lock.port, holder_alive: pidAlive(lock.pid) } : { present: false },
     default_port: port,
     default_port_in_use: await portInUse(port),
-  }, null, 2)}\n`);
+    runtime_marker_version: runtimeMarkerVersion({ root, runtime }), // Q13 T3（C2）：显式版本戳
+  };
+  process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
 }
 
 // 终审 I16：init / config 子命令直通 python 侧（stdio 继承、退出码透传）。

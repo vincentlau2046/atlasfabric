@@ -119,4 +119,16 @@ function gatewaySourceDir({ binDir, runtime }) {
   return path.join(binDir, '..', 'gateway');
 }
 
-module.exports = { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, describePython, gatewaySourceDir, consoleIndexPath };
+// Q13 T3（0.1.34 #142 C2 改判形）：doctor 补 runtime_marker_version 字段——
+// 显式版本戳（runtime/<rt>/.extracted，ensureRuntime 落）。升级后验证=
+// doctor 对版本戳 + T5 演练断言（存储域深检归网关面/演练，不加 flag）。
+function runtimeMarkerVersion({ root, runtime }) {
+  if (!root || !runtime) return null;
+  try {
+    return fs.readFileSync(path.join(root, 'runtime', runtime, '.extracted'), 'utf8').trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+module.exports = { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion };

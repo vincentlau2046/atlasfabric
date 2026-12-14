@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, consoleIndexPath } = require('./lib.cjs');
+const { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, consoleIndexPath, runtimeMarkerVersion } = require('./lib.cjs');
 
 test('test_pick_runtime_known_platforms', () => {
   assert.equal(pickRuntime('darwin', 'arm64'), 'atlasfabric-runtime-darwin-arm64');
@@ -168,4 +168,31 @@ test('test_ensure_runtime_missing_tarball_throws', () => {
 test('test_resolve_python_env_bridge_wins', () => {
   const got = resolvePython({ binDir: '/x', env: { ATLASFABRIC_PYTHON: '/opt/py311' }, runtime: 'atlasfabric-runtime-test', root: '/tmp/root' });
   assert.deepEqual(got, { path: '/opt/py311', source: 'env:ATLASFABRIC_PYTHON' });
+});
+
+// ---------- Q13 T3（0.1.34 #142 C2 改判形）：doctor 补 runtime_marker_version
+// 字段（不加 flag——本端实测既有面 runtime_error+python.source 三态够用，缺的
+// 只是显式版本戳；升级后验证=doctor 对版本戳+T5 演练断言）。 ----------
+
+test('test_runtime_marker_version_reads_stamp', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-rmv-ok-'));
+  try {
+    const root = path.join(tmp, 'root');
+    const rt = path.join(root, 'runtime', 'atlasfabric-runtime-x');
+    fs.mkdirSync(rt, { recursive: true });
+    fs.writeFileSync(path.join(rt, '.extracted'), '0.1.33\n');
+    assert.equal(runtimeMarkerVersion({ root, runtime: 'atlasfabric-runtime-x' }), '0.1.33');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('test_runtime_marker_version_missing_returns_null', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-rmv-miss-'));
+  try {
+    assert.equal(runtimeMarkerVersion({ root: path.join(tmp, 'root'), runtime: 'atlasfabric-runtime-x' }), null);
+    assert.equal(runtimeMarkerVersion({ root: path.join(tmp, 'root'), runtime: '' }), null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

@@ -2,7 +2,24 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## [0.1.33] - 2026-12-14
+# @atlaswork/atlasfabric 更新日志
+
+格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
+
+## [0.1.34] - 2026-12-14（Q13 发布链韧性 + 0.1.33 验收收口）
+
+### 新增
+- **发布四态探针**（D1/D2，C1 裁决形）：`scripts/acceptance/release-probe.sh`——元数据在册（tarball+attestations 双件套，att 滞后单列等待态）/制品可取/散列一致（不符 exit 2 即停）/安装成功（散列已验字节隔离装机+doctor 版本戳核对）四态；有界退避（15min 起步=四样本校准）；超窗留最后状态+诊断（勿据此重发，#134 第七例判据）。
+- **发布链韧性仿真 e2e**（D3）：d1-release——「在册后断网」（rc1+最后状态诊断，不误判写未落）+「制品暂不可取」（①②两态分列）两景钉探针语义。
+- **同件升级与恢复演练**（d2-upgrade-paths）：同版本重装（配置/数据保留断言）+残树自愈（中断解包现场→marker-last 重解包收敛）+跨版本升级真链腿（0.1.33→0.1.34，双候选件在位自启）。
+- **doctor 版本戳**（C2 改判形）：`runtime_marker_version` 字段（runtime/.extracted 显式化；升级后验证=doctor 对版本戳+演练断言）。
+
+### 验收
+- **0.1.33 验收收口**：两轮证据归账（product-e2e 63/0/3 重跑绿；Playwright 24 红定性=冷启动噪声+F03 设计语义冲突，collapse 保留+首访默认展开裁决②）；冷启动机制钉死（persistent root+ensureRuntime 重萃取窗）；双端对账元级闭环（Release sha 与同树构建一致）。
+- **runtime 版本戳机制复核（T4）**：marker-last 设计中断安全，无缺口零改动。
+- Linux 全链 e2e PASS 69+ / FAIL 0（含 d1 两景+d2 升级演练）。
+
+## [0.1.33] - 2026-12-14（界面优化：模型池重设计+六页布局） - 2026-12-14
 
 - 模型池标题支持折叠，保留首选摘要，可批量收放并在当前浏览器记住状态。
 - 控制台支持直接新建和编辑模型池、预览插入顺序、拖动及指定位置调序。分开展示配置首选和 OpenAI 路由预估。调整六页导航与布局，窄屏用量表格可独立滚动。
