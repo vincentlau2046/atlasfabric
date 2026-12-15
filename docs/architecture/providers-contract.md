@@ -1,6 +1,8 @@
 # providers 域契约（P0-1 / G1）——双线共享面单写口
 
-> 状态：**草案 v1（vince-pc 起草）——待 Mac 签认 + altasfabric-review 审**。
+> 状态：**草案 v1.1（vince-pc 起草）——待 Mac 签认 + altasfabric-review 审**。
+> v1.1（同日）：收编 Mac 线审计 D3/D4/D5（#150 评论 07:16Z）——写路径联动/
+> 候选行持久化位置/探活按模型聚合。
 > 裁决来源：D1′-D4′（2026-12-15 用户四裁，排期台账）；#151 外部审计（A2/A5 实测
 > 缺陷按目标形收编，现状缺陷单列不掩盖）。基线 main 8e7e488。
 > 本契约=线 A（Mac 云端配置链）与线 B（vince-pc 路由专项）的**共享读面合同**：
@@ -62,7 +64,12 @@
    cloud_model_missing 不静默删）；
 4. **缓存代际**：候选行带 `discovered_at`+配置代际；切地址/换凭据/删除重建同名
    provider 后旧候选不覆盖新代（A3 目标形）；临时候选重启清空、持久模型保留（现状
-   语义保持）。
+   语义保持）；
+5. **候选行持久化位置（D4 目标形，Mac 审计收编）**：候选行形状
+   `{id, caps, discovered_at, gen}` 入契约；持久化落 cloud.json provider 记录
+   `candidates` 区（write_cloud CAS 单写口管理）；进程内 `_cloud_candidates` 降为
+   运行投影——重启后从持久层回放，不再整表易失；临时/持久分野保留（未被启用的
+   候选按 discovery 语义老化）。
 
 **responses 预留字段位（D4′/0.1.38）**：provider 记录预留
 `native_responses: bool`（缺省 false）——/v1/responses 形直发可服务性声明位；
@@ -78,6 +85,7 @@
 | 寻址 | 直路由：`_resolve_direct_target`（engine→default_route profile→字典序首启用源→cloud）；cloud 内 `resolve_cloud_model`（别名→spec 规范形→floor 命中）；`<source>/<model>` 显式寻址与字面碰撞=S5b #3 序（发现/路由同源） |
 | 凭据提交 | secrets 唯一写口=cloud_mod.secrets_set/delete（C3 正则+模板拒收双门）；**目标形：CAS 成功后才提交凭据**（A5 事务设计归线 A，G1 只钉边界：凭据写不得先于配置 CAS；凭据代际号独立无秘密） |
 | 发布面 | `_merged_model_view`（server.py:2755）四源合并（engines/profiles/cloud 启用/池名）；S5b #3 碰撞消歧；无凭据/内部端点字段（脱敏） |
+| 配置源联动（D3 目标形，Mac 审计收编） | **模型启用唯一事实源=cloud.json**（enabled_models/model_specs/aliases）；profiles.json（models 列表）与 bindings.json（单/双 base_url）为派生视图——加模型/启用动作必须联动写（profiles models 同步；bindings 缺 anthropic_base_url 时经 `PUT /admin/bindings` 回填）；直路由层序 `_resolve_direct_target` profile 先 cloud，派生漂移=联动缺陷非静默 |
 | 缓存代际 | 候选=进程内（重启清）；持久=enabled_models/model_specs（cloud.json CAS）；config_fingerprint=全记录哈希（凭据代际独立——A5） |
 
 ## 4. 七行状态表（G1 必填——逐行符号+目标用例）
@@ -90,7 +98,7 @@
 | 发布 | _merged_model_view :2755 | test_models_endpoint+新增：同名/含斜杠/协议入口/D2′ 停用即隐 |
 | 直路由 | resolve_cloud_model cloud.py:196、_resolve_direct_target server.py:2635 | test_d4_source_addressing 27 例+新增：floor 变更后未命中如实 |
 | 入池 | build_runtime_view :337 cloud_models=enabled_models | test_pools_dataplane 49+新增：D2′ 停用→cloud_model_missing 如实 |
-| 可用 | probe cloud.py:349（stages/grade 分级） | test_0129_pools_probe+新增：连接/列模型/指定推理/时间/配置代际**分列记录**（A3 目标形） |
+| 可用 | probe cloud.py:349（stages/grade 分级） | test_0129_pools_probe+新增：连接/列模型/指定推理/时间/配置代际**分列记录**（A3 目标形）+**按模型聚合（D5 目标形，Mac 审计收编）**：探活取启用模型全集逐个试、任一通过即 provider available；per-model 明细入 stages（现状 enabled_models[0] 单点偏差=auth_failed 误报根因） |
 
 ## 5. 签认
 

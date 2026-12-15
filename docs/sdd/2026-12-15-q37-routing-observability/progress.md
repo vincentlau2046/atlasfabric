@@ -23,7 +23,7 @@ draft PR #150。
 | D4′ | **用户已裁：同意**——联合矩阵升长期门禁 | G5 入 P0-1+两线测试；U01-U07 云端发布阻断 |
 | G1-G4（P0） | 原计划前置待执行 | 各 PR/最终 SHA/双方签认或验收证据 |
 | G5 | **裁决已落（D4′ 同意）**：联合矩阵升长期门禁 | G5 入 P0-1 文档+两线测试；U01-U07 云端发布阻断；责任/共享写者/复验时点随 P0-1 草案细化 |
-| **P0-1 G1 契约** | **草案 v1 落盘（docs/architecture/providers-contract.md）——待 Mac 签认+altasfabric-review 审** | 七行状态表（发现/声明/启用/发布/直路由/入池/可用，逐行符号+目标用例）+D2′ 统一配置结构（候选行单写口/分离制/floor 迁移/缓存代际）+URL/鉴权/OAuth/寻址/凭据边界+A2/A5/A4 现状缺陷单列（目标形收编，修复归属线 A）+responses 预留位+R3-② 消费红线 |
+| **P0-1 G1 契约** | **草案 v1.1 落盘（docs/architecture/providers-contract.md）——待 Mac 签认+altasfabric-review 审** | v1：七行状态表+D2′ 统一配置结构+边界+缺陷单列+responses 预留位+R3-② 红线；v1.1：收编 Mac 审计 D3（模型启用唯一事实源+profiles/bindings 写路径联动）/D4（候选行形状+持久化位置=cloud.json candidates 区，进程内降运行投影）/D5（探活按模型聚合任一通过即 available，per-model 明细入 stages） |
 | R1-R5 | **v2 已修订+D3′ 裁决落** | plan D1-D7 段/T3 V1-V8/评审回执 #151 评论 |
 | A1-A6 | Mac 范围建议未实施 | Mac 回填（A2 共享 upstream_face_path 写者=G1 协调点） |
 | V1-V8/U01-U12 | 待执行 | 逐例结果与证据，禁止批量填绿 |
