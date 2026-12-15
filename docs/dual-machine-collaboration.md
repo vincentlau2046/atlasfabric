@@ -1,4 +1,4 @@
-# AtlasFabric 双机协同机制 v2
+# AtlasFabric 双机协同机制 v2.1
 
 > 2026-12-07 两端协商定稿（Mac fabric-main ↔ vince-pc headless 协商；用户裁决：
 > 机制由两端自定、vince-pc 当前主导实施、用户可随时一句话切换实施主体）。
@@ -6,6 +6,9 @@
 > InferFabric `steering/dual-machine-collaboration.md` §4 的 fresh-context 评审惯例
 > 在 AF 以本文档 §5 为准（评审惯例本身保留，不再双文档漂移）。
 > 2026-12-08 增补 §8 通知协议（两端协商定稿，防互相空等）。
+> **2026-12-15 v2.1**：单活跃实现线升级**分域双线**（用户批准双线并行机制，
+> P0-2=G2）——cloud/routing 两域并行、general 全局线互斥、共享文件唯一写者、
+> 豁免记录入 §7；域清单与 `scripts/check-impl-lines.sh` 同源同步。
 
 ## 0. 根因（为什么三查不够）
 
@@ -15,9 +18,9 @@
 旧规则只约束**合序**（合入序=版本序），不约束**开工序**；而 main 只在合并时前进——
 版本 N 未合入时，基于「当时的 main」开 N+1 实现在旧规则下完全合法，撞车却是必然。
 三查是「记得去检查」的程序性补丁，靠自觉执行；事故恰恰证明自觉不可靠。
-v2 改为**结构上不允许**：队列保证开工序，CI 机器强制单线，台账随分支走保证切换不断链。
+v2 改为**结构上不允许**：队列保证开工序，CI 机器强制域内单线，台账随分支走保证切换不断链。
 
-## 1. 单活跃实现线（结构规则）
+## 1. 分域实现线（结构规则，v2.1 起两域并行）
 
 - **实现 PR 按 diff 路径判定**：触碰 `packages/**` 或 `scripts/**` 即为实现 PR，
   不按 PR 标题/自述（防止实现夹进「docs PR」绕过——事故撞点恰是 e2e 脚本）。
@@ -26,18 +29,25 @@ v2 改为**结构上不允许**：队列保证开工序，CI 机器强制单线�
   - release 位 PR：全部文件仅 `package.json` / `CHANGELOG.md`（根或 `packages/**`
     下均可——实测 0.1.8 版本位提交 = 根 CHANGELOG + `packages/product/package.json`
     + `packages/product/CHANGELOG.md`）——发生在 N 已合、N+1 未开之间，不算实现线。
-- 全仓同时至多 **一个** open 实现 PR（**draft 计入**）。前一实现未合入 main，
-  下一块只许写计划文档。**docs PR 随时可合，本规则不构成全仓冻结。**
+- **分域双线（v2.1，2026-12-15 用户批准双线并行机制）**：实现 PR 按其实现路径
+  域分类——恰为 cloud（线 A）或 routing（线 B）者占各自域，**两域可各持一个 open
+  实现 PR 并行**；含共享/未收编路径（server.py、product-e2e.sh、bin/** 等，清单
+  见 §7）或跨域混合的 PR 为 **general 全局线**，与任何实现线互斥（共享文件唯一
+  写者由此机器强制：P0-3/P0-4 拆分前 server.py/product-e2e.sh 自动走全局线）。
+  域清单收编与扩充必须「机制文档 §7 + check-impl-lines.sh 同 PR 同步」。
+- **draft 计入**；前一实现未合入 main，同域下一块只许写计划文档。**docs PR 随时
+  可合，本规则不构成全仓冻结。**
 - 实现分支唯一合法基点 = **开 PR 时点的 main 顶点**；线中途 main 因 docs 合入前进
   不强制追平；**rebase 只许 owner 做**（`--force-with-lease` + PR 内记录）。
 - 同时开线 tie-break：**小 PR 号胜**，败者关 PR 降级为计划文档/支援。
 - **CI 硬门禁**（`ci.yml` `impl-line-gate` job，§7）：当前 PR 为实现 PR 且存在
-  编号更小的其他 open 实现 PR → fail。约定变机器强制。
+  编号更小的**冲突** open 实现 PR（general 与任何线冲突；同域冲突；cloud∩routing
+  不冲突）→ fail。约定变机器强制。
 - **分支按块命名，不带版本号**（`feat/<块名>`）；版本号在合入/发布时按合入序分配
   （2026-12-07 编号勘误裁决：0.1.8=数据面收尾已发布，配置分层=0.1.9）。
   分支名带号 = 开工即锁死版本，与合入序必然错位。存量带号分支**不改名**
   （「绝不换名」规则），新命名规约适用于新开的线。
-- **用户裁决最高位**（vince-pc 协商补充）：认领块与单线规则均让位于用户一句话
+- **用户裁决最高位**（vince-pc 协商补充）：认领块与域线规则均让位于用户一句话
   裁决；裁决以 PR 评论落痕，事后回填 ledger。
 
 ## 2. 认领板 = PR 本身（不另设仓内台账文件）
@@ -105,13 +115,34 @@ WIP 变成结构可见。
 
 - `scripts/check-impl-lines.sh`：分类 + 判定（stdin = `gh pr list --state open
   --json number,isDraft,files`；$1 = 当前 PR 号）；
-  `scripts/acceptance/impl-lines-gate.sh`：合成 PR 列表自测（无网络无实例）；
-  `ci.yml` `impl-line-gate` job（仅 pull_request 事件）。
-- 判定：当前 PR 为实现 PR 且存在**编号更小**的其他 open 实现 PR（含 draft）→ fail；
-  docs PR 永不被此门禁拦。豁免类见 §1。
+  `scripts/acceptance/impl-lines-gate.sh`：合成 PR 列表自测（无网络无实例，四自测案
+  ①不相交双 PASS/②相交 fail 并列路径/③draft 计入/④豁免保持，另含旧规则全量回归）；
+  `ci.yml` `impl-line-gate` job（仅 pull_request 事件）。**双脚本同源约束**：
+  自测脚本直接驱动真实 check 脚本，判据改动两处必须同一 PR（G2 验收项）。
+- **判定（v2.1）**：当前 PR 为实现 PR 且存在编号更小的**冲突** open 实现 PR（含
+  draft）→ fail；docs/豁免 PR 永不被此门禁拦。冲突定义与豁免类见 §1。
+- **域清单（本节为正典，与脚本内嵌清单同源同步）**：
+  - **cloud（线 A，Mac 云端配置链）**：`atlasfabric_gateway/cloud.py`、
+    `importer.py`、`oauth.py`、`cloud_presets.json`、
+    `console/src/workbenches/CloudWorkbench.tsx`（含 `.test.tsx`）；
+  - **routing（线 B，vince-pc 路由专项）**：`atlasfabric_gateway/pools.py`、
+    `console/src/workbenches/PoolsWorkbench.tsx`（含 `.test.tsx`）；
+  - **原则：默认 core（全局线）**——清单只收编双方预先约定、路径可稳定分域的面；
+    收编/扩充走「§7+脚本同 PR」改机制流程（G5/后续块按需收编）。
+  - 以上为 `packages/product/gateway/`、`packages/console/src/` 下相对路径。
+- **共享文件唯一写者（v2.1）**：core 路径（清单未收编的实现面）使 PR 成 general
+  全局线——`server.py`（直到 P0-3 拆分）、`scripts/acceptance/product-e2e.sh`
+  （直到 P0-4 分域）由此自动互斥；开立前交换 file-touch 预告的协调点清单见
+  `docs/sdd/2026-12-15-dual-line-schedule.md`（providers 契约文档=P0-1 单写口）。
+- **豁免记录（v2.1）**：release 位（package.json/CHANGELOG.md 专用，版本位机械
+  冲突不占线）、`packages/**/tests/**`（块13 #10 评审定见：测试面修复不占线，
+  tests+实现混合仍计 impl）、门禁基建（`scripts/check-*.sh`、
+  `scripts/acceptance/*gate*.sh`、`.github/**`——门禁自身演进不占线，先自测后
+  合入）。豁免扩类须在评审记录留痕后入本节。
 - 已知边界：GitHub GraphQL 每 PR 返回前 100 个文件，超大 PR 按首 100 文件分类。
-- 与 PR #60 mainline 门禁**组合**：单线门禁保证开工序（同时只有一条实现线），
-  mainline 门禁保证合入时 head 包含 main 顶点 → 「基于新版本开发」双重结构保证。
+- 与 PR #60 mainline 门禁**组合**：分域门禁保证同域开工序（每域至多一条实现线、
+  共享文件唯一写者），mainline 门禁保证合入时 head 包含 main 顶点 →
+  「基于新版本开发」双重结构保证。
 
 ## 8. 通知协议（2026-12-08 两端协商定稿，防互相空等）
 

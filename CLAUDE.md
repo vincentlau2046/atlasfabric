@@ -16,10 +16,12 @@
   InferFabric 的 `tests/interactive/dashboard_*.cjs`）；不吞退出码（管道 tail 会吞）；
 - **双机**：Mac（darwin-arm）+ vince-pc（Linux）沿用开工/收工交接清单。每项任务只有一位主写；双方用同一 PR 和仓内计划记录范围、基点 SHA、分支、验收人、发版主责和「交出/接手/受阻」回执。会话消息或 SSH 只读回执仅提醒，不改变归属；
   workdir：Mac `/Users/Apple/Projects/atlasfabric`，vince-pc `/home/vince/projects/atlasfabric`；
-- **双机协同机制 v2**（2026-12-07 两端协商定稿，收编原三查）——唯一机制文档：
+- **双机协同机制 v2.1**（2026-12-07 定稿 v2；2026-12-15 v2.1 分域双线）——唯一机制文档：
   [docs/dual-machine-collaboration.md](docs/dual-machine-collaboration.md)，要点：
-  全仓同时至多一个**实现 PR**（按 diff 路径判定 `packages/**`、`scripts/**`，
-  draft 计入；release 位/门禁基建豁免；CI `impl-line-gate` 机器强制）；
+  **分域双线**：实现 PR 按 diff 路径判域（`packages/**`、`scripts/**`；cloud/routing
+  两域并行各持一条，共享/未收编路径=general 全局线互斥；draft 计入；release 位/
+  门禁基建/tests 豁免；CI `impl-line-gate` 机器强制；域清单与门禁脚本同源同步见
+  机制文档 §7）；
   **认领板 = PR 本身**（首 WIP 即推分支 + 开 draft PR，正文头部
   `owner | block | base` 认领块）；分支按块命名不带版本号，版本合入时按合入序
   分配；**SDD ledger 入仓** `docs/sdd/<plan>/progress.md` 随实现分支走；
