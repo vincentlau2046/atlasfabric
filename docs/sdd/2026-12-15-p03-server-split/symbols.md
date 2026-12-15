@@ -2,7 +2,7 @@
 
 > 基线：main 028751c；本表随 T3/T4 实际搬移定稿（survey 预测与实搬差异以本表为准）。
 > 行号一律不锚（符号检索定位——契约引用约定同款）。文件行数（T4 后）：
-> `server.py` 4349 ｜ `cloud_handlers.py` 869+ ｜ `pools_http.py` 1123+。
+> `server.py` 3859 ｜ `cloud_handlers.py` 878 ｜ `pools_http.py` 1663（T5 收口实数；行号不锚，仅备注）。
 
 ## 1. 模块→符号对照
 
