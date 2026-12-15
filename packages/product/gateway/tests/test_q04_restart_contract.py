@@ -135,3 +135,62 @@ class RestartContractTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RestartMutexReaperTest(unittest.TestCase):
+    """D5 增格（评审收编）：restart 持锁窗 × IdleReaper——reaper 的 stop 撞
+    生命周期互斥 409 → 本轮放弃不外抛（reaper 面不外抛语义），锁放后下轮
+    归还自然收敛（无孤儿、无破坏性重入）。"""
+
+    def test_reaper_skips_and_retries_during_restart_window(self):
+        import tempfile
+        import time as _time
+        from pathlib import Path
+        from atlasfabric_gateway.engines import EngineManager
+        with tempfile.TemporaryDirectory() as td:
+            mgr = EngineManager(Path(td))
+            spec = engine_spec(fresh_port(), "healthy", idle_timeout_s=1)
+            try:
+                mgr.start("e1", spec)
+                # 跨线程持锁模拟 restart 窗（RLock 同线程重入——同线程模拟无效）
+                import threading
+                release = threading.Event()
+                def _hold():
+                    with mgr.lock:
+                        release.wait(2)
+                holder = threading.Thread(target=_hold)
+                holder.start()
+                release.wait(0.1)  # 确保持锁方已进入
+                out = mgr.reap_idle_once({"e1": spec}, now=_time.time() + 10)
+                self.assertEqual(out, [])  # 409 被吞：本轮未归还
+                self.assertEqual(mgr.classify("e1", spec)[0], "owned")  # 引擎未动
+                release.set(); holder.join(2)
+                out = mgr.reap_idle_once({"e1": spec}, now=_time.time() + 10)
+                self.assertEqual(out, ["e1"])  # 锁放后下轮归还（重试收敛）
+            finally:
+                try:
+                    mgr.stop("e1", spec)
+                except Exception:
+                    pass
+
+
+class RestartLockConcurrencyTest(RestartContractTest):
+    """D5：restart 持锁窗内其他生命周期动作 → 409 concurrent_switch（与
+    switch 同门——既有 test_concurrent_switch_409 语义在 restart 上继承）。"""
+
+    def test_ops_during_restart_409(self):
+        # 用 die 引擎拉长 restart 窗（stop 幂等瞬时 + start 秒退窗内持锁）：
+        # 并发 start 撞 409。restart 自身 502 上抛后锁释放。
+        self.put_engines({"e1": engine_spec(fresh_port(), "die")})
+        import threading
+        results = {}
+        def _restart():
+            results["restart"] = call(f"{self.gw.base_url}/admin/engines/e1/restart", "POST")
+        t = threading.Thread(target=_restart)
+        t.start()
+        time.sleep(0.05)  # restart 进入锁窗
+        code, out = call(f"{self.gw.base_url}/admin/engines/e1/start", "POST")
+        t.join(timeout=15)
+        self.assertEqual(code, 409, out)
+        self.assertEqual(out.get("error"), "concurrent_switch")
+        self.assertEqual(results["restart"][0], 502)  # restart 收场=start 失败继承
