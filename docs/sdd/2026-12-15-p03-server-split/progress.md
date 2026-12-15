@@ -16,4 +16,5 @@ draft PR 待开（认领板：本分支）。
 | T3 cloud_handlers | **✅ 完成（1b44beb，rebase 028751c）**——869 行（mixin 20 方法+_SPEC_ATTRS+模块级 6 符号+5 常量）；改写=账本前缀化（self.deps/self.cloud_rt）；四重验证栈全绿（py_compile/AST 残留 0/全量 1624+0/parity PASS）；变换脚本 t3_extract.py 入档（装饰器行吞并+classattr 处置教训） |
 | T4 pools_http | **✅ 完成（6d0cca4）**——1123 行（mixin 15 方法+_POOL_* 常量+盒）；**Responses 族 11 符号随域单源化**（plan 留守条款偏离：import 方向不变量强制，server 回流导入——Ruling 记录）；CHAT_COMPLETIONS/_ROUTE_READY_BUDGET_S/_profile_ingress_allows 单源化+回流；四门全绿（py_compile/残留 0/全量 1623+1 flake 重跑绿/parity PASS）；教训：启发式 import 表漏项→scope-aware 全扫描收口；锚点 replace 静默 no-op 三例（断言锚存在） |
 | 挂账（非本块） | root package-lock.json 内嵌 @atlaswork/atlasfabric 版本停 0.1.34（0.1.35/36 bump 未同步第四镜像位）——0.1.37 bump 位须补（版本镜像纪律扩为四文件） |
-| T5-T6 | T5 symbols.md+契约锚点同步（ping fabric-main 轻量签认）→ T6 门禁清单收编独立小 PR（cloud_handlers.py→cloud 域、pools_http.py→routing 域） |
+| T5 | **✅ 完成（24fb794）**——symbols.md 定稿（三模块对照+#152 触点表+锚点同步清单+写者指派）；契约 v1.4 锚点同步（仅锚点零语义）；**分树 product-e2e 全量 PASS 71/0/3 exit 0** |
+| T6 | 下一步：门禁清单收编独立小 PR（cloud_handlers.py→cloud 域、pools_http.py→routing 域；§7+脚本同 PR） |
