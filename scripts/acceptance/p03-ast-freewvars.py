@@ -84,7 +84,7 @@ def main():
         return
 
     ledger = json.load(open(sys.argv[3]))
-    ledger = {k: v for k, v in ledger.items() if not k.startswith("_")}
+    ledger.pop("_meta", None)  # 仅滤元数据键；下划线开头的闭包名是正账
     unmapped = {n: dict(refs[n]) for n in refs if n not in ledger}
     stale = [n for n in ledger if n not in refs]
     print(f"引用面 {len(refs)} names；销账清单 {len(ledger)} 项")
