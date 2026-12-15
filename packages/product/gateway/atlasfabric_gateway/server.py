@@ -712,6 +712,17 @@ def _anthropic_messages_path(base_url: str) -> str:
     return "/messages" if stripped.endswith("/v1") else "/v1/messages"
 
 
+def _openai_chat_path(base_url: str) -> str:
+    """审计 D2（2026-12-15）：云 openai base 双约定的 chat 补全面路径——
+    与 _anthropic_messages_path 同构（尾 /v1 → +/chat/completions；
+    裸 base → +/v1/chat/completions）。此前直路云分支无条件裸拼
+    /chat/completions：裸 base 上游 404（M1 实证），改无条件 CHAT_COMPLETIONS
+    又对尾 /v1 base 双写前缀（test_cloud_routing_and_upstream_precedence 钉）。
+    池云候选分支同病为 A2 发现，归 G1 契约协调，不在本修复范围。"""
+    stripped = (base_url or "").rstrip("/")
+    return "/chat/completions" if stripped.endswith("/v1") else "/v1/chat/completions"
+
+
 # ---------- 块7 O1 S5（D4 对等模型源，#92 §2.2.2）：<source>/<model> 显式寻址 ----------
 
 # S5b #6：请求时 readiness 总预算（classify+状态检查+TCP+HTTP 探测合计的
@@ -4117,7 +4128,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 base = rec.get("openai_base")
                 if not base:
                     continue
-                url = base.rstrip("/") + "/models"
+                # 审计 D1（2026-12-15）：列模型路径经 upstream_face_path 归一——
+                # 裸 base（尾段无 /v1，如 https://host/maas-api）此前裸拼 /models
+                # → 上游 404（刷新模型失败）；尾 /v1 base 钉不双写前缀。
+                url = cloud_mod.upstream_face_path(base, "/models")
                 headers = {"Authorization": f"Bearer {self._cloud_key(rec)}"}
                 try:
                     with urllib.request.urlopen(urllib.request.Request(url, headers=headers),
@@ -4863,7 +4877,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                 self._json(400, translate_mod.map_upstream_error(
                                     400, b"invalid request body")[1])
                                 return
-                            upstream_path = "/chat/completions"
+                            # 审计 D2a（2026-12-15）：桥转发路径经 _openai_chat_path
+                            # 按 base 双约定归一（尾 /v1 不双写、裸 base 补 /v1）。
+                            upstream_path = _openai_chat_path(base_url)
                             bridge = True
                     else:
                         base_url = crec.get("openai_base")
@@ -4904,7 +4920,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         else:
                             upstream_body = (json.dumps(payload).encode()
                                              if aliased else body)
-                            upstream_path = "/chat/completions"
+                            # 审计 D2b（2026-12-15）：云端直连路径经 _openai_chat_path
+                            # 按 base 双约定归一——裸拼此前致上游 404（M1 实证）。
+                            upstream_path = _openai_chat_path(base_url)
                 else:
                     target_id, upstream = found
                     eng_key = upstream["api_key"]
