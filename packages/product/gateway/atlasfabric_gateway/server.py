@@ -875,6 +875,30 @@ def _default_console_path() -> Path:
     return Path(__file__).resolve().parent.parent.parent / "console" / "index.html"
 
 
+class ServerDeps:
+    """P0-3 拆分注入面（plan §2.2）：make_server 局部态的显式命名空间。
+
+    搬移 mixin 方法（cloud_handlers/pools_http）经 `self.deps.<名>` 访问；
+    字段名与原闭包名逐字同——改写=纯前缀（`X` → `self.deps.X`），不改任何取值/
+    时序/锁粒度。可调用字段（_generation_meta_locked 等）为 make_server 内嵌函数
+    的函数对象——留守方法沿用裸名闭包解析（零改写），搬移方法经 deps 调用。"""
+
+    def __init__(self, **fields):
+        for k, v in fields.items():
+            setattr(self, k, v)
+
+
+class CloudRuntimeState:
+    """D4 目标形运行投影容器（契约 v1.3 §2.5）：发现候选与最近发现时刻。
+
+    进程内投影语义不变（T3 起供 cloud_handlers mixin 经 `self.cloud_rt.<名>`
+    访问）；持久化=candidates 区（write_cloud CAS），本容器不持久化。"""
+
+    def __init__(self, **fields):
+        for k, v in fields.items():
+            setattr(self, k, v)
+
+
 def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | None,
                 console_path: Path | None = None) -> GatewayServer:
     """组装网关服务；log=None 时在 <root>/data/requests.db 自建请求日志；
@@ -5555,6 +5579,23 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             except OSError:
                 client_broken = True
             return (0 if client_broken else len(body)), client_broken, upstream_broken, code
+
+    # P0-3 T2：显式注入面（plan §2.2）——闭包局部态收拢为命名空间，Handler 类
+    # 属性挂载。零行为变化：现有方法仍按闭包原语义解析（本提交不迁移任何方法）；
+    # T3/T4 搬移方法改经 self.deps/self.cloud_rt（injection-ledger.json 销账）。
+    deps = ServerDeps(
+        root=root, log=log, console_file=console_file, started_at=started_at,
+        mgr=mgr, anomalies=anomalies, health_mon=health_mon,
+        _instance_id=_instance_id, _oauth_ledger=_oauth_ledger,
+        _quota_store=_quota_store, _generation_meta_locked=_generation_meta_locked,
+        _sanitize_acct_text=_sanitize_acct_text, _scrub_secret_text=_scrub_secret_text,
+        _acct_safe_model=_acct_safe_model,
+        _scrub_pool_summary_models=_scrub_pool_summary_models,
+        _domain_revision=_domain_revision, _gpu_capability=_gpu_capability)
+    cloud_rt = CloudRuntimeState(_cloud_candidates=_cloud_candidates,
+                                 _cloud_last_discovery=_cloud_last_discovery)
+    Handler._deps = deps
+    Handler._cloud_rt = cloud_rt
 
     srv = GatewayServer((host, port), Handler)
     srv.health = health_mon
