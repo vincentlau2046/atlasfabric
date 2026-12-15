@@ -1,10 +1,11 @@
-# P0-3（G3）server.py 按域拆分——实施计划 v1.1
+# P0-3（G3）server.py 按域拆分——实施计划 v1.2
 
-> 状态：**v1.1（Mac 终审通过 @1980a90 + 4 条交接面精确化吸收）——altasfabric-review 正式审中**。
-> 依据：已批排期 P0-3=G3 行（docs/sdd/2026-12-15-dual-line-schedule.md）；用户批准双线机制。
-> 基线 main 7d541eb；分支 feat/p03-server-domain-split。
-> **时序约束**：#152（Mac 云端线，已 ready）**先合、本拆分随后**——A 块搬移会把
-> discover 触点整段搬进 cloud_handlers.py；倒序则 #152 rebase 变移植（Mac 已回认此序）。
+> 状态：**v1.2（双批准收口：Mac 终审 v1.1 ✅ + altasfabric-review 整体层 #154 通过 ✅，
+> PS-1/2/3 行动项吸收）——TDD 开工**。
+> 依据：已批排期 P0-3=G3 行；用户 D1 裁决（2026-12-15，经 altasfabric-review 转达）：
+> 拆分基建 PR 占一个 patch 位（0.1.37），双线实现自 0.1.38 起步。
+> 基线 main 8ded822（#152 已入）；分支 feat/p03-server-domain-split。
+> **时序**：#152 已合（8ded822）——时序约束已解除，T1 即刻开工。
 
 ## 0. 迁前审视（对 migration-baseline 清单）
 
@@ -66,6 +67,12 @@ bump=合入前最后一次 rebase 后按 R5，归属发布链不属本块代码�
 - mixins：`class CloudHandlersMixin` / `class PoolsHandlersMixin`；Handler 改多继承
   `Handler(CloudHandlersMixin, PoolsHandlersMixin)`；方法体**逐字保留**（除 §2.2
   裸名注入改写与 import 行）。
+- **跨域调用形态（PS-3 钉死，防两解）**：`_cloud_credential`（现 Handler 方法
+  :3897）→ **CloudHandlersMixin 方法**；pools 调用点 `self._cloud_credential`（:3156）
+  **原样零改写**——两 mixin 共享 self，调用形与现状逐字同。`apply_upstream_auth`
+  三调用点经既有 `cloud_mod` 模块引用照旧。**import 方向不变量**：禁止
+  `pools_http` 顶层 import `cloud_handlers`，反向亦禁；跨域调用一律经 `self.`
+  （mixin 面）或既有 `cloud_mod`——违者=共享协调点，须评审。
 
 ### 2.3 禁改清单（拆分中逐字保留的现状，含已知缺陷）
 
@@ -87,12 +94,15 @@ bump=合入前最后一次 rebase 后按 R5，归属发布链不属本块代码�
      discovery_enabled）、provider-test、**provider-update 409 config_conflict（Mac
      终审 parity 建议显式入矩阵：A5 现状路径拆分前后逐字同=禁改清单执行证据）**、
      oauth login-status、pools CRUD+validate+dry-run+servable+real-test、/v1/models、
-     数据面 chat×3（池/直路云/404 no_route）、anthropic 入站×2（直通/桥）、错误信封
+     数据面 chat×3（池/直路云/404 no_route）、**SSE 流式×2（池+直路云各一——Q03
+     契约②逐字节透传为拆分敏感路径，PS-2①）**、**直路引擎分支 chat×1（tier1 覆盖
+     闭合，_stub_engine 现成，PS-2②）**、anthropic 入站×2（直通/桥）、错误信封
      ×4（400 invalid_config/401/404/**409 config_conflict=A5 显式用例号 P03-PAR-409**）；
   3. 比对：status+body 逐字节（掩码清单=请求 id 族 `msg_*`/`chatcmpl_*`/`resp_*`、
-     时间戳、latency ms、pid——**报告单列**，掩码外零差异）；上游收到的请求
-     （stub 记录逐条 JSON diff，headers 掩码 authorization 后比对）；副作用=
-     cloud.json/pools.json/bindings.json/StateStore 快照 canonical diff；
+     时间戳、latency ms、pid、**`discovered_at`（PS-2）**——**报告单列**，掩码外
+     零差异）；上游收到的请求（stub 记录逐条 JSON diff，headers 掩码 authorization
+     后比对）；副作用=cloud.json/pools.json/bindings.json/**secrets/ 目录（provider
+     add/update 写凭据槽=A5 现状路径副作用面，PS-2③）**/StateStore 快照 canonical diff；
   4. 基线自证：harness 先对**同树双跑**（拆分前 main vs main）全同——证明 harness
      本身零抖动，再跑拆分对照（TDD：harness 先红=对照未跑或抖动）。
 - 单测全量 + product-e2e 全绿（门禁口径）；e2e c0/d2/z 套件在本分支重跑。
@@ -101,10 +111,10 @@ bump=合入前最后一次 rebase 后按 R5，归属发布链不属本块代码�
 
 | # | 任务 | RED→GREEN |
 |---|---|---|
-| T1 | parity harness 落地+基线自证（同树双跑全同） | harness 对注入注入差异探针（临时改一字节）必须红——证明比对有效后还原 |
-| T2 | shared 先抽（`_guard_api_key`/`_telemetry` 留 server.py；`_pool_error_json` 判 shared-pools 留守）+ `CloudRuntimeState`/`ServerDeps` 注入骨架 | 单测全绿（无行为变化提交） |
-| T3 | cloud_handlers.py 抽取（A 块+D cloud 半+_CloudHttpError+_resolve_direct_target） | parity 矩阵全同+全量单测绿 |
-| T4 | pools_http.py 抽取（C+B-E） | parity 矩阵全同+全量单测绿+product-e2e 绿 |
+| T1 | parity harness 落地+基线自证（同树双跑全同） | harness 对注入差异探针（临时改一字节）必须红——证明比对有效后还原 |
+| T2 | shared 先抽（`_guard_api_key`/`_telemetry` 留 server.py；`_pool_error_json` 判 shared-pools 留守）+ `CloudRuntimeState`/`ServerDeps` 注入骨架+**AST 静态完备性检查（PS-1）：提取 make_server 闭包全部自由变量集（`co_freevars`/AST Name 分析），对照注入改写清单逐一销账，未销账项=红——「漏改=NameError」升级为机械性证明（覆盖 parity 盲区：未覆盖路径漏改、与目标模块同名自由变量静默解析两类洞）** | 销账清单全绿+单测全绿（无行为变化提交） |
+| T3 | cloud_handlers.py 抽取（A 块+D cloud 半+_CloudHttpError+_resolve_direct_target+_cloud_probe_model） | parity 矩阵全同+AST 销账全绿+全量单测绿 |
+| T4 | pools_http.py 抽取（C+B-E） | parity 矩阵全同+AST 销账全绿+全量单测绿+product-e2e 绿 |
 | T5 | 符号对照表定稿（survey §1 表随 PR 入 docs/sdd/2026-12-15-p03-server-split/symbols.md，**含 #152 触点→文件表（Mac 终审①）+块边界以符号切块行号仅备注（终审③，实测漂移 ±11）**）+P0-1 契约锚点同步（`_resolve_direct_target` 等锚点 @ server.py→@ cloud_handlers.py，搭本 PR，Mac 轻量签认——终审④）+协同文档写者指派 | — |
 | T6 | 门禁清单收编（独立小 gate PR：cloud_handlers.py→cloud 域、pools_http.py→routing 域；§7+脚本同 PR） | 分域四自测案+新例 |
 
