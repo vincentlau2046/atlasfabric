@@ -42,4 +42,8 @@
 - `scripts/acceptance/e2e/common/d2-upgrade-paths.sh`：同版本重装保留 /
   残树自愈 / 跨版本腿（条件自启）；
 - 发布链侧：`scripts/acceptance/release-probe.sh` 四态探针（元数据在册→
-  制品可取→散列一致→隔离装机）。
+  制品可取→散列一致→隔离装机）。**0.1.36 Q04 D6 起**：②制品直链超窗自动
+  npm-pack 旁路核验（散列仍比对门槛值；PASS 报文记「直链/旁路」形态字样
+  ——CDN 直链滞后三例常态 0.1.33/34/35）；④改 start-then-check（装机→
+  起服健康就绪→doctor marker==VERSION→净停——fresh-root marker 首启才落，
+  单查 doctor 恒 null 的旧判据废止）。
