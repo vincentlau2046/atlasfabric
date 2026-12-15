@@ -50,6 +50,33 @@ expect_status 0 "tests/** 豁免（纯测试面修复 PR）" "[$IMPL70,$TESTS80]
 MIXEDTESTS81=$(pr 81 false "$(f packages/product/gateway/tests/_harness.py),$(f packages/product/gateway/server.py)")
 expect_status 1 "tests 豁免不外溢（tests+实现混合仍计 impl）" "[$IMPL70,$MIXEDTESTS81]" 81
 expect_status 0 "tests 豁免不反向卡既有实现线" "[$TESTS80,$IMPL70]" 70
+# ── P0-2=G2 分域四自测案（docs/dual-machine-collaboration.md v2.1）──────────
+# 域清单与协同文档 §7 同源：cloud=线 A（Mac 云端配置链）、routing=线 B（vince-pc 路由专项）、
+# 其余=core（共享/未映射→全局线）。豁免类先剥离，不参与域判定。
+CLOUD_A=$(pr 90 false "$(f packages/product/gateway/atlasfabric_gateway/cloud.py),$(f packages/console/src/workbenches/CloudWorkbench.tsx)")
+CLOUD_A2=$(pr 92 false "$(f packages/product/gateway/atlasfabric_gateway/importer.py)")
+ROUTE_B=$(pr 91 false "$(f packages/product/gateway/atlasfabric_gateway/pools.py),$(f packages/console/src/workbenches/PoolsWorkbench.tsx)")
+ROUTE_B2=$(pr 93 false "$(f packages/product/gateway/atlasfabric_gateway/pools.py)")
+CORE_G=$(pr 94 false "$(f packages/product/gateway/atlasfabric_gateway/server.py)")
+# 自测案①：不相交双 PASS——cloud 线与 routing 线并存互不阻塞
+expect_status 0 "分域①不相交双 PASS（cloud 在办，routing 放行）" "[$CLOUD_A,$ROUTE_B]" 91
+expect_status 0 "分域①不相交双 PASS（routing 在办，cloud 放行）" "[$CLOUD_A,$ROUTE_B]" 90
+# 自测案②：相交 fail——同域并列路径，小号胜；core（server.py 等共享/未映射）与任何实现线相交
+expect_status 1 "分域②同域相交 fail（cloud 小号在办）" "[$CLOUD_A,$CLOUD_A2]" 92
+expect_status 0 "分域②同域相交小号放行" "[$CLOUD_A,$CLOUD_A2]" 90
+expect_status 1 "分域②core 共享路径与 cloud 相交（大号 core 让位）" "[$CLOUD_A,$CORE_G]" 94
+expect_status 0 "分域②core 共享路径小号放行" "[$CLOUD_A,$CORE_G]" 90
+expect_status 1 "分域②跨域混合 PR（cloud+routing 同 PR）按全局线让位" "[$CLOUD_A,$(pr 95 false "$(f packages/product/gateway/atlasfabric_gateway/cloud.py),$(f packages/product/gateway/atlasfabric_gateway/pools.py)")]" 95
+# 自测案③：draft 计入——draft cloud PR 同样占域（号序 tie-break 不变：大号让位）
+DRAFT_CLOUD=$(pr 96 true "$(f packages/product/gateway/atlasfabric_gateway/cloud.py)")
+expect_status 1 "分域③draft cloud 计入（同域更大号让位）" "[$DRAFT_CLOUD,$(pr 98 false "$(f packages/product/gateway/atlasfabric_gateway/cloud.py)")]" 98
+expect_status 0 "分域③draft cloud 不阻塞 routing（不相交）" "[$DRAFT_CLOUD,$ROUTE_B]" 91
+# 自测案④：豁免保持——release/tests/门禁基建在分域下照旧豁免
+expect_status 0 "分域④release 位豁免保持" "[$CLOUD_A,$ROUTE_B,$RELEASE68]" 68
+expect_status 0 "分域④tests/** 豁免保持" "[$CLOUD_A,$ROUTE_B,$TESTS80]" 80
+expect_status 0 "分域④门禁基建豁免保持" "[$CLOUD_A,$ROUTE_B,$INFRA60]" 60
+# 旧规则回归：双 general 全局线仍小号胜
+expect_status 0 "分域回归：双 core 全局线小号胜（旧例语义保持）" "[$CORE_G,$(pr 97 false "$(f packages/product/gateway/atlasfabric_gateway/connect.py)")]" 94
 expect_status 0 "空列表，当前非实现" "[]" 99
 expect_status 2 "非法 JSON" "not-json" 70
 expect_status 2 "非法 PR 号参数" "[$IMPL70]" "abc"
