@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.36] - 2026-12-15
+
+- 产品包 0.1.36（Q04 引擎状态及 start/restart 契约，#147，roadmap-review 80f28cf 裁决第二批）：restart 服务端原子动作（mgr 内 stop→start 组合，docker/foreign/sleeping/回滚语义全继承；单一 verdict）；`spec_match` 接管证据三值（进程/docker/adopt 三写点指纹，unknown 缺省防升级假报）——待重启标志清除双门（verdict.ok ∧ spec_match==match，F03 误清根因收敛）；CLI status 引擎摘要投影（三方对齐 CLI 面）；失败路径矩阵出证（六态×四维+reaper-409/sleeping 增格）；release-probe D6（直链超窗 npm-pack 旁路+④start-then-check，实域验证 0.1.35 全链 PASS）。
+
 ## [0.1.35] - 2026-12-15
 
 - 产品包 0.1.35（Q03 模型池与路由，#145，roadmap-review 80f28cf 裁决第二批）：#21 两契约出证落地——上游鉴权 scheme 可配置（per-provider `anthropic_auth: x-api-key(缺省)|bearer`，池/直路/OAuth 切号/探针四站单写口，缺省逐字节兼容；Bearer-only MaaS 网关真实故障修复）+anthropic 原生面响应形状契约矩阵（passthrough SSE×双 scheme 逐字节透传钉+anthropic-version 恒发）；N13 媒体回落裁 a（带图请求排除显式 supports_vision=false 云候选，caps 未知不排除=保守缺省）；console provider 编辑器 Anthropic 鉴权头下拉；六核对面矩阵出证（斜杠 ID 三面+#7 池 429 双零痕迹）；known-limitations #2/#3/#7 Q03 复审收口。
