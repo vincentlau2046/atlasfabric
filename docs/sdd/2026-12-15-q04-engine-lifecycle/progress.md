@@ -48,3 +48,12 @@
   网关级语义（state=running）不因引擎读失败降级；三方对齐=同源投影而非强一致。
 - T5 Ruling: reaper-409 出证须跨线程持锁（RLock 同线程重入——同线程 with mgr.lock
   内调 reap 会重入成功假绿）；并发动作 409 例用 die 引擎拉长 restart 窗确定性化。
+
+## T6 完成补账（2026-12-15）
+
+- release-probe.sh D6 改造实测：对真实 registry 0.1.35 全链 PASS——①在册 ②CDN
+  404（10 试）→npm-pack 旁路自动核验 ③散列一致 ④start-then-check（起服就绪+
+  marker=0.1.35+净停 ok）；PASS 报文记「②形态=旁路」（收编③台账口径）。
+- 直链正路（FORM=直链）与旁路同码径共享 ③④——0.1.36 发布时自然演练。
+- D3 全角邻接扫描净+bash -n OK。
+- SOP 注记落 #144（docs/runbooks/upgrade.md §4——该 PR 原载升级 SOP）。
