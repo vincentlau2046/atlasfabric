@@ -6,6 +6,9 @@
 > 探活按模型聚合。
 > v1.2（2026-12-15）：Mac 签认注记定稿吸收（符号锚定/URL 双形判据/指纹方案 a/
 > D1′ 批次边界）。
+> v1.4（2026-12-16，P0-3 T5）：**锚点随拆分同步**（_resolve_direct_target/
+> _handle_cloud_discover/_merged_model_view/路径 helper 迁 cloud_handlers.py/
+> pools_http.py——仅锚点零语义，Mac 终审④轻量签认面）。
 > v1.3（2026-12-15）：altasfabric-review 整体层回执（四件全过）吸收——**PC-1 两态
 > 改制（回归 D2′ 裁决原文）**、PC-2 candidates 老化操作语义钉死+手填行豁免
 > （source 字段位）、PC-3 迁移显式标记（不复活用户停用）、PC-4 A2 池半边记名、
@@ -34,7 +37,7 @@
 | anthropic_base | str/null | null=仅 openai（anthropic 入站经正向桥） | 同上 | 原生直通面 base（_anthropic_messages_path 双约定） | 同上 |
 | **anthropic_auth** | "x-api-key"缺省\|"bearer" | 缺失=x-api-key（逐字节兼容） | cloud_add/update（枚举 fail-closed @ server.py :4310 族）；binding 面 _BINDING_KEYS | apply_upstream_auth 单写口（四站）、probe D4 | invalid_config 400 |
 | timeout | int/缺省 600 | — | cloud_add/update | 探针 timeout=min(timeout,60)（server.py :4195/:4404）；**discover 另有 30 上限（:4138）**——两值并存如实 | — |
-| discovery_enabled | bool/缺省 true | false=跳过手动发现（A3 现状如实：无后台轮询） | cloud_add/update | _handle_cloud_discover :4106 门 | — |
+| discovery_enabled | bool/缺省 true | false=跳过手动发现（A3 现状如实：无后台轮询） | cloud_add/update | _handle_cloud_discover（@ cloud_handlers.py，P0-3 迁入）门 | — |
 | discovery_interval | int/3600 | — | 同上 | 视图（预留，现无轮询消费——A3 如实） | — |
 | include_pattern | str/null | null=不过滤 | cloud_add/update | 发现过滤 | — |
 | key_env_var | str（C3 正则 ^[A-Z][A-Z0-9_]*$） | — | cloud_add（env_key_for_provider @ server.py :4008 派生+槽独占 :4040） | key_source_of/凭据解析 | secret_slot_conflict 400 |
@@ -57,7 +60,7 @@
 
 ## 2. 发现面（进程内候选缓存）与 D2′ 统一配置结构
 
-**现状**：`_cloud_candidates: dict[str, list]`（server.py:906，进程内存，重启即失
+**现状**：`_cloud_candidates: dict[str, list]`（server.py make_server 内（CloudRuntimeState 投影，P0-3），进程内存，重启即失
 ——按需重发现）；`_cloud_last_discovery`；_handle_cloud_discover 逐 provider 调
 发现（:4117）、`:4133 _cloud_candidates[name] = ids`；providers 视图 candidates 投影
 （cloud.py:284）。**候选≠启用**：候选进 enabled_models 需显式 enable（provider-models）。
@@ -107,12 +110,12 @@
 
 | 面 | 契约 |
 |---|---|
-| URL 规范化 | `upstream_face_path`（cloud.py:324）为 **URL 形单写口**：裸 base→拼 /v1+suffix；尾 /v1→直拼。转发拼接走 `_upstream_url` prefix+path 形，**path 形衍生 helper（`_anthropic_messages_path`、#152 `_openai_chat_path`）为同一双约定规则的视图**——「单逻辑写口」非字面单函数。契约测试以 base×suffix 参数化矩阵钉对齐：**URL 形 path 段 == path 形 helper+suffix**（Mac 注记②判据）。全部调用方（探测/发现/直发/池发/双向桥）必须经此双形——A2 双前缀/少前缀缺陷（含池半边）的修复判据 |
+| URL 规范化 | `upstream_face_path`（cloud.py:324）为 **URL 形单写口**：裸 base→拼 /v1+suffix；尾 /v1→直拼。转发拼接走 `_upstream_url` prefix+path 形，**path 形衍生 helper（`_anthropic_messages_path`、#152 `_openai_chat_path`（均 @ cloud_handlers.py，P0-3 迁入））为同一双约定规则的视图**——「单逻辑写口」非字面单函数。契约测试以 base×suffix 参数化矩阵钉对齐：**URL 形 path 段 == path 形 helper+suffix**（Mac 注记②判据）。全部调用方（探测/发现/直发/池发/双向桥）必须经此双形——A2 双前缀/少前缀缺陷（含池半边）的修复判据 |
 | 鉴权 | `apply_upstream_auth`（cloud.py:365）单写口四站（池/直路/OAuth 切号/探针）；anthropic_auth 缺省 x-api-key；**探测/保存/实发同有效方案**（A2：update 探测传拟应用方案） |
 | OAuth | `_cloud_credential`→`_cloud_oauth_pick`（字典序首可用）：OAuth token 覆盖静态 key；账号冷却=quota.AccountCooldownLedger（直路 429 唯一写口；池 429 不联动=#7）；**解释面禁实际选号**（#151 R2） |
-| 寻址 | 直路由：`_resolve_direct_target`（server.py:2616，profile 层先 cloud 层）；cloud 内 `resolve_cloud_model`（cloud.py:196：别名→spec 规范形→floor 命中）；`<source>/<model>` 显式寻址与字面碰撞=S5b #3 序（发现/路由同源） |
+| 寻址 | 直路由：`_resolve_direct_target`（@ cloud_handlers.py，P0-3 拆分迁入；profile 层先 cloud 层）；cloud 内 `resolve_cloud_model`（cloud.py:196：别名→spec 规范形→floor 命中）；`<source>/<model>` 显式寻址与字面碰撞=S5b #3 序（发现/路由同源） |
 | 凭据提交 | secrets 唯一写口=cloud_mod.secrets_set/delete（C3 正则+模板拒收双门）；**目标形：CAS 成功后才提交凭据**（A5 事务设计归线 A，G1 只钉边界：凭据写不得先于配置 CAS；凭据代际号独立无秘密） |
-| 发布面 | `_merged_model_view`（server.py:2766）四源合并（engines/profiles/cloud 启用/池名）；S5b #3 碰撞消歧；无凭据/内部端点字段（脱敏） |
+| 发布面 | `_merged_model_view`（@ pools_http.py，P0-3 迁入）四源合并（engines/profiles/cloud 启用/池名）；S5b #3 碰撞消歧；无凭据/内部端点字段（脱敏） |
 | 配置源联动（D3 目标形，Mac 审计收编） | **模型启用唯一事实源=cloud.json**（enabled_models/model_specs/aliases）；profiles.json（models 列表）与 bindings.json（单/双 base_url）为派生视图——加模型/启用动作必须联动写（profiles models 同步；bindings 缺 anthropic_base_url 时经 `PUT /admin/bindings` 回填）；直路由层序 `_resolve_direct_target` profile 先 cloud，派生漂移=联动缺陷非静默 |
 | 缓存代际 | 候选=进程内（重启清）；持久=enabled_models/model_specs（cloud.json CAS）；config_fingerprint=**管理语义指纹（v1.2：覆盖域排除 candidates 区，见 §2.6）**；凭据代际号独立无秘密（A5） |
 
@@ -120,11 +123,11 @@
 
 | 行 | 现状符号 | 目标用例（现存/新增） |
 |---|---|---|
-| 发现 | _cloud_candidates @ server.py（:906 缓存/:4133 写点）、_handle_cloud_discover @ server.py（:4106）、candidates 投影 @ cloud.py（:284） | test_cloud_http（发现族）+**新增**：A3 九场景（成功/空/部分/401/超时/过滤空/未知 provider/禁用/仅 anthropic）+代际覆盖 |
+| 发现 | _cloud_candidates @ server.py（:906 缓存/:4133 写点）、_handle_cloud_discover @ cloud_handlers.py（P0-3 迁入）、candidates 投影 @ cloud.py（:284） | test_cloud_http（发现族）+**新增**：A3 九场景（成功/空/部分/401/超时/过滤空/未知 provider/禁用/仅 anthropic）+代际覆盖 |
 | 声明 | model_specs 经 provider-models tag 建 spec；floor_models @ cloud.py（:146） | test_cloud.py（specs 族）+新增：D2′ 候选行统一写（caps 全字段/显式清除/0/false） |
 | 启用 | enabled_models+provider.enabled 分层 | test_cloud_http（enable/disable）+新增：停用同退三面（发布/直路由/池——D2′） |
-| 发布 | _merged_model_view @ server.py（:2755） | test_models_endpoint+新增：同名/含斜杠/协议入口/D2′ 停用即隐 |
-| 直路由 | resolve_cloud_model cloud.py:196、_resolve_direct_target @ server.py（:2605） | test_d4_source_addressing 27 例+新增：floor 变更后未命中如实 |
+| 发布 | _merged_model_view @ pools_http.py（P0-3 迁入） | test_models_endpoint+新增：同名/含斜杠/协议入口/D2′ 停用即隐 |
+| 直路由 | resolve_cloud_model cloud.py:196、_resolve_direct_target @ cloud_handlers.py（P0-3 迁入） | test_d4_source_addressing 27 例+新增：floor 变更后未命中如实 |
 | 入池 | build_runtime_view @ pools.py（:310）cloud_models=enabled_models | test_pools_dataplane 49+新增：D2′ 停用→cloud_model_missing 如实 |
 | 可用 | probe @ cloud.py（:397，stages/grade 分级） | test_0129_pools_probe+新增：连接/列模型/指定推理/时间/配置代际**分列记录**（A3 目标形）+**按模型聚合（D5 目标形，Mac 审计收编）**：探活取启用模型全集逐个试、任一通过即 provider available；per-model 明细入 stages（现状 enabled_models[0] 单点偏差=auth_failed 误报根因） |
 
