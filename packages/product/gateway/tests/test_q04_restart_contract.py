@@ -54,7 +54,7 @@ class RestartContractTest(unittest.TestCase):
     # ---- 收编①：restart×sleeping 继承（先钉） ----
     def test_restart_sleeping_engine_wakes_and_starts(self):
         self.put_engines({"e1": engine_spec(
-            fresh_port(), "healthy", sleep={"enabled": True})})
+            fresh_port(), "sleepy", sleep={"enabled": True})})  # sleepy 桩带 /sleep hook
         code, out = call(f"{self.gw.base_url}/admin/engines/e1/start", "POST")
         self.assertEqual((code, out["status"]), (200, "started"))
         code, out = call(f"{self.gw.base_url}/admin/engines/e1/sleep", "POST")
@@ -84,11 +84,12 @@ class RestartContractTest(unittest.TestCase):
         self.assertEqual(self.view()["e1"]["ownership"], "owned")
 
     def test_restart_start_failure_inherits_startfailed(self):
-        # start 失败继承既有契约（秒退=StartFailed 500 带日志尾；D1 组合语义）
+        # start 失败继承既有契约（秒退=502 engine_start_failed 带日志尾；D1 组合语义）
         self.put_engines({"e1": engine_spec(fresh_port(), "die")})
         code, out = call(f"{self.gw.base_url}/admin/engines/e1/restart", "POST")
-        self.assertEqual(code, 500, out)  # RED：404
-        self.assertEqual(out.get("error"), "start_failed")
+        self.assertEqual(code, 502, out)
+        self.assertEqual(out.get("error"), "engine_start_failed")
+        self.assertIn("日志尾", out.get("detail", ""))
         self.assertEqual(self.view()["e1"]["ownership"], "stopped")  # 无账本残留
 
     # ---- spec_match 三值（D2） ----
@@ -108,8 +109,11 @@ class RestartContractTest(unittest.TestCase):
         call(f"{self.gw.base_url}/admin/engines/e1/restart", "POST")
         self.assertEqual(self.view()["e1"]["spec_match"], "match")
 
-    def test_spec_match_unknown_for_adopted(self):
-        # adopt 收编：无指纹（写点③）→ unknown（不假报 drift——升级兼容钉）
+    def test_spec_match_unknown_for_pre_upgrade_entry(self):
+        # 升级兼容钉（评审必修①）：存量运行引擎（升级前 StateStore entry 无
+        # spec_fp）→ unknown——不假报 drift（否则升级后全量假「需重启」）。
+        # adopted 由写点③落指纹 → match（adopt 时点=接管基线）；unknown 仅
+        # 无指纹存量形态。
         port = fresh_port()
         foreign = subprocess.Popen(
             [sys.executable, STUB_ENGINE, str(port), "healthy"],
@@ -120,7 +124,13 @@ class RestartContractTest(unittest.TestCase):
         self.put_engines({"e1": engine_spec(port)})
         code, out = call(f"{self.gw.base_url}/admin/engines/e1/adopt", "POST")
         self.assertEqual(code, 200, out)
-        self.assertEqual(self.view()["e1"].get("spec_match"), "unknown")  # RED：缺字段
+        self.assertEqual(self.view()["e1"].get("spec_match"), "match")  # adopt=接管基线
+        # 手术模拟升级前存量：摘除 entry.spec_fp → view 转 unknown
+        state_path = self.gw.root / "data" / "engines-state.json"
+        state = json.loads(state_path.read_text())
+        state["engines"]["e1"].pop("spec_fp", None)
+        state_path.write_text(json.dumps(state))
+        self.assertEqual(self.view()["e1"].get("spec_match"), "unknown")
 
 
 if __name__ == "__main__":

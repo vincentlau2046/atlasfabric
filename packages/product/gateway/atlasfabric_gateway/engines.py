@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import http.client
+import hashlib
 import json
 import os
 import signal
@@ -327,6 +328,15 @@ class _LifecycleMutex:
         return False
 
 
+def _spec_fp(spec: dict) -> str:
+    """Q04 D2：声明摘要指纹（canonical json sha256 前 16 位）——start/docker/
+    adopt 三写点入 StateStore entry.spec_fp；view 派生 spec_match 对照当前声明。
+    canonical 形制与 cloud.provider_fingerprint 同源（sort_keys+紧凑分隔符）。"""
+    canonical = json.dumps(spec, sort_keys=True, ensure_ascii=False,
+                           separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
 class EngineManager:
     def __init__(self, root: Path, *, runner=None, clock=None):
         self.root = Path(root)
@@ -565,7 +575,8 @@ class EngineManager:
                 proc = subprocess.Popen(
                     argv, env=env, stdout=logf, stderr=subprocess.STDOUT,
                     start_new_session=True)
-            entry = {"pid": proc.pid, "port": spec["port"], "started_at": _now()}
+            entry = {"pid": proc.pid, "port": spec["port"], "started_at": _now(),
+                     "spec_fp": _spec_fp(spec)}  # Q04 D2 写点①：进程形态
             self.store.set_engine(engine_id, entry)
             try:
                 self._wait_ready(engine_id, spec, proc)
@@ -687,7 +698,8 @@ class EngineManager:
                               f"{(run.stderr or '').strip()[:500]}")
         container_id = (run.stdout or "").strip()
         self.store.set_engine(engine_id, {"container_id": container_id,
-                                          "port": port, "started_at": _now()})
+                                          "port": port, "started_at": _now(),
+                                          "spec_fp": _spec_fp(spec)})  # Q04 D2 写点②
         try:
             self._wait_ready(engine_id, spec)
         except EngineOpError:
@@ -889,7 +901,8 @@ class EngineManager:
             if kind == "stopped":
                 raise EngineOpError("无进程可收编", code="engine_not_running", http=409)
             self.store.set_engine(engine_id, {"pid": owner, "port": spec["port"],
-                                              "started_at": _now(), "adopted": True})
+                                              "started_at": _now(), "adopted": True,
+                                              "spec_fp": _spec_fp(spec)})  # Q04 D2 写点③
             return {"status": "adopted", "pid": owner}
 
     # ---- reconcile（R8：仅 AF 自有域） ----
@@ -1215,8 +1228,35 @@ class EngineManager:
                 "error": error_now,  # R7：连续 5 次失败仅标 error（watchdog 不进 0.1.3）
                 "sleep_supported": bool((spec.get("sleep") or {}).get("enabled")),
                 "sleeping": self.store.get_sleeping() == eid,
+                # Q04 D2：接管证据三值——owned∧有指纹 → 对照当前声明（drift=需重启
+                # 真值）；无指纹（升级前存量/adopted 前代）→ unknown（不假报）；
+                # 非 owned → unknown（无运行声明可言）
+                "spec_match": self._spec_match(eid, spec, kind),
             }
         return {"engines": engines, "switch_target": self.switch_target}
+
+    def _spec_match(self, eid: str, spec: dict, kind: str) -> str:
+        if kind != "owned":
+            return "unknown"
+        entry = self.store.read()["engines"].get(eid) or {}
+        fp = entry.get("spec_fp")
+        if not fp:
+            return "unknown"  # 升级前存量：不假报 drift（评审必修①）
+        return "match" if fp == _spec_fp(spec) else "drift"
+
+    # ---- Q04 D1：restart 原子动作（mgr 内 stop→start 组合，语义全继承） ----
+    def restart(self, engine_id: str, spec: dict) -> dict:
+        """restart = stop（幂等：already_stopped 继续）→ start（就绪门/秒退快失败/
+        回滚/docker/foreign 拒绝全继承）；RLock 同线程重入（switch/wake 同面）；
+        start 失败=既有 StartFailed 契约上抛（含日志尾），账本无残留。单一 verdict
+        status="restarted"（stop/start 明细并入 extra 键）。"""
+        with self.lock:
+            stopped = self.stop(engine_id, spec)
+            res = self.start(engine_id, spec)
+            out = dict(res)
+            out["status"] = "restarted"
+            out["previous"] = stopped.get("status") if isinstance(stopped, dict) else None
+            return out
 
     # ---- GPU 派生 + VRAM 尽力读取（R3） ----
     def derive_gpu_mode(self, engines_cfg: dict) -> tuple[str, dict]:
