@@ -268,8 +268,7 @@ export function LocalWorkbench() {
       setRestartNote(`重启中（生命周期操作并发，稍后重试）：${verdict.detail ?? verdict.error}`);
     } else {
       const why = verdict.kind === "invalid" ? verdict.issues.join("；")
-        : verdict.kind === "failed" ? verdict.message
-        : verdict.error;
+        : verdict.message;
       setRestartNote(`重启失败（${why}）——需重启警示保留，请处理后重试。`);
     }
     await qc.invalidateQueries({ queryKey: ["af-engines-runtime"] });
