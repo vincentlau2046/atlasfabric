@@ -143,9 +143,8 @@ describe("S7-③ Master-Detail", () => {
     await user.click(screen.getByTestId("engine-action-sleep"));
     await waitFor(() => expect(posts).toContain("/admin/engines/e1/sleep"));
     await user.click(screen.getByTestId("engine-action-restart"));
-    await waitFor(() => {
-      expect(posts.indexOf("/admin/engines/e1/stop")).toBeLessThan(posts.indexOf("/admin/engines/e1/start", posts.indexOf("/admin/engines/e1/stop") + 1));
-    });
+    // Q04 T3（D1）：restart=服务端原子动作——单 POST /restart（旧 stop+start 组合退役）
+    await waitFor(() => expect(posts).toContain("/admin/engines/e1/restart"));
   });
 });
 
@@ -254,20 +253,17 @@ describe("S7-③ 能力包目录（平台过滤）", () => {
 
 /* ── S7h（安全评审九批）：生命周期 fail-open / 草稿 CAS / argv 无损编辑 ── */
 
-describe("S7h-1 生命周期 fail-open 收口", () => {
-  it("stop 失败 → 不发 start 请求，需重启警示保留 + 失败信息浮出", async () => {
+describe("S7h-1 生命周期 fail-open 收口（Q04 T3 改约：restart=服务端原子动作）", () => {
+  it("restart 500（启动失败继承）→ 不再发后续请求，需重启警示保留 + 失败信息浮出", async () => {
     const posts: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
       const path = url.pathname;
-      const method = init?.method ?? "GET";
-      if (path === "/admin/engines/e1/stop" && method === "POST") {
+      const method = init?.method ?? "POST";
+      if (path === "/admin/engines/e1/restart" && method === "POST") {
         posts.push(path);
-        return jsonResponse({ error: "foreign_port", detail: "端口被外部进程持有" }, 409);
-      }
-      if (path === "/admin/engines/e1/start" && method === "POST") {
-        posts.push(path);
-        return jsonResponse({ status: "started" });
+        return jsonResponse({ error: "engine_start_failed",
+                              detail: "引擎进程启动早期退出（exit=3）\n日志尾：\nstub dying" }, 502);
       }
       if (path === "/api/status") return jsonResponse(STATUS_OK);
       if (path === "/admin/engines") return jsonResponse(ENGINES_CONFIG);
@@ -286,9 +282,92 @@ describe("S7h-1 生命周期 fail-open 收口", () => {
     await screen.findByTestId("local-master");
     await user.click(screen.getByTestId("engine-item-e1"));
     await user.click(screen.getByTestId("engine-action-restart"));
-    await waitFor(() => expect(posts).toEqual(["/admin/engines/e1/stop"]));  // RED：现状强制 start
-    expect(await screen.findByTestId("engine-restart-note")).toHaveTextContent("停止失败");
-    expect(screen.getByTestId("engine-restart-flag-e1")).toBeInTheDocument();  // 警示保留
+    await waitFor(() => expect(posts).toEqual(["/admin/engines/e1/restart"]));  // 单动作
+    expect(await screen.findByTestId("engine-restart-note")).toHaveTextContent("重启失败");
+    expect(screen.getByTestId("engine-restart-flag-e1").style.display).not.toBe("none");  // 警示保留（display 开关诚实化）
+  });
+});
+
+describe("Q04 T3 旗标收敛（verdict.ok ∧ spec_match==match 双门）", () => {
+  interface Case {
+    name: string;
+    startStatus: number;
+    startBody: Record<string, unknown>;
+    specMatch: string | undefined;
+    flagKept: boolean;
+    note?: string;
+  }
+  const cases: Case[] = [
+    { name: "T3a F03：start 500 → 旗标保留（误清根因钉）", startStatus: 500,
+      startBody: { error: "engine_start_failed", detail: "boom" }, specMatch: "match", flagKept: true },
+    { name: "T3b start ok+drift → 旗标保留（未接管）", startStatus: 200,
+      startBody: { status: "started" }, specMatch: "drift", flagKept: true },
+    { name: "T3c 收编②：start ok+unknown → 旗标保留（unknown≠match 防假清）", startStatus: 200,
+      startBody: { status: "started" }, specMatch: undefined, flagKept: true },
+    { name: "T3d start ok+match → 旗标清（接管钉）", startStatus: 200,
+      startBody: { status: "started" }, specMatch: "match", flagKept: false },
+  ];
+  for (const c of cases) {
+    it(c.name, async () => {
+      const runtime = {
+        engines: { ...RUNTIME.engines, e1: { ...RUNTIME.engines.e1, spec_match: c.specMatch } },
+        switch_target: null,
+      };
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+        const path = url.pathname;
+        const method = init?.method ?? "GET";
+        if (path === "/admin/engines/e1/start" && method === "POST") return jsonResponse(c.startBody, c.startStatus);
+        if (path === "/api/engines") return jsonResponse(runtime);
+        if (path === "/api/status") return jsonResponse(STATUS_OK);
+        if (path === "/admin/engines") return jsonResponse(ENGINES_CONFIG);
+        if (path === "/api/gpu") return jsonResponse({ mode: "idle", exclusive: [], shared: [], source: "s", vram_used_mb: null, vram_total_mb: null, util_pct: null, host: { source: "s", state: "unknown" } });
+        if (path === "/admin/deploy/options") return jsonResponse(DEPLOY_OPTIONS);
+        if (path === "/admin/packs/catalog") return jsonResponse(PACKS_CATALOG);
+        if (path === "/admin/packs/status") return jsonResponse({ packs: [] });
+        if (path === "/admin/packs/policy") return jsonResponse({ max_model_parameters_b: 4, system_reserved_memory_mb: 8192 });
+        return jsonResponse({}, 404);
+      }));
+      window.localStorage.setItem("local-restart-flags", JSON.stringify({ e1: true }));
+      const user = userEvent.setup();
+      renderBench();
+      await screen.findByTestId("local-master");
+      await user.click(screen.getByTestId("engine-item-e1"));
+      await user.click(screen.getByTestId("engine-action-start"));
+      await waitFor(() => {
+        const el = screen.getByTestId("engine-restart-flag-e1");
+        if (c.flagKept) expect(el.style.display).not.toBe("none");
+        else expect(el.style.display).toBe("none");
+      });
+    });
+  }
+
+  it("T3f Review Focus：restart 撞 409（生命周期并发）→ 呈「重启中」非错误横幅", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      const method = init?.method ?? "GET";
+      if (path === "/admin/engines/e1/restart" && method === "POST") {
+        return jsonResponse({ error: "concurrent_switch", detail: "引擎管理操作进行中" }, 409);
+      }
+      if (path === "/api/engines") return jsonResponse(RUNTIME);
+      if (path === "/api/status") return jsonResponse(STATUS_OK);
+      if (path === "/admin/engines") return jsonResponse(ENGINES_CONFIG);
+      if (path === "/api/gpu") return jsonResponse({ mode: "idle", exclusive: [], shared: [], source: "s", vram_used_mb: null, vram_total_mb: null, util_pct: null, host: { source: "s", state: "unknown" } });
+      if (path === "/admin/deploy/options") return jsonResponse(DEPLOY_OPTIONS);
+      if (path === "/admin/packs/catalog") return jsonResponse(PACKS_CATALOG);
+      if (path === "/admin/packs/status") return jsonResponse({ packs: [] });
+      if (path === "/admin/packs/policy") return jsonResponse({ max_model_parameters_b: 4, system_reserved_memory_mb: 8192 });
+      return jsonResponse({}, 404);
+    }));
+    window.localStorage.setItem("local-restart-flags", JSON.stringify({ e1: true }));
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByTestId("local-master");
+    await user.click(screen.getByTestId("engine-item-e1"));
+    await user.click(screen.getByTestId("engine-action-restart"));
+    expect(await screen.findByTestId("engine-restart-note")).toHaveTextContent("重启中（生命周期操作并发");
+    expect(screen.getByTestId("engine-restart-flag-e1").style.display).not.toBe("none");
   });
 });
 

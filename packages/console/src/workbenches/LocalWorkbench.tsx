@@ -219,14 +219,35 @@ export function LocalWorkbench() {
     }
   };
 
+  // Q04 T3（D2/收编②）：旗标清除双门=动作 verdict.ok ∧ 服务端 spec_match=="match"。
+  // unknown/drift/缺字段 → 保留（unknown≠match 防假清——升级前存量/adopted 前代；
+  // 服务端真值自愈，localStorage 陈旧旗标仅提示性）。
+  const clearFlagIfTakenOver = async (id: string): Promise<boolean> => {
+    try {
+      const runtime = await fetchEnginesRuntime();
+      if (runtime.engines[id]?.spec_match !== "match") return false;
+    } catch {
+      return false;  // 运行态读失败=证据未确认 → 保留
+    }
+    const flags = { ...readRestartFlags() };
+    delete flags[id];
+    writeRestartFlags(flags);
+    setRestartFlags(flags);
+    return true;
+  };
+
   const act = async (action: "start" | "stop" | "sleep") => {
     if (!activeId) return;
-    await engineAction(activeId, action);
-    if (action === "start" || action === "stop") {
+    const verdict = await engineAction(activeId, action);
+    if (action === "stop" && verdict.ok) {
+      // 停止=无运行实例，旗标失义即清（save() 同语义）
       const flags = { ...readRestartFlags() };
-      delete flags[activeId];   // 显式重启/停止后新配置已接管，旗标清
+      delete flags[activeId];
       writeRestartFlags(flags);
       setRestartFlags(flags);
+    } else if (action === "start") {
+      // Q04 T3：verdict.ok ∧ spec_match==match 才清（F03 误清根因收敛）
+      if (verdict.ok) await clearFlagIfTakenOver(activeId);
     }
     await qc.invalidateQueries({ queryKey: ["af-engines-runtime"] });
     await qc.invalidateQueries({ queryKey: ["af-gpu"] });
@@ -234,27 +255,24 @@ export function LocalWorkbench() {
 
   const restart = async () => {
     if (!activeId) return;
-    // S7h-1：生命周期 fail-open 收口——仅在 stop 确认成功（200，含
-    // already_stopped 语义）后才 start；失败/不确定 → 保留「需重启」警示
-    // 并浮出失败信息（绝不带着运行态强制 start）。
-    const stopped = await engineAction(activeId, "stop");
-    if (!stopped.ok) {
-      const why = stopped.kind === "conflict" ? (stopped.detail ?? stopped.error)
-        : stopped.kind === "invalid" ? stopped.issues.join("；")
-        : stopped.kind === "failed" ? stopped.message
-        : "结果无法确认";
-      setRestartNote(`重启中止：停止失败（${why}）——需重启警示保留，请处理后重试。`);
-      await qc.invalidateQueries({ queryKey: ["af-engines-runtime"] });
-      return;
+    // Q04 T3（D1）：restart=服务端原子动作（stop→start 组合在 mgr 内，docker/
+    // foreign/sleeping/回滚语义全继承）；单一 verdict。S7h-1 fail-open 语义随
+    // 组合下沉服务端——console 面只按 verdict 分流呈现。
+    const verdict = await engineAction(activeId, "restart");
+    if (verdict.ok) {
+      const taken = await clearFlagIfTakenOver(activeId);
+      setRestartNote(taken ? null
+        : "重启完成但接管证据未确认（spec_match 未达 match）——需重启警示保留。");
+    } else if (verdict.kind === "conflict") {
+      // Review Focus：restart 长窗撞生命周期并发 → 呈「重启中」非错误横幅
+      setRestartNote(`重启中（生命周期操作并发，稍后重试）：${verdict.detail ?? verdict.error}`);
+    } else {
+      const why = verdict.kind === "invalid" ? verdict.issues.join("；")
+        : verdict.message;
+      setRestartNote(`重启失败（${why}）——需重启警示保留，请处理后重试。`);
     }
-    setRestartNote(null);
-    await engineAction(activeId, "start");
-    // 运行态确认（start 成功 = 新配置已接管）才清需重启徽标
-    const flags = { ...readRestartFlags() };
-    delete flags[activeId];
-    writeRestartFlags(flags);
-    setRestartFlags(flags);
     await qc.invalidateQueries({ queryKey: ["af-engines-runtime"] });
+    await qc.invalidateQueries({ queryKey: ["af-gpu"] });
   };
 
   const hostOs = deployQ.data?.platform?.os ?? "";

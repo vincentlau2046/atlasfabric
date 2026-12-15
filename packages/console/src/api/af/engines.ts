@@ -42,6 +42,8 @@ export interface EngineRuntime {
   error: boolean;
   sleep_supported: boolean;
   sleeping: boolean;
+  /** Q04 D2：接管证据三值（服务端真值——unknown=升级前存量不假报） */
+  spec_match?: "match" | "drift" | "unknown";
 }
 
 export interface EnginesRuntimeView {
@@ -80,7 +82,7 @@ export interface HostProfile {
   external_hint?: boolean;
 }
 
-export type EngineActionName = "start" | "stop" | "sleep" | "wake" | "adopt";
+export type EngineActionName = "start" | "stop" | "restart" | "sleep" | "wake" | "adopt";  // Q04 D1 增 restart
 
 export type EngineActionVerdict =
   | { ok: true; result: Record<string, unknown> }

@@ -6,6 +6,20 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## [0.1.36] - 2026-12-15（Q04 引擎状态及 start/restart 契约）
+
+### 新增
+- **restart 原子动作**（D1）：`POST /admin/engines/<id>/restart`——mgr 内 stop（幂等）→start 组合（docker/foreign/sleeping/回滚/秒退快失败语义全继承）；单一 verdict（status=restarted+previous 明细）；start 失败=既有 502 engine_start_failed 契约。
+- **spec_match 接管证据**（D2）：`/api/engines` 视图增三值字段 match|drift|unknown——spec 指纹（canonical json sha256）于进程/docker/adopt 三写点入 StateStore；**unknown 缺省**（升级前存量/无指纹不假报「需重启」）。
+- **CLI status 引擎摘要**（D3）：`atlasfabric status` 增 engines 投影（id/ownership/health/spec_match；best-effort 读失败如实 null）。
+
+### 变更
+- **控制台待重启标志清除双门**（F03 误清根因收敛）：动作 verdict.ok ∧ 服务端 spec_match==match 才清（unknown/drift/读失败保留——localStorage 降级提示性，服务端真值自愈）；重启按钮改单动作 `/restart`（旧 stop+start 组合退役）；409 并发呈「重启中」非错误横幅。
+- **release-probe D6**：制品直链超窗自动 npm-pack 旁路核验（散列门槛不变；PASS 记「直链/旁路」形态）；④改 start-then-check（装机→起服→doctor marker→净停）；SOP 注记入 runbook。
+
+### 契约出证
+- 失败路径矩阵终表：六态（停止失败/启动失败/超时/回滚/异常退出/正常就绪）×四维（进程/就绪/资源归属/重试入口）全锚+reaper-409/sleeping 增格；restart×sleeping 醒转继承（Mac 收编①先行钉）。
+
 ## [0.1.35] - 2026-12-15（Q03 模型池与路由）
 
 ### 新增

@@ -168,7 +168,22 @@ async function cmdStatus(args) {
     return;
   }
   const payload = await r.json();
-  process.stdout.write(`${JSON.stringify({ state: 'running', ...payload, port, pid: lock.pid, root })}\n`);
+  // Q04 D3：引擎摘要投影（/api/engines 开放读面——无新增门禁，凭据不扩散；
+  // best-effort：读失败 engines=null 不影响网关级 state 语义）
+  let engines = null;
+  try {
+    const er = await fetchOk(`http://${HOST}:${port}/api/engines`, 2000);
+    if (er) {
+      const ev = await er.json();
+      engines = Object.entries(ev.engines || {}).map(([id, e]) => ({
+        id,
+        ownership: e.ownership,
+        health: e.health,
+        spec_match: e.spec_match ?? 'unknown',
+      }));
+    }
+  } catch { engines = null; }
+  process.stdout.write(`${JSON.stringify({ state: 'running', ...payload, engines, port, pid: lock.pid, root })}\n`);
 }
 
 async function cmdStop(args) {

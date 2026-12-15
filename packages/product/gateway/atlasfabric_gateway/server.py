@@ -3750,7 +3750,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             self._json(200, {"revision": revision})
 
         # ---------- 引擎生命周期（③-2 Task 3） ----------
-        _ENGINE_ACTIONS = ("start", "stop", "sleep", "wake", "adopt")
+        _ENGINE_ACTIONS = ("start", "stop", "restart", "sleep", "wake", "adopt")  # Q04 D1 增 restart
 
         def _eng_call(self, fn) -> None:
             try:
