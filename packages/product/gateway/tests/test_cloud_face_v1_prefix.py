@@ -1,6 +1,7 @@
 # 云端面 URL 归一钉（2026-12-15 Mac 云维护链路审计 D1/D2，PR fix/cloud-face-v1-prefix）：
-# discover 列模型与云端直连/桥转发必须经 upstream_face_path / CHAT_COMPLETIONS
-# （/v1 前缀归一单写口），不得裸拼。
+# discover 列模型与云端直连/桥转发必须经 /v1 前缀归一双约定单逻辑写口
+# （URL 形=upstream_face_path；path 形衍生视图=_anthropic_messages_path/
+# _openai_chat_path——P0-1 契约 §3 双形判据，尾 /v1 不双写、裸 base 补 /v1）。
 # 故障形（M1 实证）：裸 base（如 https://host/maas-api，尾段不带 /v1）下——
 #   D1: POST /admin/cloud/discover → GET {base}/models → 上游 404（刷新模型失败）；
 #   D2: 仅 cloud.json 启用（profiles 未列）的模型 → POST {base}/chat/completions
