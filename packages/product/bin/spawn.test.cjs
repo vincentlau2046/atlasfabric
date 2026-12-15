@@ -106,6 +106,39 @@ test('test_start_status_stop_roundtrip', async () => {
   }
 });
 
+// 托盘缺省开启（用户裁决：start 默认带托盘，--no-tray 显式关闭）。
+// 断言面=网关子进程真实 argv（ps 实证），与 e2e 36h 同法。
+function gatewayArgsOf(pid) {
+  const r = spawnSync('ps', ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.trim() : '';
+}
+
+test('test_tray_default_on_and_no_tray_opt_out', async () => {
+  const py = resolveDevPython();
+  assert.ok(py, 'dev python not found (ATLASFABRIC_PYTHON or uv 3.11)');
+  for (const [label, cliArgs, wantTray] of [
+    ['缺省', [], true],
+    ['--tray（旧形式仍接受）', ['--tray'], true],
+    ['--no-tray', ['--no-tray'], false],
+  ]) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-tray-'));
+    const root = path.join(tmp, 'root');
+    const port = String(9300 + Math.floor(Math.random() * 300));
+    try {
+      const started = runCli(['start', '--port', port, '--root', root, ...cliArgs], { ...devEnv() });
+      assert.equal(started.status, 0, `${label}: stderr=${started.stderr}`);
+      const pid = JSON.parse(started.stdout).pid;
+      const args = gatewayArgsOf(pid);
+      assert.ok(args, `${label}: 网关子进程 ${pid} 不可见`);
+      assert.equal(args.includes('--tray'), wantTray, `${label}: argv=${args}`);
+      assert.ok(!args.includes('--no-tray'), `${label}: --no-tray 不应透传给网关`);
+    } finally {
+      runCli(['stop', '--root', root]);
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+});
+
 // 终审 I16：出货 bin 必须放行 init 与 config 子命令（python 侧同名子命令的
 // 直通——stdio 继承、退出码透传）。config diff exit 0（无漂移）/ 1（有漂移）。
 test('test_init_and_config_subcommands_passthrough', () => {
