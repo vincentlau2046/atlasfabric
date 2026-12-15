@@ -2,7 +2,14 @@
 
 > SDD 计划（spec=roadmap-review.md 80f28cf 裁决版 Q04 行+风险表「引擎操作失败后
 > 三方不同状态」行；基点 main 25d6f1c）。主写 vince-pc（生命周期+Linux 实机路径）；
-> Mac 验本地引擎、CLI、控制面与原生托盘。状态：**草案（评审中）**。
+> Mac 验本地引擎、CLI、控制面与原生托盘。
+> 状态：**获准（2026-12-15，Mac fabric-reviewer PR #147 回执）**｜范围=本计划全部
+> 纳入项｜裁决=三裁决点全按推荐（restart 服务端原子/spec_match unknown 缺省防假报/
+> 托盘维持网关级三态+R-O 用户反馈重开）｜收编=①T1 RED 首钉 restart×sleeping 继承
+> ②T3 钉 unknown 恒存时旗标保留（unknown≠match 防假清）③T6 旁路 PASS 记「直链/
+> 旁路」形态字样（三例序列防台账漂移）｜Review Focus=restart 长窗撞 5s 轮询 409→
+> UI 呈「重启中」非错误横幅（T3 钉）｜T7 Mac 承接｜必验=Linux 全量+Mac darwin 同件
+> +本地引擎/托盘交互｜回退=新增动作/只读字段单 PR revert｜负责端=vince-pc。
 
 ## 迁前审视（migration-review.md 规则；裁决先于实施）
 
