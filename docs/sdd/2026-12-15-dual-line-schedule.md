@@ -1,10 +1,15 @@
 # 双线并行排期台账 v2（2026-12-15 用户批准版；评审=altasfabric-review 六发现全采纳）
 
-> 用户裁决记录（2026-12-15）：①D1=server.py 按域拆分基建 PR（占一 patch 位，版本位
-> 顺延——评审推荐）；②双线并行机制整体批准（P0 契约文档+门禁改造先行）；③0.1.37
-> 路由专项范围照评审建议（可观测升级+N13 视觉软偏好；/v1/responses 归 0.1.38）。
-> 本端方案评审链（用户指示）：altasfabric-review（本端席，先审）→ Mac
-> fabric-reviewer（跨端终审）→ 双批准才进 TDD 实施。
+> 用户裁决记录（2026-12-15）：①D1′-D4′ 四裁（见下 P0 节）；②双线并行机制整体
+> 批准（P0 契约文档+门禁改造先行）；③路由专项范围照评审建议（可观测升级+N13
+> 视觉软偏好；/v1/responses 归后一位）。
+> **D1 终裁（2026-12-15，用户于 altasfabric-review session AskUserQuestion 正式
+> 裁决，经其转达）**：**拆分先行**——server.py 按域拆分基建 PR 占一个 patch 位
+> （=0.1.37），**双线实现自 0.1.38 起步**；时序=P0 契约 docs PR→门禁改造 PR→拆分
+> PR→双实现线（与本台账执行序一致）。
+> 评审链（用户澄清，2026-12-15）：**两链平行各审一维**——altasfabric-review（本端
+> Linux session）=方案**整体层**二次评审；Mac fabric-main=跨端**交接面**终审。
+> 不可互相代位、不可互替，双批准=两维度各一票。
 
 ## P0（并行成立前提——双线实现 PR 开立前必须合入）
 
@@ -36,7 +41,7 @@ rebase-only，写入双方 PR 正文）**：server.py（P0-3 后消失）、prod
 ## 双线定义与版本/发布纪律（评审 R4/R5 收编）
 
 - **线 A（Mac）**：云端模型配置完整链路升级 → Q05–Q07 → Q10 →（Q11 协作）；
-- **线 B（vince-pc）**：路由专项 0.1.37/0.1.38 → Q08 → Q09 → Q12；
+- **线 B（vince-pc）**：路由专项 0.1.38 起（上）/0.1.39（下）→ Q08 → Q09 → Q12；
 - **版本位**：按合入序分配；各线 bump=合入前最后一次 rebase 之后（版本镜像三文件
   +双 CHANGELOG 机械冲突不提前占位）；
 - **发布链串行互斥**：对账→tag→publish→三验窗口同时只允许一条链；发版主责=当次
@@ -51,11 +56,13 @@ rebase-only，写入双方 PR 正文）**：server.py（P0-3 后消失）、prod
 
 | 序 | 版本 | 块 | 主写 | 线 | 评审链 |
 |---|---|---|---|---|---|
-| 在途 | 按合入序 | #149 托盘缺省开启（Linux 复核过） | Mac | — | 已双端 |
-| P0 | — | 上表四件（基建，并行前提） | vince-pc | — | altasfabric-review+Mac |
+| 在途 | 按合入序 | #149 托盘缺省开启（已合 dbe5ded）/#152 云端面 URL 归一（已合 8ded822） | Mac | — | 已双端 |
+| P0 | — | 上表 P0-1/P0-2 已合入（#150=7d541eb 契约 v1.2+#153=1cd6983 分域门禁 v2.1）；P0-3 拆分实施中（#154）；P0-5 G5 联合签认随拆分 | vince-pc | — | altasfabric-review+Mac fabric-main |
+| **P0-3** | **0.1.37** | **server.py 按域拆分基建（D1 终裁占位）**：cloud_handlers/pools_http 抽取，parity 对拍验收 | vince-pc | — | 双批准已收口（Mac 终审+整体层），TDD 实施中 |
+| P1 | **0.1.38** | 云端模型配置完整链路升级首批（A2 池半边+A5+A1/A3/A4/A6 按契约 §5 批次） | Mac | A | Mac 席+（涉 providers 契约）签认 |
+| P1 | 0.1.38 起 | **路由专项上**：解析解释面+N13 视觉软偏好 | vince-pc | B | altasfabric-review→Mac fabric-main 席 |
+| P2 | 0.1.39 | **路由专项下**：/v1/responses 形直发（独立迁前审视小节；limitations #2 处置升级） | vince-pc | B | 同上 |
 | P1 | 按合入序 | 云端模型配置完整链路升级 | Mac | A | Mac 席+（涉 providers 契约）签认 |
-| P1 | 0.1.37 | **路由专项上**：解析解释面+N13 视觉软偏好 | vince-pc | B | altasfabric-review→Mac 席 |
-| P2 | 0.1.38 | **路由专项下**：/v1/responses 形直发（独立迁前审视小节；limitations #2 处置升级） | vince-pc | B | 同上 |
 | P2 | 按合入序 | Q05–Q07 首次接入/访问保护/自助诊断 | Mac | A | 双端 |
 | P3 | 按合入序 | Q08 指标校验（#7 联动裁决新家归此） | vince-pc | B | 双端 |
 | P3 | 按合入序 | Q09 配置交互+AF 原生域契约源裁决+floor 重审（owner=Mac 云端线活跃期内不先动 cloud.py） | vince-pc | B | 双端 |
@@ -71,5 +78,5 @@ rebase-only，写入双方 PR 正文）**：server.py（P0-3 后消失）、prod
 - #144 SOP 句（「必须带 --tray」→「不需要时用 --no-tray」）：随 #149 合入由
   vince-pc 改（PR 在 vince-pc 名下）；
 - known-limitations 重审窗口：#3→Q09（owner 双线规则）、#5→Q06/Q11、#6→Q11、
-  #7→Q08（O5 已收口，评审指名迁家）、#2→0.1.38 路由专项下；
-- raw 生成器/AF 原生域契约源：Q12/Q09（0.1.37 可先落路由端点契约 docs，裁决单列）。
+  #7→Q08（O5 已收口，评审指名迁家）、#2→0.1.39 路由专项下；
+- raw 生成器/AF 原生域契约源：Q12/Q09（0.1.38 路由专项可先落端点契约 docs，裁决单列）。
