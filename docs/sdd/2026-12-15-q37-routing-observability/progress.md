@@ -22,6 +22,7 @@ draft PR #150。
 | D3′ | **用户已裁：可调整**——R3 保守方案批准 | Q37 T4 按保守方案实施（V1-V8 逐例） |
 | D4′ | **用户已裁：同意**——联合矩阵升长期门禁 | G5 入 P0-1+两线测试；U01-U07 云端发布阻断 |
 | G1-G4（P0） | 原计划前置待执行 | 各 PR/最终 SHA/双方签认或验收证据 |
+| **P0-2 G2** | **已实现，PR #153（base 8e7e488，feat/p02-gate-domain-split）——待 Mac 复核+用户合入** | 分域门禁 v2.1：四自测案 31/31 PASS（RED→GREEN）；协同文档 §1/§7 分域+域清单正典+共享文件唯一写者+豁免记录；CLAUDE.md 同步；门禁基建豁免类不占线 |
 | G5 | **裁决已落（D4′ 同意）**：联合矩阵升长期门禁 | G5 入 P0-1 文档+两线测试；U01-U07 云端发布阻断；责任/共享写者/复验时点随 P0-1 草案细化 |
 | **P0-1 G1 契约** | **草案 v1.1 落盘（docs/architecture/providers-contract.md）——待 Mac 签认+altasfabric-review 审** | v1：七行状态表+D2′ 统一配置结构+边界+缺陷单列+responses 预留位+R3-② 红线；v1.1：收编 Mac 审计 D3（模型启用唯一事实源+profiles/bindings 写路径联动）/D4（候选行形状+持久化位置=cloud.json candidates 区，进程内降运行投影）/D5（探活按模型聚合任一通过即 available，per-model 明细入 stages） |
 | R1-R5 | **v2 已修订+D3′ 裁决落** | plan D1-D7 段/T3 V1-V8/评审回执 #151 评论 |
