@@ -1,10 +1,13 @@
 # 0.1.37 块计划 — 路由专项（上）：解析解释面 + N13 视觉软偏好
 
-> SDD 计划（spec=altasfabric-review 2026-12-15 评审收编+用户三批准；基点 main
-> 8e7e488）。主写 vince-pc（线 B）。评审链：**altasfabric-review（本端席，先审）
-> → Mac fabric-reviewer（跨端终审）→ 双批准才进 TDD**。
-> 状态：**草案（送审中）**。**前置依赖：P0 四件（排期台账
-> docs/sdd/2026-12-15-dual-line-schedule.md）合入前不得开 T1**。
+> SDD 计划（基点 main 8e7e488）。主写 vince-pc（线 B）。评审链：altasfabric-review
+> （预审六发现已收）→ **Mac 强模型外部审视（#151 ea2c404 审计：需要修订——R1-R5
+> 本稿已修订）** → altasfabric-review 正式审 → Mac fabric-reviewer 终审 → 双批准
+> 才进 TDD。
+> 状态：**修订稿 v2（R1-R5 收编；D1-D4 新裁决项待用户）**。
+> **前置依赖：P0（G1-G5 验收标准版）合入前不得开 T1**。
+> **基线入口注**：packages/product/gateway/atlasfabric_gateway 下；P0-3 拆分后按
+> 函数名查找；先以真实请求路径写特征测试，再复用实现，不复制判断树（#151 指令）。
 
 ## 迁前审视（migration-review.md 规则；裁决先于实施）
 
@@ -32,46 +35,68 @@
 确定性排序键）；不触冻结转发核心；读面无凭据扩散；回退=单面+单排序键，单 PR
 revert。无阻塞。
 
-## D 决策（草案——双评审定稿）
+## D 决策（修订稿 v2——R1-R5 收编；D1-D4 新裁决项见台账）
 
-- **D1（解释面形状）**：`GET /admin/routing/explain?model=<name>&protocol=<openai|anthropic>`
-  ——响应 `{model, protocol, resolution: {...}, pools: {...}}`：
+- **D1（解释面形状·R1 修订）**：`GET /admin/routing/explain?model=<name>&protocol=<openai|anthropic>&vision=<true|false>`
+  ——**增 vision 查询参（布尔，缺省 false；非布尔/非法协议/空 model=400，字符串
+  "false" 不当真）**；响应 `{model, protocol, resolution, pools}`：
   - `resolution`（直路由）：判定序逐层透出——engine 命中（id/ownership/health 快照）、
     default_route profile、字典序首启用源、cloud 解析（provider/别名→规范形/可达地板
     命中）；每层 `{tier, hit, evidence}`；未命中层如实 `hit:false`+原因；
   - `pools`（fabric-* 命中时）：`select_pool(...).as_dict()` 决策表（零副作用的真实
-    选择函数——R2 既有语义复用）+candidates_view 摘要；
-  - 404 unknown_model 形态与数据面 unknown_pool 同族信封。
-- **D2（同锁同代）**：解释读走 `_ADMIN_WRITE_LOCK` 段内一次快照（pools/engines/
-  providers/有效上游+mgr 运行态同代）——块1 S2 教训；读实现复用
-  `_engine_runtime_states`/`build_runtime_view`/`build_candidates_view` 既有取数链
-  （不另写平行读）。
-- **D3（零秘密）**：响应序列化过既有脱敏门（无 api_key/无上游原始错误体；provider
-  名/模型 id/端口类标识可现——与 /api/engines 同面）。
-- **D4（软偏好排序键）**：`RuntimeView` 增 `vision_known_yes: frozenset`
-  （model_specs caps supports_vision===true，spec 键+model_id 双键——Q03 对偶写法）；
-  select_pool 排序键 `(priority, vision_penalty, id)`，`vision_penalty = req.vision ∧
-  kind==cloud ∧ target ∉ vision_known_yes ∧ target ∉ vision_known_no ? 1 : 0`
-  ——**仅 unknown 受罚**（known-no 已被排除族剔除；known-yes penalty=0）；`req.vision
-  =false 时 penalty 恒 0`（排序与现行为逐字节同）。local/profile 候选不参与（无 caps
-  元数据源——D1 同 Q03）。
-- **D5（行为变化面）**：软偏好改变同优先级选择序=可观测变化——e2e（80-pools 增步）
-  +六核对面矩阵补例（选择/试算/实发三格）+确定性钉（同输入两次解释逐字同）。
-- **D6（解释面落位）**：server.py 池/路由 admin 读面旁（P0-3 拆分后落对应域文件）；
-  复用 `require key 门禁？`——/admin/engines 等管理读现无 key 门（_guard_local
-  Origin/Host 门）——**同面不新增门禁**（凭据不扩散）。
+    选择函数）+candidates_view 摘要；
+  - 错误契约：未知池管理面 404、数据面 400 unknown_pool（既有不变）；未知直路由
+    **管理面 404（按 #151 D1 草案）**、数据面 no_route 保持；
+  - **dry-run 同步补参（R1）**：`POST /admin/pools/dry-run` 增布尔 `vision`（缺省
+    false）——当前 dry-run 只构造 `RequestRequirements(protocol)` 而实发用
+    `request_needs_vision(payload)`，两入口必须同步补齐。
+- **D2（同代纪律·R2 修订——原稿声明过强作废）**：基线 `_handle_inference` 分段
+  读 upstreams/engines/cloud、`_handle_pools_dry_run` 锁外读池和候选、
+  `_cloud_mutate` 独立 CAS——**只给 explain 加锁不能证明同代**。修订：①先列读写者
+  与锁序（协调 Mac 凭据事务）；②**提取一次加载的解析输入结构**，显式传给
+  `_resolve_direct_target`/`build_runtime_view`/`build_candidates_view`/
+  `select_pool`（含有效上游/池/引擎/provider/运行态/冷却）；③解释与真实路由共享
+  判定函数（不复制判断树）；④锁内不发上游请求；⑤**无法统一写入纪律时如实报告，
+  禁止声称跨域原子快照**。并发修改测试：事件屏障在读过程中改配置，断言只出现完整
+  旧代或新代。
+- **D3（零秘密·R2 修订）**：解释只输出**白名单字段**——禁回传原始配置/请求头/凭据/
+  上游错误体/完整 URL；合成哨兵遍历响应与日志；沿用管理面 Host/Origin 校验；
+  **不得触发推理/扣额/账号切换/冷却更新**（禁止在解释接口实际选号——#151 A2）。
+- **D4（软偏好·R3 修订——原稿全局罚分缺陷作废，保守方案待 D3 裁决）**：原稿
+  「unknown 云候选全局罚 1」会把无视觉证据的 local/profile 候选提前（全局排序
+  侧通道）。修订（保守方案）：**保持旧排序确定策略边界——仅同优先级、同位置、已
+  纳入尝试链的 cloud 槽位内稳定排列 yes→unknown**；非云槽位/原 home/first_only
+  截断/全部排除原因不动。**预期 V1-V8 逐例（#151 R3 表为准）**：V1 同优先级 B-Y
+  先于 A-U（改文本恢复 id 序）/V2 优先级压过视觉/V3 known-no 排除+unknown 递补/
+  V4 home 不动+跨位置排除照旧/V5 profile 与云的既有序不动（C-Y 在时云内重排）/
+  V6 first_only 截断不动/V7 冷却/停用/缺失/协议不可用原因族不受影响/V8 同能力
+  按 id+双键一致+缺失视为未知（**双键冲突先报契约裁决**）。
+- **D5（行为变化面·R4 修订）**：**联合验收 V1-V8 逐项核对**选择器/dry-run/explain/
+  真实请求首站/记录；**至少 V1、V4、V6 做产品 e2e（文本+带图都跑）**；验证真实图片
+  结构触发 vision、桩记录请求次序；首站失败另测回退；Linux 全量+Mac 同制品核 SHA；
+  console 消费留 Q08、responses 留 0.1.38。
+- **D6（解释面落位·R5）**：server.py 拆分后落对应域文件；管理读面同 Face 不新增
+  门禁（Host/Origin 门既有）；**bump=合入前最后一次 rebase 后**（R5：#149/拆分补丁
+  /双线均可能先合，Q37 是任务标识非版本号）。
+- **D7（解释≠承诺·R2）**：解释给出当时首选及回退顺序；真实首选失败时核对尝试链与
+  最终记账；**禁止承诺后续请求必然命中首选**（解释与实发的差异本身入解释面文档）。
 
-## 任务分解
+## 任务分解（R1-R5 修订版）
 
 | # | 任务 | 测试先行 | 交付 |
 | --- | --- | --- | --- |
-| T1 | 解释面契约出证（RED） | 直路由四层判定序各一例+池命中决策表+unknown 404 形+零秘密断言+同代性钉 | 契约测试（先红） |
-| T2 | 解释面实现（GREEN） | D1-D3/D6 | 网关读面 |
-| T3 | 软偏好契约出证（RED） | 同优先级 yes 先于 unknown/req.vision=false 序不变/确定性两次逐字同 | 契约测试（先红） |
-| T4 | vision_known_yes+排序键（GREEN） | D4 | 选择层 |
-| T5 | e2e+矩阵补例 | D5（80-pools 增步+矩阵三格） | 出证 |
-| T6 | Mac 跨端验收+评审回执 | darwin 同件+交互 | 回执 |
-| T7 | bump 0.1.37+双 CHANGELOG | bump=合入前最后一次 rebase 后（R4） | 发布件 |
+| T1 | 解释面契约出证（RED·R1/R2） | 判定序九例（就绪引擎/default_route/字典序 profile/cloud 别名与规范名/未就绪回落/字面斜杠与显式寻址碰撞/入口禁用/原生与桥接/未知模型）每例断言命中来源+规范模型+未选原因+可服务性；vision 参/dry-run vision 参/错误契约 400 族；零秘密哨兵遍历；并发修改事件屏障（完整旧代或新代） | 契约测试（先红） |
+| T2 | 解释面实现（GREEN·R2） | 解析输入单次加载结构显式传递+判定函数共享（不复制判断树）+白名单序列化 | 网关读面 |
+| T3 | 软偏好契约出证（RED·R3） | **V1-V8 逐例（#151 R3 表）**——每例断言完整尝试序与排除原因 | 契约测试（先红） |
+| T4 | 保守软偏好实现（GREEN·R3，待 D3 裁决） | 同优先级+同位置+cloud 槽位内 yes→unknown 稳定排；旧序边界全保留 | 选择层 |
+| T5 | 联合验收（R4） | V1-V8 逐项核对选择器/dry-run/explain/真实首站/记录；V1/V4/V6 产品 e2e 文本+带图；首站失败回退另测 | 出证 |
+| T6 | Mac 跨端验收+评审回执 | darwin 同件核 SHA+交互 | 回执 |
+| T7 | bump+双 CHANGELOG（R5） | bump=合入前最后一次 rebase 后（#149/拆分补丁/双线均可能先合——Q37 是任务标识非版本号） | 发布件 |
+
+**每任务回执按 #151 progress.md 模板**：任务 ID/执行端/分支/基点/SHA/触及文件/
+前置裁决链接；RED 命令+退出码+失败断言+预期实测；GREEN 最小改动+通过失败跳过分列；
+联合验证的配置代际/选择结果/桩实际请求/记录/重启/回退；后合方 rebase SHA+复验项。
+**失败/跳过/环境缺失/没跑分列；禁止删除断言、以 200 代生效、改版本抢位、跳过评审。**
 
 ## 必验平台与隔离方式
 

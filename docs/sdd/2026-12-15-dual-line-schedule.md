@@ -8,12 +8,26 @@
 
 ## P0（并行成立前提——双线实现 PR 开立前必须合入）
 
-| # | 件 | 内容 | 主写 | 自测门 |
+> **验收标准升级（#151 外部审计 ea2c404，2026-12-15）**：P0 各件按下表 G1-G5
+> 标准执行；新裁决项 D1-D4（云端专项交付边界/声明模型启停与手填发布/视觉偏好
+> 位置权限/联合矩阵长期门禁）**待用户裁决**——未裁时按「未定时的边界」执行。
+
+| # | 件 | 内容 | 主写 | 验收标准（#151 G 表） |
 |---|---|---|---|---|
-| P0-1 | providers 契约文档 PR | providers 记录 schema 全形（anthropic_auth/upstream_face_path/supports_vision·caps/model_specs·floor）+**发现面模型行形状**（pool catalog 候选源消费面）+apply_upstream_auth 单写口边界+responses 原生可服务性**预留字段位**；双方签认 | vince-pc | Mac 签认 |
-| P0-2 | impl-lines-gate 路径分域改造+协同文档 v2.1（同 PR） | 全仓单线→路径分域双线（Mac=云端配置链+控制台交互；vince-pc=路由专项+Q08/Q09/Q12）；**相交 fail 且输出交集清单**（人工确认协调点后豁免）；draft 计入不变；四自测案（双线不相交双 PASS/相交 fail 输出清单/draft 计入/豁免不回归）；dual-machine-collaboration.md「单实现 PR」条款同 PR 修 v2.1 | vince-pc | 四案 |
-| P0-3 | server.py 按域拆分基建 PR（D1 裁决） | cloud_handlers/pools_http 行为保持抽取（Q12 预支一步）——消掉最大必然交集；占一 patch 位 | vince-pc | 全量回归+行为逐字节 |
-| P0-4 | e2e 脚本按域分文件 | product-e2e.sh 交集消解（R2，随 P0-3 同批） | vince-pc | 编排绿 |
+| P0-1=G1 | providers 契约文档 PR | **G1 必填状态表七行**：发现（进程内 candidates 缓存：空/失败/过期/改地址/删除同名重建/重启）·声明（model_specs 入 floor/tag 建 spec/短名与 model_id/别名）·启用（enabled_models 与 provider.enabled 分层）·发布（_merged_model_view 枚举）·直路由（resolve_cloud_model 别名/规范形/floor）·入池（build_runtime_view 云端集合）·可用（连接/列模型/指定推理分列）——逐字段持久化类型/缺省/缺失形态/写入口/读投影/消费者/失败码，**每行链接代码符号与目标用例**；双协议 URL/鉴权/OAuth/寻址/缓存代际/凭据提交边界+responses 预留位；核对 IF OpenAPI 已有字段，AF 原生新增单列 | vince-pc | 每行符号+用例链接；双方同 SHA 签认 |
+| P0-2=G2 | impl-lines-gate 分域+协同文档 v2.1（同 PR） | 共享文件唯一写者+豁免记录；四自测案；核对 check-impl-lines.sh 与 impl-lines-gate.sh 双脚本 | vince-pc | 不相交双 PASS/相交 fail 并列路径/draft 计入/豁免保持 |
+| P0-3=G3 | server.py 按域拆分 | **仅抽取 cloud_handlers/pools_http，保留入口/锁/错误信封**；符号对照表；共享 URL/快照/契约测试文件写者指派 | vince-pc | 同一合成请求抽取前后状态码/响应体/上游请求/副作用逐字同；动态字段固定时钟或单列差异；**已有缺陷单列，禁止借拆分改语义** |
+| P0-4=G4 | e2e 脚本分域 | 保留统一入口+失败传播 | vince-pc | 用例清单比对+注入失败子项验非零退出且无成功末行+正常跑核退出码与 PRODUCT-E2E PASS |
+| P0-5=G5 | 联合验收矩阵签认 | U01-U12（#151 cloud.md）双方签认：两线责任+复验时点（U04/U05/U08 双端、U10 vince-pc、U01-U03/U06/U07 Mac） | vince-pc 主稿 | P0 验收看用例定义与基线；功能实现后才验目标结果；后合方 rebase 后跑共享用例+池引用校验 |
+
+### 待用户裁决（#151 D 表——未裁时的边界一并列出）
+
+| ID | 待决定 | 推荐 | 未裁时的边界 |
+|---|---|---|---|
+| D1′ | 云端专项交付边界 | 覆盖 A1-A6 可分批合入 | 不得把发现恢复写成整链验收通过 |
+| D2′ | **声明模型能否关闭/手填是否发布入池**（动 floor 语义——Q09 项前拉） | 属性与启用分离，手填明确选择启用，停用同退发布/直路由/池 | 维持现有 floor 先补现状测试；旧声明迁移/别名/存量池引用兼容回退另列；**禁止自动启用或删除存量** |
+| D3′ | 视觉偏好能否改位置/首选/回退 | R3 保守方案（同优先级同位置 cloud 槽位内 yes→unknown） | 维持原排序与排除规则 |
+| D4′ | 联合矩阵是否升长期门禁 | G5 入 P0-1 文档+两线测试；U01-U07 作云端发布阻断 | 不增未批准 CI 阻断；不把暂缺证据记为通过 |
 
 **协调点清单（开立前交换 file-touch 预告；交集文件指派写者=先合方写、后合方
 rebase-only，写入双方 PR 正文）**：server.py（P0-3 后消失）、product-e2e.sh

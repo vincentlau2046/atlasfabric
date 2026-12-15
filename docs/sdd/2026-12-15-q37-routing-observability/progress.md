@@ -1,24 +1,31 @@
 # SDD ledger — plan: docs/sdd/2026-12-15-q37-routing-observability/plan.md
 
 基点 main 8e7e488｜分支 feat/q37-routing-observability｜主写 vince-pc（线 B）｜
-draft PR 待开（认领板）。
+draft PR #150。
 
-## 评审链状态（用户指示双链）
+## 评审链状态（用户指示双链+#151 外部审计）
 
 | 轮 | 评审 | 状态 |
 | --- | --- | --- |
-| 0 | altasfabric-review（范围/机制预审） | **已收**——六发现全采纳（并行机制 R1-R6+路由范围取舍：可观测+软偏好入 0.1.37、responses 形归 0.1.38、策略扩展延 Q12 治理窗口须用户裁决） |
-| 1 | altasfabric-review（本计划正式审） | 送审中 |
+| 0 | altasfabric-review（范围/机制预审） | 已收——六发现全采纳 |
+| 0.5 | **Mac 强模型外部审视（#151 ea2c404）** | **已收：#150 需要修订——R1-R5 本稿 v2 已收编**（D2 同代声明过强作废/ D4 软偏好全局罚分缺陷作废改保守方案 V1-V8/解释面 vision 参+dry-run 同步/错误契约钉/联合验收 R4/bump 时序 R5）；新裁决项 D1′-D4′ 待用户 |
+| 1 | altasfabric-review（本计划 v2 正式审） | 送审中 |
 | 2 | Mac fabric-reviewer（跨端终审） | 待 1 过 |
-| — | 用户强模型/agent 外部审视 | draft PR push 后进行（用户指示） |
+| — | 用户强模型/agent 外部审视 | #151 即其产出；后续轮随 PR |
 
-## 前置依赖
+## 状态回执（#151 progress.md 模板复制）
 
-P0 四件（providers 契约文档/impl-lines-gate 路径分域/server.py 按域拆分/e2e 分域）
-合入前不开 T1（评审 R5）。P0 台账：docs/sdd/2026-12-15-dual-line-schedule.md。
+| 项 | 当前状态 | 回填内容 |
+| --- | --- | --- |
+| D1′-D4′ | 建议待裁决 | 每项单列用户结论/来源/日期/兼容及回退 |
+| G1-G4（P0） | 原计划前置待执行 | 各 PR/最终 SHA/双方签认或验收证据 |
+| G5 | 待裁决（D4′） | 联合用例责任/共享文件写者/复验时点 |
+| R1-R5 | **待修订→v2 已修订** | 各项对应 plan 段落（D1-D7）/测试名/评审回执 |
+| A1-A6 | Mac 范围建议未实施 | Mac 回填（A2 共享 upstream_face_path 写者=G1 协调点） |
+| V1-V8/U01-U12 | 待执行 | 逐例结果与证据，禁止批量填绿 |
 
 ## 任务账
 
 | # | 任务 | 结果 |
 | --- | --- | --- |
-| T1-T7 | 见 plan | 未开工（等评审链+P0） |
+| T1-T7 | 见 plan v2（R1-R5 修订版） | 未开工（等评审链收口+P0 G1-G5 合入） |
