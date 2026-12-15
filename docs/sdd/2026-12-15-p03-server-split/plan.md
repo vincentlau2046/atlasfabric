@@ -1,11 +1,10 @@
-# P0-3（G3）server.py 按域拆分——实施计划 v1
+# P0-3（G3）server.py 按域拆分——实施计划 v1.1
 
-> 状态：**草案 v1（vince-pc 主写）——送评审链：altasfabric-review → Mac fabric-reviewer**。
+> 状态：**v1.1（Mac 终审通过 @1980a90 + 4 条交接面精确化吸收）——altasfabric-review 正式审中**。
 > 依据：已批排期 P0-3=G3 行（docs/sdd/2026-12-15-dual-line-schedule.md）；用户批准双线机制。
 > 基线 main 7d541eb；分支 feat/p03-server-domain-split。
-> **时序约束**：#152（Mac 云端线，server.py 触点 :4121 discover/:4866/:4907 直路分支）
-> **先合、本拆分随后**——A 块搬移会把 :4121 整段搬进 cloud_handlers.py；倒序则 #152
-> rebase 变移植。实施 TDD 开工前须 #152 已合（或 Mac 明示让序）。
+> **时序约束**：#152（Mac 云端线，已 ready）**先合、本拆分随后**——A 块搬移会把
+> discover 触点整段搬进 cloud_handlers.py；倒序则 #152 rebase 变移植（Mac 已回认此序）。
 
 ## 0. 迁前审视（对 migration-baseline 清单）
 
@@ -42,9 +41,17 @@ bump=合入前最后一次 rebase 后按 R5，归属发布链不属本块代码�
 
 | 新模块 | 内容（搬移） | 域归属（门禁清单收编见 §5） |
 |---|---|---|
-| `cloud_handlers.py` | A 块 3841-4530 全部（cloud/OAuth handler）+ `_CloudHttpError` :844 + `_cloud_provider_model` :747 + `_split_source_address` :722 + `_resolve_direct_target` :2605（唯一调用方 `_handle_inference`，归 cloud 被 entry 调） | cloud（线 A） |
+| `cloud_handlers.py` | A 块 3841-4530 全部（cloud/OAuth handler）+ `_CloudHttpError` :844 + `_cloud_provider_model` :747 + `_split_source_address` :722 + `_resolve_direct_target` :2605（唯一调用方 `_handle_inference`，归 cloud 被 entry 调）+ **`_cloud_probe_model` :61（Mac 终审②：仅 A 块消费 provider-test/provider-update，D5 修复将动它，归属锚死 cloud_handlers）** | cloud（线 A） |
 | `pools_http.py` | C 块 2502-2604 + B 块 2755-3693（先抽 2679-2754 `_guard_api_key`/`_telemetry_detail_allowed` 留 server.py shared）+ E 块（`_POOL_*` 常量 :769-785、`_pool_no_eligible_message` :792、`_affected_pools_for_models` :5697、`_POOL_COOLDOWNS` :5694） | routing（线 B） |
 | 留守 server.py | 入口三件（GatewayServer/Handler/make_server）+分发主链+plumbing（`_json/_err_json/_pool_error_json/_read_body/_record/_emit/_guard_local`）+**`_handle_inference`** :4531-5318（数据面双域核心，留守=churn 最小）+Responses 协议族 :126-644+校验族 :5582-6152+`_ADMIN_WRITE_LOCK` | 共享/entry |
+
+**#152 触点→文件表（Mac 终审①，交接面）**：
+
+| #152 触点 | 拆分后落点 | 线 A 后续修复写哪 |
+|---|---|---|
+| discover 列模型 URL 归一（:4121，A 块内） | `cloud_handlers.py` | 线 A 域内直写 |
+| D2a/D2b 直路云分支转发 URL 归一（:4866/:4907，`_handle_inference` 内） | 留守 `server.py` | 共享协调面（rebase-only，先合方写） |
+| `_openai_chat_path`（D 块，#152 新增） | 随 D 块处置：被池+直连共用=shared，留 server.py | 共享（同 `_anthropic_messages_path` 现状） |
 
 ### 2.2 状态升格与注入（唯一非纯搬移点，逐字同由 parity 钉）
 
@@ -77,9 +84,11 @@ bump=合入前最后一次 rebase 后按 R5，归属发布链不属本块代码�
      （build-product.mjs，双端口 9191/9193）；固定 `ATLASFABRIC_*` 环境、同 stub 端口；
   2. 请求矩阵（每格记 status/body/upstream-requests/side-effects）：
      admin 面 providers CRUD×5（add/update/alias/models/delete）、discover×2（有/无
-     discovery_enabled）、provider-test、oauth login-status、pools CRUD+validate+
-     dry-run+servable+real-test、/v1/models、数据面 chat×3（池/直路云/404 no_route）、
-     anthropic 入站×2（直通/桥）、错误信封×4（400 invalid_config/401/404/409 conflict）；
+     discovery_enabled）、provider-test、**provider-update 409 config_conflict（Mac
+     终审 parity 建议显式入矩阵：A5 现状路径拆分前后逐字同=禁改清单执行证据）**、
+     oauth login-status、pools CRUD+validate+dry-run+servable+real-test、/v1/models、
+     数据面 chat×3（池/直路云/404 no_route）、anthropic 入站×2（直通/桥）、错误信封
+     ×4（400 invalid_config/401/404/**409 config_conflict=A5 显式用例号 P03-PAR-409**）；
   3. 比对：status+body 逐字节（掩码清单=请求 id 族 `msg_*`/`chatcmpl_*`/`resp_*`、
      时间戳、latency ms、pid——**报告单列**，掩码外零差异）；上游收到的请求
      （stub 记录逐条 JSON diff，headers 掩码 authorization 后比对）；副作用=
@@ -96,7 +105,7 @@ bump=合入前最后一次 rebase 后按 R5，归属发布链不属本块代码�
 | T2 | shared 先抽（`_guard_api_key`/`_telemetry` 留 server.py；`_pool_error_json` 判 shared-pools 留守）+ `CloudRuntimeState`/`ServerDeps` 注入骨架 | 单测全绿（无行为变化提交） |
 | T3 | cloud_handlers.py 抽取（A 块+D cloud 半+_CloudHttpError+_resolve_direct_target） | parity 矩阵全同+全量单测绿 |
 | T4 | pools_http.py 抽取（C+B-E） | parity 矩阵全同+全量单测绿+product-e2e 绿 |
-| T5 | 符号对照表定稿（survey §1 表随 PR 入 docs/sdd/2026-12-15-p03-server-split/symbols.md）+协同文档写者指派 | — |
+| T5 | 符号对照表定稿（survey §1 表随 PR 入 docs/sdd/2026-12-15-p03-server-split/symbols.md，**含 #152 触点→文件表（Mac 终审①）+块边界以符号切块行号仅备注（终审③，实测漂移 ±11）**）+P0-1 契约锚点同步（`_resolve_direct_target` 等锚点 @ server.py→@ cloud_handlers.py，搭本 PR，Mac 轻量签认——终审④）+协同文档写者指派 | — |
 | T6 | 门禁清单收编（独立小 gate PR：cloud_handlers.py→cloud 域、pools_http.py→routing 域；§7+脚本同 PR） | 分域四自测案+新例 |
 
 写者指派（G3 行要求）：`cloud_handlers.py`=线 A Mac 主写；`pools_http.py`=线 B
