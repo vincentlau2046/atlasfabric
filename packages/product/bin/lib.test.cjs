@@ -25,17 +25,22 @@ test('test_build_start_args', () => {
   assert.deepEqual(
     buildStartArgs({ root: '/tmp/r', host: '127.0.0.1', port: 9200, console: '/pkg/console/index.html' }),
     ['-m', 'atlasfabric_gateway', '--root', '/tmp/r', '--host', '127.0.0.1', '--port', '9200',
-     '--console', '/pkg/console/index.html'],
+     '--console', '/pkg/console/index.html', '--tray'],
   );
-  // 未提供时保持原形（仓库 dev 态由网关默认派生）
+  // 未提供 console 时保持原形（仓库 dev 态由网关默认派生）；托盘缺省开启 → 携 --tray
   assert.deepEqual(
     buildStartArgs({ root: '/tmp/r', host: '127.0.0.1', port: 9200 }),
-    ['-m', 'atlasfabric_gateway', '--root', '/tmp/r', '--host', '127.0.0.1', '--port', '9200'],
+    ['-m', 'atlasfabric_gateway', '--root', '/tmp/r', '--host', '127.0.0.1', '--port', '9200', '--tray'],
   );
-  // tray 位（Bug A 修正钉）：请求时追加 --tray，未请求不携带
+  // 托盘缺省开启：不带任何托盘旗标 → 网关子进程 argv 携 --tray
   assert.deepEqual(
     buildStartArgs({ root: '/tmp/r', host: '127.0.0.1', port: 9200, tray: true }),
     ['-m', 'atlasfabric_gateway', '--root', '/tmp/r', '--host', '127.0.0.1', '--port', '9200', '--tray'],
+  );
+  // --no-tray 显式关闭：不携 --tray（关闭=不发开启旗标，不另传 --no-tray）
+  assert.deepEqual(
+    buildStartArgs({ root: '/tmp/r', host: '127.0.0.1', port: 9200, tray: false }),
+    ['-m', 'atlasfabric_gateway', '--root', '/tmp/r', '--host', '127.0.0.1', '--port', '9200'],
   );
 });
 

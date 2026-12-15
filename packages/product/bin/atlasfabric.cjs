@@ -20,7 +20,10 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--port') out.port = Number(argv[++i]);
     else if (argv[i] === '--root') out.root = argv[++i];
-    else if (argv[i] === '--tray') out.tray = true; // Bug A：start --tray 旗标（此前落入 _ 丢弃）
+    // 托盘缺省开启：--tray 仍接受（旧脚本兼容，等同缺省）；--no-tray 显式关闭。
+    // 两者同给时以靠后的一个为准。
+    else if (argv[i] === '--tray') out.tray = true;
+    else if (argv[i] === '--no-tray') out.tray = false;
     else out._.push(argv[i]);
   }
   return out;
@@ -280,7 +283,7 @@ async function main() {
   // 同名子命令直通（stdio 继承、退出码透传，与 init/config 同形）。
   if (cmd === 'tray') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'tray', ...raw], raw);
   if (cmd === 'open') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'open', ...raw], raw);
-  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|tray|open> [--port N] [--root R]');
+  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|tray|open> [--port N] [--root R] [--no-tray]');
 }
 
 main().catch((e) => fail(1, `启动器内部错误：${e && e.stack ? e.stack : e}`));

@@ -18,10 +18,13 @@ function pickRuntime(platform, arch) {
   return name;
 }
 
+// tray：网关子进程是否带 --tray。缺省（undefined）=开启——托盘随 start 默认拉起，
+// 显式 false（start --no-tray）才不带。无头环境的跳过归网关侧托盘伴侣自检
+//（R-O6-2），launcher 不做平台判断。
 function buildStartArgs({ root, host, port, console, tray }) {
   const args = ['-m', 'atlasfabric_gateway', '--root', String(root), '--host', String(host), '--port', String(port)];
   if (console) args.push('--console', String(console));
-  if (tray) args.push('--tray'); // Bug A（M1 0.1.24 实证）：start --tray 旗标透传，否则 owned 托盘形态不可达
+  if (tray !== false) args.push('--tray');
   return args;
 }
 
