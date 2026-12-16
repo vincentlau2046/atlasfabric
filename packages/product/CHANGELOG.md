@@ -2,9 +2,29 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-# @atlaswork/atlasfabric 更新日志
+## 0.1.38（2026-12-16）（Q37 路由解释面与视觉缺省翻转）
 
-格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
+### 新增
+- **路由解释面**：`/admin/pools/routing/explain`（`?dry_run=1`）——四连问消融共用
+  `_resolve_direct_target`（不复制判断树）；配置域 `_ADMIN_WRITE_LOCK` 段单次加载、
+  classify 锁外（Q37-1 并发纪律）；响应零秘密白名单透出；dry-run 补 vision 参与解释同判。
+- **视觉缺省翻转**：select_pool 云候选带图条件改允许名单制——未标 `supports_vision=true`
+  = vision_unsupported（显式 false 同判；local/profile 面不适用）；
+  `RuntimeView.vision_known_yes` 双键填充（读失败=空名单 fail-closed）。
+
+### 变更
+- **评审轮 Q37R 四项修复**（altasfabric-review 有条件通过→修复转通过；mac 抽查 4/4）：
+  Q37R-1（Important）explain 面 engine_states/classify 移出管理写锁（lsof 子进程
+  不押锁），build_runtime_view 全快照显式传入零二读；Q37R-2 vision_known_no 死代码
+  全删（允许名单翻转后零消费）；Q37R-3 视觉元数据读失败 fail-closed 钉；
+  Q37R-4 Q03 语义残留命名两例对齐允许名单语义。
+- **软偏好排序方案撤销**（T3/T4 revert，用户裁决）：V1-V8 前提被池写校验「priority
+  池内唯一」否证——确立两层分离原则：配置阶梯=偏好表达位，路由层不做隐形重排；
+  死代码不出主线。Q03 两测试翻转对齐新缺省（unknown 不排除→排除；探测例改用已打标者）。
+
+### 契约
+- providers-contract.md model_specs 行翻转语义：允许名单+打标入口闭环
+  （console 视觉勾选/provider-models tag）。
 
 ## 0.1.37（2026-12-16）
 
