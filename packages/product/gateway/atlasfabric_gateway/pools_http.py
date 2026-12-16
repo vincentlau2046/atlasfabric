@@ -878,9 +878,18 @@ class PoolsHandlersMixin:
         if not isinstance(pool_body, dict):
             return None
         with self.deps._ADMIN_WRITE_LOCK:
-            runtime = pools_mod.build_runtime_view(
-                self.deps.root, engine_states=self._engine_runtime_states(),
-                cooling_fingerprints=self.deps._POOL_COOLDOWNS.cooling_fingerprints())
+            engines_cfg = config.read_engines(self.deps.root)["engines"]
+            cproviders = cloud_mod.read_cloud(self.deps.root)["providers"]
+            upstreams = config.read_effective_upstreams(self.deps.root)["upstreams"]
+            cooling = self.deps._POOL_COOLDOWNS.cooling_fingerprints()
+        # Q37R follow-up（锁纪律同款 Q37R-1）：运行态组装（classify→
+        # port_owner lsof/fuser timeout=5s/引擎）移出管理写锁——锁内零进程
+        # spawn，只做配置快照；engines 快照同传入（S5b #2 同代语义保留）
+        engine_states = self._engine_runtime_states(engines_cfg)
+        runtime = pools_mod.build_runtime_view(
+            self.deps.root, engine_states=engine_states, engines=engines_cfg,
+            providers=cproviders, upstreams=upstreams,
+            cooling_fingerprints=cooling)
         cand_view = pools_mod.build_candidates_view(
             self.deps.root, {pool_name: pool_body}).get(pool_name, {})
         sel_by_proto = {}
@@ -1053,9 +1062,18 @@ class PoolsHandlersMixin:
             self._json(404, {"error": "unknown_pool", "pool": pool_name})
             return
         with self.deps._ADMIN_WRITE_LOCK:
-            runtime = pools_mod.build_runtime_view(
-                self.deps.root, engine_states=self._engine_runtime_states(),
-                cooling_fingerprints=self.deps._POOL_COOLDOWNS.cooling_fingerprints())
+            engines_cfg = config.read_engines(self.deps.root)["engines"]
+            cproviders = cloud_mod.read_cloud(self.deps.root)["providers"]
+            upstreams = config.read_effective_upstreams(self.deps.root)["upstreams"]
+            cooling = self.deps._POOL_COOLDOWNS.cooling_fingerprints()
+        # Q37R follow-up（锁纪律同款 Q37R-1）：运行态组装（classify→
+        # port_owner lsof/fuser timeout=5s/引擎）移出管理写锁——锁内零进程
+        # spawn，只做配置快照；engines 快照同传入（S5b #2 同代语义保留）
+        engine_states = self._engine_runtime_states(engines_cfg)
+        runtime = pools_mod.build_runtime_view(
+            self.deps.root, engine_states=engine_states, engines=engines_cfg,
+            providers=cproviders, upstreams=upstreams,
+            cooling_fingerprints=cooling)
         cand_view = pools_mod.build_candidates_view(self.deps.root, {pool_name: pool_body})
         sel = pools_mod.select_pool(
             {**pool_body, "name": pool_name}, cand_view.get(pool_name, {}),
@@ -1066,9 +1084,18 @@ class PoolsHandlersMixin:
         """块4 T3：全池双协议决策表（同一选择函数；T5 接入 self.deps.mgr 运行态）。"""
         pools_map = config.read_pools(self.deps.root)["pools"]
         with self.deps._ADMIN_WRITE_LOCK:
-            runtime = pools_mod.build_runtime_view(
-                self.deps.root, engine_states=self._engine_runtime_states(),
-                cooling_fingerprints=self.deps._POOL_COOLDOWNS.cooling_fingerprints())
+            engines_cfg = config.read_engines(self.deps.root)["engines"]
+            cproviders = cloud_mod.read_cloud(self.deps.root)["providers"]
+            upstreams = config.read_effective_upstreams(self.deps.root)["upstreams"]
+            cooling = self.deps._POOL_COOLDOWNS.cooling_fingerprints()
+        # Q37R follow-up（锁纪律同款 Q37R-1）：运行态组装（classify→
+        # port_owner lsof/fuser timeout=5s/引擎）移出管理写锁——锁内零进程
+        # spawn，只做配置快照；engines 快照同传入（S5b #2 同代语义保留）
+        engine_states = self._engine_runtime_states(engines_cfg)
+        runtime = pools_mod.build_runtime_view(
+            self.deps.root, engine_states=engine_states, engines=engines_cfg,
+            providers=cproviders, upstreams=upstreams,
+            cooling_fingerprints=cooling)
         cand_view = pools_mod.build_candidates_view(self.deps.root, pools_map)
         out = {}
         for pname, pool_body in pools_map.items():
@@ -1648,17 +1675,21 @@ class PoolsHandlersMixin:
                 # S5 D4：profile 候选转发源（profiles∘bindings 有效上游快照）
                 upstreams_cfg = \
                     config.read_effective_upstreams(self.deps.root)["upstreams"]
-                runtime = pools_mod.build_runtime_view(
-                    self.deps.root,
-                    engine_states=self._engine_runtime_states(
-                        engines_cfg=engines_cfg),
-                    cooling_fingerprints=self.deps._POOL_COOLDOWNS.cooling_fingerprints(),
-                    engines=engines_cfg, providers=cproviders,
-                    upstreams=upstreams_cfg)
+                cooling = self.deps._POOL_COOLDOWNS.cooling_fingerprints()
                 cand_view = pools_mod.build_candidates_view(
                     self.deps.root, {model: pool_body}, engines=engines_cfg,
                     providers=cproviders,
                     upstreams=upstreams_cfg).get(model, {})
+        if pool_body is not None:
+            # Q37R follow-up（锁纪律同款 Q37R-1）：运行态组装（classify→
+            # port_owner lsof/fuser timeout=5s/引擎）移出管理写锁——数据面
+            # 热路径不再押管理锁跑子进程；engines_cfg 锁内快照传入（S5b #2
+            # 事务代语义保留），selection 输入零重读
+            engine_states = self._engine_runtime_states(engines_cfg)
+            runtime = pools_mod.build_runtime_view(
+                self.deps.root, engine_states=engine_states,
+                engines=engines_cfg, providers=cproviders,
+                upstreams=upstreams_cfg, cooling_fingerprints=cooling)
         if pool_body is None:
             # S5b #5：未命中池 = 未验证路径段——upstream 列固定占位（不当
             # 已验证标识序列化）、回显净化后才落遥测/响应体
