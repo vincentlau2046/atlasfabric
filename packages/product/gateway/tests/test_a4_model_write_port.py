@@ -83,6 +83,14 @@ class A4ModelWritePortTest(unittest.TestCase):
         self.assertEqual(code, 400, out)
         self.assertNotIn("context_window", _spec(self.gw))
 
+    def test_tag_int_into_bool_attr_400_no_coerce(self):
+        # Q37 依赖钉（评审 2026-12-16）：int→bool 位拒绝，无隐式 coerce——
+        # 旧 bool() 强转下 supports_vision=1 会静默造出 vision 候选（允许
+        # 名单制下=凭空入 yes 集）；现须 400 且零部分写（校验先于 CAS）。
+        code, out = self._pm(action="tag", supports_vision=1)
+        self.assertEqual(code, 400, out)
+        self.assertNotIn("supports_vision", _spec(self.gw))
+
     # ---------- add：同门对齐（0/false 原样、未知/错型 400） ----------
 
     def test_add_zero_and_false_stored(self):
