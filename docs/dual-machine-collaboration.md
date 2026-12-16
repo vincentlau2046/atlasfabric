@@ -123,16 +123,19 @@ WIP 变成结构可见。
   draft）→ fail；docs/豁免 PR 永不被此门禁拦。冲突定义与豁免类见 §1。
 - **域清单（本节为正典，与脚本内嵌清单同源同步）**：
   - **cloud（线 A，Mac 云端配置链）**：`atlasfabric_gateway/cloud.py`、
-    `importer.py`、`oauth.py`、`cloud_presets.json`、
-    `console/src/workbenches/CloudWorkbench.tsx`（含 `.test.tsx`）；
+    `cloud_handlers.py`（P0-3 T6 收编）、`importer.py`、`oauth.py`、
+    `cloud_presets.json`、`console/src/workbenches/CloudWorkbench.tsx`
+    （含 `.test.tsx`）；
   - **routing（线 B，vince-pc 路由专项）**：`atlasfabric_gateway/pools.py`、
-    `console/src/workbenches/PoolsWorkbench.tsx`（含 `.test.tsx`）；
+    `pools_http.py`（P0-3 T6 收编）、`console/src/workbenches/PoolsWorkbench.tsx`
+    （含 `.test.tsx`）；
   - **原则：默认 core（全局线）**——清单只收编双方预先约定、路径可稳定分域的面；
     收编/扩充走「§7+脚本同 PR」改机制流程（G5/后续块按需收编）。
   - 以上为 `packages/product/gateway/`、`packages/console/src/` 下相对路径。
-- **共享文件唯一写者（v2.1）**：core 路径（清单未收编的实现面）使 PR 成 general
-  全局线——`server.py`（直到 P0-3 拆分）、`scripts/acceptance/product-e2e.sh`
-  （直到 P0-4 分域）由此自动互斥；开立前交换 file-touch 预告的协调点清单见
+- **共享文件唯一写者（v2.1；P0-3 后更新）**：core 路径（清单未收编的实现面）使
+  PR 成 general 全局线——`server.py`（拆分已入：留守面=入口/分发/plumbing/数据面
+  核心，仍为共享协调面）、`scripts/acceptance/product-e2e.sh`（直到 P0-4 分域）
+  由此自动互斥；开立前交换 file-touch 预告的协调点清单见
   `docs/sdd/2026-12-15-dual-line-schedule.md`（providers 契约文档=P0-1 单写口）。
 - **豁免记录（v2.1）**：release 位（package.json/CHANGELOG.md 专用，版本位机械
   冲突不占线）、`packages/**/tests/**`（块13 #10 评审定见：测试面修复不占线，

@@ -40,6 +40,7 @@ RELEASE = ("package.json", "CHANGELOG.md")
 # 扩清单=改机制文档+本脚本（同 PR）。
 CLOUD = {
     "packages/product/gateway/atlasfabric_gateway/cloud.py",
+    "packages/product/gateway/atlasfabric_gateway/cloud_handlers.py",  # P0-3 T6 收编
     "packages/product/gateway/atlasfabric_gateway/importer.py",
     "packages/product/gateway/atlasfabric_gateway/oauth.py",
     "packages/product/gateway/atlasfabric_gateway/cloud_presets.json",
@@ -48,6 +49,7 @@ CLOUD = {
 }
 ROUTING = {
     "packages/product/gateway/atlasfabric_gateway/pools.py",
+    "packages/product/gateway/atlasfabric_gateway/pools_http.py",  # P0-3 T6 收编
     "packages/console/src/workbenches/PoolsWorkbench.tsx",
     "packages/console/src/workbenches/PoolsWorkbench.test.tsx",
 }

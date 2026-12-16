@@ -75,6 +75,12 @@ expect_status 0 "分域③draft cloud 不阻塞 routing（不相交）" "[$DRAFT
 expect_status 0 "分域④release 位豁免保持" "[$CLOUD_A,$ROUTE_B,$RELEASE68]" 68
 expect_status 0 "分域④tests/** 豁免保持" "[$CLOUD_A,$ROUTE_B,$TESTS80]" 80
 expect_status 0 "分域④门禁基建豁免保持" "[$CLOUD_A,$ROUTE_B,$INFRA60]" 60
+# P0-3 T6 收编钉：新模块按域归类
+CLOUD_CH=$(pr 100 false "$(f packages/product/gateway/atlasfabric_gateway/cloud_handlers.py)")
+ROUTE_PH=$(pr 101 false "$(f packages/product/gateway/atlasfabric_gateway/pools_http.py)")
+expect_status 0 "T6 收编：cloud_handlers=cloud 域，与 routing 并行放行" "[$CLOUD_CH,$ROUTE_B]" 100
+expect_status 0 "T6 收编：pools_http=routing 域，与 cloud 并行放行" "[$CLOUD_A,$ROUTE_PH]" 101
+expect_status 1 "T6 收编：同域大号仍让位（cloud_handlers 对 cloud.py）" "[$CLOUD_A,$CLOUD_CH]" 100
 # 旧规则回归：双 general 全局线仍小号胜
 expect_status 0 "分域回归：双 core 全局线小号胜（旧例语义保持）" "[$CORE_G,$(pr 97 false "$(f packages/product/gateway/atlasfabric_gateway/connect.py)")]" 94
 expect_status 0 "空列表，当前非实现" "[]" 99
