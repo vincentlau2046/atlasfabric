@@ -4,6 +4,18 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.37] - 2026-12-16
+
+- **server.py 按域拆分基建（P0-3=G3，D1 终裁占位）**：`atlasfabric_gateway/server.py`
+  （6152 行）拆分为 `cloud_handlers.py`（云端 provider/OAuth 域）+ `pools_http.py`
+  （模型池域+Responses 协议族）+ 留守入口/分发/plumbing/数据面核心——纯机械搬移，
+  行为零变化（parity 对拍 34 格逐字同+全量单测+product-e2e 71/0/3 实证）。
+- 分域双线门禁收编：cloud_handlers→cloud 域（线 A）、pools_http→routing 域（线 B），
+  双线实现自 0.1.38 起步（D1 终裁）。
+- 注入面：ServerDeps/CloudRuntimeState 显式命名空间（闭包局部态收拢）；AST 静态
+  销账+运行时探针双层完备性判例（PS-1）。
+- 无对外行为变化（拆分为结构性重构；缺陷现状逐字保留——A2/A5 修复归后续批次）。
+
 ## [0.1.36] - 2026-12-15
 
 - 产品包 0.1.36（Q04 引擎状态及 start/restart 契约，#147，roadmap-review 80f28cf 裁决第二批）：restart 服务端原子动作（mgr 内 stop→start 组合，docker/foreign/sleeping/回滚语义全继承；单一 verdict）；`spec_match` 接管证据三值（进程/docker/adopt 三写点指纹，unknown 缺省防升级假报）——待重启标志清除双门（verdict.ok ∧ spec_match==match，F03 误清根因收敛）；CLI status 引擎摘要投影（三方对齐 CLI 面）；失败路径矩阵出证（六态×四维+reaper-409/sleeping 增格）；release-probe D6（直链超窗 npm-pack 旁路+④start-then-check，实域验证 0.1.35 全链 PASS）。
