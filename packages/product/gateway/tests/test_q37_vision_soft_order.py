@@ -27,13 +27,11 @@ def _cview(*cids, proto="openai", svc=True):
 
 def _rt(*, cloud_models=("prov/m-a", "prov/m-b", "prov/m-c"),
         known_no=frozenset(), known_yes=frozenset(),
-        cooling=frozenset(), active=frozenset(),
-        profile_models=frozenset()):
+        cooling=frozenset(), active=frozenset()):
     return SimpleNamespace(
         active_services=frozenset(active),
         cloud_models=frozenset(cloud_models),
-        profile_models=frozenset(profile_models),
-        cooling_fingerprints=frozenset(cooling),
+        profile_models=frozenset(), cooling_fingerprints=frozenset(cooling),
         vision_known_no=frozenset(known_no),
         vision_known_yes=frozenset(known_yes))
 
