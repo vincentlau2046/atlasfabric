@@ -33,7 +33,7 @@ feat/q37-routing-explain｜主写 vince-pc（线 B，routing 域）｜draft PR �
 
 | # | 任务 | 结果 |
 | --- | --- | --- |
-| T1 | 解释面契约出证（RED·R1/R2） | **开工 2026-12-16**（基点 fab9b9c，T1 开工门=P0-3 拆分落地已满足） |
+| T1 | 解释面契约出证（RED·R1/R2） | **RED 已出证 2026-12-16**：tests/test_q37_routing_explain.py 5 类 19 例——判定序九例/参契约/dry-run vision 补参（R1）/零秘密哨兵/并发屏障（Q37-1 配置域）。RED 实测 `python -m pytest tests/test_q37_routing_explain.py` → **18 failed / 1 passed, exit=1**（唯一绿=「dry-run 缺省行为不变」回归钉，其红色姊妹例 vision=true 排除在红）；红因全数=explain 端点未实现（404）+dry-run vision 参未接。T2 GREEN 待实施 |
 | T2-T7 | 见 plan v2.1 | 未开工 |
 
 ## 开工回执（2026-12-16，vince-pc）
