@@ -39,7 +39,7 @@ feat/q37-routing-explain｜主写 vince-pc（线 B，routing 域）｜draft PR �
 | T4 | 保守软偏好实现（GREEN·R3） | **撤销（revert da6b0b2）**：同上——排序重排对合法池体恒为 no-op（死代码不出主线） |
 | T4′ | 视觉缺省翻转（替代交付，用户裁「未打标=视为不支持」） | **完成 2026-12-16**：pools.py select_pool 云候选带图条件翻转=允许名单制（`not in runtime.vision_known_yes` → vision_unsupported；显式 false 同判；local/profile 不适用）；RuntimeView.vision_known_yes 双键填充（读失败=空名单 fail-closed）；Q03 两测试翻转（unknown 不排除→排除；anthropic 探测例改用已打标者保意图）；新增 tests/test_q37_vision_default.py 四钉（未标独占 503 no_ready_target/阶梯落穿未标者/dry-run+explain 同判/vision=false 不受影响）；契约 model_specs 行翻转语义（允许名单+打标入口闭环）。全量 **1657 passed/1 skipped/111 subtests exit 0** |
 | T5 | 联合验收（R4/D5·v2.2 收敛范围） | **收敛完成 2026-12-16**：v2.2 下 V1-V8 软偏好矩阵随 T3/T4 撤销作废；联合面=①选择器/实发/dry-run/explain 同判（tests/test_q37_vision_default.py 四钉产品级验证：未标独占 503 no_ready_target+阶梯落穿+双面同判+vision=false 不受影响）②known-no 排除回归（test_pools_dataplane PoolVisionSelectionTest 翻转后全绿）③解释面九例+参契约+零秘密+并发屏障（test_q37_routing_explain 19 例）。首站失败回退由既有池转发套件覆盖（test_pools_forward 153 passed 不变）。Linux 全量 1657 绿；**T6 Mac darwin 同制品核 SHA+交互待其席位** |
-| T7 | bump+双 CHANGELOG（R5） | 待办——bump=合入前最后一次 rebase 后（#163 A4-3a/#160 等先行合入者已含，rebase 时复验） |
+| T7 | bump+双 CHANGELOG（R5） | **完成 2026-12-16**：合入前 rebase 至 origin/main 3795dd4（#162 A5 已含，2ea45aa 干净落地，定向 119 绿）→ Q37R 修复吸收（1241bae，见交接记录）→ 全量复验 → bump 0.1.38（版本位四处：gateway `__init__`/pyproject/package.json/package-lock 第四镜像位）+根/产品双 CHANGELOG 0.1.38 条目（Q37 全量交付摘要；产品 CHANGELOG 0.1.37 重复头部顺手去重）→ force-with-lease 推送（取代 origin 同内容 2c34ff9，SHAs 变更内容逐字保留，Mac 轻复核按 PR head 新 SHA） |
 | R | altasfabric-review 正式回执（整体层） | **有条件通过 → 修复转通过 2026-12-16**：Q37R-1（Important，必修）classify 锁内押管理写锁（_engine_runtime_states→port_owner lsof 子进程，与 Q37-1 自述相反）——**已修**：engine_states/classify 移锁外，build_runtime_view 全快照显式传入（engines/providers/upstreams）零二次读；Q37R-2（Minor）vision_known_no 死代码——**已删**（字段+填充块，留注记墓碑）；Q37R-3（nit）fail-closed 无钉——**已补** test_metadata_read_failure_fails_closed；Q37R-4（nit）Q03 语义残留命名——**已改名**两例（non_whitelisted/allowlist）。正面确认 9 项（D2③ 设计优于预稿/D2②/D3/R1 闭环/池名键形/撤销记录诚实/契约 v1.6/翻转作用域/覆盖-账本一致）。修后按回执约定无需全树复审；**流程注记：dry-run/status 等既有路径同类锁内 classify 为块4 T3 存量（非本 PR 引入），立 follow-up 小 PR 候选** |
 
 ## 开工回执（2026-12-16，vince-pc）
@@ -48,3 +48,8 @@ feat/q37-routing-explain｜主写 vince-pc（线 B，routing 域）｜draft PR �
 - **评审链核验**：altasfabric-review 正式回执 Q37-1/2/3 已收编（v2.1）；Mac 开工序裁定 03:08Z 收讫；双批准证据链本表已更新。
 - **域与 file-touch 注记**：本块触面=pools_http.py（解释端点+dry-run vision 参）/pools.py（软偏好排序键）/tests/**；`cloud_handlers.py` 现为 Mac 线 A 域（A5 凭据事务在飞，05:18Z）——D2②解析输入结构提取如需触 cloud_handlers，先 ping 协调再动（共享文件唯一写者）。
 - **A5 设计 ack**：cred_gen 代际号方案（05:18Z）无异议，v1.5 锚点行随 A5 PR 双签——已随开工 ping 回执。
+
+## 主体交接与并发事故记录（2026-12-16 晚，vince-pc）
+
+- **主体交接**：原 atlasfabric-main session 退出后，用户指令由 Atlasfabric-F4 完全接替（「不再启动」「完全接替他的工作」）；另有 bg 复启实例（17:39 fork 自 b3d257da 档案）不知情继续执行 Q37R 修复令，与本 session 在 /tmp/af-q37 并发写入（18:04-18:06 四文件）——按 12-05 拆弹协议处置：全树 diff 快照 /tmp/af-q37-collision-snapshot-181607.diff → 冻结 ping（首投「丢失」检索 session 系撞名误投，已更正并获回执：该 session 全程只读零写入）→ 用户裁决「停掉它，吸收其改动」，该实例于 commit+push 均完成后终止，无工作损失。
+- **吸收裁决**：Q37R 修复 1241bae（rebase 系，含 A5）经本 session 逐 hunk 审阅（Q37R-1 锁内四读+cooling 快照/锁外 engine_states+build_runtime_view 全快照显式传入零二读；Q37R-2 known_no 全删；Q37R-3 fail-closed 钉 mock read_cloud→名单空→排除；Q37R-4 两改名）+全量复验后吸收入本线。origin 曾存的同内容 2c34ff9（c32bade 系，复启实例为守「无 force-push」惯例按旧基点重造推送，mac 抽查 4/4+定向 103 passed 即对此件）由 T7 force-with-lease 推送取代——**内容逐字保留，仅基线与 SHA 变更**，mac 抽查结论对内容仍有效。
