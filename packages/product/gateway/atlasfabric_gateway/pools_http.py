@@ -24,6 +24,7 @@ from .cloud_handlers import (
     _split_source_address,
 )
 from . import anthropic_reverse as anthropic_reverse
+from .anthropic_sanitize import native_messages_bytes
 from . import cloud as cloud_mod
 from . import config
 from . import packs as packs_mod
@@ -1252,6 +1253,8 @@ class PoolsHandlersMixin:
                 # → 400 交动作表（不回退类终止，与直路由 I18 同语义）
                 return pools_mod.AttemptResult(status=400,
                                                error="invalid_request")
+        elif path == ANTHROPIC_MESSAGES and c.get("kind") in ("cloud", "profile"):
+            upstream_body = native_messages_bytes(pl)
         else:
             # A-PS4（池域审计 A-4，块6 T9）：openai 直通流式注入
             # stream_options.include_usage——对齐 IF dispatch.py@35aeb10:
