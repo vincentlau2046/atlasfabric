@@ -35,6 +35,8 @@ feat/q37-routing-explain｜主写 vince-pc（线 B，routing 域）｜draft PR �
 | --- | --- | --- |
 | T1 | 解释面契约出证（RED·R1/R2） | **完成（RED→GREEN）2026-12-16**：tests/test_q37_routing_explain.py 5 类 19 例（判定序九例/参契约/dry-run vision 补参 R1/零秘密哨兵/并发屏障 Q37-1 配置域）。RED 实测 18 failed/1 passed exit=1（红因=explain 未实现+dry-run vision 参未接）；GREEN 实测 **19 passed** |
 | T2 | 解释面实现（GREEN·R2） | **完成 2026-12-16**：pools_http.py `_handle_routing_explain`+`_explain_resolution`（消融输入四连问共用 _resolve_direct_target，D2③ 不复制判断树；配置域 _ADMIN_WRITE_LOCK 段单次加载 D2②；classify 锁外 Q37-1；白名单透出 D3）+`_explain_pool_face`+dry-run vision 参；server.py 分发表一行 elif（共享协调面 file-touch 已 ping 披露）。全量套件 **1653 passed/1 skipped/111 subtests，exit 0** |
+| T3 | 软偏好契约出证（RED·R3） | **RED 已出证 2026-12-16**：tests/test_q37_vision_soft_order.py V1-V8 逐例（#151 R3 表）+vision_known_yes 双键填充测。RED 实测 **5 failed / 5 passed**（红因=v1/v5/v6 软偏好排序缺失+两填充测 AttributeError 字段缺失；绿=V2 优先级/V3 known-no 排除/V4 home 锚定/V7 原因族/V8 缺失未知五枚回归钉） |
+| T4 | 保守软偏好实现（GREEN·R3） | T4 GREEN 待实施（D3′ 已裁：保守方案批准） |
 
 ## 开工回执（2026-12-16，vince-pc）
 
