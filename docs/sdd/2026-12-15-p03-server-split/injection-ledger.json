@@ -1,0 +1,22 @@
+{
+  "_meta": "P0-3 T2 注入销账清单（PS-1 机械性证明，AST 工具 p03-ast-freewvars.py 产出+人工处置列）。disposition: deps=ServerDeps 属性 | cloud_rt=CloudRuntimeState 属性 | method=升 Handler 方法（shared fn 经 self 调用）| deps.mutable_box=可变计数器盒。moving_refs=仅列将搬移方法（真正改写面；留守方法零改写）。总计 234 refs/19 names；moving 面约 60 refs/13 names。",
+  "root": {"disposition": "deps", "moving_refs": {"_merged_model_view": 6, "_handle_pool_inference": 6, "_handle_cloud_add": 5, "_handle_cloud_provider_update": 4, "_pool_servable_view": 3, "_handle_pools_real_test": 3, "_handle_pools_dry_run": 3, "_handle_pools_status": 3, "_handle_cloud_provider_alias": 2, "_cloud_body": 1, "_cloud_mutate": 1, "_cloud_view": 1, "_cloud_key": 1, "_cloud_oauth_pick": 1, "_handle_oauth_login": 1, "_handle_oauth_login_status": 1, "_handle_oauth_delete": 1}},
+  "mgr": {"disposition": "deps", "moving_refs": {"_handle_inference": 7, "_engine_runtime_states": 4, "_engine_ready": 4, "_pool_forward_once": 2, "_reconcile_with_packs": 2}},
+  "log": {"disposition": "deps", "moving_refs": {}},
+  "_generation_meta_locked": {"disposition": "method", "moving_refs": {"_handle_put_pools": 1, "_cloud_mutate": 1, "_cloud_body": 1}},
+  "_sanitize_acct_text": {"disposition": "method", "moving_refs": {"_handle_pool_inference": 4}},
+  "_quota_store": {"disposition": "deps", "moving_refs": {"_pool_forward_once": 1, "_cloud_oauth_pick": 1, "_handle_inference": 1}},
+  "anomalies": {"disposition": "deps", "moving_refs": {}},
+  "_domain_revision": {"disposition": "deps.mutable_box", "moving_refs": {"_handle_put_pools": 4}},
+  "_scrub_secret_text": {"disposition": "method", "moving_refs": {}},
+  "console_file": {"disposition": "deps", "moving_refs": {}},
+  "_acct_safe_model": {"disposition": "method", "moving_refs": {}},
+  "health_mon": {"disposition": "deps", "moving_refs": {}},
+  "_instance_id": {"disposition": "deps", "moving_refs": {}},
+  "_cloud_candidates": {"disposition": "cloud_rt", "moving_refs": {"_cloud_view": 1, "_handle_cloud_discover": 1}},
+  "_cloud_last_discovery": {"disposition": "cloud_rt", "moving_refs": {"_cloud_view": 1, "_handle_cloud_discover": 1}},
+  "_oauth_ledger": {"disposition": "deps", "moving_refs": {"_cloud_oauth_pick": 1, "_handle_inference": 1}},
+  "_scrub_pool_summary_models": {"disposition": "method", "moving_refs": {}},
+  "started_at": {"disposition": "deps", "moving_refs": {}},
+  "_gpu_capability": {"disposition": "deps", "moving_refs": {}}
+}
