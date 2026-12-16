@@ -33,8 +33,8 @@ feat/q37-routing-explain｜主写 vince-pc（线 B，routing 域）｜draft PR �
 
 | # | 任务 | 结果 |
 | --- | --- | --- |
-| T1 | 解释面契约出证（RED·R1/R2） | **RED 已出证 2026-12-16**：tests/test_q37_routing_explain.py 5 类 19 例——判定序九例/参契约/dry-run vision 补参（R1）/零秘密哨兵/并发屏障（Q37-1 配置域）。RED 实测 `python -m pytest tests/test_q37_routing_explain.py` → **18 failed / 1 passed, exit=1**（唯一绿=「dry-run 缺省行为不变」回归钉，其红色姊妹例 vision=true 排除在红）；红因全数=explain 端点未实现（404）+dry-run vision 参未接。T2 GREEN 待实施 |
-| T2-T7 | 见 plan v2.1 | 未开工 |
+| T1 | 解释面契约出证（RED·R1/R2） | **完成（RED→GREEN）2026-12-16**：tests/test_q37_routing_explain.py 5 类 19 例（判定序九例/参契约/dry-run vision 补参 R1/零秘密哨兵/并发屏障 Q37-1 配置域）。RED 实测 18 failed/1 passed exit=1（红因=explain 未实现+dry-run vision 参未接）；GREEN 实测 **19 passed** |
+| T2 | 解释面实现（GREEN·R2） | **完成 2026-12-16**：pools_http.py `_handle_routing_explain`+`_explain_resolution`（消融输入四连问共用 _resolve_direct_target，D2③ 不复制判断树；配置域 _ADMIN_WRITE_LOCK 段单次加载 D2②；classify 锁外 Q37-1；白名单透出 D3）+`_explain_pool_face`+dry-run vision 参；server.py 分发表一行 elif（共享协调面 file-touch 已 ping 披露）。全量套件 **1653 passed/1 skipped/111 subtests，exit 0** |
 
 ## 开工回执（2026-12-16，vince-pc）
 

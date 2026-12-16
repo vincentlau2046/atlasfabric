@@ -7,11 +7,11 @@
 # 并发修改屏障（配置域完整旧代或新代，Q37-1 只钉配置域）。
 # 全部夹具合成（host.example/stub-*/SENTINEL_*），脱敏红线。
 import json
-import subprocess
 import sys
 import threading
 import time
 import unittest
+import urllib.parse
 from pathlib import Path
 
 from atlasfabric_gateway import cloud as cloud_mod
@@ -51,33 +51,32 @@ class _ExplainBase(unittest.TestCase):
                        {"expected_revision": 0,
                         "keys": [{"id": "t", "key": KEY}]})
         self.assertEqual(code, 200)
-        self._procs = []
+        self._started = []
 
     def tearDown(self):
-        for p in self._procs:
-            p.terminate()
-        for p in self._procs:
-            try:
-                p.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                p.kill()
+        for eid in self._started:  # 托管引擎显式停：子进程不悬挂
+            call(f"{self.gw.base_url}/admin/engines/{eid}/stop", "POST", {})
         self.gw.stop()
         self.gw.cleanup()
 
-    def _spawn_engine(self, port, mode="healthy"):
-        p = subprocess.Popen([sys.executable, STUB, str(port), mode],
-                             stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL)
-        self._procs.append(p)
-        time.sleep(0.8)  # stub bind 窗
-        return p
+    def _seed_engine(self, eid, port, models, mode="healthy"):
+        """经产品启动面托管启动（classify=owned 的唯一正当形：外来进程
+        classify=foreign，_engine_ready 门如实拒）。"""
+        view = config.read_engines(self.gw.root)
+        config.write_engines(self.gw.root,
+                             {eid: _engine_spec(port, models, mode)},
+                             view["revision"])
+        code, out = call(f"{self.gw.base_url}/admin/engines/{eid}/start",
+                         "POST", {})
+        self.assertEqual(code, 200, out)
+        self._started.append(eid)
 
     def _explain(self, model, protocol=None, vision=None):
-        q = f"model={model}"
+        q = f"model={urllib.parse.quote(str(model))}"
         if protocol is not None:
-            q += f"&protocol={protocol}"
+            q += f"&protocol={urllib.parse.quote(str(protocol))}"
         if vision is not None:
-            q += f"&vision={vision}"
+            q += f"&vision={urllib.parse.quote(str(vision))}"
         return call(f"{self.gw.base_url}/admin/routing/explain?{q}")
 
     def _layers(self, out):
@@ -89,12 +88,7 @@ class ExplainResolutionOrderTest(_ExplainBase):
 
     # ---- 例1：就绪引擎（tier1） ----
     def test_ready_engine_hit(self):
-        port = fresh_port()
-        self._spawn_engine(port)
-        view = config.read_engines(self.gw.root)
-        config.write_engines(self.gw.root, {
-            "eng-stub": _engine_spec(port, ["stub-model"])},
-            view["revision"])
+        self._seed_engine("eng-stub", fresh_port(), ["stub-model"])
         code, out = self._explain("stub-model")
         self.assertEqual(code, 200, out)
         self.assertEqual(sorted(out), ["model", "pools", "protocol",
@@ -109,11 +103,16 @@ class ExplainResolutionOrderTest(_ExplainBase):
 
     # ---- 例2：default_route 优先于字典序 ----
     def test_default_route_profile_wins(self):
-        profs = {"p-b": {**PROF}, "p-a": {**PROF, "default_route": True}}
-        rev = config.write_profiles(self.gw.root, profs, 0)
-        bnds = {"p-a": {"openai_base_url": "https://host.example/a"},
-                "p-b": {"openai_base_url": "https://host.example/b"}}
-        config.write_bindings(self.gw.root, bnds, rev)
+        rev = config.write_profiles(self.gw.root, {"p-b": {**PROF},
+                                                   "p-a": {**PROF,
+                                                           "default_route": True}},
+                                    0)
+        bnd = config.read_bindings(self.gw.root)
+        config.write_bindings(self.gw.root, {
+            **bnd["bindings"],
+            "p-a": {"openai_base_url": "https://host.example/a"},
+            "p-b": {"openai_base_url": "https://host.example/b"}},
+            bnd["revision"])
         code, out = self._explain("stub-model")
         self.assertEqual(code, 200, out)
         self.assertTrue(self._layers(out)["default_route"]["hit"])
@@ -125,11 +124,14 @@ class ExplainResolutionOrderTest(_ExplainBase):
 
     # ---- 例3：字典序首启用 profile ----
     def test_lexicographic_profile(self):
-        rev = config.write_profiles(self.gw.root, {"p-b": {**PROF},
-                                                   "p-a": {**PROF}}, 0)
+        config.write_profiles(self.gw.root, {"p-b": {**PROF},
+                                             "p-a": {**PROF}}, 0)
+        bnd = config.read_bindings(self.gw.root)
         config.write_bindings(self.gw.root, {
+            **bnd["bindings"],
             "p-a": {"openai_base_url": "https://host.example/a"},
-            "p-b": {"openai_base_url": "https://host.example/b"}}, rev)
+            "p-b": {"openai_base_url": "https://host.example/b"}},
+            bnd["revision"])
         code, out = self._explain("stub-model")
         self.assertEqual(code, 200, out)
         self.assertFalse(self._layers(out)["default_route"]["hit"])
@@ -174,11 +176,7 @@ class ExplainResolutionOrderTest(_ExplainBase):
 
     # ---- 例6：字面斜杠与显式寻址碰撞（字面胜出） ----
     def test_literal_slash_beats_addressing(self):
-        port = fresh_port()
-        self._spawn_engine(port)
-        view = config.read_engines(self.gw.root)
-        config.write_engines(self.gw.root, {
-            "eng-slash": _engine_spec(port, ["a/b"])}, view["revision"])
+        self._seed_engine("eng-slash", fresh_port(), ["a/b"])
         rev = config.read_profiles(self.gw.root)["revision"]
         config.write_profiles(self.gw.root, {"a": {**PROF}}, rev)
         bnd = config.read_bindings(self.gw.root)
@@ -198,8 +196,11 @@ class ExplainResolutionOrderTest(_ExplainBase):
         rev = config.write_profiles(self.gw.root, {
             "p-x": {**PROF, "ingress": {"openai": False, "anthropic": True}}},
             0)
+        bnd = config.read_bindings(self.gw.root)
         config.write_bindings(self.gw.root, {
-            "p-x": {"openai_base_url": "https://host.example/x"}}, rev)
+            **bnd["bindings"],
+            "p-x": {"openai_base_url": "https://host.example/x"}},
+            bnd["revision"])
         code, out = self._explain("stub-model", protocol="openai")
         self.assertEqual(code, 404, out)  # 无其他源 → 既有 no_route
         self.assertEqual(out["error"], "no_route")
@@ -356,11 +357,7 @@ class ExplainZeroSecretTest(_ExplainBase):
     SENTINEL = "SENTINEL_sk_q37_zero_secret"
 
     def test_no_credential_material_in_response(self):
-        port = fresh_port()
-        self._spawn_engine(port)
-        view = config.read_engines(self.gw.root)
-        config.write_engines(self.gw.root, {
-            "eng-s": _engine_spec(port, ["stub-model"])}, view["revision"])
+        self._seed_engine("eng-s", fresh_port(), ["stub-model"])
         rev = config.read_profiles(self.gw.root)["revision"]
         config.write_profiles(self.gw.root, {
             "p-sec": {**PROF, "credential_ref": "upstreams/p-sec"}}, rev)
