@@ -404,6 +404,8 @@ class CloudHandlersMixin:
             except ValueError as exc:
                 self._json(400, {"error": "invalid_secret", "detail": str(exc)})
                 return
+            # A5：凭据代际号起点（独立无秘密版本号，指纹排除该字段）
+            rec["cred_gen"] = 1
 
         def mutate(b: dict) -> None:
             if name in b["providers"]:  # 竞态后查：回滚本轮 secret 写
@@ -647,6 +649,9 @@ class CloudHandlersMixin:
             self._json(404, {"error": "no_such_provider", "provider": name})
             return
         current_fp = cloud_mod.provider_fingerprint(rec)
+        # A5：凭据代际快照——probe 窗口内他方轮转凭据（gen 变、指纹不变）
+        # 由 CAS 闭包内 gen 复查捕获（fp 排除 cred_gen 后的补位判据）
+        gen_probe = rec.get("cred_gen") or 0
         if payload.get("expected_config_fingerprint") != current_fp:
             self._json(409, {"error": "config_conflict", "config_fingerprint": current_fp})
             return
@@ -745,23 +750,12 @@ class CloudHandlersMixin:
                 continue
             result = cloud_mod.probe(post_base, eff_key(), proto, probe_model,
                                      timeout=timeout)
+            result["cred_gen"] = gen_probe  # A5：探测代际快照（D5 聚合消费面）
             if not cloud_mod.probe_passes_for_update(result):
                 self._json(400, {"error": "probe_failed", "kind": "probe",
                                  "probe": result, "protocol": proto,
                                  "config_fingerprint": current_fp})
                 return
-        if replace_key and rec.get("key_env_var"):
-            try:
-                cloud_mod.secrets_set(self.deps.root, rec["key_env_var"], new_key)
-            except config.SecretTemplateError as exc:
-                # H1（0.1.31 C3）：换键路径同门精判——此处 CAS 未提交，
-                # 400 零副作用（probe 只读在前）
-                self._json(400, {"error": "invalid_secret_template",
-                                 "detail": str(exc)})
-                return
-        if clear_key and rec.get("key_env_var"):
-            cloud_mod.secrets_delete(self.deps.root, rec["key_env_var"])
-
         def mutate(b: dict) -> None:
             r = b["providers"].get(name)
             if r is None:
@@ -771,7 +765,13 @@ class CloudHandlersMixin:
             if fp_now != current_fp:
                 raise _CloudHttpError(409, {"error": "config_conflict",
                                             "config_fingerprint": fp_now})
+            # A5：凭据代际复查——probe 窗口内他方轮转凭据（仅 gen 变）→ 409
+            if (r.get("cred_gen") or 0) != gen_probe:
+                raise _CloudHttpError(409, {"error": "cred_generation_conflict",
+                                            "cred_gen": r.get("cred_gen") or 0})
             r.update(changes)
+            if replace_key or clear_key:
+                r["cred_gen"] = (r.get("cred_gen") or 0) + 1
 
         try:
             self._cloud_mutate(mutate)
@@ -781,6 +781,20 @@ class CloudHandlersMixin:
         except RuntimeError:
             self._json(500, {"error": "save_failed"})
             return
+        # A5（2026-12-16）：凭据写移入 CAS 成功后提交段——拒绝路径（预检
+        # 409/probe 400/CAS 复查 409）零凭据副作用（#151 实测：被拒请求
+        # 不得轮换活跃凭据）。SecretTemplateError 经 :702 H1 fail-fast
+        # 后理论不可达，防御保留：此时 CAS 已提交，槽写失败 → 500 明示
+        # 半提交态（fail-closed 诚实面）。
+        if replace_key and rec.get("key_env_var"):
+            try:
+                cloud_mod.secrets_set(self.deps.root, rec["key_env_var"], new_key)
+            except config.SecretTemplateError as exc:
+                self._json(500, {"error": "credential_commit_failed",
+                                 "detail": str(exc)})
+                return
+        if clear_key and rec.get("key_env_var"):
+            cloud_mod.secrets_delete(self.deps.root, rec["key_env_var"])
         new_fp = cloud_mod.provider_fingerprint(self._cloud_body()["providers"][name])
         self._json(200, {"status": "updated", "provider": name,
                          "config_fingerprint": new_fp})

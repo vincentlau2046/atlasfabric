@@ -137,7 +137,12 @@ def load_presets(root: Path) -> dict[str, dict[str, Any]]:
 # ---------- 逐 provider 指纹（记录内容哈希，非文件字节/域修订） ----------
 
 def provider_fingerprint(record: dict[str, Any]) -> str:
-    canonical = json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    # A5（2026-12-16）：cred_gen 为凭据代际号（独立无秘密版本号）——
+    # 管理语义指纹不随凭据轮转变化（契约 §3 凭据提交行；与 v1.2 §2.6
+    # candidates 排除同则）。
+    canonical = json.dumps(
+        {k: v for k, v in record.items() if k != "cred_gen"},
+        sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
