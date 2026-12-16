@@ -20,6 +20,7 @@ from . import observability as obs
 from .cloud_handlers import (
     CLOUD_USER_AGENT,
     _anthropic_messages_path,
+    _openai_chat_path,
     _split_source_address,
 )
 from . import anthropic_reverse as anthropic_reverse
@@ -1137,7 +1138,11 @@ class PoolsHandlersMixin:
                     if not base_url:
                         return pools_mod.AttemptResult(status=None,
                                                        error="unreachable")
-                    base_url, bridge, upstream_path = base_url, True, CHAT_COMPLETIONS
+                    base_url, bridge, upstream_path = \
+                        base_url, True, _openai_chat_path(base_url)
+                    # A2 池半边（2026-12-16）：桥转发路径经 _openai_chat_path
+                    # 双约定归一（尾 /v1 不双写、裸 base 补 /v1）——与直路由
+                    # #152 修复同规则同源（契约 §3 双形判据）。
             else:
                 base_url = crec.get("openai_base")
                 if not base_url:
@@ -1151,7 +1156,8 @@ class PoolsHandlersMixin:
                     bridge = "reverse"
                     upstream_path = _anthropic_messages_path(anth_base)
                 else:
-                    bridge, upstream_path = False, CHAT_COMPLETIONS
+                    bridge, upstream_path = False, _openai_chat_path(base_url)
+                    # A2 池半边（2026-12-16）：openai 入站直连同上双约定归一。
             pl = dict(payload) if isinstance(payload, dict) else {}
             pl["model"] = target_model
         elif c.get("kind") == "profile":

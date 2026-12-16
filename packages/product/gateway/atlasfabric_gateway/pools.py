@@ -645,7 +645,9 @@ class CooldownStore:
             if fingerprint not in self._probing:
                 return
             self._probing.discard(fingerprint)
-            if not ok:
+            if ok:
+                self._until.pop(fingerprint, None)
+            else:
                 level = self._breaker_level.get(fingerprint, 0)
                 ttl = (BREAKER_LADDER_S[level - 1] if level else self._ttl)
                 self._until[fingerprint] = self._now(now) + ttl

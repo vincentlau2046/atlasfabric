@@ -497,12 +497,25 @@ class CooldownStoreTest(unittest.TestCase):
         cd.finish_probe("fp", ok=True, now=1121.0)
         self.assertFalse(cd.is_cooling("fp", now=1121.0))
         self.assertTrue(cd.claim_probe("fp", now=1121.0))  # 健康端点放行
+        # 首请求尚未结束，第二个请求也须放行，否则仍处于半开单飞。
+        self.assertTrue(cd.claim_probe("fp", now=1121.0))
+
+    def test_late_success_preserves_new_cooldown(self):
+        cd = pools.CooldownStore()
+        self.assertTrue(cd.claim_probe("fp", now=0))
+        cd.add("fp", now=1)
+        cd.finish_probe("fp", ok=True, now=2)
+        self.assertFalse(cd.claim_probe("fp", now=3))
 
     def test_quarantine_long_ttl(self):
         cd = pools.CooldownStore()
         cd.quarantine("fp", now=1000.0)
         self.assertTrue(cd.is_cooling("fp", now=2000.0))
         self.assertFalse(cd.is_cooling("fp", now=2900.0))
+        self.assertTrue(cd.claim_probe("fp", now=2900.0))
+        cd.finish_probe("fp", ok=True, now=2901.0)
+        self.assertTrue(cd.claim_probe("fp", now=2902.0))
+        self.assertTrue(cd.claim_probe("fp", now=2902.0))
 
 
 class PoolSummaryTest(ForwardBase):
