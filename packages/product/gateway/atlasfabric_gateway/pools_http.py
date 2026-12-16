@@ -1085,11 +1085,13 @@ class PoolsHandlersMixin:
         """Q37 T2（D1-D3）：解析解释面——管理读面给出与真实路由同判定序
         的解析解释（直路由判定序逐层 ⊕ 池决策表）。
         纪律：配置域单次加载（_ADMIN_WRITE_LOCK 段内一次读全，D2② 同锁
-        同代）；引擎运行态 classify 在锁外（Q37-1：真实路由同源，时点
-        观测如实标注）；判定函数共享不复制（D2③——消融输入四连问同一
-        _resolve_direct_target）；零秘密白名单透出（D3）；不触发推理/
-        扣额/账号切换/冷却更新（#151 A2）。错误契约：未知直路由管理面
-        404（#151 D1 草案）；未知池管理面 404 unknown_pool（既有不变）。"""
+        同代；锁内零进程 spawn——Q37R-1）；引擎运行态 classify 在锁外
+        （Q37-1：真实路由同源，时点观测如实标注；classify→port_owner
+        逐引擎 lsof 子进程不押管理写锁）；判定函数共享不复制（D2③——
+        消融输入四连问同一 _resolve_direct_target）；零秘密白名单透出
+        （D3）；不触发推理/扣额/账号切换/冷却更新（#151 A2）。错误契约：
+        未知直路由管理面 404（#151 D1 草案）；未知池管理面 404
+        unknown_pool（既有不变）。"""
         q = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
         model = (q.get("model") or [""])[0]
         if not model:
@@ -1113,17 +1115,22 @@ class PoolsHandlersMixin:
                                  "issues": ["vision must be true|false"]})
                 return
         root = self.deps.root
-        # ---- 配置域单次加载（D2②：同锁同代快照） ----
+        # ---- 配置域单次加载（D2②：同锁同代快照，锁内零进程 spawn） ----
         with self.deps._ADMIN_WRITE_LOCK:
             engines_cfg = config.read_engines(root)["engines"]
             upstreams = config.read_effective_upstreams(root)["upstreams"]
             cproviders = cloud_mod.read_cloud(root)["providers"]
             pools_map = config.read_pools(root)["pools"]
-            runtime = pools_mod.build_runtime_view(
-                root, engine_states=self._engine_runtime_states(engines_cfg),
-                cooling_fingerprints=(
-                    self.deps._POOL_COOLDOWNS.cooling_fingerprints()))
-        # ---- 锁外：判定与序列化（classify=时点观测） ----
+            cooling = self.deps._POOL_COOLDOWNS.cooling_fingerprints()
+        # ---- 锁外：引擎运行态 classify（Q37-1 时点观测）——classify→
+        #      port_owner 逐引擎 spawn lsof 子进程，绝不押管理写锁
+        #      （Q37R-1：评审指认锁内押锁，修）；视图组装全快照显式传入
+        #      零二次读；随后判定与序列化 ----
+        engine_states = self._engine_runtime_states(engines_cfg)
+        runtime = pools_mod.build_runtime_view(
+            root, engine_states=engine_states, engines=engines_cfg,
+            providers=cproviders, upstreams=upstreams,
+            cooling_fingerprints=cooling)
         if model.startswith("fabric-"):
             self._explain_pool_face(model, protocol, vision, pools_map,
                                     engines_cfg, cproviders, upstreams,

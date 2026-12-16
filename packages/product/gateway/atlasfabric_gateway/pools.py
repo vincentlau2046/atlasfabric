@@ -61,12 +61,11 @@ class RuntimeView:
     cloud_models: frozenset = frozenset()      # "provider/model_id" 在场集
     profile_models: frozenset = frozenset()    # S5 D4："profile/model" 在场集
     cooling_fingerprints: frozenset = frozenset()  # T4 CooldownStore 注入
-    vision_known_no: frozenset = frozenset()   # Q03 T4：显式声明无视觉的
-    # "provider/model" 集（model_specs caps supports_vision=false；未知不入集）
     vision_known_yes: frozenset = frozenset()  # Q37 翻转（2026-12-16 用户裁）：
     # 显式声明有视觉的 "provider/model" 集（caps supports_vision=true；spec 键
     # 与 spec.model_id 双键都标）——带图请求的云候选**允许名单**：未打标=视为
-    # 不支持（云导入打标入口闭环；local/profile 面不适用）
+    # 不支持（云导入打标入口闭环；local/profile 面不适用）。Q03 时代的
+    # vision_known_no（显式无视觉集）随允许名单翻转失去消费面，已删（Q37R-2）
 
 
 @dataclass(frozen=True)
@@ -362,29 +361,10 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
                 cloud_models.add(f"{pname}/{m}")
     except Exception:  # noqa: BLE001 — 云域损坏 = 全部云候选 cloud_model_missing
         cloud_models = set()
-    # Q03 T4（N13 裁 a）：显式声明无视觉的模型集（model_specs caps
-    # supports_vision=false）——spec 键与 spec.model_id 双键都标（候选可引用
-    # 任一形）；caps 缺失不入集（保守缺省：元数据缺失≠无能力）
-    vision_known_no: set[str] = set()
-    try:
-        from . import cloud as cloud_mod
-        provs_v = (cloud_mod.read_cloud(root)["providers"]
-                   if providers is None else providers)
-        for pname, rec in provs_v.items():
-            if not isinstance(rec, dict) or not rec.get("enabled"):
-                continue
-            for short, spec in (rec.get("model_specs") or {}).items():
-                if not isinstance(spec, dict) or spec.get("supports_vision") is not False:
-                    continue
-                vision_known_no.add(f"{pname}/{short}")
-                mid = spec.get("model_id")
-                if isinstance(mid, str) and mid and mid != short:
-                    vision_known_no.add(f"{pname}/{mid}")
-    except Exception:  # noqa: BLE001 — 视觉元数据读失败 = 不排除（保守缺省）
-        vision_known_no = set()
-    # Q37 翻转：允许名单集（caps supports_vision=true）——与 known_no 双键
-    # 同构（spec 键与 spec.model_id 都标，候选可引用任一形）；读失败=空名单
-    # （带图请求全排除，fail-closed 与翻转语义一致）
+    # Q37 翻转：允许名单集（caps supports_vision=true）——spec 键与
+    # spec.model_id 双键都标（候选可引用任一形）；读失败=空名单（fail-closed
+    # ——带图请求全排除，与翻转语义一致；Q37R-3 钉）。Q03 时代的
+    # vision_known_no 填充块随允许名单翻转失去消费面，已删（Q37R-2）
     vision_known_yes: set[str] = set()
     try:
         from . import cloud as cloud_mod
@@ -419,7 +399,6 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
                        cloud_models=frozenset(cloud_models),
                        profile_models=frozenset(profile_models),
                        cooling_fingerprints=cooling_fingerprints,
-                       vision_known_no=frozenset(vision_known_no),
                        vision_known_yes=frozenset(vision_known_yes))
 
 

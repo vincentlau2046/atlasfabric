@@ -286,7 +286,7 @@ class DryRunVisionParamTest(_ExplainBase):
             body["vision"] = vision
         return call(f"{self.gw.base_url}/admin/pools/dry-run", "POST", body)
 
-    def test_vision_true_excludes_known_no(self):
+    def test_vision_true_excludes_non_whitelisted(self):  # Q37R-4 改名：允许名单语义
         self._seed_pool()
         code, out = self._dry(vision=True)
         self.assertEqual(code, 200, out)
@@ -338,7 +338,7 @@ class ExplainPoolsFaceTest(_ExplainBase):
         self.assertIn("decisions", entry)
         self.assertEqual(entry["decisions"][0]["candidate_id"], "c1")
 
-    def test_pool_model_vision_param_excludes_known_no(self):
+    def test_pool_model_vision_param_allowlist(self):  # Q37R-4 改名
         self._seed_pool()
         code, out = self._explain("fabric-p", vision="true")
         self.assertEqual(code, 200, out)

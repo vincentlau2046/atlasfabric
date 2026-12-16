@@ -138,6 +138,31 @@ class VisionDefaultFlipTest(unittest.TestCase):
         reasons = {d["candidate_id"]: d["reason"] for d in out["decisions"]}
         self.assertEqual(reasons["a1"], "ok", out)  # 不带图不筛选
 
+    def test_metadata_read_failure_fails_closed(self):
+        """Q37R-3：视觉元数据读失败 → 允许名单空 → 带图请求零候选入选
+        （fail-closed，理由族不钉死——cloud_models 同源读亦失败时按
+        cloud_model_missing 计，均为排除）。"""
+        from unittest import mock
+        from atlasfabric_gateway import pools as pools_mod
+        self._seed([{"id": "b1", "priority": 1, "kind": "cloud",
+                     "provider": "prov-yes", "model_id": "m-yes"}])
+        with mock.patch("atlasfabric_gateway.cloud.read_cloud",
+                        side_effect=RuntimeError("metadata unavailable")):
+            view = pools_mod.build_runtime_view(self.gw.root)
+            self.assertEqual(view.vision_known_yes, frozenset())  # 名单空
+            sel = pools_mod.select_pool(
+                {**_pool(candidates=[{"id": "b1", "priority": 1,
+                                      "kind": "cloud",
+                                      "provider": "prov-yes",
+                                      "model_id": "m-yes"}]),
+                 "name": "fabric-f"},
+                {"b1": {"fingerprint": "cloud:prov-yes",
+                        "target_fingerprint": "cloud:prov-yes/m-yes",
+                        "serviceable": {"openai": True}}},
+                pools_mod.RequestRequirements("openai", vision=True), view)
+        self.assertEqual([d.included for d in sel.decisions], [False])
+        self.assertIsNotNone(sel.error)  # 无可服务目标
+
 
 if __name__ == "__main__":
     unittest.main()
