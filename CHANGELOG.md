@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.39] - 2026-12-17
+
+- 产品包 0.1.39（Q37R follow-up 锁纪律+测试鲁棒性，#165/#166）：**classify 锁纪律存量四面同修**——运行态组装（`_engine_runtime_states`→`classify`→`port_owner` lsof/fuser timeout=5s/引擎）移出管理写锁，锁内零进程 spawn 只做配置快照（Q37R-1 同款修法延伸至存量四面：`_pool_servable_view` 管理+数据面共用投影、`_handle_pools_dry_run`、`_handle_pools_status`、`_handle_pool_inference` 池转发热路径——数据面每请求押管理锁跑 lsof 最劣面收敛；engines_cfg 锁内快照传入，S5b #2 事务代语义保留，selection 输入零重读）；**测试鲁棒性**——s5b 同代一致性计数器栈过滤只计请求路径读（0.1.38 发布三连实证 flake 源消除，后台线程游离读不再误触发翻转点，请求路径恰 2 读不变量与混合代 TOCTOU 钉原样保留）。
+
 ## [0.1.38] - 2026-12-16
 
 - 产品包 0.1.38（Q37 路由解释面与视觉缺省翻转，#161）：**视觉缺省翻转**——带图请求云候选未标 `supports_vision=true` 视为不支持（允许名单制：未打标/显式 false 均排除，仅显式 true 入 yes 集；local/profile 面不适用；2026-12-16 用户裁），`RuntimeView.vision_known_yes` 双键填充（读失败=空名单 fail-closed）；**路由解释面**——`/admin/pools/routing/explain`（`?dry_run=1`）四连问消融共用直连解析 `_resolve_direct_target`（不复制判断树），配置域锁内单次加载/classify 锁外/零秘密白名单透出，dry-run 补 vision 参与解释同判；**评审轮 Q37R 四项修复**（explain 锁内零进程 spawn——engine_states/classify 移出管理写锁、全快照显式传入零二读；vision_known_no 死代码删；元数据读失败 fail-closed 钉；Q03 语义残留命名对齐）；软偏好排序方案按用户裁决撤销（T3/T4 revert——「priority 池内唯一」使排序重排对合法池体恒为 no-op，确立两层分离原则：配置阶梯=偏好表达位，路由层不做隐形重排）；契约 model_specs 行翻转语义（允许名单+打标入口闭环：console 视觉勾选/provider-models tag）。

@@ -2,6 +2,22 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.39（2026-12-17）（Q37R follow-up 锁纪律+测试鲁棒性）
+
+### 变更
+- **classify 锁纪律存量四面同修**（Q37R-1 同款修法延伸，#165）：`_engine_runtime_states`
+  （classify→port_owner lsof/fuser timeout=5s/引擎）移出管理写锁——锁内零进程
+  spawn 只做配置快照。四面：`_pool_servable_view`（管理+数据面共用投影）、
+  `_handle_pools_dry_run`、`_handle_pools_status`（块4 T3/T5 同型存量）、
+  `_handle_pool_inference` 池转发热路径（数据面每请求押管理锁跑 lsof——最劣面）；
+  engines_cfg 锁内快照传入（S5b #2 事务代语义保留），selection 输入零重读。
+  锁保持仪表钉 tests/test_q37r_lock_discipline.py 四面（RED 4→GREEN 4）。
+
+### 测试
+- **s5b 同代一致性计数器抗背景读者**（#166）：wrapped 栈过滤只计网关请求分派帧内
+  读——0.1.38 发布三连实证 flake 源（后台健康探针游离读误触发第 4 读翻转点）消除，
+  请求路径恰 2 读不变量与混合代 TOCTOU 钉原样保留。
+
 ## 0.1.38（2026-12-16）（Q37 路由解释面与视觉缺省翻转）
 
 ### 新增
