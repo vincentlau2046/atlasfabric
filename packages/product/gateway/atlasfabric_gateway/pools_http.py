@@ -14,6 +14,7 @@ import secrets
 import sys
 import time
 import urllib
+from urllib.parse import parse_qs, urlsplit
 
 from . import proxy
 from . import observability as obs
@@ -1039,6 +1040,13 @@ class PoolsHandlersMixin:
             self._json(400, {"error": "invalid_config",
                              "issues": ["protocol must be openai|anthropic"]})
             return
+        # Q37 R1：dry-run 补 vision 参——实发用 request_needs_vision(payload)
+        # 构造 RequestRequirements（:1501 同源），两入口必须同判。
+        vision = payload.get("vision", False)
+        if not isinstance(vision, bool):
+            self._json(400, {"error": "invalid_config",
+                             "issues": ["vision must be boolean"]})
+            return
         pools_map = config.read_pools(self.deps.root)["pools"]
         pool_body = pools_map.get(pool_name)
         if not isinstance(pool_body, dict):
@@ -1051,7 +1059,7 @@ class PoolsHandlersMixin:
         cand_view = pools_mod.build_candidates_view(self.deps.root, {pool_name: pool_body})
         sel = pools_mod.select_pool(
             {**pool_body, "name": pool_name}, cand_view.get(pool_name, {}),
-            pools_mod.RequestRequirements(protocol), runtime)
+            pools_mod.RequestRequirements(protocol, vision=vision), runtime)
         self._json(200, sel.as_dict())
 
     def _handle_pools_status(self) -> None:
@@ -1072,6 +1080,175 @@ class PoolsHandlersMixin:
                 entry[proto] = sel.as_dict()
             out[pname] = entry
         self._json(200, {"pools": out})
+
+    def _handle_routing_explain(self) -> None:
+        """Q37 T2（D1-D3）：解析解释面——管理读面给出与真实路由同判定序
+        的解析解释（直路由判定序逐层 ⊕ 池决策表）。
+        纪律：配置域单次加载（_ADMIN_WRITE_LOCK 段内一次读全，D2② 同锁
+        同代；锁内零进程 spawn——Q37R-1）；引擎运行态 classify 在锁外
+        （Q37-1：真实路由同源，时点观测如实标注；classify→port_owner
+        逐引擎 lsof 子进程不押管理写锁）；判定函数共享不复制（D2③——
+        消融输入四连问同一 _resolve_direct_target）；零秘密白名单透出
+        （D3）；不触发推理/扣额/账号切换/冷却更新（#151 A2）。错误契约：
+        未知直路由管理面 404（#151 D1 草案）；未知池管理面 404
+        unknown_pool（既有不变）。"""
+        q = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        model = (q.get("model") or [""])[0]
+        if not model:
+            self._json(400, {"error": "invalid_config",
+                             "issues": ["model is required"]})
+            return
+        protocol = (q.get("protocol") or ["openai"])[0]
+        if protocol not in ("openai", "anthropic"):
+            self._json(400, {"error": "invalid_config",
+                             "issues": ["protocol must be openai|anthropic"]})
+            return
+        vision_raw = (q.get("vision") or [None])[0]
+        vision = False
+        if vision_raw is not None:
+            if vision_raw == "true":
+                vision = True
+            elif vision_raw == "false":
+                vision = False
+            else:
+                self._json(400, {"error": "invalid_config",
+                                 "issues": ["vision must be true|false"]})
+                return
+        root = self.deps.root
+        # ---- 配置域单次加载（D2②：同锁同代快照，锁内零进程 spawn） ----
+        with self.deps._ADMIN_WRITE_LOCK:
+            engines_cfg = config.read_engines(root)["engines"]
+            upstreams = config.read_effective_upstreams(root)["upstreams"]
+            cproviders = cloud_mod.read_cloud(root)["providers"]
+            pools_map = config.read_pools(root)["pools"]
+            cooling = self.deps._POOL_COOLDOWNS.cooling_fingerprints()
+        # ---- 锁外：引擎运行态 classify（Q37-1 时点观测）——classify→
+        #      port_owner 逐引擎 spawn lsof 子进程，绝不押管理写锁
+        #      （Q37R-1：评审指认锁内押锁，修）；视图组装全快照显式传入
+        #      零二次读；随后判定与序列化 ----
+        engine_states = self._engine_runtime_states(engines_cfg)
+        runtime = pools_mod.build_runtime_view(
+            root, engine_states=engine_states, engines=engines_cfg,
+            providers=cproviders, upstreams=upstreams,
+            cooling_fingerprints=cooling)
+        if model.startswith("fabric-"):
+            self._explain_pool_face(model, protocol, vision, pools_map,
+                                    engines_cfg, cproviders, upstreams,
+                                    runtime)
+            return
+        resolution = self._explain_resolution(model, protocol, engines_cfg,
+                                              upstreams, cproviders)
+        if not any(lyr["hit"] for lyr in resolution):
+            self._json(404, {"error": "no_route", "model": model,
+                             "resolution": resolution})
+            return
+        self._json(200, {"model": model, "protocol": protocol,
+                         "resolution": resolution, "pools": {}})
+
+    def _explain_pool_face(self, model, protocol, vision, pools_map,
+                           engines_cfg, cproviders, upstreams, runtime):
+        """D1 pools 半边：select_pool 决策表+candidates_view 摘要
+        （指纹形天然零秘密）；vision 参与 dry-run/实发同判。"""
+        pool_body = pools_map.get(model)
+        if not isinstance(pool_body, dict):
+            self._json(404, {"error": "unknown_pool", "pool": model})
+            return
+        cand_view = pools_mod.build_candidates_view(
+            self.deps.root, {model: pool_body}, engines=engines_cfg,
+            providers=cproviders, upstreams=upstreams)
+        sel = pools_mod.select_pool(
+            {**pool_body, "name": model}, cand_view.get(model, {}),
+            pools_mod.RequestRequirements(protocol, vision=vision), runtime)
+        self._json(200, {"model": model, "protocol": protocol,
+                         "resolution": [],
+                         "pools": {model: {**sel.as_dict(),
+                                           "candidates_view":
+                                           cand_view.get(model, {})}}})
+
+    def _explain_resolution(self, model, protocol, engines_cfg, upstreams,
+                            cproviders):
+        """D1 直路由半边：判定序逐层透出。hit=该层即实际落点（判定序首位
+        可服务命中）；未命中层如实 hit:false+原因。消融输入四连问共用
+        _resolve_direct_target（D2③ 不复制判断树）；引擎层证据含
+        _engine_ready 时点观测（锁外，Q37-1）；profile 层 ingress 门与
+        数据面同判（server.py:2636/2671 同源 _profile_ingress_allows）。"""
+        actual = self._resolve_direct_target(model, engines_cfg, upstreams,
+                                             cproviders)
+        actual_kind = actual[0] if actual else None
+        layers = []
+        # 层1 engine（tier1 就绪命中与 tier-回落同层透出）
+        eng_sel = self._resolve_direct_target(model, engines_cfg, {}, {})
+        if eng_sel:
+            eid, es = eng_sel[1], eng_sel[2]
+            ready = self._engine_ready(eid, es)
+            ev = {"eid": eid, "target_model": eng_sel[3],
+                  "serviceable": ready}
+            if not ready:
+                ev["reason"] = "engine_not_ready"
+            if actual_kind != "engine":
+                ev["reason"] = ev.get("reason") or (
+                    "preceded_by_" + (actual_kind or "no_route"))
+        else:
+            ev = {"serviceable": False, "reason": "not_declared"}
+        layers.append({"tier": "engine", "hit": actual_kind == "engine",
+                       "evidence": ev})
+        # 层2 default_route profile
+        dr_map = {uid: spec for uid, spec in upstreams.items()
+                  if isinstance(spec, dict) and spec.get("default_route")}
+        dr_sel = self._resolve_direct_target(model, {}, dr_map, {})
+        if dr_sel and upstreams.get(dr_sel[1], {}).get("default_route"):
+            ev = {"uid": dr_sel[1], "target_model": dr_sel[3],
+                  "serviceable": _profile_ingress_allows(dr_sel[2],
+                                                         protocol)}
+            if not ev["serviceable"]:
+                ev["reason"] = "ingress_disabled"
+            if actual != dr_sel:
+                ev["reason"] = ev.get("reason") or (
+                    "preceded_by_" + (actual_kind or "no_route"))
+        else:
+            ev = {"serviceable": True, "reason": "not_declared"}
+        layers.append({"tier": "default_route",
+                       "hit": actual_kind == "upstream" and bool(dr_sel)
+                       and actual[1] == dr_sel[1],
+                       "evidence": ev})
+        # 层3 字典序首启用 profile（ingress 门同数据面）
+        prof_declared = {uid: spec for uid, spec in upstreams.items()
+                         if isinstance(spec, dict)
+                         and not spec.get("default_route")}
+        prof_map = {uid: spec for uid, spec in prof_declared.items()
+                    if _profile_ingress_allows(spec, protocol)}
+        prof_sel = self._resolve_direct_target(model, {}, prof_map, {})
+        if prof_declared and not prof_map:
+            ev = {"uid": sorted(prof_declared)[0], "serviceable": False,
+                  "reason": "ingress_disabled"}
+        elif prof_sel:
+            ev = {"uid": prof_sel[1], "target_model": prof_sel[3],
+                  "serviceable": _profile_ingress_allows(prof_sel[2],
+                                                         protocol)}
+            if actual != prof_sel:
+                ev["reason"] = ev.get("reason") or (
+                    "preceded_by_" + (actual_kind or "no_route"))
+        else:
+            ev = {"serviceable": True, "reason": "not_declared"}
+        layers.append({"tier": "profile",
+                       "hit": actual_kind == "upstream" and bool(prof_sel)
+                       and actual[1] == prof_sel[1]
+                       and not upstreams.get(actual[1], {}).get(
+                           "default_route"),
+                       "evidence": ev})
+        # 层4 cloud（别名→规范形→可达地板；bridge=anthropic 原生端点缺席）
+        cld_sel = self._resolve_direct_target(model, {}, {}, cproviders)
+        if cld_sel:
+            ev = {"provider": cld_sel[1], "target_model": cld_sel[2],
+                  "bridge": not bool((cld_sel[3] or {}).get(
+                      "anthropic_base"))}
+            if actual != cld_sel:
+                ev["reason"] = "preceded_by_" + (actual_kind or "no_route")
+        else:
+            ev = {"serviceable": True, "reason": "not_declared"}
+        layers.append({"tier": "cloud", "hit": actual_kind == "cloud",
+                       "evidence": ev})
+        return layers
 
     def _passthrough_pump(self, resp, scanner, acc, is_sse):
         """块4 T5：池路径普通透传泵（直路由内联段零改动的同源复制；

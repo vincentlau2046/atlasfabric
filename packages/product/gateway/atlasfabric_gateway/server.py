@@ -783,6 +783,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path == "/admin/pools/status":
                 # 块4 T3：全池双协议决策表（同一选择函数，R2；零副作用）
                 self._handle_pools_status()
+            elif path == "/admin/routing/explain":
+                # Q37 T2：解析解释面（管理读；配置域同锁单次加载+锁外
+                # classify；D1-D3 契约=tests/test_q37_routing_explain.py）
+                self._handle_routing_explain()
             elif path == "/admin/pools":
                 # 块4 T2：池域管理读（全保真 + revision + 版本代，与三域 GET 同形）
                 with _ADMIN_WRITE_LOCK:

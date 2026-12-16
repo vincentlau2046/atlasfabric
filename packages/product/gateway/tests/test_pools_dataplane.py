@@ -1162,10 +1162,11 @@ class PoolDualFingerprintTest(unittest.TestCase):
 
 
 class PoolVisionSelectionTest(unittest.TestCase):
-    """Q03 T4（N13 复审裁 a）：带图请求排除**显式声明** supports_vision=false
-    的云候选（仅排除、无排序偏好；local 面不适用=D1；caps 未知不排除=
-    保守缺省）。元数据源=model_specs caps（0.1.30 起）。reason=vision_unsupported
-    （协议兼容排除族——与 cross_location_disabled 同族计数）。"""
+    """Q03 T4（N13 裁 a）+ Q37 翻转（2026-12-16 用户裁）：带图请求的云候选
+    按**允许名单**参与——未标 supports_vision=true 一律排除（未打标=视为
+    不支持；显式 false 同判；local 面不适用=D1）。元数据源=model_specs caps
+    （0.1.30 起）。reason=vision_unsupported（协议兼容排除族——与
+    cross_location_disabled 同族计数）。"""
 
     def setUp(self):
         self.gw = GatewayFixture()
@@ -1242,8 +1243,9 @@ class PoolVisionSelectionTest(unittest.TestCase):
         self.assertEqual(status, 200, out)
         self.assertEqual(len(self.stub_no.received), 1)  # c1 照常首选
 
-    def test_unknown_caps_not_excluded(self):
-        # 保守缺省：无 model_specs caps 的 provider 不排除（元数据缺失≠无能力）
+    def test_unlabeled_caps_excluded(self):
+        # Q37 翻转：无 model_specs caps 的 provider=未打标 → 视为不支持
+        #（带图请求排除；打标入口=console 视觉勾选/tag 动作）
         rev = cloud_mod.read_cloud(self.gw.root)["revision"]
         cloud_mod.write_cloud(self.gw.root, {
             "providers": {"prov-unk": {"enabled": True,
@@ -1258,25 +1260,29 @@ class PoolVisionSelectionTest(unittest.TestCase):
                               _cloud("c1", 1, "prov-unk", "v-model")])}})
         self.assertEqual(code, 200, out)
         status, out = self._img_request(f"{self.gw.base_url}/v1/chat/completions")
-        self.assertEqual(status, 200, out)
-        self.assertEqual(len(self.stub_no.received), 1)
+        self.assertEqual(status, 503, out)  # 全排除 → no_ready_target（503 族）
+        self.assertEqual(len(self.stub_no.received), 0)  # 未打标者未被派发
 
     def test_anthropic_image_block_detected(self):
-        # anthropic 形 image block 同判（/v1/messages 入站）——prov-unk 指
-        # stub_yes（与 c1 的 stub_no 分桩：排除生效=stub_no 零命中）
+        # anthropic 形 image block 同判（/v1/messages 入站）——c2 改用
+        # **已打标 yes** 的 prov-vunk（Q37 翻转后未打标者不参与）：排除生效
+        # = stub_no 零命中、带图仅落允许名单内候选
         rev = cloud_mod.read_cloud(self.gw.root)["revision"]
         cloud_mod.write_cloud(self.gw.root, {
-            "providers": {"prov-unk": {"enabled": True,
-                                       "openai_base": self.stub_yes.base_url,
-                                       "anthropic_base": None,
-                                       "enabled_models": ["v-model"],
-                                       "model_specs": {}, "aliases": {}}},
+            "providers": {"prov-vunk": {"enabled": True,
+                                        "openai_base": self.stub_yes.base_url,
+                                        "anthropic_base": None,
+                                        "enabled_models": ["v-model"],
+                                        "model_specs": {"v-model": {
+                                            "model_id": "v-model",
+                                            "supports_vision": True}},
+                                        "aliases": {}}},
             "retired_aliases": {}}, rev)
         code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
                          {"expected_revision": 1,
                           "pools": {"fabric-v": _pool(candidates=[
                               _cloud("c1", 1, "prov-vno", "v-model"),
-                              _cloud("c2", 2, "prov-unk", "v-model")])}})
+                              _cloud("c2", 2, "prov-vunk", "v-model")])}})
         self.assertEqual(code, 200, out)
         data = json.dumps({"model": "fabric-v", "max_tokens": 16,
                            "messages": [{"role": "user", "content": [
