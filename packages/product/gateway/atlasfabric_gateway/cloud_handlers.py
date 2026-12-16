@@ -404,6 +404,8 @@ class CloudHandlersMixin:
             except ValueError as exc:
                 self._json(400, {"error": "invalid_secret", "detail": str(exc)})
                 return
+            # A5：凭据代际号起点（独立无秘密版本号，指纹排除该字段）
+            rec["cred_gen"] = 1
 
         def mutate(b: dict) -> None:
             if name in b["providers"]:  # 竞态后查：回滚本轮 secret 写
@@ -647,6 +649,9 @@ class CloudHandlersMixin:
             self._json(404, {"error": "no_such_provider", "provider": name})
             return
         current_fp = cloud_mod.provider_fingerprint(rec)
+        # A5：凭据代际快照——probe 窗口内他方轮转凭据（gen 变、指纹不变）
+        # 由 CAS 闭包内 gen 复查捕获（fp 排除 cred_gen 后的补位判据）
+        gen_probe = rec.get("cred_gen") or 0
         if payload.get("expected_config_fingerprint") != current_fp:
             self._json(409, {"error": "config_conflict", "config_fingerprint": current_fp})
             return
@@ -745,6 +750,7 @@ class CloudHandlersMixin:
                 continue
             result = cloud_mod.probe(post_base, eff_key(), proto, probe_model,
                                      timeout=timeout)
+            result["cred_gen"] = gen_probe  # A5：探测代际快照（D5 聚合消费面）
             if not cloud_mod.probe_passes_for_update(result):
                 self._json(400, {"error": "probe_failed", "kind": "probe",
                                  "probe": result, "protocol": proto,
@@ -759,7 +765,13 @@ class CloudHandlersMixin:
             if fp_now != current_fp:
                 raise _CloudHttpError(409, {"error": "config_conflict",
                                             "config_fingerprint": fp_now})
+            # A5：凭据代际复查——probe 窗口内他方轮转凭据（仅 gen 变）→ 409
+            if (r.get("cred_gen") or 0) != gen_probe:
+                raise _CloudHttpError(409, {"error": "cred_generation_conflict",
+                                            "cred_gen": r.get("cred_gen") or 0})
             r.update(changes)
+            if replace_key or clear_key:
+                r["cred_gen"] = (r.get("cred_gen") or 0) + 1
 
         try:
             self._cloud_mutate(mutate)

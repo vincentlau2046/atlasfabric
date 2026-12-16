@@ -165,5 +165,82 @@ class A5CredentialTransactionTest(unittest.TestCase):
         self.assertIsNone(self._secret())
 
 
+class A5CredentialGenerationTest(unittest.TestCase):
+    """A5②：cred_gen 凭据代际号——独立无秘密版本号（指纹排除该字段）；
+    probe 窗口内他方轮转凭据（仅 gen 变）→ CAS 闭包 gen 复查
+    409 cred_generation_conflict，我方凭据写不得覆盖他方轮转。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.stub = _ListingStub()
+        code, out = call(f"{self.gw.base_url}/admin/cloud/providers", "POST", {
+            "name": "a5g", "api_key": "sk-a5-old",
+            "openai_base": self.stub.base})
+        self.assertEqual(code, 200, out)
+        self.slot = _env("a5g")
+
+    def tearDown(self):
+        self.stub.stop()
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _providers(self) -> dict:
+        return cloud_mod.read_cloud(self.gw.root)["providers"]
+
+    def _fp(self) -> str:
+        _, raw = call(f"{self.gw.base_url}/admin/cloud/providers")
+        return next(x for x in raw["providers"]
+                    if x["name"] == "a5g")["config_fingerprint"]
+
+    def test_fingerprint_excludes_cred_gen(self):
+        rec = {"openai_base": "https://x.example/v1", "enabled": True}
+        self.assertEqual(cloud_mod.provider_fingerprint(rec),
+                         cloud_mod.provider_fingerprint(dict(rec, cred_gen=7)))
+
+    def test_add_with_key_sets_cred_gen_one(self):
+        self.assertEqual(self._providers()["a5g"].get("cred_gen"), 1)
+
+    def test_cred_gen_bumps_on_replace(self):
+        code, out = call(f"{self.gw.base_url}/admin/cloud/provider-update",
+                         "POST", {"name": "a5g", "key_action": "replace",
+                                  "api_key": "sk-a5-new",
+                                  "expected_config_fingerprint": self._fp()})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(self._providers()["a5g"].get("cred_gen"), 2)
+
+    def test_generation_conflict_during_probe_window(self):
+        fp = self._fp()
+        self.stub.set_delay(1.5)
+        result: dict = {}
+
+        def _update():
+            result["out"] = call(
+                f"{self.gw.base_url}/admin/cloud/provider-update", "POST",
+                {"name": "a5g", "key_action": "replace",
+                 "api_key": "sk-a5-mine",
+                 "expected_config_fingerprint": fp})
+
+        t = threading.Thread(target=_update)
+        t.start()
+        time.sleep(0.6)  # 线程 A 进入 probe 阻塞窗
+        # 模拟他方并发轮转：直接落 gen=5 与凭据槽改写（指纹不变形态）
+        body = cloud_mod.read_cloud(self.gw.root)
+        body["providers"]["a5g"]["cred_gen"] = 5
+        cloud_mod.write_cloud(self.gw.root, body, body["revision"])
+        cloud_mod.secrets_set(self.gw.root, self.slot, "sk-a5-theirs")
+        t.join(timeout=20)
+        self.assertFalse(t.is_alive())
+        code_a, out_a = result["out"]
+        self.assertEqual(code_a, 409, out_a)
+        self.assertEqual(out_a["error"], "cred_generation_conflict", out_a)
+        # 他方轮转的凭据不得被我方覆盖
+        self.assertEqual(cloud_mod.secrets_get(self.gw.root, self.slot),
+                         "sk-a5-theirs")
+
+
 if __name__ == "__main__":
     unittest.main()

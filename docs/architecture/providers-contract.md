@@ -6,6 +6,9 @@
 > 探活按模型聚合。
 > v1.2（2026-12-15）：Mac 签认注记定稿吸收（符号锚定/URL 双形判据/指纹方案 a/
 > D1′ 批次边界）。
+> v1.5（2026-12-16，A5 随 PR 双签）：**cred_gen 凭据代际号落地**——记录内
+> 独立无秘密版本号（指纹排除该字段）+ 事务重排（凭据写移入 CAS 成功后提交段）
+> + probe 代际快照与 CAS 闭包 gen 复查。
 > v1.4（2026-12-16，P0-3 T5）：**锚点随拆分同步**（_resolve_direct_target/
 > _handle_cloud_discover/_merged_model_view/路径 helper 迁 cloud_handlers.py/
 > pools_http.py——仅锚点零语义，Mac 终审④轻量签认面）。
@@ -45,6 +48,7 @@
 | model_specs | map[short→spec] | 空=无声明面 | provider-models（tag 建 spec）、手填 add | floor=enabled_models∪specs 键（floor_models @ cloud.py :146）；routable_caps（supports_vision/tools）；**视觉元数据唯一源（Q03 排除族+Q37 软偏好）** | — |
 | aliases | map[alias→target] | — | provider-alias | resolve_cloud_model :200（target∈floor 才命中） | — |
 | **spec_fp**（Q04） | str（StateStore，非本文件） | 缺失=unknown（升级前存量不假报） | 三写点 @ engines.py（:579 start/:702 _start_docker/:905 adopt） | view.spec_match 三值（engines.py :1242 派生） | — |
+| **cred_gen**（A5/v1.5） | int/缺省 0=未知代际（存量记录兼容） | 0/缺失=未知（探测代际比对按通配处理不误拦） | add 有 key=1；provider-update replace/clear 在 CAS 闭包内 +1 | provider_fingerprint **排除该字段**（管理语义指纹不随凭据变）；probe 结果 stages/结果体附 gen 快照（D5 聚合消费面） | 409 cred_generation_conflict |
 | retired_aliases | map（顶层） | — | alias 删除 | 视图 | — |
 
 **已知缺陷单列（现状≠目标形；修复归属见右）**：
@@ -114,7 +118,7 @@
 | 鉴权 | `apply_upstream_auth`（cloud.py:365）单写口四站（池/直路/OAuth 切号/探针）；anthropic_auth 缺省 x-api-key；**探测/保存/实发同有效方案**（A2：update 探测传拟应用方案） |
 | OAuth | `_cloud_credential`→`_cloud_oauth_pick`（字典序首可用）：OAuth token 覆盖静态 key；账号冷却=quota.AccountCooldownLedger（直路 429 唯一写口；池 429 不联动=#7）；**解释面禁实际选号**（#151 R2） |
 | 寻址 | 直路由：`_resolve_direct_target`（@ cloud_handlers.py，P0-3 拆分迁入；profile 层先 cloud 层）；cloud 内 `resolve_cloud_model`（cloud.py:196：别名→spec 规范形→floor 命中）；`<source>/<model>` 显式寻址与字面碰撞=S5b #3 序（发现/路由同源） |
-| 凭据提交 | secrets 唯一写口=cloud_mod.secrets_set/delete（C3 正则+模板拒收双门）；**目标形：CAS 成功后才提交凭据**（A5 事务设计归线 A，G1 只钉边界：凭据写不得先于配置 CAS；凭据代际号独立无秘密） |
+| 凭据提交 | secrets 唯一写口=cloud_mod.secrets_set/delete（C3 正则+模板拒收双门）；**已按目标形落地（v1.5 随 A5）**：凭据写移入 CAS 成功后提交段——预检 409/probe 400/CAS 复查 409 全部零凭据副作用（#151：被拒请求不得轮换活跃凭据）；**cred_gen 代际复查**：probe 时快照 gen、CAS 闭包内复查——probe 窗口内他方轮转凭据（仅 gen 变、指纹不变）→ 409 cred_generation_conflict，我方写不得覆盖他方轮转 |
 | 发布面 | `_merged_model_view`（@ pools_http.py，P0-3 迁入）四源合并（engines/profiles/cloud 启用/池名）；S5b #3 碰撞消歧；无凭据/内部端点字段（脱敏） |
 | 配置源联动（D3 目标形，Mac 审计收编） | **模型启用唯一事实源=cloud.json**（enabled_models/model_specs/aliases）；profiles.json（models 列表）与 bindings.json（单/双 base_url）为派生视图——加模型/启用动作必须联动写（profiles models 同步；bindings 缺 anthropic_base_url 时经 `PUT /admin/bindings` 回填）；直路由层序 `_resolve_direct_target` profile 先 cloud，派生漂移=联动缺陷非静默 |
 | 缓存代际 | 候选=进程内（重启清）；持久=enabled_models/model_specs（cloud.json CAS）；config_fingerprint=**管理语义指纹（v1.2：覆盖域排除 candidates 区，见 §2.6）**；凭据代际号独立无秘密（A5） |
