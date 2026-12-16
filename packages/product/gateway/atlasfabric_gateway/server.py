@@ -75,6 +75,7 @@ from . import health as health_mod
 from . import importer as importer_mod
 from . import translate as translate_mod
 from . import anthropic_reverse
+from .anthropic_sanitize import native_messages_bytes
 
 # 终审 C2：CAS 只序列化 JSON revision，secrets 槽位写/孤儿清理在其后——并发
 # 管理写可交错出「两请求均 200、槽位值与已提交 digest 不一致」。admin 写全部
@@ -2539,10 +2540,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         anth_base = crec.get("anthropic_base")
                         if anth_base:
                             base_url = anth_base
-                            # 终审 I5：原生直通逐字节 verbatim——仅别名改写需要重组；
-                            # 客户端已用全名时 json 重序列化会改变字节形
-                            #（Review Focus：直通绝不经过转换/重排）。
-                            upstream_body = json.dumps(payload).encode() if aliased else body
+                            upstream_body = native_messages_bytes(
+                                payload, None if aliased else body)
                             # A-B11：双约定兼容（尾 /v1 → +/messages；裸 base →
                             # +/v1/messages，IF forwarder.py:375-379 同构）
                             upstream_path = _anthropic_messages_path(anth_base)
@@ -2648,9 +2647,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         base_url = (upstream.get("anthropic_base_url")
                                     or upstream["openai_base_url"])
                         if upstream.get("anthropic_base_url"):
-                            # D4 寻址改写：改名需重组（verbatim 仅限未改名）
-                            upstream_body = (json.dumps(payload).encode()
-                                             if addr_aliased else body)
+                            upstream_body = native_messages_bytes(
+                                payload, None if addr_aliased else body)
                             upstream_path = path
                             bridge = False
                         else:

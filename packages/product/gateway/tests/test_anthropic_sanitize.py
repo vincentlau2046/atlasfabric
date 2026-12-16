@@ -3,6 +3,7 @@ import json
 import unittest
 
 from atlasfabric_gateway import cloud
+from atlasfabric_gateway.anthropic_sanitize import native_messages_bytes, sanitize_anthropic_body
 from tests._harness import seed_upstreams
 from tests.test_bridge_http import BodyStub, MSG, call
 from tests.test_d4_source_addressing import _GwBase, _profile_cand
@@ -13,6 +14,36 @@ from tests.test_pools_dataplane import _cloud
 def addition(name):
     return {"type": "tool_addition", "tool": {"definition": {
         "name": name, "input_schema": {"type": "object"}}}}
+
+
+class SanitizeTest(unittest.TestCase):
+    def test_no_additions_preserve_identity_and_wire_bytes(self):
+        raw = b'{ "messages": [{"role":"user", "content":"hello"}] }'
+        body = json.loads(raw)
+        self.assertIs(sanitize_anthropic_body(body), body)
+        self.assertIs(native_messages_bytes(body, raw), raw)
+
+    def test_existing_tool_wins_and_retry_input_is_unchanged(self):
+        original = {"name": "lookup", "description": "original"}
+        extra = addition("extra")
+        body = {"tools": [original], "messages": [
+            {"role": "user", "content": "one"},
+            {"role": "system", "content": [addition("lookup"), extra, extra]},
+            {"role": "user", "content": [{"type": "text", "text": "two"}]}]}
+        before = json.dumps(body)
+        clean = sanitize_anthropic_body(body)
+        self.assertEqual(json.dumps(body), before)
+        self.assertEqual(clean["tools"], [original, extra["tool"]["definition"]])
+        self.assertEqual(clean["messages"], [{"role": "user", "content": [
+            "one", {"type": "text", "text": "two"}]}])
+        self.assertIs(sanitize_anthropic_body(clean), clean)
+
+    def test_invalid_definitions_do_not_create_tools(self):
+        text = {"type": "text", "text": "keep"}
+        body = {"messages": [{"role": "user", "content": [
+            {"type": "tool_addition"}, addition(["invalid"]), addition(""), text]}]}
+        self.assertEqual(sanitize_anthropic_body(body),
+                         {"messages": [{"role": "user", "content": [text]}]})
 
 
 class NativeRoutesTest(_GwBase):
