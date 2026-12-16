@@ -35,6 +35,9 @@ feat/q37-routing-explain｜主写 vince-pc（线 B，routing 域）｜draft PR �
 | --- | --- | --- |
 | T1 | 解释面契约出证（RED·R1/R2） | **完成（RED→GREEN）2026-12-16**：tests/test_q37_routing_explain.py 5 类 19 例（判定序九例/参契约/dry-run vision 补参 R1/零秘密哨兵/并发屏障 Q37-1 配置域）。RED 实测 18 failed/1 passed exit=1（红因=explain 未实现+dry-run vision 参未接）；GREEN 实测 **19 passed** |
 | T2 | 解释面实现（GREEN·R2） | **完成 2026-12-16**：pools_http.py `_handle_routing_explain`+`_explain_resolution`（消融输入四连问共用 _resolve_direct_target，D2③ 不复制判断树；配置域 _ADMIN_WRITE_LOCK 段单次加载 D2②；classify 锁外 Q37-1；白名单透出 D3）+`_explain_pool_face`+dry-run vision 参；server.py 分发表一行 elif（共享协调面 file-touch 已 ping 披露）。全量套件 **1653 passed/1 skipped/111 subtests，exit 0** |
+| T3 | 软偏好契约出证（RED·R3） | **撤销（revert bf0efaf）2026-12-16 用户裁决**：V1-V8 前提（同优先级候选）被池写校验「priority 池内唯一」（4310792，2026-12-09）否证——经产品面不可达；裁决确立两层分离原则：配置阶梯=偏好表达位，路由层不做隐形重排 |
+| T4 | 保守软偏好实现（GREEN·R3） | **撤销（revert da6b0b2）**：同上——排序重排对合法池体恒为 no-op（死代码不出主线） |
+| T4′ | 视觉缺省翻转（替代交付，用户裁「未打标=视为不支持」） | **完成 2026-12-16**：pools.py select_pool 云候选带图条件翻转=允许名单制（`not in runtime.vision_known_yes` → vision_unsupported；显式 false 同判；local/profile 不适用）；RuntimeView.vision_known_yes 双键填充（读失败=空名单 fail-closed）；Q03 两测试翻转（unknown 不排除→排除；anthropic 探测例改用已打标者保意图）；新增 tests/test_q37_vision_default.py 四钉（未标独占 503 no_ready_target/阶梯落穿未标者/dry-run+explain 同判/vision=false 不受影响）；契约 model_specs 行翻转语义（允许名单+打标入口闭环）。全量 **1657 passed/1 skipped/111 subtests exit 0** |
 
 ## 开工回执（2026-12-16，vince-pc）
 

@@ -45,7 +45,7 @@
 | include_pattern | str/null | null=不过滤 | cloud_add/update | 发现过滤 | — |
 | key_env_var | str（C3 正则 ^[A-Z][A-Z0-9_]*$） | — | cloud_add（env_key_for_provider @ server.py :4008 派生+槽独占 :4040） | key_source_of/凭据解析 | secret_slot_conflict 400 |
 | enabled_models | list[str] | 空=floor 仅 model_specs 键 | provider-models（enable/disable） | **发布面 _merged_model_view、build_runtime_view cloud_models、floor_models** | — |
-| model_specs | map[short→spec] | 空=无声明面 | provider-models（tag 建 spec）、手填 add | floor=enabled_models∪specs 键（floor_models @ cloud.py :146）；routable_caps（supports_vision/tools）；**视觉元数据唯一源（Q03 排除族+Q37 软偏好）** | — |
+| model_specs | map[short→spec] | 空=无声明面 | provider-models（tag 建 spec）、手填 add | floor=enabled_models∪specs 键（floor_models @ cloud.py :146）；routable_caps（supports_vision/tools）；**视觉元数据唯一源——Q03 排除族；Q37 允许名单翻转（2026-12-16 用户裁：带图请求云候选未标 supports_vision=true=视为不支持，未打标不参与；打标入口=console 视觉勾选/provider-models tag；local/profile 面不适用）** | — |
 | aliases | map[alias→target] | — | provider-alias | resolve_cloud_model :200（target∈floor 才命中） | — |
 | **spec_fp**（Q04） | str（StateStore，非本文件） | 缺失=unknown（升级前存量不假报） | 三写点 @ engines.py（:579 start/:702 _start_docker/:905 adopt） | view.spec_match 三值（engines.py :1242 派生） | — |
 | **cred_gen**（A5/v1.5） | int/缺省 0=未知代际（存量记录兼容） | 0/缺失=未知（探测代际比对按通配处理不误拦） | add 有 key=1；provider-update replace/clear 在 CAS 闭包内 +1 | provider_fingerprint **排除该字段**（管理语义指纹不随凭据变）；probe 结果 stages/结果体附 gen 快照（D5 聚合消费面） | 409 cred_generation_conflict |
