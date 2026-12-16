@@ -210,14 +210,23 @@ class PoolSnapshotConsistencyTest(_GwBase):
         real = config.read_effective_upstreams
         state = {"n": 0}
 
+        def _in_request_path() -> bool:
+            # Q37R follow-up 鲁棒性（0.1.38 发布三连实证 flake 源）：计数器
+            # 只计网关请求分派栈内的读（do_POST/do_GET 帧）——健康探针等
+            # 后台线程的游离读（lsof 窗口/周期采集）不再误入计数与翻转点。
+            import traceback
+            return any("do_POST" in f or "do_GET" in f or "do_PUT" in f
+                       for f in traceback.format_stack())
+
         def wrapped(root):
-            state["n"] += 1
-            if state["n"] == 4:
-                # 模拟管理写恰在旧实现第③/④读之间提交：换端点+换密钥+撤模型
-                seed_upstreams(self.gw.root, {
-                    "pa": {"base_url": self.stub2.base_url,
-                           "api_key": "pk-gen2",
-                           "models": ["other-model"]}})
+            if _in_request_path():
+                state["n"] += 1
+                if state["n"] == 4:
+                    # 模拟管理写恰在旧实现第③/④读之间提交：换端点+换密钥+撤模型
+                    seed_upstreams(self.gw.root, {
+                        "pa": {"base_url": self.stub2.base_url,
+                               "api_key": "pk-gen2",
+                               "models": ["other-model"]}})
             return real(root)
 
         with unittest.mock.patch.object(config, "read_effective_upstreams",
