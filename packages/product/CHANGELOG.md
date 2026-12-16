@@ -6,6 +6,13 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.37（2026-12-16）
+
+- server.py 按域拆分基建：cloud_handlers（云端域）+ pools_http（池域+Responses 族）
+  + 留守入口/数据面核心——零行为变化（parity 34 格逐字同+e2e 71/0/3）。
+- 分域门禁收编新模块（双线 0.1.38 起步）。
+- 版本镜像第四位补：package-lock.json 内嵌版本同步（0.1.34 滞后修正）。
+
 ## [0.1.36] - 2026-12-15（Q04 引擎状态及 start/restart 契约）
 
 ### 新增
