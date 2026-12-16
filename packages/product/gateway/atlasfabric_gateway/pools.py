@@ -61,6 +61,9 @@ class RuntimeView:
     cooling_fingerprints: frozenset = frozenset()  # T4 CooldownStore 注入
     vision_known_no: frozenset = frozenset()   # Q03 T4：显式声明无视觉的
     # "provider/model" 集（model_specs caps supports_vision=false；未知不入集）
+    vision_known_yes: frozenset = frozenset()  # Q37 T4：显式声明有视觉的
+    # "provider/model" 集（caps supports_vision=true；双键同 known_no；缺失
+    # 不入集=未知不参与偏好，与 IF None 同构）
 
 
 @dataclass(frozen=True)
@@ -194,6 +197,30 @@ def select_pool(pool_body: dict, cand_view: dict, req: RequestRequirements,
     candidates = sorted(
         (c for c in pool_body.get("candidates") or [] if isinstance(c, dict)),
         key=lambda c: (c.get("priority", 0), c.get("id", "")))
+
+    # Q37 T4（D4 保守方案，D3′ 裁决）：带图请求在**同优先级、同位置的
+    # cloud 槽位内**稳定重排 yes→unknown（已知无视觉已由排除族过滤；
+    # caps 未知不罚分=保守缺省；非云槽位/profile 既有序/home 锚定不受
+    # 影响）；req.vision=false 恒旧序（回退键=单排序键增量，单 PR revert）。
+    # 重排先于 first_only 截断（V6/Q37-2：截断机制不动，存活者随序变）。
+    if req.vision:
+        groups: dict = {}
+        group_order: list = []
+        for idx, cand in enumerate(candidates):
+            if cand.get("kind") == "cloud":
+                gkey = ("cloud", cand.get("priority", 0),
+                        _candidate_location(cand))
+            else:
+                gkey = ("solo", idx, None)   # 非云候选各自成组：序不变
+            if gkey not in groups:
+                groups[gkey] = {"yes": [], "unknown": []}
+                group_order.append(gkey)
+            key = f"{cand.get('provider')}/{cand.get('model_id')}"
+            bucket = "yes" if key in runtime.vision_known_yes else "unknown"
+            groups[gkey][bucket].append((idx, cand))
+        candidates = [cand for gk in group_order
+                      for bucket in ("yes", "unknown")
+                      for _, cand in groups[gk][bucket]]
 
     def static_reason(cand: dict) -> str | None:
         """静态兼容检查（位置/协议可服务性）——先于任何运行时状态过滤。"""
@@ -374,6 +401,26 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
                     vision_known_no.add(f"{pname}/{mid}")
     except Exception:  # noqa: BLE001 — 视觉元数据读失败 = 不排除（保守缺省）
         vision_known_no = set()
+    # Q37 T4（N13 排序键对偶）：显式声明有视觉的模型集（caps
+    # supports_vision=true）——与 known_no 双键同构（spec 键与 spec.model_id
+    # 都标，候选可引用任一形）；caps 缺失不入集（未知不参与软偏好）
+    vision_known_yes: set[str] = set()
+    try:
+        from . import cloud as cloud_mod
+        provs_v = (cloud_mod.read_cloud(root)["providers"]
+                   if providers is None else providers)
+        for pname, rec in provs_v.items():
+            if not isinstance(rec, dict) or not rec.get("enabled"):
+                continue
+            for short, spec in (rec.get("model_specs") or {}).items():
+                if not isinstance(spec, dict) or spec.get("supports_vision") is not True:
+                    continue
+                vision_known_yes.add(f"{pname}/{short}")
+                mid = spec.get("model_id")
+                if isinstance(mid, str) and mid and mid != short:
+                    vision_known_yes.add(f"{pname}/{mid}")
+    except Exception:  # noqa: BLE001 — 视觉元数据读失败 = 全部未知（保守缺省）
+        vision_known_yes = set()
     # S5 D4：profiles∘bindings 有效上游在场集（enabled ∧ openai 端点绑定）；
     # 域损坏 = 全部 profile 候选 profile_model_missing（云域同判）
     profile_models: set[str] = set()
@@ -391,7 +438,8 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
                        cloud_models=frozenset(cloud_models),
                        profile_models=frozenset(profile_models),
                        cooling_fingerprints=cooling_fingerprints,
-                       vision_known_no=frozenset(vision_known_no))
+                       vision_known_no=frozenset(vision_known_no),
+                       vision_known_yes=frozenset(vision_known_yes))
 
 
 # ---------- 转发与回退（T4：IF pool_forward.py @35aeb10 移植，方案 R4） ----------
