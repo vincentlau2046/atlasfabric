@@ -116,7 +116,8 @@ class CloudHandlersMixin:
 
     _SPEC_ATTRS = (("supports_vision", bool), ("supports_tools", bool),
                    ("context_window", int), ("max_output_tokens", int),
-                   ("price_input", float), ("price_output", float))
+                   ("price_input", float), ("price_output", float),
+                   ("price_cache_hit", float))
 
     def _resolve_direct_target(self, model, engines_cfg, upstreams,
                                cproviders):
@@ -576,6 +577,36 @@ class CloudHandlersMixin:
         if not isinstance(model, str) or not model:
             self._json(400, {"error": "invalid_model"})
             return
+        # A4-3a（2026-12-16）：模型属性写口全字段化——单写口校验前置
+        # fail-closed。未知字段 400 unknown_field（H2 同族，此前静默假成功）；
+        # 类型错 400 invalid_config；null=显式清除；0/false 原样存储可区分；
+        # 校验先于 CAS——拒绝路径零部分写。
+        known_attrs = {a for a, _ in self._SPEC_ATTRS}
+        unknown = sorted(set(payload) - {"provider", "action", "model"} - known_attrs)
+        if unknown:
+            self._json(400, {"error": "unknown_field", "fields": unknown})
+            return
+        attrs: dict = {}
+        issues: list = []
+        for attr, cast in self._SPEC_ATTRS:
+            if attr not in payload:
+                continue
+            v = payload[attr]
+            if v is None:
+                attrs[attr] = None  # 显式清除
+            elif cast is bool:
+                if not isinstance(v, bool):
+                    issues.append(f"{attr} must be a boolean or null")
+                else:
+                    attrs[attr] = v
+            else:
+                if not isinstance(v, (int, float)) or isinstance(v, bool):
+                    issues.append(f"{attr} must be a number or null")
+                else:
+                    attrs[attr] = cast(v)
+        if issues:
+            self._json(400, {"error": "invalid_config", "issues": issues})
+            return
 
         def mutate(b: dict) -> None:
             rec = b["providers"].get(name)
@@ -590,15 +621,9 @@ class CloudHandlersMixin:
                 rec["enabled_models"] = [m for m in rec.get("enabled_models") or [] if m != model]
             elif action == "add":
                 spec: dict = {"model_id": model, "manual": True}
-                for attr, cast in self._SPEC_ATTRS:
-                    if attr not in payload:
-                        continue
-                    v = payload[attr]
-                    if cast is bool:
-                        if isinstance(v, bool):
-                            spec[attr] = v
-                    elif isinstance(v, (int, float)) and not isinstance(v, bool):
-                        spec[attr] = cast(v)
+                for attr, v in attrs.items():
+                    if v is not None:  # add 上 null=不设（创建面无清除语义）
+                        spec[attr] = v
                 specs[model] = spec
             elif action == "remove":
                 spec = specs.get(model)
@@ -609,9 +634,11 @@ class CloudHandlersMixin:
                 del specs[model]
             elif action == "tag":
                 spec = specs.setdefault(model, {"model_id": model, "manual": True})
-                for attr in ("supports_vision", "supports_tools"):
-                    if attr in payload:
-                        spec[attr] = bool(payload[attr])
+                for attr, v in attrs.items():
+                    if v is None:
+                        spec.pop(attr, None)  # 显式清除（区别于 false/0）
+                    else:
+                        spec[attr] = v
 
         try:
             self._cloud_mutate(mutate)
