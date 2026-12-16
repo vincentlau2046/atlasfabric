@@ -1,7 +1,7 @@
 # SDD ledger — plan: docs/sdd/2026-12-15-q37-routing-observability/plan.md
 
-基点 main 8e7e488｜分支 feat/q37-routing-observability｜主写 vince-pc（线 B）｜
-draft PR #150。
+基点 main fab9b9c（0.1.37 闭环+#158/#159/#160 合入后顶点）｜分支
+feat/q37-routing-explain｜主写 vince-pc（线 B，routing 域）｜draft PR 见认领板。
 
 ## 评审链状态（用户指示双链+#151 外部审计）
 
@@ -9,8 +9,8 @@ draft PR #150。
 | --- | --- | --- |
 | 0 | altasfabric-review（范围/机制预审） | 已收——六发现全采纳 |
 | 0.5 | **Mac 强模型外部审视（#151 ea2c404）** | **已收：#150 需要修订——R1-R5 本稿 v2 已收编**（D2 同代声明过强作废/ D4 软偏好全局罚分缺陷作废改保守方案 V1-V8/解释面 vision 参+dry-run 同步/错误契约钉/联合验收 R4/bump 时序 R5）；新裁决项 D1′-D4′ 待用户 |
-| 1 | altasfabric-review（本计划 v2 正式审） | 送审中 |
-| 2 | Mac fabric-reviewer（跨端终审） | 待 1 过 |
+| 1 | altasfabric-review（本计划 v2 正式审） | **已收——整体层回执 Q37-1/2/3 吸收 v2.1（3945a97）** |
+| 2 | Mac fabric-reviewer（跨端终审） | **开工裁定已收**（ping 2026-12-16T03:08:20Z「Q37 rebase 后开工无阻塞；A2 合入后 routing 域让位给你」）；文档级终审签认随实现 PR 链补记 |
 | — | 用户强模型/agent 外部审视 | #151 即其产出；后续轮随 PR |
 
 ## 状态回执（#151 progress.md 模板复制）
@@ -33,4 +33,12 @@ draft PR #150。
 
 | # | 任务 | 结果 |
 | --- | --- | --- |
-| T1-T7 | 见 plan v2（R1-R5 修订版） | 未开工（等评审链收口+P0 G1-G5 合入） |
+| T1 | 解释面契约出证（RED·R1/R2） | **开工 2026-12-16**（基点 fab9b9c，T1 开工门=P0-3 拆分落地已满足） |
+| T2-T7 | 见 plan v2.1 | 未开工 |
+
+## 开工回执（2026-12-16，vince-pc）
+
+- **开工门核验**：P0-3 拆分落地 0.1.37（ffdc45f，server.py 6152→3859+cloud_handlers 878+pools_http 1663）；#158/#159/#160 按用户批准序合入（9953d77/637dd29/fab9b9c）——routing 域让位生效；三分支 merge-forward 代执行已 ping 报备（机制「任务分支 merge origin/main」形，无 force-push）。
+- **评审链核验**：altasfabric-review 正式回执 Q37-1/2/3 已收编（v2.1）；Mac 开工序裁定 03:08Z 收讫；双批准证据链本表已更新。
+- **域与 file-touch 注记**：本块触面=pools_http.py（解释端点+dry-run vision 参）/pools.py（软偏好排序键）/tests/**；`cloud_handlers.py` 现为 Mac 线 A 域（A5 凭据事务在飞，05:18Z）——D2②解析输入结构提取如需触 cloud_handlers，先 ping 协调再动（共享文件唯一写者）。
+- **A5 设计 ack**：cred_gen 代际号方案（05:18Z）无异议，v1.5 锚点行随 A5 PR 双签——已随开工 ping 回执。
