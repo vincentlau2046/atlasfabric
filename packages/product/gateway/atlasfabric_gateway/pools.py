@@ -13,8 +13,10 @@ dry-run / status 与真实选择共用同一函数（零副差别名，R2）。
     → AF engines classify 运行态（owned 且非 switching/sleeping/removing）
     + cloud 配置在场（provider enabled 且模型在 enabled_models）。
   - endpoint_fingerprint 冷却注入 → T4 CooldownStore（本模块只消费集合）。
-  - vision 软偏好（7.10.0）→ N13 延期：AF 无 VL 元数据源，不实现排序偏好；
-    带图请求不排除候选（RequestRequirements.vision 保留形状，恒 False）。
+  - vision 缺省翻转（Q37，2026-12-16 用户裁）：带图请求的云候选按
+    **允许名单**（model_specs caps supports_vision=true）参与——未打标=
+    视为不支持（排除族 vision_unsupported）；local/profile 面不适用；
+    不实现排序偏好（配置阶梯=偏好表达位）。
 
 排除原因（CandidateDecision.reason，与 IF 同名同义）：
   location_not_allowed / no_evidence / local_not_ready / cloud_model_missing /
@@ -61,6 +63,10 @@ class RuntimeView:
     cooling_fingerprints: frozenset = frozenset()  # T4 CooldownStore 注入
     vision_known_no: frozenset = frozenset()   # Q03 T4：显式声明无视觉的
     # "provider/model" 集（model_specs caps supports_vision=false；未知不入集）
+    vision_known_yes: frozenset = frozenset()  # Q37 翻转（2026-12-16 用户裁）：
+    # 显式声明有视觉的 "provider/model" 集（caps supports_vision=true；spec 键
+    # 与 spec.model_id 双键都标）——带图请求的云候选**允许名单**：未打标=视为
+    # 不支持（云导入打标入口闭环；local/profile 面不适用）
 
 
 @dataclass(frozen=True)
@@ -261,10 +267,12 @@ def select_pool(pool_body: dict, cand_view: dict, req: RequestRequirements,
                 reason = "cloud_model_missing"
             elif (cand.get("kind") == "cloud" and req.vision
                   and f"{cand.get('provider')}/{cand.get('model_id')}"
-                  in runtime.vision_known_no):
-                # Q03 T4（N13 裁 a）：带图请求 × 显式声明无视觉云候选 → 排除
-                #（仅排除无排序偏好；caps 未知不排除=保守缺省；协议兼容
-                # 排除族计数——全排除 → no_ready_target 同族）
+                  not in runtime.vision_known_yes):
+                # Q37 翻转（2026-12-16 用户裁决）：带图请求 × 云候选未标
+                # supports_vision=true → 视为不支持（允许名单制；未打标=
+                # 不支持，显式 false 同判；云导入打标入口闭环——console
+                # 视觉勾选/tag 动作；local/profile 面不适用）。reason 与原
+                # 排除族同名（协议兼容排除族计数——全排除 → no_ready_target 同族）
                 reason = "vision_unsupported"
             elif (cand.get("kind") == "profile"
                   and f"{cand.get('profile')}/{cand.get('model')}"
@@ -374,6 +382,26 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
                     vision_known_no.add(f"{pname}/{mid}")
     except Exception:  # noqa: BLE001 — 视觉元数据读失败 = 不排除（保守缺省）
         vision_known_no = set()
+    # Q37 翻转：允许名单集（caps supports_vision=true）——与 known_no 双键
+    # 同构（spec 键与 spec.model_id 都标，候选可引用任一形）；读失败=空名单
+    # （带图请求全排除，fail-closed 与翻转语义一致）
+    vision_known_yes: set[str] = set()
+    try:
+        from . import cloud as cloud_mod
+        provs_v = (cloud_mod.read_cloud(root)["providers"]
+                   if providers is None else providers)
+        for pname, rec in provs_v.items():
+            if not isinstance(rec, dict) or not rec.get("enabled"):
+                continue
+            for short, spec in (rec.get("model_specs") or {}).items():
+                if not isinstance(spec, dict) or spec.get("supports_vision") is not True:
+                    continue
+                vision_known_yes.add(f"{pname}/{short}")
+                mid = spec.get("model_id")
+                if isinstance(mid, str) and mid and mid != short:
+                    vision_known_yes.add(f"{pname}/{mid}")
+    except Exception:  # noqa: BLE001 — 元数据读失败 = 名单空（翻转 fail-closed）
+        vision_known_yes = set()
     # S5 D4：profiles∘bindings 有效上游在场集（enabled ∧ openai 端点绑定）；
     # 域损坏 = 全部 profile 候选 profile_model_missing（云域同判）
     profile_models: set[str] = set()
@@ -391,7 +419,8 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
                        cloud_models=frozenset(cloud_models),
                        profile_models=frozenset(profile_models),
                        cooling_fingerprints=cooling_fingerprints,
-                       vision_known_no=frozenset(vision_known_no))
+                       vision_known_no=frozenset(vision_known_no),
+                       vision_known_yes=frozenset(vision_known_yes))
 
 
 # ---------- 转发与回退（T4：IF pool_forward.py @35aeb10 移植，方案 R4） ----------
