@@ -38,6 +38,8 @@ feat/q37-routing-explain｜主写 vince-pc（线 B，routing 域）｜draft PR �
 | T3 | 软偏好契约出证（RED·R3） | **撤销（revert bf0efaf）2026-12-16 用户裁决**：V1-V8 前提（同优先级候选）被池写校验「priority 池内唯一」（4310792，2026-12-09）否证——经产品面不可达；裁决确立两层分离原则：配置阶梯=偏好表达位，路由层不做隐形重排 |
 | T4 | 保守软偏好实现（GREEN·R3） | **撤销（revert da6b0b2）**：同上——排序重排对合法池体恒为 no-op（死代码不出主线） |
 | T4′ | 视觉缺省翻转（替代交付，用户裁「未打标=视为不支持」） | **完成 2026-12-16**：pools.py select_pool 云候选带图条件翻转=允许名单制（`not in runtime.vision_known_yes` → vision_unsupported；显式 false 同判；local/profile 不适用）；RuntimeView.vision_known_yes 双键填充（读失败=空名单 fail-closed）；Q03 两测试翻转（unknown 不排除→排除；anthropic 探测例改用已打标者保意图）；新增 tests/test_q37_vision_default.py 四钉（未标独占 503 no_ready_target/阶梯落穿未标者/dry-run+explain 同判/vision=false 不受影响）；契约 model_specs 行翻转语义（允许名单+打标入口闭环）。全量 **1657 passed/1 skipped/111 subtests exit 0** |
+| T5 | 联合验收（R4/D5·v2.2 收敛范围） | **收敛完成 2026-12-16**：v2.2 下 V1-V8 软偏好矩阵随 T3/T4 撤销作废；联合面=①选择器/实发/dry-run/explain 同判（tests/test_q37_vision_default.py 四钉产品级验证：未标独占 503 no_ready_target+阶梯落穿+双面同判+vision=false 不受影响）②known-no 排除回归（test_pools_dataplane PoolVisionSelectionTest 翻转后全绿）③解释面九例+参契约+零秘密+并发屏障（test_q37_routing_explain 19 例）。首站失败回退由既有池转发套件覆盖（test_pools_forward 153 passed 不变）。Linux 全量 1657 绿；**T6 Mac darwin 同制品核 SHA+交互待其席位** |
+| T7 | bump+双 CHANGELOG（R5） | 待办——bump=合入前最后一次 rebase 后（#163 A4-3a/#160 等先行合入者已含，rebase 时复验） |
 
 ## 开工回执（2026-12-16，vince-pc）
 
