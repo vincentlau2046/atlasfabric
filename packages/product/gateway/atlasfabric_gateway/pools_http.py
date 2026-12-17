@@ -1464,6 +1464,7 @@ class PoolsHandlersMixin:
         重组 body。"""
         c = cand.candidate
         native = False  # Q38：native 直发旗标（cloud openai 面判定，见下）
+        _pf_oauth_acct = None  # Q38/T1（#7）：OAuth 账号冷却联动（cloud 分支赋值）
         # Q03 #21 契约①：目标 record 的 anthropic 面鉴权 scheme（local
         # 分支用缺省=D1；cloud/profile 分支随 record）
         auth_scheme = "x-api-key"
@@ -1695,6 +1696,14 @@ class PoolsHandlersMixin:
                     resp.status == 400
                     and pools_mod.upstream_error_code(bytes(err_body))
                     in pools_mod.INCOMPATIBLE_UPSTREAM_CODES)
+                # T1（#7 收口，0.1.40 用户工作单）：池路径 OAuth 账号 429
+                # 联动账号冷却——与直路 O4 S3 同写口（_oauth_ledger.note_429，
+                # TTL=Retry-After 原值或 5h 缺省）；_cloud_oauth_pick 未冷却
+                # 过滤自然跳过刚限流账号。R-O4-1「语义独立」裁决由用户单修订；
+                # Q03 非联动钉随本钉翻转（test_pools_dataplane 双测）。
+                if resp.status == 429 and _pf_oauth_acct is not None:
+                    self.deps._oauth_ledger.note_429(
+                        _pf_oauth_acct, resp.header("Retry-After"))
                 return pools_mod.AttemptResult(status=resp.status,
                                                retry_after=retry_after,
                                                incompatible=incompatible)

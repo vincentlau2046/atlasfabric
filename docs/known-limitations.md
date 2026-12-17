@@ -16,6 +16,7 @@
 - **规避**：逐日粒度经 `/api/metrics` window 参数组合读取。
 - **重审窗口**：O5 用量观测实测负载后随 metrics 读面演进裁决逐日序列升级。
 - **处置（0.1.32）**：**保留**——窗累计为读面设计取舍；逐日序列归 Q08 指标可信度/O5 观测窗口（重审窗口不变）。代码实证：StatusWorkbench.tsx TREND_WINDOWS 四窗在位。
+- **窗口重排（0.1.40 台账刷新）**：→ **v0.1.43（Q08 指标校验与观测增强，含本条重审）**。
 
 ## 2. 池控编排抽屉 responses 形 dry-run 复用 openai 形
 
@@ -24,7 +25,7 @@
 - **规避**：无（等价性由桥语义保证）。
 - **重审窗口**：池选择分协议差异化时（Q38 D-Q38-1 备选「native 优选集」若未来立项）随 PoolsWorkbench dryRun 面重审。
 - **处置（0.1.32）**：**保留**——等价性由桥语义单写口保证且 0.1.29/30 后更强（upstream_face_path 四面路径单写口，探测/路由/桥不分叉）；代码实证：PoolsWorkbench.tsx:575 标注在位（0.1.35 Q03 修正行号引用，原 611 系 T6 终修前漂移）。
-- **处置升级（0.1.40 Q38，D-Q38-1 传输分流裁决）**：选择复用**保留**（responses 入站与 openai 形同一选择函数、同序同集——选择等价性与桥解耦）；**transport 盲区消除**——dry-run/explain 决策行新增 `responses_transport`（native=provider 声明 `native_responses` → /responses 面原形直发免桥 / bridge=responses 入站经 chat 桥），池控抽屉可逐候选展示；native 声明面=provider 记录 `native_responses`（契约 v1.7，写口归 3b 统一配置面）；能力盖帽（评审 Q38-4）：S2 无状态门禁不动，native 候选本期同样只服务 stateless responses，native ≠ 全量 Responses API 能力。
+- **处置升级（0.1.40 Q38，D-Q38-1 传输分流裁决）**：选择复用**保留**（responses 入站与 openai 形同一选择函数、同序同集——选择等价性与桥解耦）；**transport 盲区消除**——dry-run/explain 决策行新增 `responses_transport`（native=provider 声明 `native_responses` → /responses 面原形直发免桥 / bridge=responses 入站经 chat 桥），池控抽屉可逐候选展示；native 声明面=provider 记录 `native_responses`（契约 v1.7，写口归 3b 统一配置面）；能力盖帽（评审 Q38-4）：S2 无状态门禁不动，native 候选本期同样只服务 stateless responses，native ≠ 全量 Responses API 能力。——**收口（0.1.40，#167 已合 3332375）**。
 
 ## 3. 声明面模型（model_specs）不可经 UI 停用
 
@@ -34,6 +35,7 @@
 - **重审窗口**：网关 floor 语义变更（声明面可 disable）时随契约重审。
 - **处置（0.1.32）**：**保留**——缓解面已更新：0.1.30 MP06 候选级 enabled（池内单候选停用，pools.py candidate_disabled 网关侧排除）+既存 provider 级开关；floor 语义变更仍待网关契约裁决（重审窗口不变）。代码实证：cloud.py floor_models 在位。
 - **处置（0.1.35 Q03）**：**保留+契约钉死**（Mac fabric-reviewer #145 裁决）——floor 变更留 Q09；「可路由（声明面）」语义由池族测试锚定（test_pools_dataplane/selector），候选级 enabled 为池内停用正道。
+- **窗口重排（0.1.40 台账刷新）**：→ **v0.1.44（Q09 配置交互+floor/model_specs 重审，收口本条）**。
 
 ## 4. requested_model 历史暴露面（实证不存在）
 
@@ -42,6 +44,7 @@
 - **规避**：无需要。
 - **重审窗口**：记账脱敏规则变更时随 v6+ schema 重审。
 - **处置（0.1.32）**：**失效**——显式闭环记录完成使命：v6 schema（requested/actual_model_id 语义分列）+ S3c-2 单点脱敏（server.py _acct_safe_model）在案，历史暴露行不存在于任何已发布版本。代码实证两处齐全。
+- **窗口重排（0.1.40 台账刷新）**：**核销**——0.1.47 文档终审（Q14）复核后移除本条。
 
 ## 5. 托盘凭据面与注入点（同信任域设计内保留）
 
@@ -50,6 +53,7 @@
 - **规避**：收官审计若求最小化，`read_bearer_key`/override 均为单点回收位。
 - **重审窗口**：安全策略演进（admin 面专用凭据落地）时随 R-O6-4 重审。
 - **处置（0.1.32）**：**保留**（设计内接受）——R-O6-4 同信任域无特权增量；不落盘/不日志/不进菜单测试钉在位；read_bearer_key/override 单点回收位在案。重审窗口（admin 专用凭据）不变。
+- **窗口重排（0.1.40 台账刷新）**：→ **v0.1.46（Q11 性能与托盘体验，收口本条）**。
 
 ## 6. 状态轮询 deadline 上界 ≈2×timeout
 
@@ -58,6 +62,7 @@
 - **规避**：无需要（urllib 无可取消传输；线程化取消与上界收益不成比例）。
 - **重审窗口**：读面换可取消传输（httpx 升级谱系）时随带真回环慢头回归测试。
 - **处置（0.1.32）**：**保留**——上界有界非无界（≈2×timeout 单拍最坏），线程化取消与收益不成比例；代码实证：tray_state.py monotonic deadline 分块读结构在位。重审窗口（可取消传输谱系）不变。
+- **窗口重排（0.1.40 台账刷新）**：→ **v0.1.46（Q11 性能与托盘体验，收口本条）**。
 
 ## 7. 池路径 429 不联动 OAuth 账号冷却（O4 Minor）
 
@@ -67,6 +72,7 @@
 - **重审窗口**：O5 总控台窗口（R-O4-1 同窗）联动裁决。
 - **处置（0.1.32）**：**保留**——R-O4-1 账号冷却语义独立为设计裁决（池冷却照常运转）；联动与否归 O5 总控台窗口（重审窗口不变）。代码实证：pools.py 429 重试语义独立在位。
 - **处置（0.1.35 Q03）**：**保留+出证完成**——契约测试钉双面：①池 429 零写账号冷却账本（直路同 provider 仍选同 OAuth 账号，test_pools_dataplane::Pool429OAuthNonLinkageTest）；②池 429=请求内动作不写跨请求冷却（401/403/404 才写，同文件语义钉）。O5 窗口联动裁决仍开放。
+- **处置（0.1.40 收口，用户工作单）**：**联动落地**——池路径 OAuth 账号 429 → `_oauth_ledger.note_429` 同写口入账（TTL=Retry-After 原值或 5h 缺省），`_cloud_oauth_pick` 未冷却过滤自然跳过刚限流账号；R-O4-1「语义独立」裁决由用户单修订；Q03 非联动钉翻转（Pool429OAuthNonLinkageTest 双测改联动语义，池端点冷却语义不变）。——**收口（0.1.40）**。
 
 ## 8. OAuth revoke 窄窗口（O4 Minor）
 
@@ -75,6 +81,7 @@
 - **规避**：注销后本地凭据即删（不落盘）；重授权即全量换新。
 - **重审窗口**：Codex 端点语义变更时随 O4 面重审。
 - **处置（0.1.32）**：**保留**——窄窗口源=服务端撤销/刷新竞态（AF 不可控）；缓解有效（本地凭据即删+重授权全量换新）。代码实证：oauth.py revoke_account 在位。重审窗口（端点语义变更）不变。
+- **窗口重排（0.1.40 台账刷新）**：→ **v0.1.42（Q05–Q07 访问保护窗口，随 OAuth 面重审）**。
 
 ## 9. docker bind-mount v1 口径（O3 R-O3-7 延窗族）
 
@@ -84,3 +91,4 @@
 - **规避**：bind-mount 仅 operator 配置面可写（spec 写路径校验+CAS）。
 - **重审窗口**：容器面演进（compose/k8s 谱系）时随 R-O3-7 重审。
 - **处置（0.1.32）**：**保留**——denylist v1 口径=宁可误拒的已知形态拒绝；余项为对抗性加固位（非已知可利用路径）。代码实证：engines.py S3b-1/S3c-3 denylist+发射重检在位。重审窗口（容器谱系）不变。
+- **窗口重排（0.1.40 台账刷新）**：→ **v0.1.47（Q12+Q14 架构对齐与收官审计窗口）**。

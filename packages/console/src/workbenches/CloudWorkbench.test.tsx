@@ -1,7 +1,7 @@
 /* S7-④ 云端接入工作台（O5 设计 §3.4）：Master-Detail（cloud 厂商 + O4 OAuth
  * 账号池 + profiles/bindings 兼容项）+ 预设快添抽屉 + 启用/探测/保存 +
  * api_key|oauth 双凭据表单 + 可路由模型勾选网格（拉取/手输/短别名）。 */
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -65,7 +65,8 @@ const QUOTA = {
   },
 };
 
-function stubAll(posts?: { path: string; body: unknown }[], _puts?: unknown[]) {
+function stubAll(posts?: { path: string; body: unknown }[], _puts?: unknown[],
+                 opts?: { aliasStatus?: number }) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
     const path = url.pathname;
@@ -82,6 +83,7 @@ function stubAll(posts?: { path: string; body: unknown }[], _puts?: unknown[]) {
     if (path === "/admin/bindings") return jsonResponse({ revision: 1, bindings: {} });
     if (path === "/admin/oauth/accounts") return jsonResponse(OAUTH_ACCOUNTS);
     if (path === "/admin/quota") return jsonResponse(QUOTA);
+    if (path === "/admin/quota/refresh") return jsonResponse({ ok: true });
     if (path === "/admin/cloud/presets") {
       return jsonResponse({ presets: [{ id: "synth-a", display_name: "Provider A（合成示例）", openai_base: "https://a.example/v1", model_count: 3 }] });
     }
@@ -90,9 +92,14 @@ function stubAll(posts?: { path: string; body: unknown }[], _puts?: unknown[]) {
     }
     if (path === "/admin/cloud/provider-models") return jsonResponse({ ok: true });
     if (path === "/admin/cloud/provider-update") return jsonResponse({ ok: true });
+    if (path === "/admin/cloud/provider-alias") {
+      // 客户端把 409 映射为 {kind:"conflict"}（api/cloud.ts）——stub 以状态码驱动
+      return jsonResponse({ error: "config_conflict" }, opts?.aliasStatus ?? 200);
+    }
     if (path === "/admin/oauth/login" && method === "POST") {
       return jsonResponse({ flow_id: "flow-1", user_code: "ABCD-1234", verification_uri: "https://example.dev", status: "pending" });
     }
+    if (path.startsWith("/admin/oauth/") && method === "DELETE") return jsonResponse({ ok: true });
     return jsonResponse({}, 404);
   }));
 }
@@ -203,12 +210,19 @@ describe("S7-④ 预设快添抽屉", () => {
     await screen.findByTestId("cloud-list");
     await user.click(screen.getByTestId("cloud-add-source"));
     const drawer = await screen.findByTestId("cloud-add-drawer");
-    expect(within(drawer).getByText("Provider A（合成示例）")).toBeInTheDocument();
+    // v0.1.40 两步式：第一步选形态（不出凭据输入）
+    expect(within(drawer).getByText("第一步：选择接入形态")).toBeInTheDocument();
+    expect(within(drawer).queryByTestId("cloud-add-preset-key-synth-a")).toBeNull();
+    await user.click(within(drawer).getByTestId("cloud-add-pick-synth-a"));
+    // 第二步：该预设的凭据表单
+    expect(within(drawer).getByText("第二步：凭据（Provider A（合成示例））")).toBeInTheDocument();
     await user.type(screen.getByTestId("cloud-add-preset-key-synth-a"), "sk-preset");
     await user.click(screen.getByTestId("cloud-add-preset-apply-synth-a"));
     await waitFor(() => expect(posts.some((p) => p.path === "/admin/cloud/providers"
       && (p.body as Record<string, unknown>).preset === "synth-a")).toBe(true));
-    // 手填形态
+    // 返回重选 → 手填形态
+    await user.click(screen.getByTestId("cloud-add-back"));
+    await user.click(screen.getByTestId("cloud-add-pick-manual"));
     await user.type(screen.getByTestId("cloud-add-manual-name"), "prov-b");
     await user.type(screen.getByTestId("cloud-add-manual-openai"), "https://b.example/v1");
     await user.type(screen.getByTestId("cloud-add-manual-key"), "sk-b");
@@ -324,9 +338,16 @@ describe("S7i-2 预设凭据独立态", () => {
     await screen.findByTestId("cloud-list");
     await user.click(screen.getByTestId("cloud-add-source"));
     await screen.findByTestId("cloud-add-drawer");
-    // RED：单一共享输入态 → A 的 key 泄入 B
+    // v0.1.40 两步式下凭据独立态 = per-预设键控跨导航保留：A 输入 → 返回 →
+    // 选 B → B 输入为空 → 返回 → A 输入仍保留（单一共享态会泄入/清丢）。
+    await user.click(screen.getByTestId("cloud-add-pick-synth-a"));
     await user.type(screen.getByTestId("cloud-add-preset-key-synth-a"), "sk-a");
+    await user.click(screen.getByTestId("cloud-add-back"));
+    await user.click(screen.getByTestId("cloud-add-pick-synth-b"));
     expect((screen.getByTestId("cloud-add-preset-key-synth-b") as HTMLInputElement).value).toBe("");
+    await user.click(screen.getByTestId("cloud-add-back"));
+    await user.click(screen.getByTestId("cloud-add-pick-synth-a"));
+    expect((screen.getByTestId("cloud-add-preset-key-synth-a") as HTMLInputElement).value).toBe("sk-a");
     await user.click(screen.getByTestId("cloud-add-preset-apply-synth-a"));
     await waitFor(() => expect(posts.length).toBe(1));
     expect((posts[0].body as Record<string, unknown>).preset).toBe("synth-a");
@@ -652,5 +673,199 @@ describe("0.1.29 F10 逐协议分级", () => {
     expect(out.textContent).toContain("限流");
     expect(out.textContent).toContain("非正常");
     expect(out.textContent).not.toContain("连通正常");
+  });
+});
+
+/* ── v0.1.40（用户工作单）：OAuth 轮询闭环 / 两击式解绑与删源 / 别名行内
+ *    编辑 / 配额结构化摘要与手动刷新 ── */
+
+/** v0.1.40 轮询测试专用 stub：POST login 固定 flow-1，GET 轮询响应由 pollFn
+ * 脚本化驱动；记录 POST。 */
+function stubFlow(poll: (n: number) => Response) {
+  const posts: { path: string; body: unknown }[] = [];
+  let pollCalls = 0;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+    const path = url.pathname;
+    const method = init?.method ?? "GET";
+    if (method === "POST" || method === "DELETE") {
+      posts.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
+    }
+    if (path === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
+    if (path === "/admin/cloud/providers") return jsonResponse(PROVIDERS);
+    if (path === "/admin/profiles") return jsonResponse(PROFILES);
+    if (path === "/admin/bindings") return jsonResponse({ revision: 1, bindings: {} });
+    if (path === "/admin/oauth/accounts") return jsonResponse(OAUTH_ACCOUNTS);
+    if (path === "/admin/quota") return jsonResponse(QUOTA);
+    if (path === "/admin/oauth/login" && method === "POST") {
+      return jsonResponse({ flow_id: "flow-1", user_code: "ABCD-1234", verification_uri: "https://example.dev", interval_s: 5 });
+    }
+    if (path === "/admin/oauth/login/flow-1") {
+      pollCalls += 1;
+      return poll(pollCalls);
+    }
+    return jsonResponse({}, 404);
+  }));
+  return { posts, count: () => pollCalls };
+}
+
+describe("v0.1.40 OAuth Device Flow 轮询状态机（P0）", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("pending 续轮询 → done 停表并刷新三查询；done 后不再轮询", async () => {
+    const { count } = stubFlow((n) => jsonResponse(n >= 2 ? { status: "done" } : { status: "pending" }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderBench();
+    await user.click(await screen.findByTestId("cloud-oauth-codex"));
+    await screen.findByTestId("cloud-oauth-detail-codex");
+    await user.click(screen.getByTestId("cloud-oauth-bind-codex"));
+    expect(await screen.findByTestId("cloud-oauth-flow")).toHaveTextContent("等待浏览器确认");
+    // 第 1 拍（interval_s=5）pending → 续轮询
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(screen.getByTestId("cloud-oauth-flow-status")).toHaveTextContent("等待浏览器确认");
+    expect(count()).toBe(1);
+    // 第 2 拍 done → 停表 + 三查询失效重取
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(await screen.findByTestId("cloud-oauth-flow-status")).toHaveTextContent("授权完成");
+    expect(count()).toBe(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(count()).toBe(2);   // done 后定时器已清——不再轮询
+  });
+
+  it("连续 3 次 502 → 轮询暂停（不再排程）", async () => {
+    const { count } = stubFlow(() => jsonResponse({}, 502));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderBench();
+    await user.click(await screen.findByTestId("cloud-oauth-codex"));
+    await screen.findByTestId("cloud-oauth-detail-codex");
+    await user.click(screen.getByTestId("cloud-oauth-bind-codex"));
+    expect(await screen.findByTestId("cloud-oauth-flow")).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+    expect(screen.getByTestId("cloud-oauth-flow-status")).toHaveTextContent("轮询已暂停");
+    expect(count()).toBe(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+    expect(count()).toBe(3);   // 暂停后不再排程
+  });
+
+  it("授权流 expired → 终止；404 → 终止（各自停表）", async () => {
+    // expired
+    {
+      const { count } = stubFlow(() => jsonResponse({ status: "expired" }));
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      renderBench();
+      await user.click(await screen.findByTestId("cloud-oauth-codex"));
+      await user.click(screen.getByTestId("cloud-oauth-bind-codex"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(screen.getByTestId("cloud-oauth-flow-status")).toHaveTextContent("授权已过期");
+      await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+      expect(count()).toBe(1);
+      vi.useRealTimers();
+    }
+    // 404
+    {
+      const { count } = stubFlow(() => jsonResponse({}, 404));
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      renderBench();
+      await user.click(await screen.findByTestId("cloud-oauth-codex"));
+      await user.click(screen.getByTestId("cloud-oauth-bind-codex"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(screen.getByTestId("cloud-oauth-flow-status")).toHaveTextContent("404");
+      await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+      expect(count()).toBe(1);
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("v0.1.40 OAuth 解绑两击式 + 配额结构化摘要与手动刷新", () => {
+  it("解绑：首击武装不出 DELETE，再击 DELETE /admin/oauth/<account_id>", async () => {
+    const posts: { path: string; body: unknown }[] = [];
+    stubAll(posts);
+    const user = userEvent.setup();
+    renderBench();
+    await user.click(await screen.findByTestId("cloud-oauth-codex"));
+    await screen.findByTestId("cloud-oauth-detail-codex");
+    const btn = screen.getByTestId("cloud-oauth-unbind-codex-acc-1");
+    await user.click(btn);
+    expect(btn).toHaveTextContent("确认解绑？");
+    expect(posts.filter((p) => p.path === "/admin/oauth/acc-1").length).toBe(0);
+    await user.click(btn);
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/oauth/acc-1")).toBe(true));
+    expect(await screen.findByTestId("cloud-oauth-detail-codex")).toHaveTextContent("已解绑");
+  });
+
+  it("配额摘要结构化：每账号窗口行 + 百分比条；不再整窗 JSON dump；刷新走 POST /admin/quota/refresh", async () => {
+    const posts: { path: string; body: unknown }[] = [];
+    stubAll(posts);
+    const user = userEvent.setup();
+    renderBench();
+    await user.click(await screen.findByTestId("cloud-oauth-codex"));
+    const q = await screen.findByTestId("cloud-oauth-quota-codex");
+    expect(q.textContent).toContain("primary_used_percent");
+    expect(q.textContent).toContain("42%");
+    expect(q.textContent).toContain("secondary_used_percent");
+    expect(q.textContent).toContain("10%");
+    expect(q.textContent).not.toContain("窗口 {");   // 旧 JSON.stringify 整行 dump 已移除
+    expect(screen.getByTestId("cloud-oauth-quota-acct-codex-acc-1")).toBeInTheDocument();
+    await user.click(screen.getByTestId("cloud-oauth-quota-refresh-codex"));
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/quota/refresh")).toBe(true));
+  });
+});
+
+describe("v0.1.40 接入源删除两击式 + 别名行内编辑", () => {
+  it("删源：首击武装不出 DELETE，再击 DELETE /admin/cloud/providers {name}", async () => {
+    const posts: { path: string; body: unknown }[] = [];
+    stubAll(posts);
+    const user = userEvent.setup();
+    renderBench();
+    await user.click(await screen.findByTestId("cloud-item-prov-a"));
+    await screen.findByTestId("cloud-detail-prov-a");
+    const btn = screen.getByTestId("cloud-delete-prov-a");
+    await user.click(btn);
+    expect(btn).toHaveTextContent("确认删除");
+    expect(posts.filter((p) => p.path === "/admin/cloud/providers").length).toBe(0);
+    await user.click(btn);
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/cloud/providers"
+      && (p.body as Record<string, unknown>).name === "prov-a")).toBe(true));
+  });
+
+  it("别名行内编辑：预填现值 → 保存 POST provider-alias（最新指纹 CAS）", async () => {
+    const posts: { path: string; body: unknown }[] = [];
+    stubAll(posts);
+    const user = userEvent.setup();
+    renderBench();
+    await user.click(await screen.findByTestId("cloud-item-prov-a"));
+    await screen.findByTestId("cloud-detail-prov-a");
+    await user.click(screen.getByTestId("cloud-alias-edit-prov-a-m1"));
+    const input = screen.getByTestId("cloud-alias-input-prov-a-m1") as HTMLInputElement;
+    expect(input.value).toBe("short-1");   // 预填现值
+    await user.clear(input);
+    await user.type(input, "s1");
+    await user.click(screen.getByTestId("cloud-alias-save-prov-a-m1"));
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/cloud/provider-alias"
+      && (p.body as Record<string, unknown>).alias === "s1"
+      && (p.body as Record<string, unknown>).model_id === "m1"
+      && (p.body as Record<string, unknown>).expected_config_fingerprint === "fp-1")).toBe(true));
+  });
+
+  it("别名 409 冲突 → 如实提示复核（编辑面保留）", async () => {
+    const posts: { path: string; body: unknown }[] = [];
+    stubAll(posts, undefined, { aliasStatus: 409 });
+    const user = userEvent.setup();
+    renderBench();
+    await user.click(await screen.findByTestId("cloud-item-prov-a"));
+    await screen.findByTestId("cloud-detail-prov-a");
+    await user.click(screen.getByTestId("cloud-alias-edit-prov-a-m2"));
+    await user.type(screen.getByTestId("cloud-alias-input-prov-a-m2"), "s2");
+    await user.click(screen.getByTestId("cloud-alias-save-prov-a-m2"));
+    await waitFor(() => expect(screen.getByTestId("cloud-save-note-prov-a"))
+      .toHaveTextContent("配置冲突"));
+    expect(posts.some((p) => p.path === "/admin/cloud/provider-alias")).toBe(true);
   });
 });

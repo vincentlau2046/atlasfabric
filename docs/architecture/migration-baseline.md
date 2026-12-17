@@ -33,6 +33,23 @@
 
 > 文件缩写：表中 AF `src/...` 位于 `packages/console/`；IF `components/schemas.yaml` 位于 `api-spec/`，`model_pool/...`、`dashboard/...` 位于 `inferfabric/`。
 
+## 状态校准（2026-12-17，v0.1.40 台账刷新——逐项对照 origin/main 3332375 实况）
+
+| ID | 状态 | 依据/窗口 |
+|---|---|---|
+| A01 | **已关闭** | 0.1.x 发布链 SOP 化：npm `@atlaswork/atlasfabric` 双端验收（tar 层判据）+干净环境装机 start-then-check 四态三验（0.1.39 实证）；单安装物含网关+控制台 |
+| A02 | 主体已关闭；残余 → **v0.1.44（Q09）** | IF 冻结（8c9f490）；AF 契约单源 providers-contract v1.7 + pools_http 实现面；「AF 原生域契约源裁决」残余随 Q09 |
+| A03 | **已关闭** | 0.1.35 Q03 池写面 + provider-models 单写口校验前置 fail-closed（0.1.40 #163）+ PoolsWorkbench 同代 raw+revision |
+| A04 | 主体已关闭（壳迁移完成）；旧岛退订尾巴 → **v0.1.41** | Shell.tsx 六工作台独立成壳；islands/* 下线时收口退订尾巴 |
+| A05 | **已关闭** | console 独立整页应用（六工作台 + e2e 四视口×双主题门禁）；网关伺服 dist |
+| A06 | 主体已关闭；vllm 门面接线残余 → **v0.1.47（随 A12 窗口）** | 0.1.9 起 vendored runtime（build-product 双平台 python-build-standalone SHA256 钉），不依赖开发机 `_deps` |
+| A07 | **开放 → v0.1.47** | 存量切换隔离演练未执行（IF 冻结后由导入域承接）；收官审计窗口逐项复核 |
+| A08 | **已关闭（转常规约束）** | 保留语义转门禁/评审常规：Q04 引擎生命周期 0.1.36 + Q37R 锁纪律 0.1.39 + 双协议 parity 钉 |
+| A09 | 主体已关闭（逐槽验收惯例化）；性能记录尾巴 → **v0.1.46（Q11）** | 无相邻 IF 环境验证 = console 独立后常态 |
+| A10 | **开放 → v0.1.41** | islands/* 下线即债消（①–④ 随下线核销）；全链三轮绿关闭条件随 0.1.41 验收 |
+| A11 | **开放 → v0.1.47（Q12）** | vitest5 breaking 升级 + dev 面 audit 复核（与 A10 同属测试基建，窗分两段：下线消债/升级消暴露） |
+| A12 | **开放 → v0.1.47** | 收官审计逐项复核两端现网等价交付证据（原 0.1.8/0.1.9 指派随排期重排并入本窗口） |
+
 ## 决策与发布顺序
 
 0. **IF 冻结（2026-12-03 用户裁决）**：InferFabric 仓冻结、不再迭代；已获准的契约对账与迁移配套 PR 为冻结例外；吸收源 = 冻结时 main（8c9f490 起），生产锚定 v7.12.47。

@@ -1362,9 +1362,11 @@ class PoolSlashedModelIdTest(unittest.TestCase):
 
 
 class Pool429OAuthNonLinkageTest(unittest.TestCase):
-    """Q03 T5 矩阵（#7 出证）：池路径 429 记账=端点/目标级冷却（既有 O1
-    语义）；OAuth 账号冷却账本不受池 429 触发（R-O4-1 语义独立——账号级
-    冷却唯一写口=直路面 429）。"""
+    """Q03 T5 矩阵（#7 出证→0.1.40 翻转）：池路径 429 记账=端点/目标级冷却
+    （既有 O1 语义）；**OAuth 账号冷却联动（0.1.40 用户工作单收口 #7——
+    R-O4-1「语义独立」裁决由用户单修订）**：池 429 携 OAuth 账号 →
+    _oauth_ledger.note_429 同写口入账（TTL=Retry-After 原值或 5h 缺省），
+    _cloud_oauth_pick 未冷却过滤自然跳过刚限流账号。"""
 
     def setUp(self):
         self.gw = GatewayFixture()
@@ -1436,25 +1438,26 @@ class Pool429OAuthNonLinkageTest(unittest.TestCase):
         self.gw.stop()
         self.gw.cleanup()
 
-    def test_pool_429_cools_endpoint_not_account(self):
+    def test_pool_429_cools_account_linked(self):
         # 池请求 → 429（Retry-After 7200）→ 端点/目标冷却记账（池面语义）
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-oa", "messages": [{"role": "user",
                                                               "content": "hi"}]})
         self.assertEqual(code, 503, out)  # 单候选 429 → 冷却+无就绪目标
         self.assertEqual(self.auths, ["Bearer synthetic-oauth-a"])  # OAuth 注入
-        # #7 核心：池 429 不写账号冷却账本——直路同 provider 立即请求仍选
-        # 同账号（若账号被误冷 → 直路切静态 key，auths 第二条变 Bearer synth-static）
+        # #7 收口（0.1.40）：池 429 联动账号冷却——直路同 provider 立即请求
+        # 跳过被冷账号 acct-a → 回退静态 key（auths 第二条变 Bearer
+        # synth-static；若未联动则仍选 oauth-a=回归）
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "oa-model", "messages": [{"role": "user",
                                                              "content": "hi"}]})
         self.assertEqual(code, 200, out)
-        self.assertEqual(self.auths[-1], "Bearer synthetic-oauth-a")
+        self.assertEqual(self.auths[-1], "Bearer synth-static")
 
-    def test_pool_429_inrequest_only_no_crossrequest_cool(self):
-        # 429 语义钉（动作表 §6.2）：池 429=请求内动作（等/切），不写跨请求
-        # 冷却（401/403/404 才写）——紧随的第二请求重新实发同候选（200 收）。
-        # 与 #7 互证：池 429 在账号账本与跨请求冷却面双双零痕迹。
+    def test_pool_429_pool_cool_inrequest_account_cool_crossrequest(self):
+        # 双层语义钉（0.1.40 翻转后）：①池 429=请求内动作（等/切），池端点
+        # 冷却照常（第二请求重新实发同候选）；②账号冷却跨请求生效（被冷
+        # acct-a 跳过 → 静态 key 注入）。两层独立各证。
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-oa", "messages": [{"role": "user",
                                                               "content": "hi"}]})
@@ -1463,6 +1466,7 @@ class Pool429OAuthNonLinkageTest(unittest.TestCase):
         code, out = call(f"{self.gw.base_url}{CHAT}", "POST",
                          {"model": "fabric-oa", "messages": [{"role": "user",
                                                               "content": "hi"}]})
-        self.assertEqual(code, 200, out)  # 无跨请求冷却：重新实发（桩次态 200）
+        self.assertEqual(code, 200, out)  # 池端点无跨请求冷却：重新实发（桩次态 200）
         self.assertEqual(len(self.auths), 2)
-        self.assertEqual(self.auths[-1], "Bearer synthetic-oauth-a")
+        # 账号冷却跨请求：第二请求跳过被冷 acct-a → 静态 key
+        self.assertEqual(self.auths[-1], "Bearer synth-static")
