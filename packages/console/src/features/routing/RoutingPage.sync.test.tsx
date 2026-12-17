@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { RoutingPage, routingPageQueryOptions } from "./RoutingPage";
 import { modelsPageQueryOptions } from "../models/ModelsPage";
-import { useConfigSync } from "../sync/configSync";
+import { useConfigSync } from "../../lib/configSync";
 
 afterEach(() => {
   vi.useRealTimers();

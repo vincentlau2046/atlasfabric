@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Card } from "@atlaswork/ui-kit";
 import { aggregateModels, fetchUpstreamsLayered } from "../../api/af/upstreams";
 import { aggregateEngineModels, fetchEnginesConfig } from "../../api/af/engines";
-import { useConfigSync } from "../sync/configSync";
+import { useConfigSync } from "../../lib/configSync";
 
 /** 模型页（③-2 起；0.1.9 C 换分层事实源）：profiles ∘ bindings + AF 自管引擎
  * → 模型目录只读投影，来源列区分 引擎/上游。引擎运行态（健康/睡眠）在

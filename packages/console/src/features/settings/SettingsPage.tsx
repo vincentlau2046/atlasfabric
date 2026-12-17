@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { IntegrityCard } from "./IntegrityCard";
+import { IntegrityCard } from "../../workbenches/settings/IntegrityCard";
 import { Button, Card } from "@atlaswork/ui-kit";
 import { fetchKeysView, type KeysView } from "../../api/af/keys";
 import { createSecurityKey, revokeSecurityKey } from "../../api/security";
 import { apiErrorMessage } from "../../api/client";
-import { ImportCard } from "./ImportCard";
+import { ImportCard } from "../../workbenches/settings/ImportCard";
 
 /** 配置页（③-1 首批）：连接信息 + 访问密钥 + 配置导入（0.1.6 I4：
  * 与岛设置页共享 ImportCard）+ 请求试验台（TryCard 逻辑吸收）。

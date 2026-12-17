@@ -291,3 +291,101 @@
 [data-testid=poledit-pick-preview] strong { color: var(--accent); }
 [data-testid=poledit] { overflow-wrap: anywhere; }
 [data-testid=poledit] .af-conn__row > * { max-width: 100%; }
+
+/* ── 0.1.41 旧前端下线：迁移组件样式随迁（源文件已删，规则原样搬运） ── */
+
+/* features/packs/packs.css → workbenches.css（0.1.41 随迁） */
+.af-packs__hint {
+  margin: 2px 0;
+    color: var(--text-3, #80868b);
+    font-size: 12px;
+}
+
+/* features/packs/packs.css → workbenches.css（0.1.41 随迁） */
+.af-packs__input {
+  width: 100%;
+    padding: 6px 8px;
+    border: 1px solid var(--border-2, #dadce0);
+    border-radius: 6px;
+    background: var(--surface-1, #fff);
+    color: var(--text-1, #202124);
+    font-size: 13px;
+    box-sizing: border-box;
+}
+
+/* features/packs/packs.css → workbenches.css（0.1.41 随迁） */
+/* packs 岛样式（P2 槽位3）——af-packs__ BEM-lite，全部走包内 token 单一源
+ * （与 connect/anomaly 岛同款纪律；沿用 af-badge/af-card 基础组件）。
+ * skeleton 带 prefers-reduced-motion 守卫。 */
+
+.af-packs__note {
+  min-height: 1.2em;
+    margin: 0 0 var(--space-2, 8px);
+    color: var(--text-2, #5f6368);
+    font-size: 13px;
+}
+
+/* features/settings/settings.css → workbenches.css（0.1.41 随迁） */
+/* 0.1.6 配置导入卡：候选 upstream 预览表（紧凑行，不与既有卡样式互扰） */
+.af-set__import {
+  width: 100%;
+    border-collapse: collapse;
+    margin: var(--space-2, 8px) 0;
+}
+
+/* features/settings/settings.css → workbenches.css（0.1.41 随迁） */
+.af-set__import td {
+  padding: 4px 8px 4px 0;
+    border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+    font-size: 0.92em;
+}
+
+/* features/settings/settings.css → workbenches.css（0.1.41 随迁） */
+/* P2 槽位5 — 设置页岛样式（复用 packs.css 的 af-packs__* 基础类；
+ * 本文件只补设置页专属布局：密码行、网关控制行、一次性回显高亮）。 */
+
+.af-set__pwrow {
+  display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2, 8px);
+    padding: var(--space-1, 4px) 0;
+}
+
+/* features/settings/settings.css → workbenches.css（0.1.41 随迁） */
+.af-set__pwrow .af-packs__input {
+  flex: 1 1 180px;
+    min-width: 160px;
+}
+
+/* features/settings/settings.css → workbenches.css（0.1.41 随迁） */
+/* 0.1.8 ④：导入卡三域分段按钮（aria-pressed 高亮当前域） */
+.af-set__seg {
+  display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+
+/* features/settings/settings.css → workbenches.css（0.1.41 随迁） */
+.af-set__segbtn {
+  padding: 4px 12px;
+    border: 1px solid var(--af-border, #ccc);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+}
+
+/* features/settings/settings.css → workbenches.css（0.1.41 随迁） */
+.af-set__segbtn[aria-pressed="true"] {
+  background: var(--af-accent, #2563eb);
+    border-color: var(--af-accent, #2563eb);
+    color: #fff;
+}
+
+/* features/wizard/wizard.css → workbenches.css（0.1.41 随迁） */
+.af-wiz__actions {
+  display: flex;
+    gap: var(--space-2, 8px);
+    margin-top: var(--space-3, 12px);
+}

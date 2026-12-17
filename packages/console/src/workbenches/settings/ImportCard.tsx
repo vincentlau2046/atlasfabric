@@ -11,8 +11,7 @@ import {
   type ImportPreview,
 } from "../../api/af/import";
 import { ApiError } from "../../api/client";
-import "../packs/packs.css";
-import "./settings.css";
+
 
 /* 0.1.6 显式导入卡（共享组件）——设置页岛（SettingsPanel）与产品设置路由
  * （SettingsPage）双挂载。语义（delivery §5 + 终审修复）：

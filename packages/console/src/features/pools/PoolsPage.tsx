@@ -21,8 +21,8 @@ import {
   type PoolDef,
   type DryRunResult,
 } from "../../api/pools";
-import { PoolEditorPanel, type PoolEditorDraft } from "./PoolEditorPanel";
-import { useConfigSync } from "../sync/configSync";
+import { PoolEditorPanel, type PoolEditorDraft } from "../../workbenches/pools/PoolEditorPanel";
+import { useConfigSync } from "../../lib/configSync";
 
 export function poolsPageQueryOptions() {
   return {

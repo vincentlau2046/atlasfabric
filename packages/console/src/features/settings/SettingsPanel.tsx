@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Card } from "@atlaswork/ui-kit";
 import { ApiError } from "../../api/client";
 import { enableSecurity, fetchSecurityStatus, type SecurityStatus } from "../../api/security";
-import { ImportCard } from "./ImportCard";
+import { ImportCard } from "../../workbenches/settings/ImportCard";
 import {
   changeConsolePassword,
   consoleLogin,

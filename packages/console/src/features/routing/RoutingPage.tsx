@@ -12,7 +12,7 @@ import {
   type UpstreamRow,
 } from "../../api/af/upstreams";
 import { fetchGatewayStatus } from "../../api/af/status";
-import { useConfigSync } from "../sync/configSync";
+import { useConfigSync } from "../../lib/configSync";
 
 /** 查询参数（块2 T2）：无自建 interval（版本驱动），导出供测试钉住。 */
 export function routingPageQueryOptions() {
