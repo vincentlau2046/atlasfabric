@@ -70,7 +70,7 @@ def test_responses_path_matrix():
     import importlib
 
     cloud = importlib.import_module("atlasfabric_gateway.cloud")
-    from atlasfabric_gateway.pools_http import _openai_responses_path
+    from atlasfabric_gateway.responses import _openai_responses_path
     for base in ("https://u.example", "https://u.example/v1",
                  "https://u.example/v1/", "http://127.0.0.1:9"):
         full = cloud.upstream_face_path(base, "/responses")
@@ -293,3 +293,150 @@ class TransportAnnotationTest(_ResponsesDispatchBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ── Q38-7（0.1.41 T3，方案 (a) 实现化）：native 非 200 终态原形透传 ──
+# 裁决原文「不降级——上游报错原形透传」落地钉：不切发不桥回；合规 JSON
+# 错误体逐字达客户端；非 JSON/超长体 → 脱敏信封兜底；上游 Retry-After 头
+# 随终态透传；429 账号冷却写口保留（选号面状态，与响应整形正交）；
+# 记账 direction 枚举钉（responses_native/responses_bridge/chat）。
+
+def _post_responses_raw(url, body):
+    """非 200 原形透传钉用：保留状态码/头/原始体（不做 json 解析）。"""
+    data = json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, method="POST")
+    req.add_header("Content-Type", "application/json")
+    req.add_header("Authorization", f"Bearer {KEY}")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, r.read(), {k.lower(): v for k, v in r.headers.items()}
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), {k.lower(): v for k, v in e.headers.items()}
+
+
+UP_ERR = {"error": {"message": "upstream exploded", "type": "invalid_request_error",
+                    "code": "q38x", "param": None}}
+
+
+class NativeNon200PassthroughTest(_ResponsesDispatchBase):
+    provider_id = "prov-nat"
+
+    def _seed_native(self):
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {self.provider_id: {
+                "enabled": True, "native_responses": True,
+                "openai_base": self.stub.base_url, "anthropic_base": None,
+                "enabled_models": ["resp-model"], "model_specs": {},
+                "aliases": {}}}, "retired_aliases": {}}, 0)
+
+    def test_400_json_body_verbatim_no_failover(self):
+        # 双候选一次 seeding（CAS 单写）：native 候选 + 桥形候选在场——
+        # native 非 200 不得切发（D-Q38-2 终态钉）
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {self.provider_id: {
+                "enabled": True, "native_responses": True,
+                "openai_base": self.stub.base_url, "anthropic_base": None,
+                "enabled_models": ["resp-model"], "model_specs": {},
+                "aliases": {}},
+                "prov-br": {
+                    "enabled": True, "native_responses": False,
+                    "openai_base": self.stub.base_url, "anthropic_base": None,
+                    "enabled_models": ["resp-model"], "model_specs": {},
+                    "aliases": {}}}, "retired_aliases": {}}, 0)
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 1,
+                          "pools": {"fabric-web": _pool(candidates=[
+                              {"id": "c1", "priority": 1, "kind": "cloud",
+                               "provider": "prov-nat", "model_id": "resp-model"},
+                              {"id": "c2", "priority": 2, "kind": "cloud",
+                               "provider": "prov-br", "model_id": "resp-model"}])}})
+        self.assertEqual(code, 200, out)
+        self.stub.behavior = {"/v1/responses": ("json", (400, UP_ERR))}
+        code, raw, _hdrs = _post_responses_raw(
+            f"{self.gw.base_url}{RESPONSES}",
+            {"model": "fabric-web", "input": "hi"})
+        self.assertEqual(code, 400)
+        self.assertEqual(json.loads(raw), UP_ERR)   # 错误体逐字达客户端
+        self.assertEqual([r["path"] for r in self.stub.received],
+                         ["/v1/responses"])          # 不切发（桥候选未触）
+        row = self._last_request_row()
+        self.assertEqual(row["status"], 400)
+        self.assertEqual(row["direction"], "responses_native")
+        self.assertEqual(row["error"], "native_upstream_passthrough")
+
+    def test_429_retry_after_header_passthrough(self):
+        self._seed_native()
+        self.stub.behavior = {"/v1/responses": (
+            "jsonh", (429, UP_ERR, {"Retry-After": "17"}))}
+        code, raw, hdrs = _post_responses_raw(
+            f"{self.gw.base_url}{RESPONSES}",
+            {"model": "fabric-web", "input": "hi"})
+        self.assertEqual(code, 429)
+        self.assertEqual(json.loads(raw), UP_ERR)
+        self.assertEqual(hdrs.get("retry-after"), "17")   # 上游头原值透传
+        row = self._last_request_row()
+        self.assertEqual(row["direction"], "responses_native")
+
+    def test_nonjson_body_sanitized_envelope(self):
+        self._seed_native()
+        self.stub.behavior = {"/v1/responses": (
+            "raw", (500, [b"<html>boom</html>"], "text/html"))}
+        code, raw, _hdrs = _post_responses_raw(
+            f"{self.gw.base_url}{RESPONSES}",
+            {"model": "fabric-web", "input": "hi"})
+        self.assertEqual(code, 500)   # 上游状态码保留
+        env = json.loads(raw)
+        self.assertEqual(env["error"]["type"], "api_error")
+        self.assertNotIn("boom", raw.decode())   # 上游体不回显（脱敏）
+        row = self._last_request_row()
+        self.assertEqual(row["direction"], "responses_native")
+
+    def test_oversized_body_sanitized_envelope(self):
+        self._seed_native()
+        big = b'{"error":{"message":"' + b"x" * 70000 + b'"}}'
+        self.stub.behavior = {"/v1/responses": (
+            "raw", (502, [big], "application/json"))}
+        code, raw, _hdrs = _post_responses_raw(
+            f"{self.gw.base_url}{RESPONSES}",
+            {"model": "fabric-web", "input": "hi"})
+        self.assertEqual(code, 502)
+        env = json.loads(raw)
+        self.assertEqual(env["error"]["type"], "api_error")
+        self.assertNotIn(b"x" * 100, raw)   # 超长体不透传（64KB 采样上限）
+
+    def test_bridge_row_direction_pin(self):
+        # 桥候选行：responses 入站 × 非 native provider → responses_bridge
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {self.provider_id: {
+                "enabled": True, "native_responses": False,
+                "openai_base": self.stub.base_url, "anthropic_base": None,
+                "enabled_models": ["resp-model"], "model_specs": {},
+                "aliases": {}}}, "retired_aliases": {}}, 0)
+        self.stub.behavior = {"/v1/chat/completions": ("json", (200, CHAT_OK))}
+        code, out = _post_responses(
+            f"{self.gw.base_url}{RESPONSES}",
+            {"model": "fabric-web", "input": "hi"})
+        self.assertEqual(code, 200, out)
+        row = self._last_request_row()
+        self.assertEqual(row["direction"], "responses_bridge")
+
+    def test_chat_face_row_direction_pin(self):
+        # chat 面（非 responses）行：direction=chat（面值；writer 同构映射
+        # anthropic 面 → anthropic，此处钉枚举代表性一值）
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {self.provider_id: {
+                "enabled": True, "native_responses": True,
+                "openai_base": self.stub.base_url, "anthropic_base": None,
+                "enabled_models": ["resp-model"], "model_specs": {},
+                "aliases": {}}}, "retired_aliases": {}}, 0)
+        self.stub.behavior = {"/v1/chat/completions": ("json", (200, CHAT_OK))}
+        data = json.dumps({"model": "fabric-web",
+                           "messages": [{"role": "user", "content": "hi"}]}).encode()
+        req = urllib.request.Request(f"{self.gw.base_url}{CHAT}",
+                                     data=data, method="POST")
+        req.add_header("Content-Type", "application/json")
+        req.add_header("Authorization", f"Bearer {KEY}")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            self.assertEqual(r.status, 200)
+        row = self._last_request_row()
+        self.assertEqual(row["direction"], "chat")

@@ -17,8 +17,8 @@ import {
 } from "../api/security";
 import { apiErrorMessage } from "../api/client";
 import { setTelemetryKey } from "./telemetryKey";
-import { IntegrityCard } from "../features/settings/IntegrityCard";
-import { ImportCard } from "../features/settings/ImportCard";
+import { IntegrityCard } from "./settings/IntegrityCard";
+import { ImportCard } from "./settings/ImportCard";
 import "./workbenches.css";
 
 type TryProtocol = "chat" | "messages" | "responses";

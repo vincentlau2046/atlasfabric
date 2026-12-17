@@ -1,4 +1,4 @@
-import { PoolEditorPanel, type PoolEditorDraft } from "../features/pools/PoolEditorPanel";
+import { PoolEditorPanel, type PoolEditorDraft } from "./pools/PoolEditorPanel";
 // 首页快捷操作即时应用。编辑从打开时的版本保存，接入与测试不修改配置。
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -19,7 +19,7 @@ import {
   type PoolDef,
   type PoolsMutationVerdict,
 } from "../api/pools";
-import { moveIfChanged, displayOrder, type MoveOp } from "../features/pools/reorder";
+import { moveIfChanged, displayOrder, type MoveOp } from "./pools/reorder";
 import { apiErrorMessage } from "../api/client";
 import { buildConnectSnippet } from "./connectSnippets";
 import "./workbenches.css";

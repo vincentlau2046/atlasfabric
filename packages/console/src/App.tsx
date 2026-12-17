@@ -1,5 +1,5 @@
 import { Shell } from "./shell/Shell";
-import { useConfigSync } from "./features/sync/configSync";
+import { useConfigSync } from "./lib/configSync";
 
 export default function App() {
   // 块2 T1：App 级单一版本轮询（B2-1）——全仓唯一 config/version 定时器；

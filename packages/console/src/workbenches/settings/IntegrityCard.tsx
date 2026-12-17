@@ -6,7 +6,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Card } from "@atlaswork/ui-kit";
 
-import { configVersionQueryOptions } from "../sync/configSync";
+import { configVersionQueryOptions } from "../../lib/configSync";
 
 const DOMAIN_LABEL: Record<string, string> = {
   profiles: "路由档案（profiles）",

@@ -12,7 +12,7 @@
  *   update 发 raw 展开 + expected_revision（未知字段保留，服务端整份权威）。
  * - 预览三段原语：validate / dry-run（200 业务态透传，非 2xx 抛 ApiError ——
  *   legacy「绝不冒充空校验未通过」纪律由调用方组合）。
- * 会话语义（迟到预览不启用新草稿、目录懒预热等）在 features/routing 面板层。 */
+ * 会话语义原 features/routing 面板层已随 0.1.41 旧前端下线（workbenches 壳承接）。 */
 import type { components } from "./schema";
 import { apiFetch, ApiError } from "./client";
 

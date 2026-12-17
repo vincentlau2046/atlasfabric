@@ -10,7 +10,8 @@ import { readStoredTheme, toggleTheme, type ThemeName } from "../theme";
 import "./shell.css";
 
 /** S6 六区 IA（O5 设计 §1，R-O5-1）：六个等长四字任务工作台。
- * 旧 src/islands/* 暂留不删（R-O5-2，旧 IF 宿主兼容）——主壳只挂六工作台。 */
+ * 主壳只挂六工作台；旧 src/islands/* 已于 0.1.41 随 A04 尾/A10 收口下线
+ * （R-O5-2 兼容期结束，IF 宿主岛面收敛——工作单 39cc 裁决）。 */
 const ZONES: { route: string; label: string }[] = [
   { route: "status", label: "网关总览" },
   { route: "pools", label: "路由池组" },

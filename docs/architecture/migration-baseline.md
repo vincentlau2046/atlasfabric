@@ -40,13 +40,13 @@
 | A01 | **已关闭** | 0.1.x 发布链 SOP 化：npm `@atlaswork/atlasfabric` 双端验收（tar 层判据）+干净环境装机 start-then-check 四态三验（0.1.39 实证）；单安装物含网关+控制台 |
 | A02 | 主体已关闭；残余 → **v0.1.44（Q09）** | IF 冻结（8c9f490）；AF 契约单源 providers-contract v1.7 + pools_http 实现面；「AF 原生域契约源裁决」残余随 Q09 |
 | A03 | **已关闭** | 0.1.35 Q03 池写面 + provider-models 单写口校验前置 fail-closed（0.1.40 #163）+ PoolsWorkbench 同代 raw+revision |
-| A04 | 主体已关闭（壳迁移完成）；旧岛退订尾巴 → **v0.1.41** | Shell.tsx 六工作台独立成壳；islands/* 下线时收口退订尾巴 |
+| A04 | **已关闭（0.1.41）**：旧岛退订尾巴随 islands/* 下线核销（#169 f97c6ab 删 src/islands 21 文件+vite-env 岛桥死声明；退订面不复存在） | grep 全仓零 islands 残留；tsc/vitest/build 绿 |
 | A05 | **已关闭** | console 独立整页应用（六工作台 + e2e 四视口×双主题门禁）；网关伺服 dist |
 | A06 | 主体已关闭；vllm 门面接线残余 → **v0.1.47（随 A12 窗口）** | 0.1.9 起 vendored runtime（build-product 双平台 python-build-standalone SHA256 钉），不依赖开发机 `_deps` |
 | A07 | **开放 → v0.1.47** | 存量切换隔离演练未执行（IF 冻结后由导入域承接）；收官审计窗口逐项复核 |
 | A08 | **已关闭（转常规约束）** | 保留语义转门禁/评审常规：Q04 引擎生命周期 0.1.36 + Q37R 锁纪律 0.1.39 + 双协议 parity 钉 |
 | A09 | 主体已关闭（逐槽验收惯例化）；性能记录尾巴 → **v0.1.46（Q11）** | 无相邻 IF 环境验证 = console 独立后常态 |
-| A10 | **开放 → v0.1.41** | islands/* 下线即债消（①–④ 随下线核销）；全链三轮绿关闭条件随 0.1.41 验收 |
+| A10 | **已关闭（0.1.41）**：岛测试隔离债随 islands/* 下线核销（①teardown/②全局兜底/③waitFor/④过时注释四项主体随目录删除消亡；test-setup 保持 jest-dom 现状）——#169 第一轮全链绿（vitest 343 例+e2e 48 例+tsc/build 0 错）；三轮绿关闭条件：发布链 CI+后续版本复验累计 | 实现证据 #169 f97c6ab |
 | A11 | **开放 → v0.1.47（Q12）** | vitest5 breaking 升级 + dev 面 audit 复核（与 A10 同属测试基建，窗分两段：下线消债/升级消暴露） |
 | A12 | **开放 → v0.1.47** | 收官审计逐项复核两端现网等价交付证据（原 0.1.8/0.1.9 指派随排期重排并入本窗口） |
 
