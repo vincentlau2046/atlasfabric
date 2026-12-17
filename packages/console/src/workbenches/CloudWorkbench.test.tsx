@@ -91,6 +91,7 @@ function stubAll(posts?: { path: string; body: unknown }[], _puts?: unknown[],
       return jsonResponse({ ok: true, key_set: true, results: [{ status: "ok", pass: true, message: "连通正常" }] });
     }
     if (path === "/admin/cloud/provider-models") return jsonResponse({ ok: true });
+    if (path === "/admin/cloud/discover") return jsonResponse({ status: "ok", cloud_models: 0, models: [] });
     if (path === "/admin/cloud/provider-update") return jsonResponse({ ok: true });
     if (path === "/admin/cloud/provider-alias") {
       // 客户端把 409 映射为 {kind:"conflict"}（api/cloud.ts）——stub 以状态码驱动
@@ -137,11 +138,12 @@ describe("S7-④ 右侧编辑区（api_key 形）", () => {
     // 探测
     await user.click(screen.getByTestId("cloud-probe-prov-a"));
     expect(await screen.findByTestId("cloud-probe-result-prov-a")).toHaveTextContent("连通正常");
-    // 可路由模型网格：声明面锁定（S7i-5 核出语义）+ 短别名 short-1
+    // 可路由模型网格：声明面解锁勾选（Q09 #3 改判语义）+ 短别名 short-1
     const grid = screen.getByTestId("cloud-models-prov-a");
     expect(grid.textContent).toContain("short-1");
-    expect(screen.getByTestId("cloud-model-locked-prov-a-m1")).toBeInTheDocument();
-    expect(screen.queryByTestId("cloud-model-check-prov-a-m1")).toBeNull();
+    expect(grid.textContent).toContain("声明面");
+    const m1chk = screen.getByTestId("cloud-model-check-prov-a-m1") as HTMLInputElement;
+    expect(m1chk.checked).toBe(true);
     // 保存（fingerprint CAS）
     await user.type(screen.getByTestId("cloud-openai-base-prov-a"), "9");
     await user.click(screen.getByTestId("cloud-save-prov-a"));
@@ -256,6 +258,7 @@ function stubTwoRound(firstFp: string, secondFp: string, updateStatus = 409) {
     if (path === "/admin/cloud/presets") return jsonResponse({ presets: [{ id: "synth-a", display_name: "A 预设" }, { id: "synth-b", display_name: "B 预设" }] });
     if (path === "/admin/cloud/provider-test") return jsonResponse({ ok: true, key_set: true, results: [{ status: "ok", pass: true, message: "连通正常" }] });
     if (path === "/admin/cloud/provider-models") return jsonResponse({ ok: true });
+    if (path === "/admin/cloud/discover") return jsonResponse({ status: "ok", cloud_models: 0, models: [] });
     if (path === "/admin/cloud/provider-update") {
       return jsonResponse(updateStatus === 409
         ? { error: "config_conflict" }
@@ -390,7 +393,7 @@ describe("S7i-4 探测结果过期绑定", () => {
     expect(await screen.findByTestId("cloud-probe-result-prov-a")).toHaveTextContent("连通正常");
     // 配置推进（fingerprint 变更）→ 旧结果丢弃
     bumpGets();
-    await user.click(screen.getByTestId("cloud-model-discover-prov-a"));  // 触发 providers 重取
+    await user.click(screen.getByTestId("cloud-model-discover-prov-a"));  // 真实发现成功 → providers 重取
     await waitFor(() => expect(screen.queryByTestId("cloud-probe-result-prov-a")).toBeNull());  // RED：旧结果残留
   });
 });
@@ -419,8 +422,8 @@ describe("Q03 T4b：anthropic_auth 编辑面（#21 契约① console 最小面�
   });
 });
 
-describe("S7i-5 spec 模型开关无效面（核出语义）", () => {
-  it("声明面模型（model_specs 键）恒可路由 → 锁定呈现不给无效控件；user-added 模型才有效勾选", async () => {
+describe("Q09 #3 spec 模型解锁勾选（disabled_models 面）", () => {
+  it("声明面模型勾选=地板可达：停用→disable 写口+徽章保留；再勾→enable；user-added 同面", async () => {
     const posts: { path: string; body: unknown }[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
@@ -429,37 +432,173 @@ describe("S7i-5 spec 模型开关无效面（核出语义）", () => {
       if (method === "POST") posts.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
       if (path === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
       if (path === "/admin/cloud/providers") {
-        // m-user：仅 enabled_models（无 spec）→ disable 有效；
-        // m1/m2/m3 ∈ model_specs → floor_models 并集恒可路由（disable 无效面）
+        // m-user：仅 enabled_models（无 spec，user-added 面）；
+        // m1/m2/m3 ∈ model_specs（声明面，勾选=!disabled_models——地板可达）
         return jsonResponse({ ...PROVIDERS, providers: [{
           ...PROVIDERS.providers[0],
           enabled_models: ["m1", "m2", "m-user"],
           model_specs: [{ id: "m1" }, { id: "m2" }, { id: "m3" }],
+          disabled_models: disabled.slice(),
         }] });
       }
       if (path === "/admin/profiles") return jsonResponse(PROFILES);
       if (path === "/admin/bindings") return jsonResponse({ revision: 1, bindings: {} });
       if (path === "/admin/oauth/accounts") return jsonResponse(OAUTH_ACCOUNTS);
       if (path === "/admin/quota") return jsonResponse(QUOTA);
-      if (path === "/admin/cloud/provider-models") return jsonResponse({ ok: true });
+      if (path === "/admin/cloud/provider-models" && method === "POST") {
+        const b = init?.body ? JSON.parse(String(init.body)) : {};
+        // 网关同型：POST 即改态（disable 写 disabled_models，enable 移出）
+        if (b.action === "disable" && b.model === "m1") disabled = ["m1"];
+        if (b.action === "enable" && b.model === "m1") disabled = [];
+        return jsonResponse({ ok: true });
+      }
       return jsonResponse({}, 404);
     }));
+    let disabled: string[] = [];
     const user = userEvent.setup();
     renderBench();
     await user.click(await screen.findByTestId("cloud-item-prov-a"));
     await screen.findByTestId("cloud-models-prov-a");
-    // 声明面：锁定徽标 + 无勾选控件（RED：现状给无效 checkbox）
+    // 声明面：勾选在场且 checked（spec 键恒在声明并集，未停用=地板可达）
     for (const m of ["m1", "m2", "m3"]) {
-      expect(screen.getByTestId(`cloud-model-locked-prov-a-${m}`)).toBeInTheDocument();
-      expect(screen.queryByTestId(`cloud-model-check-prov-a-${m}`)).toBeNull();
+      const c = screen.getByTestId(`cloud-model-check-prov-a-${m}`) as HTMLInputElement;
+      expect(c.checked).toBe(true);
     }
-    // user-added：有效勾选 → disable 动作
+    // 声明面停用：勾掉 m1 → disable 写口；刷新后 disabled_models 投影回显
+    await user.click(screen.getByTestId("cloud-model-check-prov-a-m1"));
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/cloud/provider-models"
+      && (p.body as Record<string, unknown>).action === "disable"
+      && (p.body as Record<string, unknown>).model === "m1")).toBe(true));
+    disabled = ["m1"];
+    await waitFor(() => {
+      const c = screen.getByTestId("cloud-model-check-prov-a-m1") as HTMLInputElement;
+      return expect(c.checked).toBe(false);
+    });
+    expect(screen.getByTestId("cloud-models-prov-a").textContent).toContain("m1");  // 声明保留
+    // 再勾 → enable 写口（网关侧移出 disabled_models + enabled_models 加回）
+    await user.click(screen.getByTestId("cloud-model-check-prov-a-m1"));
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/cloud/provider-models"
+      && (p.body as Record<string, unknown>).action === "enable"
+      && (p.body as Record<string, unknown>).model === "m1")).toBe(true));
+    // user-added 同面：disable 动作（网关侧维持现状仅移出 enabled_models）
     const chk = screen.getByTestId("cloud-model-check-prov-a-m-user") as HTMLInputElement;
     expect(chk.checked).toBe(true);
     await user.click(chk);
     await waitFor(() => expect(posts.some((p) => p.path === "/admin/cloud/provider-models"
       && (p.body as Record<string, unknown>).action === "disable"
       && (p.body as Record<string, unknown>).model === "m-user")).toBe(true));
+  });
+});
+
+describe("T0 高优回归修复（0.1.44 工单 39cc）", () => {
+  it("T0-1：点「别名✎」绝不触发 provider-models POST（label 误触回归）", async () => {
+    const posts: { path: string; body: unknown }[] = [];
+    stubAll(posts);
+    const user = userEvent.setup();
+    renderBench();
+    await user.click(await screen.findByTestId("cloud-item-prov-a"));
+    await screen.findByTestId("cloud-models-prov-a");
+    // 别名编辑按钮在 label 外——点击只进入编辑态，零模型勾选副作用
+    await user.click(screen.getByTestId("cloud-alias-edit-prov-a-m1"));
+    expect(screen.getByTestId("cloud-alias-input-prov-a-m1")).toBeInTheDocument();
+    expect(posts.filter((p) => p.path === "/admin/cloud/provider-models")).toEqual([]);
+  });
+
+  it("T0-2：「刷新远端目录」真实发起 discover；仅 candidates 的未勾选模型渲染为未勾选复选框", async () => {
+    const posts: { path: string; body: unknown }[] = [];
+    let discovered = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      const method = init?.method ?? "GET";
+      if (method === "POST") posts.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (path === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
+      if (path === "/admin/cloud/providers" && method === "GET") {
+        // 发现完成前无候选；发现后 providers 带 candidates → refetch 渲染
+        return jsonResponse({ ...PROVIDERS, providers: [{
+          ...PROVIDERS.providers[0],
+          candidates: discovered ? ["cand-9"] : [],
+        }] });
+      }
+      if (path === "/admin/cloud/discover" && method === "POST") {
+        discovered = true;
+        return jsonResponse({ status: "ok", cloud_models: 1,
+          models: [{ id: "cand-9", provider: "prov-a" }] });
+      }
+      if (path === "/admin/profiles") return jsonResponse(PROFILES);
+      if (path === "/admin/bindings") return jsonResponse({ revision: 1, bindings: {} });
+      if (path === "/admin/oauth/accounts") return jsonResponse(OAUTH_ACCOUNTS);
+      if (path === "/admin/quota") return jsonResponse(QUOTA);
+      return jsonResponse({}, 404);
+    }));
+    const user = userEvent.setup();
+    renderBench();
+    await user.click(await screen.findByTestId("cloud-item-prov-a"));
+    await screen.findByTestId("cloud-models-prov-a");
+    expect(screen.queryByTestId("cloud-model-check-prov-a-cand-9")).toBeNull();
+    await user.click(screen.getByTestId("cloud-model-discover-prov-a"));
+    await waitFor(() => expect(posts.some((p) =>
+      p.path === "/admin/cloud/discover"
+      && (p.body as Record<string, unknown>).provider === "prov-a")).toBe(true));
+    // 结果提示 + 候选模型入场（未勾选——仅存在于 candidates）
+    expect(await screen.findByTestId("cloud-discover-note-prov-a")).toHaveTextContent("已发现 1 个远端模型");
+    const cand = await screen.findByTestId("cloud-model-check-prov-a-cand-9") as HTMLInputElement;
+    expect(cand.checked).toBe(false);
+    await user.click(cand);
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/cloud/provider-models"
+      && (p.body as Record<string, unknown>).action === "enable"
+      && (p.body as Record<string, unknown>).model === "cand-9")).toBe(true));
+  });
+
+  it("T0-3：VL 打标控件——点击发起 action:tag 且携带 supports_vision（三态循环）", async () => {
+    const posts: { path: string; body: unknown }[] = [];
+    let vl: boolean | null | undefined = undefined;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      const method = init?.method ?? "GET";
+      if (method === "POST") posts.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (path === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
+      if (path === "/admin/cloud/providers" && method === "GET") {
+        return jsonResponse({ ...PROVIDERS, providers: [{
+          ...PROVIDERS.providers[0],
+          model_specs: [{ id: "m1", ...(vl !== undefined ? { supports_vision: vl } : {}) }, { id: "m2" }, { id: "m3" }],
+        }] });
+      }
+      if (path === "/admin/cloud/provider-models" && method === "POST") {
+        const b = init?.body ? JSON.parse(String(init.body)) : {};
+        if (b.action === "tag") vl = b.supports_vision;
+        return jsonResponse({ ok: true });
+      }
+      if (path === "/admin/profiles") return jsonResponse(PROFILES);
+      if (path === "/admin/bindings") return jsonResponse({ revision: 1, bindings: {} });
+      if (path === "/admin/oauth/accounts") return jsonResponse(OAUTH_ACCOUNTS);
+      if (path === "/admin/quota") return jsonResponse(QUOTA);
+      return jsonResponse({}, 404);
+    }));
+    const user = userEvent.setup();
+    renderBench();
+    await user.click(await screen.findByTestId("cloud-item-prov-a"));
+    const grid = await screen.findByTestId("cloud-models-prov-a");
+    // 未声明 → VL—；点击 1 → tag supports_vision:true → VL✓
+    expect(screen.getByTestId("cloud-model-vl-prov-a-m1")).toHaveTextContent("VL—");
+    await user.click(screen.getByTestId("cloud-model-vl-prov-a-m1"));
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/cloud/provider-models"
+      && (p.body as Record<string, unknown>).action === "tag"
+      && (p.body as Record<string, unknown>).model === "m1"
+      && (p.body as Record<string, unknown>).supports_vision === true)).toBe(true));
+    expect(await screen.findByTestId("cloud-model-vl-prov-a-m1")).toHaveTextContent("VL✓");
+    // 点击 2 → tag supports_vision:false → VL✗
+    await user.click(screen.getByTestId("cloud-model-vl-prov-a-m1"));
+    await waitFor(() => expect(posts.filter((p) => p.path === "/admin/cloud/provider-models"
+      && (p.body as Record<string, unknown>).action === "tag").length).toBe(2));
+    expect(await screen.findByTestId("cloud-model-vl-prov-a-m1")).toHaveTextContent("VL✗");
+    // 点击 3 → 清除（supports_vision:null）
+    await user.click(screen.getByTestId("cloud-model-vl-prov-a-m1"));
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/cloud/provider-models"
+      && (p.body as Record<string, unknown>).action === "tag"
+      && (p.body as Record<string, unknown>).supports_vision === null)).toBe(true));
+    expect(grid.textContent).toContain("m1");  // 打标不改勾选能力（T4 兼容）
   });
 });
 
@@ -480,6 +619,7 @@ describe("S7j-1 失效端点显式清除", () => {
       if (path === "/admin/oauth/accounts") return jsonResponse(OAUTH_ACCOUNTS);
       if (path === "/admin/quota") return jsonResponse(QUOTA);
       if (path === "/admin/cloud/provider-update") return jsonResponse({ ok: true });
+      if (path === "/admin/cloud/discover") return jsonResponse({ status: "ok", cloud_models: 0, models: [] });
       return jsonResponse({}, 404);
     }));
     const user = userEvent.setup();
@@ -605,6 +745,7 @@ describe("S7j-4 enable 开关脱离 pinned draft", () => {
       if (path === "/admin/oauth/accounts") return jsonResponse(OAUTH_ACCOUNTS);
       if (path === "/admin/quota") return jsonResponse(QUOTA);
       if (path === "/admin/cloud/provider-update") return jsonResponse({ ok: true });
+      if (path === "/admin/cloud/discover") return jsonResponse({ status: "ok", cloud_models: 0, models: [] });
       return jsonResponse({}, 404);
     }));
     const user = userEvent.setup();
@@ -616,11 +757,12 @@ describe("S7j-4 enable 开关脱离 pinned draft", () => {
     fireEvent.change(screen.getByTestId("cloud-openai-base-prov-a"), { target: { value: "https://a.example/v9" } });
     // 服务端状态被他端推进（fp-1→fp-9）；本端刷新视图（草稿编辑保留）
     await user.click(screen.getByTestId("cloud-model-discover-prov-a"));
-    await waitFor(() => expect(posts.length).toBe(0));  // 刷新为 GET（无 POST）
+    // T0-2 改判：刷新远端目录 = 真实发现 POST（旧钉「零 POST」即回归本体）
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/cloud/discover")).toBe(true));
     // 切开关（立即动作）→ 提交体用最新确认态 fp-9（独立于草稿 fp-1）
     await user.click(screen.getByTestId("cloud-enabled-prov-a"));
     await waitFor(() => expect(posts.filter((p) => p.path === "/admin/cloud/provider-update").length).toBe(1));
-    const body = posts[0].body as Record<string, unknown>;
+    const body = posts.filter((p) => p.path === "/admin/cloud/provider-update")[0].body as Record<string, unknown>;
     expect(body.expected_config_fingerprint).toBe("fp-9");   // RED：脱离 pinned draft
     expect(body.enabled).toBe(false);
     expect(body.openai_base).toBeUndefined();                // 开关不夹带草稿编辑

@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.44] - 2026-12-17
+
+- 产品包 0.1.44（Q09 配置生效闭环+契约源+floor 收口，#172；工作单 39cc + 实施中增补 T0）：**T0 三高优回归修复（增补工单）**——CloudWorkbench 模型卡 label 误触（点「别名✎」触发 checkbox 致 user-added 模型被取消勾选消失；外层改 div、label 只包勾选+名）、「刷新远端目录」误接 invalidateQueries（改接真实 POST /admin/cloud/discover + candidates 未勾选候选渲染为可勾选卡）、VL（supports_vision）三态打标回补（tag 写口，与 disabled_models 兼容）；**T2a 配置备份与恢复**——`GET /admin/config/export`（脱敏导出：profiles 明文可携/bindings 形状/keys+secrets 指纹，零明文门禁钉）、`POST /admin/config/diff`（纯函数差异预览）、提交成功快照钩子（`backups/last-good/` 滚动 5 份，非 secrets）、`GET /admin/config/snapshots` + `POST /admin/config/restore`（CAS 预检 409 逐域如实+integrity 基线重建；恢复名严格语法整匹配——auto review HIGH 穿越修复）；**T3 AF 原生域契约源（A02 收口）**——docs/architecture/af-native-api-contract.md 单一事实源（21 端点逐行：方法/门/语义/实现锚点）+test_af_native_contract.py 防漏登钉（源码分派字面提取⇄文档登载双向+方法列同钉）；**T4 floor 可停用（known-limitations #3 收口）**——floor_models=(enabled∪specs)−disabled_models（缺省/空=存量零行为差）、provider-models disable/enable/remove/add 写口（声明保留/僵尸清理）、serialize 投影、CloudWorkbench 声明面解锁勾选（保留「声明面」徽章）；**T1 六态+草稿守卫**——ConfigStateBadge 六态（未保存/冲突/待生效/已生效/失败/已回滚）+DOMAIN_EFFECT matrix 锚定映射、useConfigDraftGuard 双标签页草稿保护（冲突三动作：对比差异/保留草稿重刷基线/放弃草稿加载最新——绝不静默覆盖钉）、SettingsWorkbench「配置备份与恢复」卡（导出下载/差异上传比/快照恢复二次确认）；**台账**——dual-line schedule 0.1.43 已发标注+0.1.44 本块、known-limitations #3 收口行、baseline A02 关闭。
+
 ## [0.1.43] - 2026-12-17
 
 - 产品包 0.1.43（Q08 指标可信度与观测增强，#171；含 v0.1.42-1 修复）：**真实全局分位（F05-a 收口）**——/api/metrics totals 增 p50_ms/p95_ms/ttft_p50_ms/ttft_samples（窗口全部原始样本直算，无身份标签不受凭据门隐藏；by_model 加权平均统计错误废止，黄金数学样本钉 90×100+10×1000→p50=100）；**逐日趋势序列（#1 收口）**——新只读端点 GET /api/metrics/daily?days=N（1..30 非法回退 7；本地时区自然日桶+空日补 0；no-store）；**控制台四态**——请求失败/权限不足/空数据（绝不误报需钥匙）/正常有数，TTFT 直消费 totals，双趋势分离（近 7 日逐日+多窗口累计对比）；**归属核对呈现（A09）**——请求表物理模型（落点）/direction（v7 列）列+轨迹展开 direction+余额依据显式标注（无单价不折算实付金额）；**v0.1.42-1**——诊断 holder_alive /proc Linux-only（darwin 假陈旧锁）复用 engines.py pid_alive 跨端修复+接线钉；**《指标字典》**——docs/architecture/metrics-dictionary.md 五端点口径单源。

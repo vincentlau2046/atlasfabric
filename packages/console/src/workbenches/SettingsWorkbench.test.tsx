@@ -1,6 +1,6 @@
 /* S7-⑥ 系统设置工作台（O5 设计 §3.6）：鉴权 all|off + sk-af-* 签发/吊销
  * （一键填试验台内存会话 S7-⑦）+ 三协议免摩擦试验台 + 默认折叠高级诊断。 */
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -22,11 +22,17 @@ function stubAll(opts: {
   infer?: (path: string) => Response;
   diag?: unknown;
   diagCalls?: number[];
+  version?: { instance: string; config_version: string };
+  exportBody?: unknown;
+  diffBody?: { diff: string[] };
+  snapshots?: { snapshots: unknown[] };
+  calls?: { path: string; method: string }[];
 } = {}) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
     const path = url.pathname;
     const method = init?.method ?? "GET";
+    opts.calls?.push({ path, method });
     if (method === "POST") opts.posts?.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
     if (path === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
     if (path === "/admin/security/status") return jsonResponse(opts.security ?? {
@@ -38,8 +44,18 @@ function stubAll(opts: {
     }
     if (path === "/admin/keys") return jsonResponse({ revision: 1, keys: [{ id: "k1", ref: "keys/k1" }] });
     if (path === "/admin/config/version") {
-      return jsonResponse({ instance: "i", config_version: "c", revisions: {}, integrity: {} });
+      return jsonResponse({ instance: opts.version?.instance ?? "i",
+        config_version: opts.version?.config_version ?? "c", revisions: {}, integrity: {} });
     }
+    if (path === "/admin/config/export") {
+      return jsonResponse(opts.exportBody ?? {
+        atlasfabric_export: 1, version: "0.1.44",
+        profiles: { p1: { kind: "cloud" } }, bindings: {}, keys: [], secrets: {},
+      });
+    }
+    if (path === "/admin/config/diff") return jsonResponse(opts.diffBody ?? { diff: [] });
+    if (path === "/admin/config/snapshots") return jsonResponse(opts.snapshots ?? { snapshots: [] });
+    if (path === "/admin/config/restore") return jsonResponse({ restored: true, restored_domains: ["profiles"], note: "" });
     if (path === "/v1/chat/completions" || path === "/v1/messages" || path === "/v1/responses") {
       return opts.infer ? opts.infer(path) : jsonResponse({ choices: [{ message: { content: "pong" } }] });
     }
@@ -68,9 +84,16 @@ function stubAll(opts: {
   }));
 }
 
+/** jsdom 缺 File.text()（浏览器全域支持）——测试面补齐读法。 */
+function withText(file: File, body: string): File {
+  Object.defineProperty(file, "text", { value: async () => body, configurable: true });
+  return file;
+}
+
 function renderBench() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={qc}><SettingsWorkbench /></QueryClientProvider>);
+  const r = render(<QueryClientProvider client={qc}><SettingsWorkbench /></QueryClientProvider>);
+  return { ...r, qc };   // qc 暴露供版本代推进（refetchQueries，同 configSync 惯例）
 }
 
 describe("S7-⑥ 鉴权与密钥", () => {
@@ -263,5 +286,117 @@ describe("Q07 自助诊断卡", () => {
     await waitFor(() => expect(diagCalls.length).toBe(2));
     // 写操作隔离：reconcile/reset 仍在高级诊断折叠区内（默认不可见）
     expect(screen.queryByTestId("settings-ops-reconcile")).toBeNull();
+  });
+});
+
+
+/* Q09 T1/T2（0.1.44 工单 39cc）：配置备份与恢复——脱敏导出/差异预览/
+ * 草稿守卫三动作（绝不静默覆盖）/快照 CAS 恢复（二次确认）。 */
+describe("Q09 配置备份与恢复", () => {
+  const EXPORT = {
+    atlasfabric_export: 1, version: "0.1.44",
+    profiles: { p1: { kind: "cloud" }, p2: { kind: "cloud" } },
+    bindings: {}, keys: [{ id: "k1", digest: "aa" }], secrets: {},
+  };
+
+  it("导出按钮真实拉取 /admin/config/export；上传对端导出 → 草稿+差异行带生效方式标注", async () => {
+    const calls: { path: string; method: string }[] = [];
+    stubAll({ calls, diffBody: { diff: ["profiles: 移除 p2", "keys: 新增 k9"] } });
+    // jsdom 无 URL.createObjectURL——stub 以断言下载真实发生（Blob 携导出体）
+    const createObjectURL = vi.fn(() => "blob:mock");
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { value: createObjectURL, configurable: true });
+    Object.defineProperty(URL, "revokeObjectURL", { value: revokeObjectURL, configurable: true });
+    const user = userEvent.setup();
+    renderBench();
+    await user.click(await screen.findByTestId("settings-config-export"));
+    await waitFor(() => expect(calls.some((c) => c.path === "/admin/config/export" && c.method === "GET")).toBe(true));
+    expect(await screen.findByTestId("settings-config-note")).toHaveTextContent("导出已下载");
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock");
+
+    // 上传对端导出 → 草稿在场 + 差异预览（profiles 行 → 热生效徽章）
+    const peer = { ...EXPORT, profiles: { p1: { kind: "cloud" } } };
+    const file = withText(new File([JSON.stringify(peer)], "peer.json", { type: "application/json" }),
+      JSON.stringify(peer));
+    await act(async () => {
+      fireEvent.change(screen.getByTestId("settings-config-upload"),
+        { target: { files: [file] } });
+    });
+    expect(await screen.findByTestId("settings-draft-note")).toHaveTextContent("peer.json");
+    const diff = await screen.findByTestId("settings-config-diff");
+    expect(diff.textContent).toContain("profiles: 移除 p2");
+    expect(screen.getByTestId("settings-config-state")).toHaveTextContent("未保存");
+  });
+
+  it("双标签页冲突：远端推进 ∧ 草稿在场 → 冲突态三动作（绝不静默覆盖）", async () => {
+    const calls: { path: string; method: string }[] = [];
+    const ver = { instance: "i1", config_version: "c1" };
+    stubAll({ calls, version: ver, diffBody: { diff: ["profiles: 变更"] } });
+    const user = userEvent.setup();
+    const { qc } = renderBench();
+    await screen.findByTestId("workbench-settings");
+    const file = withText(new File([JSON.stringify(EXPORT)], "peer.json", { type: "application/json" }),
+      JSON.stringify(EXPORT));
+    await act(async () => {
+      fireEvent.change(screen.getByTestId("settings-config-upload"),
+        { target: { files: [file] } });
+    });
+    expect(await screen.findByTestId("settings-draft-note")).toHaveTextContent("peer.json");
+    await waitFor(() => expect(screen.getByTestId("settings-draft-note")).toHaveTextContent("基线 c1"));
+
+    // 远端推进（c2）→ 版本 query 重取（refetchQueries 驱动，同 configSync 惯例）
+    ver.config_version = "c2";
+    await act(async () => { await qc.refetchQueries({ queryKey: ["af-config-version"] }); });
+    console.log("DBG-CONFLICT state=", screen.queryByTestId("settings-config-state")?.textContent,
+                "note=", screen.queryByTestId("settings-draft-note")?.textContent,
+                "conflictBox=", !!screen.queryByTestId("settings-draft-conflict"));
+    const conflict = await screen.findByTestId("settings-draft-conflict");
+    expect(conflict).toBeInTheDocument();
+    expect(screen.getByTestId("settings-config-state")).toHaveTextContent("冲突");
+    // 草稿未被静默覆盖（内容仍渲染、基线仍 c1）
+    expect(screen.getByTestId("settings-draft-note")).toHaveTextContent("基线 c1");
+
+    // [对比差异] → 重算 diff POST；[保留草稿重刷基线] → 冲突解除草稿保留
+    await user.click(screen.getByTestId("settings-draft-compare"));
+    await waitFor(() => expect(calls.some((c) => c.path === "/admin/config/diff" && c.method === "POST")).toBe(true));
+    await user.click(screen.getByTestId("settings-draft-rebase"));
+    await waitFor(() => expect(screen.queryByTestId("settings-draft-conflict")).toBeNull());
+    expect(screen.getByTestId("settings-draft-note")).toHaveTextContent("基线 c2");
+
+    // [放弃草稿加载最新] → 草稿消失 + af- 投影失效（重取 export）
+    await user.click(screen.getByTestId("settings-draft-discard"));
+    await waitFor(() => expect(screen.queryByTestId("settings-draft-note")).toBeNull());
+  });
+
+  it("快照恢复：二次确认后 POST restore（expected=快照域代）；409 逐域如实呈现", async () => {
+    const calls: { path: string; method: string }[] = [];
+    const posts: { path: string; body: Record<string, unknown> }[] = [];
+    stubAll({
+      calls,
+      posts: posts as never,
+      snapshots: { snapshots: [{ name: "snap-20261217T120000-ab12", created_at: "t",
+        revisions: { profiles: 3, bindings: 2, keys: 1 }, files: ["profiles.json"] }] },
+    });
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, "confirm");
+    renderBench();
+    const row = await screen.findByTestId("settings-config-snapshots");
+    expect(row.textContent).toContain("snap-20261217T120000-ab12");
+
+    // 第一次确认拒绝 → 零 POST
+    confirm.mockReturnValueOnce(false);
+    await user.click(screen.getByTestId("settings-snapshot-restore-snap-20261217T120000-ab12"));
+    expect(posts.filter((p) => p.path === "/admin/config/restore")).toEqual([]);
+
+    // 两次确认 → POST restore 携 expected（快照域代摘要）
+    confirm.mockReturnValueOnce(true).mockReturnValueOnce(true);
+    await user.click(screen.getByTestId("settings-snapshot-restore-snap-20261217T120000-ab12"));
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/config/restore")).toBe(true));
+    const body = posts.find((p) => p.path === "/admin/config/restore")?.body ?? {};
+    expect(body.snapshot).toBe("snap-20261217T120000-ab12");
+    expect(body.expected).toEqual({ profiles: 3, bindings: 2, keys: 1 });
+    expect(await screen.findByTestId("settings-config-note")).toHaveTextContent("已恢复域");
+    confirm.mockRestore();
   });
 });

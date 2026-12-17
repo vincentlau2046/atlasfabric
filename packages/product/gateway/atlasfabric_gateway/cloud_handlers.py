@@ -613,18 +613,30 @@ class CloudHandlersMixin:
             if rec is None:
                 raise _CloudHttpError(404, {"error": "no_such_provider", "provider": name})
             specs = rec.setdefault("model_specs", {})
+            # Q09 #3（0.1.44）：disabled_models 写口——声明面（model_specs 键）
+            # 停用进 disabled_models（地板退出但声明保留）；user-added 维持
+            # 现状仅移出 enabled_models。enable/remove/add 同步清理，防僵尸
+            # 停用项压制 re-add 后的可达性。
             if action == "enable":
                 em = rec.setdefault("enabled_models", [])
                 if model not in em:
                     em.append(model)
+                rec["disabled_models"] = [
+                    m for m in rec.get("disabled_models") or [] if m != model]
             elif action == "disable":
                 rec["enabled_models"] = [m for m in rec.get("enabled_models") or [] if m != model]
+                if model in specs:
+                    dm = [m for m in rec.get("disabled_models") or [] if m != model]
+                    dm.append(model)
+                    rec["disabled_models"] = dm
             elif action == "add":
                 spec: dict = {"model_id": model, "manual": True}
                 for attr, v in attrs.items():
                     if v is not None:  # add 上 null=不设（创建面无清除语义）
                         spec[attr] = v
                 specs[model] = spec
+                rec["disabled_models"] = [
+                    m for m in rec.get("disabled_models") or [] if m != model]
             elif action == "remove":
                 spec = specs.get(model)
                 if spec is None:
@@ -632,6 +644,8 @@ class CloudHandlersMixin:
                 if not spec.get("manual"):
                     raise _CloudHttpError(400, {"error": "not_manual", "model": model})
                 del specs[model]
+                rec["disabled_models"] = [
+                    m for m in rec.get("disabled_models") or [] if m != model]
             elif action == "tag":
                 spec = specs.setdefault(model, {"model_id": model, "manual": True})
                 for attr, v in attrs.items():

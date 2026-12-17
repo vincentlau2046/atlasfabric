@@ -149,13 +149,18 @@ def provider_fingerprint(record: dict[str, Any]) -> str:
 # ---------- 可达地板（IF 7.9.1 语义：specs ∪ enabled_models，发现失败不收缩） ----------
 
 def floor_models(provider_record: dict[str, Any]) -> list[str]:
-    """可达集 = enabled_models ∪ model_specs 键，保持顺序去重。"""
+    """可达集 = enabled_models ∪ model_specs 键 − disabled_models，顺序去重。
+
+    disabled_models（Q09 #3 收口，0.1.44）：provider 级可选停用集——缺省/空
+    → 行为与旧 union 100% 一致（存量零行为差）。声明面 model_specs 键停用后
+    不进地板（发布/直路由/入池全走 floor_models 消费点 → 停用自动退出）。"""
+    disabled = set(provider_record.get("disabled_models") or [])
     out: list[str] = []
     for name in provider_record.get("enabled_models") or []:
-        if name and name not in out:
+        if name and name not in out and name not in disabled:
             out.append(name)
     for name in (provider_record.get("model_specs") or {}):
-        if name and name not in out:
+        if name and name not in out and name not in disabled:
             out.append(name)
     return out
 
@@ -284,6 +289,8 @@ def serialize_providers(
             "enabled_models": list(rec.get("enabled_models") or []),
             # 终审 I-E5：线形状 = 数组（console CloudModelSpec[]，id 键为主键）
             "model_specs": [{"id": short, **spec} for short, spec in specs.items()],
+            # Q09 #3：provider 级停用集投影（声明面徽章/启停控件回显用）
+            "disabled_models": list(rec.get("disabled_models") or []),
             "aliases": dict(rec.get("aliases") or {}),
             "routable_caps": routable_caps,
             "candidates": list(candidates.get(name) or []),

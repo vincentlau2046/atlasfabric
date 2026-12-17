@@ -10,7 +10,7 @@
 //   ④ 离线标旧：取版本失败 = 一切投影可能过期，stale=true 由页面呈现
 //      「数据可能已过期」，恢复后自动追平。
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export interface ConfigVersionView {
   instance: string;
@@ -69,4 +69,46 @@ export function useConfigSync(): { data?: ConfigVersionView; stale: boolean } {
     return () => window.removeEventListener("online", onOnline);
   }, [qc]);
   return { data, stale: query.isError };
+}
+
+/* Q09 T1（0.1.44 工单 39cc）：双标签页草稿保护——版本轮询判冲突。
+ * 语义：草稿建立时登记基线（instance+config_version）；此后轮询发现远端代
+ * 推进 ∧ 草稿仍在 → 冲突态。**草稿绝不静默覆盖**：冲突不自动丢弃/不自动
+ * 应用远端，三动作显式裁决——[对比差异]（POST /admin/config/diff，调用方）
+ * / [保留草稿重刷基线]（rebase）/ [放弃草稿加载最新]（discard+失效 af- 投影）。
+ * 实例更换（重启/回滚）不判冲突——旧实例的草稿基线失效走 discard 提示面。 */
+export interface ConfigDraftGuard {
+  /** 冲突态：远端代推进 ∧ 本地草稿在场（同一实例） */
+  conflict: boolean;
+  latest?: ConfigVersionView;
+  /** 草稿在场基线（null=无草稿） */
+  draft: { instance: string; baselineVersion: string } | null;
+  markDraft(instance: string, baselineVersion: string): void;
+  /** 保留草稿重刷基线：基线 := 最新版（草稿内容不动） */
+  rebase(): void;
+  /** 放弃草稿加载最新：清草稿 + 失效全部 af- 投影 */
+  discard(): void;
+}
+
+export function useConfigDraftGuard(): ConfigDraftGuard {
+  const qc = useQueryClient();
+  const { data } = useQuery(configVersionQueryOptions());
+  const [draft, setDraft] = useState<{ instance: string; baselineVersion: string } | null>(null);
+  const latest = data;
+  const conflict = !!(draft && latest
+    && latest.instance === draft.instance
+    && latest.config_version !== draft.baselineVersion);
+  return {
+    conflict,
+    latest,
+    draft,
+    markDraft: (instance, baselineVersion) => setDraft({ instance, baselineVersion }),
+    rebase: () => {
+      if (latest) setDraft({ instance: latest.instance, baselineVersion: latest.config_version });
+    },
+    discard: () => {
+      setDraft(null);
+      void qc.invalidateQueries({ predicate: (q) => isProjectionKey(q.queryKey) });
+    },
+  };
 }
