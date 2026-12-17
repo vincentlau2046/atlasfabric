@@ -23,6 +23,9 @@ export function PoolEditorPanel(props: {
   draft: PoolEditorDraft;
   catalog: PoolsCatalog | undefined;
   onSave: (name: string, def: PoolDef) => void;   // 父面执行 CAS（单次 PUT）
+  /** Q10 T1（0.1.45 工单 39cc）：空池删除——仅编辑态由父面传入；父面执行
+   * CAS 全量替换（pools 集去该池）。409 冲突保留抽屉（父面裁决）。 */
+  onDelete?: () => void;
   onCancel: () => void;                            // 取消零写入（草稿由父面保留）
   saving?: boolean;
   error?: string;
@@ -259,6 +262,20 @@ export function PoolEditorPanel(props: {
         <button type="button" className="af-btn" data-testid={`${prefix}-cancel`} disabled={props.saving} onClick={props.onCancel}>
           取消
         </button>
+        {props.onDelete && !props.draft.isNew && (
+          <button
+            type="button"
+            className="af-btn af-btn--danger"
+            data-testid={`${prefix}-delete`}
+            disabled={props.saving || def.candidates.length > 0}
+            title={def.candidates.length > 0 ? "请先清空候选模型后再删除" : undefined}
+            onClick={() => {
+              if (def.candidates.length > 0) return;
+              if (!window.confirm(`确认删除路由池 ${props.draft.name}？删除后经该池的请求将不再可路由。`)) return;
+              props.onDelete?.();
+            }}
+          >删除路由池</button>
+        )}
         <span className="af-sb__hint af-product__muted">保存前不会影响正在使用的配置。</span>
       </div>
     </div>

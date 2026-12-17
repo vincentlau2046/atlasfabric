@@ -186,6 +186,39 @@ describe("S7-① 一键接入卡", () => {
     expect(writes[0]).toContain("/pool/a/v1");
   });
 
+  it("F07 回落：writeText 拒绝 → execCommand 回退仍报「已复制」（真写入不假报）", async () => {
+    const user = userEvent.setup();
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async () => { throw new DOMException("denied", "NotAllowedError"); } },
+    });
+    const exec = vi.fn(() => true);
+    (document as unknown as { execCommand: unknown }).execCommand = exec;
+    stubGateway({ host: DARWIN_HOST });
+    renderBench();
+    await screen.findByTestId("connect-snippet");
+    await user.click(screen.getByTestId("connect-copy"));
+    await waitFor(() => expect(exec).toHaveBeenCalledWith("copy"));
+    expect(await screen.findByTestId("connect-copy")).toHaveTextContent("已复制");
+    expect(screen.queryByTestId("connect-copy-manual")).toBeNull();
+    delete (document as unknown as { execCommand?: unknown }).execCommand;
+  });
+
+  it("F07 手动回落：clipboard 缺失 + execCommand 不可用 → 只读选中框展开，绝不假报已复制", async () => {
+    const user = userEvent.setup();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    delete (document as unknown as { execCommand?: unknown }).execCommand;
+    stubGateway({ host: DARWIN_HOST });
+    renderBench();
+    const snippet = await screen.findByTestId("connect-snippet");
+    await user.click(screen.getByTestId("connect-copy"));
+    const box = await screen.findByTestId("connect-copy-manual-text") as HTMLTextAreaElement;
+    expect(box.value).toBe(snippet.textContent);
+    expect(screen.getByTestId("connect-copy")).toHaveTextContent("重试复制");
+    expect(screen.getByTestId("connect-copy")).not.toHaveTextContent("已复制");
+    delete (document as unknown as { execCommand?: unknown }).execCommand;
+  });
+
   it("凭据占位脱敏：片段只含 <your-gateway-key> 占位（真实 key 永不出场）", async () => {
     stubGateway({ host: DARWIN_HOST });
     renderBench();

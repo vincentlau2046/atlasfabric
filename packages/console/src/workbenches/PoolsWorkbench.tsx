@@ -207,6 +207,38 @@ export function PoolsWorkbench() {
     }
   };
 
+  // Q10 T1（0.1.45 工单 39cc）：空池删除——编辑面板删除钮（candidates 清空才
+  // 启用）→ 二次确认在面板内；此处执行 CAS 全量替换（pools 集去该池）。
+  // 409 冲突**保留抽屉**并如实提示；成功关抽屉+刷新（行消失）。
+  const deleteDraft = async () => {
+    if (!editing || editing.draft.isNew || !poolsQ.data || saving) return;
+    if (editing.revision !== poolsQ.data.revision) {
+      setEditError("配置已更新，删除被拒。请关闭后重新编辑。");
+      refresh();
+      return;
+    }
+    setSaving(true);
+    try {
+      const next = { ...poolsQ.data.pools };
+      delete next[editing.draft.name];
+      const result = await updatePools(next, editing.revision);
+      if (result.kind === "ok") {
+        setEditing(null);
+        setVerdict(null);
+        refresh();
+      } else if (result.kind === "conflict") {
+        setEditError("其他设备更新了配置，删除被拒（CAS 冲突）。请核对后重试。");
+        refresh();
+      } else {
+        setEditError(result.kind === "invalid" ? result.issues.join("；") : "删除失败，请重试。");
+      }
+    } catch (e) {
+      setEditError(apiErrorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   /** CAS 全域应用：next = 视图池表结构化副本经 mutate 后的下一态。 */
   const apply = async (mutate: (pools: Record<string, PoolDef>) => void) => {
     if (!poolsQ.data) return;
@@ -524,7 +556,7 @@ export function PoolsWorkbench() {
         <Drawer open onClose={() => { if (!saving) setEditing(null); }}
           title={editing.draft.isNew ? "新建模型池" : `编辑 ${editing.draft.name}`} ariaLabel="模型池配置">
           <PoolEditorPanel draft={editing.draft} catalog={catalogQ.data} saving={saving}
-            onCancel={() => setEditing(null)} onSave={saveDraft} error={editError} />
+            onCancel={() => setEditing(null)} onSave={saveDraft} onDelete={deleteDraft} error={editError} />
         </Drawer>
       )}
       {drawerPool && pools?.[drawerPool] && (

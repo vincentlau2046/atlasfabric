@@ -2,7 +2,7 @@
  * 批量切本地云端/行内启停）+ 行内 1 次点击切主力（候选=池内∪全量目录，CAS
  * PUT）+ 降级琥珀提示 + 右侧编排抽屉（双入口复制/预设/调序增删/三协议
  * dry-run）。 */
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -92,6 +92,64 @@ function renderBench() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={qc}><PoolsWorkbench /></QueryClientProvider>);
 }
+
+describe("Q10 T1 空池删除（工作台流）", () => {
+  function stubPools(putStatus = 200, putBody: unknown = { revision: 8 }) {
+    const puts: { body: Record<string, unknown> }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const method = init?.method ?? "GET";
+      if (url.pathname === "/admin/pools" && method === "PUT") {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        puts.push({ body });
+        return jsonResponse(putStatus === 200 ? putBody : { error: "revision_conflict", current: { pools: 8 } }, putStatus);
+      }
+      if (url.pathname === "/admin/pools" && method === "GET") return jsonResponse(POOLS_VIEW);
+      if (url.pathname === "/admin/pools/catalog") return jsonResponse(CATALOG);
+      if (url.pathname === "/admin/pools/status") return jsonResponse(poolsStatus());
+      if (url.pathname === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
+      return jsonResponse({}, 404);
+    }));
+    return { puts };
+  }
+
+  it("候选清空 → 删除钮启用 → 确认后 PUT pools 集去该池；成功关抽屉", async () => {
+    const { puts } = stubPools();
+    const user = userEvent.setup();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderBench();
+    const row = await screen.findByTestId("sb-row-fabric-a");
+    await user.click(within(row).getByRole("button", { name: "编辑模型池" }));
+    await screen.findByTestId("poledit-save");
+    expect(screen.getByTestId("poledit-delete")).toBeDisabled();
+    await user.click(screen.getByTestId("poledit-cand-remove-c1"));
+    expect(screen.getByTestId("poledit-delete")).toBeDisabled();   // c2 仍在
+    await user.click(screen.getByTestId("poledit-cand-remove-c2"));
+    expect(screen.getByTestId("poledit-delete")).toBeEnabled();
+    // fireEvent 直发（userEvent 指针对本动态 footer 偶发不派发——事件等价，断言面不变）
+    fireEvent.click(screen.getByTestId("poledit-delete"));
+    await waitFor(() => expect(puts.length).toBe(1));
+    expect(Object.keys(puts[0].body.pools as Record<string, unknown>)).toEqual(["fabric-b", "fabric-c", "fabric-m"]);
+    expect(puts[0].body.expected_revision).toBe(7);
+    await waitFor(() => expect(screen.queryByTestId("poledit-save")).toBeNull());  // 抽屉关
+  });
+
+  it("CAS 409 → 抽屉保留 + 冲突提示如实呈现（不静默关）", async () => {
+    const { puts } = stubPools(409);
+    const user = userEvent.setup();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderBench();
+    const row = await screen.findByTestId("sb-row-fabric-a");
+    await user.click(within(row).getByRole("button", { name: "编辑模型池" }));
+    await screen.findByTestId("poledit-save");
+    await user.click(screen.getByTestId("poledit-cand-remove-c1"));
+    await user.click(screen.getByTestId("poledit-cand-remove-c2"));
+    await user.click(screen.getByTestId("poledit-delete"));
+    await waitFor(() => expect(puts.length).toBe(1));
+    expect(screen.getByTestId("poledit-save")).toBeInTheDocument();   // 抽屉保留
+    expect(await screen.findByRole("alert")).toHaveTextContent("删除被拒");
+  });
+});
 
 describe("S7-② Switchboard 高密度表", () => {
   it("行渲染：名称/启停开关/主力下拉候选（池内∪目录）/编排入口", async () => {
