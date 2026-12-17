@@ -8,6 +8,7 @@
 # 全部夹具合成（host.example/stub-*/SENTINEL_*），脱敏红线。
 import json
 import sys
+import socket
 import threading
 import time
 import unittest
@@ -32,7 +33,18 @@ PROF = {"kind": "cloud", "models": ["stub-model"], "credential_ref": None,
 
 
 def fresh_port() -> int:
-    return _PORT_BASE + next(_port_counter)
+    # Q11R（0.1.46 CI 实证）：固定基址+计数器在跨模块泄漏 stub 时撞号
+    # （EADDRINUSE → 引擎启动失败 502）。改 OS 实时探测空闲口——任何被占
+    # 端口（含泄漏进程）一律跳过；探测-绑定残窗由 stub 侧重试不在此面。
+    for _ in range(64):
+        s = socket.socket()
+        try:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+        finally:
+            s.close()
+    raise RuntimeError("fresh_port: 64 次探测未得空闲端口（异常环境）")
+
 
 
 def _engine_spec(port, models, mode="healthy"):
