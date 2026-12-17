@@ -109,6 +109,37 @@ test('test_start_status_stop_roundtrip', async () => {
   }
 });
 
+// Q07（0.1.42 T3b）：doctor 网关运行时只读合并 /admin/diagnostics——
+// 7 域口径对齐；网关未跑时保留离线探测并给 next_step 提示。
+test('test_doctor_merges_gateway_diagnostics_when_running', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-doc-'));
+  const root = path.join(tmp, 'root');
+  const py = resolveDevPython();
+  assert.ok(py, 'dev python not found (ATLASFABRIC_PYTHON or uv 3.11)');
+  try {
+    const started = runCli(['start', '--port', '9191', '--root', root, '--no-tray'], { ...devEnv() });
+    assert.equal(started.status, 0, `stderr=${started.stderr}`);
+    const doc = runCli(['doctor', '--port', '9191', '--root', root], { ...devEnv() });
+    assert.equal(doc.status, 0, `stderr=${doc.stderr}`);
+    const dj = JSON.parse(doc.stdout);
+    assert.ok(dj.gateway_diagnostics, '运行时应合并 gateway_diagnostics');
+    for (const d of ['runtime', 'gateway', 'config_refs', 'engines', 'cloud', 'storage', 'tray']) {
+      assert.ok(dj.gateway_diagnostics.domains[d], `缺域 ${d}`);
+    }
+    const stop = runCli(['stop', '--root', root]);
+    assert.equal(stop.status, 0, `stderr=${stop.stderr}`);
+    const doc2 = runCli(['doctor', '--port', '9191', '--root', root], { ...devEnv() });
+    assert.equal(doc2.status, 0);
+    const dj2 = JSON.parse(doc2.stdout);
+    assert.equal(dj2.gateway_diagnostics, undefined);
+    assert.equal(dj2.lock.present, false);
+    assert.ok(dj2.default_port_in_use === false || typeof dj2.default_port_in_use === 'boolean');
+  } finally {
+    runCli(['stop', '--root', root]);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 // Q05（0.1.42 T1）：--no-tray 启动 → start JSON tray=false（退出方式可见）
 test('test_start_no_tray_reports_tray_false', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-ntray-'));

@@ -243,6 +243,23 @@ async function cmdDoctor(args) {
     default_port_in_use: await portInUse(port),
     runtime_marker_version: runtimeMarkerVersion({ root, runtime }), // Q13 T3（C2）：显式版本戳
   };
+  // Q07（0.1.42 T3b）：网关运行时（lock 持有者存活）→ 只读合并
+  // /admin/diagnostics（7 域口径单源）；未运行 → next_step 提示保持
+  // 离线探测形态（不伪造空域）。
+  if (out.lock.present && out.lock.holder_alive) {
+    try {
+      const r = await fetch(`http://${HOST}:${out.lock.port}/admin/diagnostics`, { signal: AbortSignal.timeout(5000) });
+      if (r.ok) {
+        out.gateway_diagnostics = await r.json();
+      } else {
+        out.gateway_diagnostics_error = `HTTP ${r.status}`;
+      }
+    } catch (e) {
+      out.gateway_diagnostics_error = String(e.message || e);
+    }
+  } else if (!out.lock.present) {
+    out.next_step = '网关未运行——atlasfabric start 起服后重跑 doctor（运行时将合并 /admin/diagnostics 7 域诊断）';
+  }
   process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
 }
 
