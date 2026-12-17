@@ -65,6 +65,19 @@ spec 模型可停用。输入=effect matrix/既有 CAS 写口/config_diff 既有
   契约文档登载集比对——AF 原生族新增端点未登载即红（防漏登）。
 - migration-baseline A02 行关闭。
 
+### T0 CloudWorkbench 三高优回归修复（工单 39cc 增补，实施中用户下达）
+- label 误触：模型卡外层 `<label>` → `<div>`，label 只包 checkbox+模型名
+  （别名/能力控件移出——点「别名✎」不再触发 checkbox onChange 致 user-added
+  模型被取消勾选并从并集消失）；
+- 刷新远端目录：按钮接真实 `cloudDiscover`（POST /admin/cloud/discover，
+  loading+结果/报错提示，完成后 invalidate）；模型集并入 `provider.candidates`
+  （未勾选候选渲染为可勾选卡）；
+- VL 能力打标回补：每卡 `supports_vision` 三态（未声明→true→false→清除 null），
+  写口 provider-models `tag`；与 T4 disabled_models 兼容（打标不改勾选语义）；
+- 回归单测：别名点击零 provider-models POST / discover 真实 POST+candidates
+  未勾选渲染 / VL tag 带 supports_vision；存量 discover 用作「无副作用刷新
+  触发器」的两处钉随改判更新（旧钉「零 POST」即回归本体）。
+
 ### T4 floor/model_specs 可停用（#3 收口）
 - cloud.py `floor_models(rec)`：`=(enabled_models ∪ model_specs 键) \ disabled_models`
   （disabled_models 缺省/空 → 行为 100% 不变；顺序去重保留）。

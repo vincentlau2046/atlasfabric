@@ -50,6 +50,8 @@ export interface CloudProvider {
   discovery_interval?: number;
   enabled_models?: string[];
   model_specs?: CloudModelSpec[];
+  /** Q09 #3：provider 级停用集（声明面 spec 模型停用后地板退出、声明保留） */
+  disabled_models?: string[];
   routable_caps?: Record<string, { supports_vision?: boolean | null; supports_tools?: boolean | null }>;
   candidates?: string[];
   routable_count?: number;
@@ -338,7 +340,9 @@ export function summarizeProviderTest(d: ProviderTestResponse): ProviderTestEntr
 /* ── 发现 / 重载 ── */
 
 export interface CloudDiscoverResponse {
+  status?: string;
   cloud_models?: number;
+  models?: unknown[];
   error?: string;
   [k: string]: unknown;
 }

@@ -17,6 +17,7 @@ import {
   addCloudProviderPreset,
   aliasOf,
   deleteCloudProvider,
+  cloudDiscover,
   fetchCloudPresets,
   fetchCloudProviders,
   postProviderAlias,
@@ -294,10 +295,10 @@ function AddSourceDrawer(props: { open: boolean; onClose: () => void }) {
  * key 的报错如实浮出且不清输入；仅服务端确认成功后显示「已保存」并清空。
  * S7i-4（#4）：探测结果绑定探测时 fingerprint，渲染前比对当前版本——
  * 不匹配即丢弃（配置推进/凭据变更后既有结果失效）。
- * S7i-5（#5，核出语义）：floor_models = enabled_models ∪ model_specs 键
- * （cloud.py 实核）——声明面模型（model_specs 键）恒可路由，disable 对其
- * 无效 → 锁定呈现「可路由（声明面）」不给无效控件；仅 user-added（非
- * spec）模型提供有效 enable/disable。 */
+ * S7i-5（#5，核出语义）→ Q09 #3（0.1.44）解锁改判：floor_models =
+ * (enabled_models ∪ model_specs 键) − disabled_models（cloud.py 实核）——
+ * 声明面模型（spec 键）勾选=地板可达，停用进 disabled_models（声明保留、
+ * 地板退出）；user-added 维持 enabled_models 面。徽章标注声明来源。 */
 function ProviderDetail({ provider, quota, onDeleted }: {
   provider: CloudProvider;
   quota: QuotaView | undefined;
@@ -323,8 +324,56 @@ function ProviderDetail({ provider, quota, onDeleted }: {
   const [note, setNote] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [modelInput, setModelInput] = useState("");
+  const [discoverState, setDiscoverState] = useState<{ busy: boolean; msg: string | null }>(
+    { busy: false, msg: null });
+  const [tagBusy, setTagBusy] = useState<string | null>(null);
   const name = provider.name;
-  const models = useMemo(() => unionCloudModelIds(provider, []), [provider]);
+
+  // T0-2（0.1.44 工单 39cc）：刷新远端目录 = 真实发现（POST /admin/cloud/
+  // discover）——此前误接 invalidateQueries（零远端请求，列表也不含候选），
+  // 回归修复：loading 态 + 结果/报错提示，完成后刷新 providers。
+  const doDiscover = async () => {
+    setDiscoverState({ busy: true, msg: null });
+    try {
+      const r = await cloudDiscover(name);
+      await refresh();
+      const n = r.models?.length ?? r.cloud_models ?? 0;
+      setDiscoverState({
+        busy: false,
+        msg: (r as { status?: string }).status === "ok"
+          ? `已发现 ${n} 个远端模型`
+          : `发现异常（${(r as { status?: string }).status ?? "?"}）：${r.error ?? ""}`,
+      });
+    } catch (e) {
+      setDiscoverState({ busy: false, msg: `发现失败：${apiErrorMessage(e)}` });
+    }
+  };
+
+  // T0-3（0.1.44 工单 39cc）：VL（supports_vision）三态打标——未声明→true→
+  // false→清除(null)；写口 = provider-models tag（model_specs 声明面）。
+  // 与 T4 disabled_models 兼容：打标不改勾选语义（spec 卡勾选读
+  // disabled_models，声明保留、地板退出独立可控）。
+  const tagVision = async (model: string) => {
+    const cur = (provider.model_specs ?? []).find(
+      (sp) => sp && sp.id === model)?.supports_vision;
+    const next = cur === true ? false : cur === false ? null : true;
+    setTagBusy(model);
+    try {
+      await postProviderModels(name, "tag", model, { supports_vision: next });
+      await refresh();
+    } finally {
+      setTagBusy(null);
+    }
+  };
+  // T0-2（0.1.44 工单 39cc）：模型集 = enabled ∪ specs ∪ candidates
+  // （unionCloudModelIds 保序去重；远端发现候选未勾选也渲染为可勾选卡）。
+  const models = useMemo(() => {
+    const ids = unionCloudModelIds(provider, []);
+    for (const c of provider.candidates ?? []) {
+      if (c && !ids.includes(c)) ids.push(c);
+    }
+    return ids;
+  }, [provider]);
   const specBacked = useMemo(() => new Set((provider.model_specs ?? [])
     .map((sp) => typeof sp === "string" ? sp : sp.id)), [provider]);
 
@@ -521,7 +570,7 @@ function ProviderDetail({ provider, quota, onDeleted }: {
           </div>
         )}
       </div>
-      <h4 className="af-md__title">可路由模型（声明面锁定；user-added 模型勾选有效）</h4>
+      <h4 className="af-md__title">可路由模型（勾选=地板可达；声明面停用保留声明）</h4>
       <div className="af-quota__grid" data-testid={`cloud-models-${name}`}>
         {models.map((m) => {
           const alias = aliasOf(provider, m);
@@ -543,30 +592,36 @@ function ProviderDetail({ provider, quota, onDeleted }: {
               data-testid={`cloud-alias-edit-${name}-${m}`}
               onClick={() => setAliasEdit({ model: m, value: alias ?? "" })}>别名✎</button>
           );
-          if (specBacked.has(m)) {
-            // S7i-5：声明面恒可路由——锁定呈现，不给无效控件
-            return (
-              <div key={m} className="af-quota__card" data-testid={`cloud-model-locked-${name}-${m}`}>
-                <span className="af-conn__row">
-                  <span>{m}</span>
-                  <Badge tone="info">可路由（声明面）</Badge>
-                  {alias && <Badge tone="neutral">别名 {alias}</Badge>}
-                  {aliasCell}
-                </span>
-              </div>
-            );
-          }
-          const checked = (provider.enabled_models ?? []).includes(m);
+          const isSpec = specBacked.has(m);
+          // Q09 #3（0.1.44）+ T0-1（工单 39cc）：勾选=地板可达——spec 键恒在
+          // 声明并集（停用走 disabled_models，声明保留）；user-added/candidate
+          // 面 = enabled_models。卡片外层 div：label 只包 checkbox+模型名，
+          // 别名/能力控件移出 label（杜绝点「别名✎」触发 checkbox onChange →
+          // user-added 模型被取消勾选后从并集消失的回归）。
+          const checked = isSpec
+            ? !(provider.disabled_models ?? []).includes(m)
+            : (provider.enabled_models ?? []).includes(m);
+          const vl = (provider.model_specs ?? []).find(
+            (sp) => sp && sp.id === m)?.supports_vision;
           return (
-            <label key={m} className="af-quota__card">
+            <div key={m} className="af-quota__card">
               <span className="af-conn__row">
-                <input type="checkbox" data-testid={`cloud-model-check-${name}-${m}`}
-                  checked={checked} onChange={(e) => void toggleModel(m, e.target.checked)} />
-                <span>{m}</span>
-                {alias && <Badge tone="info">别名 {alias}</Badge>}
+                <label className="af-conn__row">
+                  <input type="checkbox" data-testid={`cloud-model-check-${name}-${m}`}
+                    checked={checked} onChange={(e) => void toggleModel(m, e.target.checked)} />
+                  <span>{m}</span>
+                </label>
+                {isSpec && <Badge tone="info">声明面</Badge>}
+                {alias && <Badge tone="neutral">别名 {alias}</Badge>}
+                <button type="button" className="af-btn" style={{ padding: "2px 8px" }}
+                  data-testid={`cloud-model-vl-${name}-${m}`} disabled={tagBusy === m}
+                  title="视觉能力三态：未声明→true→false→清除"
+                  onClick={() => void tagVision(m)}>
+                  {vl === true ? "VL✓" : vl === false ? "VL✗" : "VL—"}
+                </button>
                 {aliasCell}
               </span>
-            </label>
+            </div>
           );
         })}
       </div>
@@ -577,7 +632,13 @@ function ProviderDetail({ provider, quota, onDeleted }: {
         <button type="button" className="af-btn" data-testid={`cloud-model-add-${name}`}
           onClick={() => void addModel()}>添加</button>
         <button type="button" className="af-btn" data-testid={`cloud-model-discover-${name}`}
-          onClick={() => void refresh()}>刷新远端目录</button>
+          disabled={discoverState.busy}
+          onClick={() => void doDiscover()}>
+          {discoverState.busy ? "发现中…" : "刷新远端目录"}</button>
+        {discoverState.msg != null && (
+          <span className="af-sb__hint af-product__muted"
+            data-testid={`cloud-discover-note-${name}`}>{discoverState.msg}</span>
+        )}
       </div>
     </div>
   );
