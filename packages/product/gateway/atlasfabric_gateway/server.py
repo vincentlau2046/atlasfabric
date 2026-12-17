@@ -132,7 +132,8 @@ _ERR_BODY_WALL_CLOCK_S = 5.0
 
 
 # ── 0.1.19 S2 无状态 /v1/responses 入站适配（#92 §2.2.1）──────────────────
-# R-O2-2：0.1.19 无原生 responses 目标（responses_native 声明字段预留）——
+# R-O2-2：0.1.19 无原生 responses 目标（native_responses 声明字段预留，
+# Q38/0.1.40 起激活——评审 Q38-2 定名对齐契约）——
 # 一律映射至内部 Chat Completions 调用，复用既有转发/池选/桥路面；出站按
 # Responses 形还原（非流式 response 对象 / 流式 response.* 标准 SSE 事件流）。
 # 状态门禁 fail-closed：网关绝不建会话状态库，非空 previous_response_id →
@@ -2330,11 +2331,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # S2（0.1.19，#92 §2.2.1）：无状态 /v1/responses 入站适配——
             # 状态门禁 fail-closed（网关绝不建会话状态库）+ 请求体映射至
             # Chat Completions（R-O2-2：0.1.19 无原生 responses 目标，
-            # responses_native 声明字段预留未用——一律映射）。此后 path
+            # native_responses 声明字段预留未用——一律映射）。此后 path
             # 协议面 = chat，复用既有寻址/池选/桥转发与记账；req_route
             # 保持 /v1/responses（记账 route 列 = 真实入站路由）。
             if path == RESPONSES:
                 self._resp_mode = True
+                resp_original = payload  # Q38 T2：原形暂存（native 直发体源）
                 reject_state = responses_state_reject(payload)
                 if reject_state is not None:
                     self._record(req_route, model, None, 400, _ms(t0),
@@ -2360,6 +2362,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     return
                 body = json.dumps(payload).encode()
                 path = CHAT_COMPLETIONS   # 协议分派 = chat（记账 req_route 不变）
+            else:
+                resp_original = None  # Q38 T2：非 responses 入站恒无原形
 
             # S4 入口 2（#92 §2.1.3）：路径前缀入口——池由 URL 锁定，先于
             # fabric- 前缀判定（请求体即便写 fabric-* 也不改道：路由唯一
@@ -2369,7 +2373,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     path, forced_pool, payload, body, t0,
                     route=req_route,
                     original_model=model if isinstance(model, str) else None,
-                    acct_original_model=True)
+                    acct_original_model=True, resp_original=resp_original)
 
             # 块4 T5（R5）：池名分支先于 engine/upstream/cloud 三级——fabric- 前缀
             # 判定最前（命名空间互斥由写校验保证，评审 I3）；S5b #2 池域单一
@@ -2377,7 +2381,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             if isinstance(model, str) and model.startswith("fabric-"):
                 return self._handle_pool_inference(
                     path, model, payload, body, t0, route=req_route,
-                    resp_mode=self._resp_mode)
+                    resp_mode=self._resp_mode,
+                    resp_original=resp_original)
 
             # D4 对等模型源解析（块7 O1 S5，#92 §2.2.2）：<source>/<model> 显式
             # 寻址 + 裸名确定性解析（本地就绪引擎 > default_route 远程源 > 字典

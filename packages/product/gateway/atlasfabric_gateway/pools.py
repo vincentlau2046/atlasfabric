@@ -66,6 +66,10 @@ class RuntimeView:
     # 与 spec.model_id 双键都标）——带图请求的云候选**允许名单**：未打标=视为
     # 不支持（云导入打标入口闭环；local/profile 面不适用）。Q03 时代的
     # vision_known_no（显式无视觉集）随允许名单翻转失去消费面，已删（Q37R-2）
+    responses_native: frozenset = frozenset()  # Q38 契约 v1.7 激活（D4′ 预留位）：
+    # provider 级 native_responses=true 且 enabled 的名字集——/v1/responses 形
+    # 直发可服务声明（传输分流 D-Q38-1：选中候选∈集则原形直发，否则现状桥）；
+    # 读失败=空集 fail-closed（全量回桥）
 
 
 @dataclass(frozen=True)
@@ -350,6 +354,7 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
             if isinstance(m, str):
                 active.add(m)
     cloud_models: set[str] = set()
+    responses_native: set[str] = set()
     try:
         from . import cloud as cloud_mod
         provs = (cloud_mod.read_cloud(root)["providers"]
@@ -359,8 +364,12 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
                 continue
             for m in rec.get("enabled_models") or []:
                 cloud_models.add(f"{pname}/{m}")
+            # Q38 契约 v1.7 激活：provider 级 native_responses 直发声明位
+            if rec.get("native_responses") is True:
+                responses_native.add(pname)
     except Exception:  # noqa: BLE001 — 云域损坏 = 全部云候选 cloud_model_missing
         cloud_models = set()
+        responses_native = set()  # fail-closed：读失败=空集全量回桥（Q38）
     # Q37 翻转：允许名单集（caps supports_vision=true）——spec 键与
     # spec.model_id 双键都标（候选可引用任一形）；读失败=空名单（fail-closed
     # ——带图请求全排除，与翻转语义一致；Q37R-3 钉）。Q03 时代的
@@ -399,7 +408,8 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
                        cloud_models=frozenset(cloud_models),
                        profile_models=frozenset(profile_models),
                        cooling_fingerprints=cooling_fingerprints,
-                       vision_known_yes=frozenset(vision_known_yes))
+                       vision_known_yes=frozenset(vision_known_yes),
+                       responses_native=frozenset(responses_native))
 
 
 # ---------- 转发与回退（T4：IF pool_forward.py @35aeb10 移植，方案 R4） ----------

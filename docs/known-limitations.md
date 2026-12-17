@@ -22,8 +22,9 @@
 - **现状**：dry-run 实发 openai/anthropic 两形；responses 不另发——复用 openai 形结果并标注「同 openai 形选择（openai 形桥语义）」（/v1/responses 无状态经 openai 形桥，池选择同一）。
 - **影响**：responses 形 dry-run 非独立实发；等价性依赖桥语义「同选择」。
 - **规避**：无（等价性由桥语义保证）。
-- **重审窗口**：桥语义或池选择分协议差异化时随 PoolsWorkbench dryRun 面重审。
+- **重审窗口**：池选择分协议差异化时（Q38 D-Q38-1 备选「native 优选集」若未来立项）随 PoolsWorkbench dryRun 面重审。
 - **处置（0.1.32）**：**保留**——等价性由桥语义单写口保证且 0.1.29/30 后更强（upstream_face_path 四面路径单写口，探测/路由/桥不分叉）；代码实证：PoolsWorkbench.tsx:575 标注在位（0.1.35 Q03 修正行号引用，原 611 系 T6 终修前漂移）。
+- **处置升级（0.1.40 Q38，D-Q38-1 传输分流裁决）**：选择复用**保留**（responses 入站与 openai 形同一选择函数、同序同集——选择等价性与桥解耦）；**transport 盲区消除**——dry-run/explain 决策行新增 `responses_transport`（native=provider 声明 `native_responses` → /responses 面原形直发免桥 / bridge=responses 入站经 chat 桥），池控抽屉可逐候选展示；native 声明面=provider 记录 `native_responses`（契约 v1.7，写口归 3b 统一配置面）；能力盖帽（评审 Q38-4）：S2 无状态门禁不动，native 候选本期同样只服务 stateless responses，native ≠ 全量 Responses API 能力。
 
 ## 3. 声明面模型（model_specs）不可经 UI 停用
 
