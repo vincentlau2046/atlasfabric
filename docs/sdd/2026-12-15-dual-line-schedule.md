@@ -65,8 +65,8 @@ rebase-only，写入双方 PR 正文）**：server.py（P0-3 后消失）、prod
 | 已发 | 0.1.37 | P0-3 server.py 按域拆分基建（D1 终裁占位） | vince-pc | — | 已闭环 |
 | 已发 | 0.1.38 | 云端首批（A2 池半边 #159/A5 #162/A4-3a #163/anthropic 工具 #160）+ 路由专项上 Q37 #161 | 双线 | A+B | 已闭环 |
 | 已发 | 0.1.39 | **Q37R** follow-up 锁纪律四面 + s5b 计数器鲁棒性（#165/#166） | vince-pc | B | 已闭环 |
-| **本块** | **0.1.40** | **Q38 responses 直发（#167 已合）+ 云端接入交互闭环（OAuth 轮询闭环 P0/四入口接线/面板重构/Shell 导航对齐）+ 直连单锁快照 + #7 OAuth 429 联动冷却** | vince-pc | B | 进行中（plan=2026-12-17-v0140-cloud-routing-closure） |
-| 顺延 | 0.1.41 | 云端模型配置剩余批次（3b/3c/3d）+ 下线旧前端 features/* islands/*（A04 尾/A10 债随下线消）+ pools_http 剥离 responses_to_chat/ChatSseToResponses（Q38 直发后桥族收缩）+ 清理陈旧 PR（#141/#144/#151）+ **Q38-7 挂账**（#167 抽查遗留：native 非 200 原形透传未实现化/失败语义无钉/记账 direction 松表述——(a) 实现化或 (c) 并批由排期认领定，(b) 重释 attempt 级属用户裁决面须先报备；Mac 会签 2026-12-17 收端 inbox） | Mac（3b-3d）/vince-pc（下线+剥离+Q38-7） | A+B | 排期 |
+| 已发 | 0.1.40 | Q38 responses 直发（#167）+ 云端接入交互闭环（OAuth 轮询闭环 P0/四入口接线/面板重构/Shell 导航对齐）+ 直连单锁快照 + #7 OAuth 429 联动冷却（#168，58fa0dc） | vince-pc | B | **已发布**（tag v0.1.40/Release/publish.yml success/npm latest；RELEASE-PROBE PASS 四态回执 2026-12-17；Mac 双端验收随链） |
+| **本块** | **0.1.41** | 旧前端下线 features/* islands/*（A04 尾/A10 债随下线消，工作单 39cc）+ pools_http 剥离 Responses 转换族→responses.py（parity-only）+ **Q38-7 收口**（方案 (a) 实现化：native 非 200 终态原形透传+脱敏信封兜底+Retry-After 透传+记账 direction 枚举钉 v7 列）+ 陈旧 PR 清理（#141/#144/#151 已留痕关闭）+ 台账同步 | vince-pc（下线+剥离+Q38-7+台账）/Mac（3b/3c/3d 后续批次） | A+B | 进行中（plan=2026-12-17-v0141-cleanup-and-responses-split，PR #169） |
 | 顺延 | 0.1.42 | Q05–Q07 首次接入/访问保护/自助诊断（含 start 无 tray 提示、#8 OAuth revoke 窗口重审） | Mac | A | 排期 |
 | 顺延 | 0.1.43 | Q08 指标校验与观测增强（含 #1 四窗柱状重审） | vince-pc | B | 排期 |
 | 顺延 | 0.1.44 | Q09 配置交互+AF 原生域契约源裁决+floor/model_specs 重审（收口 #3；owner=Mac 云端线活跃期内不先动 cloud.py） | vince-pc | B | 排期 |
@@ -77,8 +77,10 @@ rebase-only，写入双方 PR 正文）**：server.py（P0-3 后消失）、prod
 ## 挂账与随行件索引
 
 - start 无 tray 提示（Mac #149 观察）：→ v0.1.42（Q05–Q07 窗口）；
-- #144 SOP 句（「必须带 --tray」→「不需要时用 --no-tray」）：归属 vince-pc，
-  0.1.40 台账刷新时核实落点（未落则随 0.1.41 文档件）；
+- ~~#144 SOP 句~~（**核销 0.1.41**）：「必须带 --tray」旧句未见于主干；
+  主干现行为已是修正后语义（托盘缺省开启、--no-tray 显式关闭——bin 注释与
+  测试钉）；#144 PR 全量内容（升级 SOP runbook）已吸收主干（工作单 39cc T4，
+  PR 留痕关闭）；
 - known-limitations 重审窗口（2026-12-17 重排）：#1→0.1.43、#2→0.1.40 收口、
   #3→0.1.44、#5/#6→0.1.46、#7→0.1.40 收口、#8→0.1.42、#9→0.1.47、#4→核销
   （0.1.47 文档终审复核）；
