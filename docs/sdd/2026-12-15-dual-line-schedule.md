@@ -66,7 +66,7 @@ rebase-only，写入双方 PR 正文）**：server.py（P0-3 后消失）、prod
 | 已发 | 0.1.38 | 云端首批（A2 池半边 #159/A5 #162/A4-3a #163/anthropic 工具 #160）+ 路由专项上 Q37 #161 | 双线 | A+B | 已闭环 |
 | 已发 | 0.1.39 | **Q37R** follow-up 锁纪律四面 + s5b 计数器鲁棒性（#165/#166） | vince-pc | B | 已闭环 |
 | **本块** | **0.1.40** | **Q38 responses 直发（#167 已合）+ 云端接入交互闭环（OAuth 轮询闭环 P0/四入口接线/面板重构/Shell 导航对齐）+ 直连单锁快照 + #7 OAuth 429 联动冷却** | vince-pc | B | 进行中（plan=2026-12-17-v0140-cloud-routing-closure） |
-| 顺延 | 0.1.41 | 云端模型配置剩余批次（3b/3c/3d）+ 下线旧前端 features/* islands/*（A04 尾/A10 债随下线消）+ pools_http 剥离 responses_to_chat/ChatSseToResponses（Q38 直发后桥族收缩）+ 清理陈旧 PR（#141/#144/#151） | Mac（3b-3d）/vince-pc（下线+剥离） | A+B | 排期 |
+| 顺延 | 0.1.41 | 云端模型配置剩余批次（3b/3c/3d）+ 下线旧前端 features/* islands/*（A04 尾/A10 债随下线消）+ pools_http 剥离 responses_to_chat/ChatSseToResponses（Q38 直发后桥族收缩）+ 清理陈旧 PR（#141/#144/#151）+ **Q38-7 挂账**（#167 抽查遗留：native 非 200 原形透传未实现化/失败语义无钉/记账 direction 松表述——(a) 实现化或 (c) 并批由排期认领定，(b) 重释 attempt 级属用户裁决面须先报备；Mac 会签 2026-12-17 收端 inbox） | Mac（3b-3d）/vince-pc（下线+剥离+Q38-7） | A+B | 排期 |
 | 顺延 | 0.1.42 | Q05–Q07 首次接入/访问保护/自助诊断（含 start 无 tray 提示、#8 OAuth revoke 窗口重审） | Mac | A | 排期 |
 | 顺延 | 0.1.43 | Q08 指标校验与观测增强（含 #1 四窗柱状重审） | vince-pc | B | 排期 |
 | 顺延 | 0.1.44 | Q09 配置交互+AF 原生域契约源裁决+floor/model_specs 重审（收口 #3；owner=Mac 云端线活跃期内不先动 cloud.py） | vince-pc | B | 排期 |

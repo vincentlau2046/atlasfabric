@@ -22,6 +22,16 @@ plan: docs/sdd/2026-12-17-v0140-cloud-routing-closure/plan.md
 
 ## 跨域协调回执
 
-- T1 `cloud_handlers.py` 披露 ping 已发（§8 收端 inbox；Mac 会签/rebase-only 待回）。
-- #167（Q38）Mac hunk 评审：用户明示先合（评审落 main 续）。
+- T1 `cloud_handlers.py` 披露 ping 已发（§8 收端 inbox）。
+- **Mac 跨域会签已回**（2026-12-17T02:52Z，PR#168 评论 7793299614）：域让渡同意，
+  条件核验——①冷却态入 RuntimeView 注入族不入 provider_fingerprint：
+  满足（`AccountCooldownLedger` 纯内存 quota.py:67，deps 注入
+  server.py:385→`select_account(ledger=)` 注入参消费 cloud_handlers.py:241，
+  零 cloud.json 写、零指纹触碰）；②cred_gen 语义照旧：满足（T1 只触池 429
+  分支，与直路 O4 S3 同写口）；③锁纪律遵 #165 后形态：满足（note_429 内建
+  threading.Lock，调用点在管理写锁外、零进程 spawn）。
+- 3b 函数级互斥预告收悉（#168 触 oauth 区，3b 触 provider-models/CAS/声明
+  写口区；合入序 3b rebase）。
+- #167（Q38）Mac hunk 抽查：主体通过；Q38-7 转 follow-up 挂账（已落排期
+  0.1.41 行，(b) 重释路径标注用户裁决面）。
 - server.py 直发快照 file-touch 已在 PR #168 正文披露。
