@@ -23,6 +23,12 @@ plan: docs/sdd/2026-12-17-v0145-q10-six-workbench-polish/plan.md
   终版树=含 0.1.45 版本位）。本版零网关源码改动（仅版本位 bump）。
 - ui-kit：components.test 10 passed（含 Drawer 四契约新钉）。
 
+## 门禁补遗（CI 实测反馈）
+
+- 首轮 CI test-build 红：ui-kit 焦点恢复用例未用变量 lint error——本地门禁清单
+  此前缺 `npm run lint`（console+ui-kit workspace 双跑），自本轮起纳入每版
+  必过清单；修复 3144abd 后 lint 全绿（仅存量 warning 2，零 error）。
+
 ## 注记
 
 - Esc 键盘钉随 Drawer 新语义更新：初始焦点=关闭钮后，Enter 激活关闭钮属合法
