@@ -160,3 +160,67 @@ describe("Q05 导入配置深链", () => {
     window.location.hash = "";
   });
 });
+
+/* ── Q06 访问保护三态（0.1.42 T2，F06 收口） ── */
+describe("Q06 访问保护三态", () => {
+  it("enforced+有效密钥 → 单一状态「已启用 API 密钥保护（1 把有效密钥）」；矛盾并列消除；按钮文案改口且走既有写口", async () => {
+    const posts: { path: string; body: unknown }[] = [];
+    stubAll({ posts });
+    const user = userEvent.setup();
+    renderBench();
+    const st = await screen.findByTestId("settings-protection-status");
+    expect(st.textContent).toContain("已启用 API 密钥保护（1 把有效密钥）");
+    expect(st.textContent).not.toContain("未初始化");   // F06：矛盾并列消除
+    expect(st.textContent).not.toContain("已拦截");
+    // 按钮文案改口（语义零变更——同写口 /admin/security/enable）
+    await user.click(screen.getByTestId("settings-protection-enable"));
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/security/enable")).toBe(true));
+    await user.click(screen.getByTestId("settings-protection-disable"));
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/security/enable"
+      && (p.body as Record<string, unknown>).enforce === false)).toBe(true));
+  });
+
+  it("enforced+0 有效密钥 → 「密钥保护已开启 · 暂无有效密钥」（即将全拦提示）", async () => {
+    stubAll({ security: { active: true, policy: "all", enforced: true, key_count: 0, effective_keys: 0, keys: [] } });
+    renderBench();
+    const st = await screen.findByTestId("settings-protection-status");
+    expect(st.textContent).toContain("密钥保护已开启 · 暂无有效密钥");
+  });
+
+  it("未强制 → 「本机免密调用中」", async () => {
+    stubAll({ security: { active: true, policy: "off", enforced: false, key_count: 0, effective_keys: 0, keys: [] } });
+    renderBench();
+    const st = await screen.findByTestId("settings-protection-status");
+    expect(st.textContent).toContain("本机免密调用中");
+  });
+
+  it("签发回显刷新页面即清（不落 localStorage）", async () => {
+    stubAll();
+    const user = userEvent.setup();
+    const { unmount } = renderBench();
+    await user.click(await screen.findByTestId("settings-key-create"));
+    expect(await screen.findByTestId("settings-key-reveal").then((r) => r.textContent))
+      .toContain("sk-af-new-issued");
+    // 全部 localStorage 键值扫描：零明文
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)!;
+      expect(localStorage.getItem(k)).not.toContain("sk-af-new-issued");
+    }
+    unmount();
+    renderBench();   // 「刷新页面」= 全新挂载（React state 即签发态全部清空）
+    await screen.findByTestId("settings-auth-badges");
+    expect(screen.queryByTestId("settings-key-reveal")).toBeNull();
+  });
+
+  it("吊销最后一把 → confirm 强提示文案钉", async () => {
+    stubAll();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByTestId("settings-auth-badges");
+    await waitFor(() => expect(screen.getByTestId("settings-key-revoke-k1")).toBeInTheDocument());
+    await user.click(screen.getByTestId("settings-key-revoke-k1"));
+    expect(confirmSpy.mock.calls[0]?.[0]).toContain("最后一把有效密钥");
+    expect(confirmSpy.mock.calls[0]?.[0]).toContain("全部推理请求将 401");
+  });
+});

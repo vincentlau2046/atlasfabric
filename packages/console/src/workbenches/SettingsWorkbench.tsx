@@ -86,15 +86,21 @@ export function SettingsWorkbench() {
 
   return (
     <div className="af-product" style={{ maxWidth: "none" }} data-testid="workbench-settings">
+      {/* Q06/F06（0.1.42 T2）：单一保护状态——矛盾并列（未初始化+已拦截）
+          消除；三态枚举：本机免密调用中 / 已启用 API 密钥保护（N 把有效
+          密钥）/ 密钥保护已开启 · 暂无有效密钥（即将全拦 warn）；存储可用性
+          等事实下沉 detail 行不再并列主态。 */}
       <Card title="鉴权与访问密钥" actions={<span data-testid="settings-auth-badges">
         {s && (
-          <>
-            <Badge tone={s.policy === "all" ? "info" : s.policy === "off" ? "warn" : "neutral"}>
-              {s.policy === "all" ? "全部请求鉴权" : s.policy === "off" ? "新策略关闭" : s.policy ?? "未设置"}
+          <span data-testid="settings-protection-status">
+            <Badge tone={!s.enforced ? "neutral" : (s.effective_keys ?? 0) > 0 ? "ok" : "warn"}>
+              {!s.enforced
+                ? "本机免密调用中"
+                : (s.effective_keys ?? 0) > 0
+                  ? `已启用 API 密钥保护（${s.effective_keys ?? 0} 把有效密钥）`
+                  : "密钥保护已开启 · 暂无有效密钥"}
             </Badge>
-            <Badge tone={s.active ? "ok" : "crit"}>{s.active ? "密钥存储可用" : "未初始化"}</Badge>
-            <Badge tone={s.enforced ? "ok" : "neutral"}>{s.enforced ? "已拦截" : "未拦截"}</Badge>
-          </>
+          </span>
         )}
       </span>}>
         {statusQ.isError && (
@@ -103,8 +109,11 @@ export function SettingsWorkbench() {
         {s && (
           <>
             <div className="af-conn__row">
-              <Button variant="primary" disabled={busy} onClick={() => void onEnable(true)}>开启鉴权</Button>
-              <Button disabled={busy} onClick={() => void onEnable(false)}>关闭新策略</Button>
+              {/* Q06：文案改口（语义零变更——同 /admin/security/enable 写口） */}
+              <Button variant="primary" disabled={busy} data-testid="settings-protection-enable"
+                onClick={() => void onEnable(true)}>启用 API 密钥保护</Button>
+              <Button disabled={busy} data-testid="settings-protection-disable"
+                onClick={() => void onEnable(false)}>允许本机免密调用</Button>
             </div>
             <p className="af-product__muted">开启前，请先为客户端配置有效密钥，避免调用中断。</p>
             <table className="af-table">
