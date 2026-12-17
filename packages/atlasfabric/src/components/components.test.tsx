@@ -69,8 +69,7 @@ describe("Drawer 键盘契约四项（Q10 T3 / F11）", () => {
     expect(document.activeElement).toBe(screen.getByTestId("d-btn-b"));
   });
 
-  it("④关闭后焦点恢复打开前触发元素", async () => {
-    const user = userEvent.setup();
+  it("④关闭后焦点恢复打开前触发元素", () => {
     const { rerender } = render(
       <>
         <button type="button" data-testid="trigger">打开</button>
