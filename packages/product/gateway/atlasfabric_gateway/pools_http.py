@@ -38,6 +38,120 @@ import time
 
 # ---- Responses 协议族（T4 单源化：server 回流导入；_handle_inference 与池共用；_positive_int/_image_part 随族入池域？否——嵌套符号随宿主搬移）----
 
+class ResponsesSseScanner:
+    """Q38 T2：native responses SSE 旁路扫描器（与 obs.SseUsageScanner 同
+    接口面：feed/result/ttft_ms/error_seen/overflow_seen/completed）。
+    usage 取 response.completed 事件的 response.usage（input_tokens/
+    input_tokens_details.cached_tokens/output_tokens）；response.failed 记
+    error_seen；completed 哨兵=response.completed（premature_eof 判据消费）。
+    TTFT=首个 response.output_text.delta（A-B8 语义对齐：首内容 delta）。
+    单行 1MB 上限同 obs 族（超限丢弃采集缓冲直到下一换行，透传不受影响）。"""
+
+    _MAX_LINE_BYTES = 1 << 20
+
+    def __init__(self, start_monotonic: float | None = None) -> None:
+        self._t0 = start_monotonic
+        self._buffer = b""
+        self._tokens_in = 0
+        self._tokens_in_cached = 0
+        self._tokens_out = 0
+        self._error_seen = False
+        self._overflow_seen = False
+        self._completed = False
+        self._ttft_ms: float | None = None
+
+    def feed(self, chunk: bytes) -> None:
+        self._buffer += chunk
+        while b"\n" in self._buffer:
+            line, _, rest = self._buffer.partition(b"\n")
+            self._buffer = rest
+            if len(line) > self._MAX_LINE_BYTES:
+                self._overflow_seen = True
+                continue
+            self._consume_line(line.strip())
+
+    def _consume_line(self, line: bytes) -> None:
+        if not line.startswith(b"data:"):
+            return  # event:/注释行不旁路（事件类型在 data JSON 的 type 字段）
+        payload = line[5:].strip()
+        if not payload or payload == b"[DONE]":
+            return
+        try:
+            obj = json.loads(payload)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return
+        if not isinstance(obj, dict):
+            return
+        etype = obj.get("type")
+        if (etype == "response.output_text.delta"
+                and self._ttft_ms is None and self._t0 is not None):
+            self._ttft_ms = (time.monotonic() - self._t0) * 1000.0
+        if etype == "response.failed":
+            self._error_seen = True
+        if etype == "response.completed":
+            response = obj.get("response")
+            usage = response.get("usage") if isinstance(response, dict) else None
+            self._absorb(usage)
+            self._completed = True
+
+    def _absorb(self, usage) -> None:
+        if not isinstance(usage, dict):
+            return
+        self._tokens_in = usage.get("input_tokens") or 0
+        details = usage.get("input_tokens_details")
+        self._tokens_in_cached = (
+            details.get("cached_tokens") or 0
+            if isinstance(details, dict) else 0)
+        self._tokens_out = usage.get("output_tokens") or 0
+
+    @property
+    def result(self):
+        return (self._tokens_in, self._tokens_in_cached, self._tokens_out)
+
+    @property
+    def ttft_ms(self):
+        return self._ttft_ms
+
+    @property
+    def error_seen(self):
+        return self._error_seen
+
+    @property
+    def overflow_seen(self):
+        return self._overflow_seen
+
+    @property
+    def completed(self):
+        return self._completed
+
+
+def _responses_usage_of(data: bytes) -> tuple[int, int, int]:
+    """Q38 T2：native responses 非流式体 usage 解析（obs.parse_usage 识
+    chat 形不识 responses 形）——解析失败零值（记账缺形不猜）。"""
+    try:
+        obj = json.loads(data)
+        usage = obj.get("usage") if isinstance(obj, dict) else None
+        if not isinstance(usage, dict):
+            return 0, 0, 0
+        details = usage.get("input_tokens_details")
+        return (usage.get("input_tokens") or 0,
+                details.get("cached_tokens") or 0
+                if isinstance(details, dict) else 0,
+                usage.get("output_tokens") or 0)
+    except (json.JSONDecodeError, UnicodeDecodeError, AttributeError):
+        return 0, 0, 0
+
+
+def _openai_responses_path(base_url: str) -> str:
+    """Q38 T2：云 openai base 双约定的 responses 补全面路径——与
+    _openai_chat_path（cloud_handlers.py，Mac 域）同构同规则（尾 /v1 →
+    +/responses；裸 base → +/v1/responses）。本域视图落 pools_http 避免
+    跨域 file-touch；对齐由契约 §3 双形判据矩阵钉（test：本 helper(base)
+    的全 URL 形 == upstream_face_path(base, "/responses")）。"""
+    stripped = (base_url or "").rstrip("/")
+    return "/responses" if stripped.endswith("/v1") else "/v1/responses"
+
+
 def responses_state_reject(body):
     """状态门禁：非空 previous_response_id → 拒绝消息（fail-closed）；
     缺省/None/空串 → None 放行。空白串视同非空（网关无会话状态库）。"""
@@ -1309,6 +1423,7 @@ class PoolsHandlersMixin:
                            engines_cfg: dict, upstreams_cfg: dict,
                            remaining: float,
                            resp_mode: bool = False,
+                           resp_original: dict | None = None,
                            local_engine_id: str | None = None
                            ) -> "pools_mod.AttemptResult":
         """块4 T5（修订 A）：池候选单次传输——非 200 缓冲不落笔（交动作表）、
@@ -1320,6 +1435,7 @@ class PoolsHandlersMixin:
         否则经桥）。池候选恒需模型改写——请求 model=池名 ≠ 目标模型，
         重组 body。"""
         c = cand.candidate
+        native = False  # Q38：native 直发旗标（cloud openai 面判定，见下）
         # Q03 #21 契约①：目标 record 的 anthropic 面鉴权 scheme（local
         # 分支用缺省=D1；cloud/profile 分支随 record）
         auth_scheme = "x-api-key"
@@ -1362,7 +1478,18 @@ class PoolsHandlersMixin:
                 else:
                     bridge, upstream_path = False, _openai_chat_path(base_url)
                     # A2 池半边（2026-12-16）：openai 入站直连同上双约定归一。
-            pl = dict(payload) if isinstance(payload, dict) else {}
+                    # Q38 T2（契约 v1.7/D-Q38-1）：responses 入站 × provider
+                    # native_responses=true → 原形直发 /responses 面（单写口
+                    # upstream_face_path 本体，免两级桥）；失败原形透传不降
+                    # 级（D-Q38-2）。无声明逐字现状桥（parity 钉）。
+                    if (resp_mode and resp_original is not None
+                            and crec.get("native_responses") is True):
+                        native = True
+                        upstream_path = _openai_responses_path(base_url)
+            # Q38 T2：native 直发体源=原始 responses 载荷（模型改写同规则）；
+            # 桥路径体源=chat 映射载荷（现状不变）
+            _resp_src = resp_original if native else payload
+            pl = dict(_resp_src) if isinstance(_resp_src, dict) else {}
             pl["model"] = target_model
         elif c.get("kind") == "profile":
             # S5 D4（#92 §2.2.2）：profile 候选（profiles∘bindings 远程源）
@@ -1468,7 +1595,11 @@ class PoolsHandlersMixin:
             # 流恒带 usage（message_start/message_delta）无对应缺口；非流式
             # 响应体自含 usage 不动。桥分支由 translate.anthropic_to_openai
             # 注入（translate.py 先例），不经此处。
-            if path == CHAT_COMPLETIONS and pl.get("stream"):
+            if (not native and path == CHAT_COMPLETIONS
+                    and pl.get("stream")):
+                # Q38：native responses 体不走 chat stream_options 注入
+                #（responses SSE 恒回 usage 于 response.completed，记账走
+                # ResponsesSseScanner）
                 opts = pl.get("stream_options")
                 opts = dict(opts) if isinstance(opts, dict) else {}
                 opts.setdefault("include_usage", True)
@@ -1540,7 +1671,8 @@ class PoolsHandlersMixin:
                                                retry_after=retry_after,
                                                incompatible=incompatible)
             is_sse = "event-stream" in (resp.content_type or "").lower()
-            scanner = obs.SseUsageScanner(t0)
+            scanner = (ResponsesSseScanner(t0) if native
+                       else obs.SseUsageScanner(t0))
             acc = bytearray()
             self.close_connection = True
             bridge_err = None  # 普通路径不经桥分支（直路由同形初始化）
@@ -1563,6 +1695,12 @@ class PoolsHandlersMixin:
                     self._bridge_json_response(
                         resp, scanner, target_model, acc,
                         direction=("responses_rev" if resp_mode else "chat"))
+            elif native:
+                # Q38 T2：native responses 原生透传（json/SSE 同泵，免桥
+                # 链）；记账走 ResponsesSseScanner/响应体 responses usage
+                sent, client_broken, upstream_broken = self._passthrough_pump(
+                    resp, scanner, acc, is_sse)
+                rec_status = 200
             elif resp_mode and is_sse:
                 # S2 responses 入站 × openai 上游候选：chunk 流 → Responses
                 # 事件流（记账仍吃上游原始行）
@@ -1589,6 +1727,9 @@ class PoolsHandlersMixin:
                 rec_status = 200
             if is_sse:
                 tokens_in, tokens_cached, tokens_out = scanner.result
+            elif native:
+                tokens_in, tokens_cached, tokens_out = _responses_usage_of(
+                    bytes(acc))
             else:
                 tokens_in, tokens_cached, tokens_out = obs.parse_usage(
                     bytes(acc), resp.content_type or "")
@@ -1627,7 +1768,8 @@ class PoolsHandlersMixin:
                                route: str | None = None,
                                original_model: str | None = None,
                                acct_original_model: bool = False,
-                               resp_mode: bool = False) -> None:
+                               resp_mode: bool = False,
+                               resp_original: dict | None = None) -> None:
         """块4 T5（R5）：数据面池分支——fabric-* 已由派发最前分流至此。
         出口 _record 一次 + pool_summary v1（N7）。
         S5b #2：池数据面单一事务快照——pools 域 + profiles/bindings/凭据
@@ -1782,7 +1924,7 @@ class PoolsHandlersMixin:
                 return self._pool_forward_once(
                     cand, path, model, payload, body, t0, cproviders,
                     engines_cfg, upstreams_cfg, remaining,
-                    resp_mode=resp_mode,
+                    resp_mode=resp_mode, resp_original=resp_original,
                     local_engine_id=_pf_local_engine(cand))
             except Exception:
                 # 终审 I7 保守语义的腐坏防线：落笔后异常 → committed 形态
