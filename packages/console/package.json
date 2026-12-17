@@ -9,8 +9,7 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "vite build && npm run build:islands",
-    "build:islands": "node scripts/build-islands.mjs",
+    "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
