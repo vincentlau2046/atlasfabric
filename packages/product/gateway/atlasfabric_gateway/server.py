@@ -652,6 +652,22 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                      else _scrub_pool_summary_models(pool_summary)),
                        provider=provider, direction=direction)
 
+        def _snapshot_hook(self) -> None:
+            """Q09 T2（0.1.44）：管理面配置提交成功钩子——滚动快照
+            backups/last-good（非 secrets，R-O4-7 同则）。失败只发射
+            warning 不阻断提交（快照是保险，不是事实源）。"""
+            try:
+                from . import config_snapshots
+                if config_snapshots.snapshot_last_good(root) is None:
+                    self._emit("config", "warning", None, None,
+                               "config_snapshot_failed",
+                               "最近有效配置快照失败（不阻断提交）", "")
+            except Exception as exc:  # noqa: BLE001 — 钩子绝不阻断提交
+                self._emit("config", "warning", None, None,
+                           "config_snapshot_failed",
+                           "最近有效配置快照异常（不阻断提交）",
+                           f"error={type(exc).__name__}")
+
         def _emit(self, category: str, severity: str, model, status_code,
                   message: str, possible_cause: str, detail: str | None = None) -> None:
             # ③-3 异常发射点：只带元数据（model/status/code），不带请求体与密钥；
@@ -722,6 +738,22 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path == "/admin/oauth/accounts":
                 # 块10 O4 S2：OAuth 账号掩码清单（R-O4-2：绝不含 token 明文）
                 self._json(200, {"accounts": oauth_mod.list_account_statuses(root)},
+                           headers={"Cache-Control": "no-store"})
+            elif path == "/admin/config/export":
+                # Q09 T2（0.1.44）：只读脱敏导出（redacted_export 复用）——
+                # profiles 明文可携（无凭据值）/bindings 只出形状/keys+secrets
+                # 只出指纹；零明文门禁钉 test_config_snapshots。
+                if not self._guard_local():
+                    return
+                from . import config_diff
+                self._json(200, config_diff.redacted_export(root),
+                           headers={"Cache-Control": "no-store"})
+            elif path == "/admin/config/snapshots":
+                # Q09 T2：最近有效配置快照清单（rolling 5）。
+                if not self._guard_local():
+                    return
+                from . import config_snapshots
+                self._json(200, {"snapshots": config_snapshots.list_snapshots(root)},
                            headers={"Cache-Control": "no-store"})
             elif path == "/admin/quota":
                 # 块10 O4 S4：全 provider/账号余量视图（60s TTL 缓存；探针
@@ -1087,6 +1119,47 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._eng_call(lambda: self._reconcile_with_packs())
             elif path == "/admin/ops/reset":
                 self._eng_call(lambda: mgr.reset(config.read_engines(root)["engines"]))
+            elif path == "/admin/config/diff":
+                # Q09 T2：只读差异预览——body {local, other}（两份脱敏导出形）
+                # → config_diff.diff_export 行数组（纯函数面，服务端不落盘）。
+                if not self._guard_local():
+                    return
+                from . import config_diff
+                try:
+                    payload = json.loads(self._read_body())
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid_json"})
+                    return
+                local, other = payload.get("local"), payload.get("other")
+                if not isinstance(local, dict) or not isinstance(other, dict):
+                    self._json(400, {"error": "invalid_config",
+                                     "issues": ["local/other must be export objects"]})
+                    return
+                self._json(200, {"diff": config_diff.diff_export(local, other)},
+                           headers={"Cache-Control": "no-store"})
+            elif path == "/admin/config/restore":
+                # Q09 T2：最近有效配置恢复——CAS 预检（current revisions 与
+                # expected 同键同值）→ 快照三域覆盖 + 重建 .integrity.json
+                # 基线；零明文涉及（快照无 secrets）。冲突 409 如实回执。
+                if not self._guard_local():
+                    return
+                from . import config_snapshots
+                try:
+                    payload = json.loads(self._read_body())
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid_json"})
+                    return
+                name, expected = payload.get("snapshot"), payload.get("expected")
+                if not isinstance(name, str) or not isinstance(expected, dict):
+                    self._json(400, {"error": "invalid_config",
+                                     "issues": ["snapshot/expected required"]})
+                    return
+                result = config_snapshots.restore_snapshot(root, name, expected)
+                if result.get("restored"):
+                    self._snapshot_hook()
+                    self._json(200, result)
+                else:
+                    self._json(409 if "conflict" in result else 404, result)
             elif path == "/admin/security/enable":
                 self._handle_security_enable(self._read_body())
             elif path == "/admin/security/keys":
@@ -1265,6 +1338,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "current_revision": exc.current_revision})
                 return
             self._json(200, {"revision": revision})
+            self._snapshot_hook()
 
         def _handle_put_bindings(self, body: bytes) -> None:
             try:
@@ -1288,6 +1362,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "current_revision": exc.current_revision})
                 return
             self._json(200, {"revision": revision})
+            self._snapshot_hook()
 
         def _handle_put_keys(self, body: bytes) -> None:
             try:
@@ -1354,6 +1429,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "current_revision": exc.current_revision})
                 return
             self._json(200, {"revision": revision})
+            self._snapshot_hook()
 
         # ---------- 块1 T2：多域同代提交 ----------
         def _handle_put_config(self, body: bytes) -> None:
@@ -1594,6 +1670,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             self._json(200, {"revisions": meta["revisions"],
                              "instance": meta["instance"],
                              "config_version": meta["config_version"]})
+            self._snapshot_hook()
 
         # ---------- P2 安全深化：/admin/security/*（console schema.ts 契约） ----------
 
