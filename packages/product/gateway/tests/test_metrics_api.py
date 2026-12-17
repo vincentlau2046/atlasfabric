@@ -61,7 +61,9 @@ class AggregateMetricsTest(unittest.TestCase):
     def test_empty_rows_zero_shape(self):
         out = aggregate_metrics([], "1h", "2026-12-05T10:00:00Z", "2026-12-05T11:00:00Z")
         self.assertEqual(out["totals"], {"requests": 0, "errors": 0, "error_rate": 0.0,
-                                         "tokens_in": 0, "tokens_in_cached": 0, "tokens_out": 0})
+                                         "tokens_in": 0, "tokens_in_cached": 0, "tokens_out": 0,
+                                         "p50_ms": 0, "p95_ms": 0,
+                                         "ttft_p50_ms": None, "ttft_samples": 0})   # Q08 T1a 增键
         self.assertEqual(out["by_model"], [])
         self.assertEqual(out["by_status"], {"2xx": 0, "4xx": 0, "5xx": 0})
 
@@ -76,6 +78,43 @@ class AggregateMetricsTest(unittest.TestCase):
         self.assertEqual(out["totals"]["tokens_in"], 0)
         m = out["by_model"][0]
         self.assertIsNone(m["ttft_p50_ms"])  # 无 TTFT 数据 → None（不伪造）
+
+
+class GoldenGlobalQuantileTest(unittest.TestCase):
+    """Q08 T1a（F05-a，工作单 39cc）：totals 全局分位=窗口内全部有效原始
+    样本直算——黄金样本 A 90×100ms + B 10×1000ms → 全局 p50=100（绝非
+    by_model 加权 190）；无身份标签（凭据门剥离 by_model 后仍在场）。"""
+
+    def test_golden_sample_global_quantiles(self):
+        rows = ([_row("2026-12-12T00:00:00Z", "A", 200, 100, ttft_ms=100)
+                 for _ in range(90)]
+                + [_row("2026-12-12T00:00:00Z", "B", 200, 1000, ttft_ms=1000)
+                   for _ in range(10)])
+        stats = aggregate_metrics(rows, "7d",
+                                  "2026-12-05T00:00:00Z", "2026-12-12T00:00:00Z")
+        t = stats["totals"]
+        self.assertEqual(t["p50_ms"], 100)
+        self.assertEqual(t["p95_ms"], 1000)
+        self.assertEqual(t["ttft_p50_ms"], 100)
+        self.assertEqual(t["ttft_samples"], 100)
+        self.assertNotIn("model", t)   # totals 无身份标签
+
+    def test_ttft_missing_rows_null_and_sample_count_honest(self):
+        rows = [_row("2026-12-12T00:00:00Z", "A", 200, 50) for _ in range(3)]
+        stats = aggregate_metrics(rows, "1h",
+                                  "2026-12-12T00:00:00Z", "2026-12-12T01:00:00Z")
+        t = stats["totals"]
+        self.assertIsNone(t["ttft_p50_ms"])   # 缺失不伪造 0（既有纪律）
+        self.assertEqual(t["ttft_samples"], 0)
+        self.assertEqual(t["p50_ms"], 50)
+
+    def test_empty_rows_zero_shape_keeps_new_keys(self):
+        stats = aggregate_metrics([], "1h", "2026-12-12T00:00:00Z",
+                                  "2026-12-12T01:00:00Z")
+        t = stats["totals"]
+        self.assertEqual(t["p50_ms"], 0)
+        self.assertIsNone(t["ttft_p50_ms"])
+        self.assertEqual(t["ttft_samples"], 0)
 
 
 class Block11S3WindowBoundaryTest(unittest.TestCase):
@@ -168,6 +207,75 @@ _POOL_SUMMARY_FALLBACK = {
 def _pool_row(summary, duration_ms, ttft_ms, tin, tout):
     return {"pool_summary": summary, "duration_ms": duration_ms,
             "ttft_ms": ttft_ms, "tokens_in": tin, "tokens_out": tout}
+
+
+class DailySeriesEndpointTest(unittest.TestCase):
+    """Q08 T1b（#1 收口，工作单 39cc）：GET /api/metrics/daily?days=N——
+    本地时区自然日桶+空日补 0+连续序列+days 钳制（1..30 非法回退 7）+
+    no-store。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _get(self, query=""):
+        req = urllib.request.Request(
+            f"{self.gw.base_url}/api/metrics/daily{query}")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, dict(r.headers), json.loads(r.read())
+
+    def test_empty_root_returns_zero_filled_seven_days(self):
+        code, headers, body = self._get("")
+        self.assertEqual(code, 200)
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertEqual(len(body["days"]), 7)
+        self.assertEqual(body["days"][-1]["requests"], 0)   # 空日补 0
+        for d in body["days"]:
+            for k in ("date", "requests", "errors", "tokens_in",
+                      "tokens_in_cached", "tokens_out"):
+                self.assertIn(k, d)
+        # 连续递增日期（本地自然日）
+        from datetime import date as _d
+        ds = [_d.fromisoformat(x["date"]) for x in body["days"]]
+        self.assertEqual([(b - a).days for a, b in zip(ds, ds[1:])], [1] * 6)
+
+    def test_rows_bucket_by_local_day_and_gaps_filled(self):
+        # 三个自然日写入（含中间空日）：桶归本地日、空日 0、计数对
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        # 直接写生产日志库（GatewayFixture root data/requests.db）
+        log = RequestLog(self.gw.root / "data" / "requests.db")
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        now_utc = _dt.now(_tz.utc)
+        # 相对日期：两天前 2 行（同一本地日不同小时）+ 4 天前 1 行（中间空日）
+        stamps = [now_utc - _td(days=2, hours=1), now_utc - _td(days=2, hours=3),
+                  now_utc - _td(days=4, minutes=30)]
+        for ts in stamps:
+            with mock.patch.object(rl_mod, "now_iso",
+                                   return_value=ts.isoformat()):
+                log.record(route="/v1/chat/completions", model="a",
+                           upstream="u", status=200, duration_ms=10,
+                           request_bytes=1, response_bytes=1,
+                           tokens_in=5, tokens_out=2)
+        code, _h, body = self._get("?days=5")
+        self.assertEqual(code, 200)
+        days = {d["date"]: d for d in body["days"]}
+        self.assertEqual(len(body["days"]), 5)
+        # 计数面按本地时区桶——具体日期随宿主 TZ 漂移，断言聚合总量与桶数
+        self.assertEqual(sum(d["requests"] for d in body["days"]), 3)
+        self.assertEqual(sum(d["tokens_in"] for d in body["days"]), 15)
+        # 至少一个空日（3 行散在 ≤3 桶 < 5 天）
+        self.assertLessEqual(sum(1 for d in body["days"] if d["requests"] > 0), 3)
+
+    def test_days_clamped_and_invalid_falls_back_to_seven(self):
+        for q, want in (("?days=0", 7), ("?days=31", 7), ("?days=abc", 7),
+                        ("?days=1", 1), ("?days=30", 30)):
+            code, _h, body = self._get(q)
+            self.assertEqual(code, 200)
+            self.assertEqual(len(body["days"]), want, q)
 
 
 class Block11S3ByPoolTest(unittest.TestCase):

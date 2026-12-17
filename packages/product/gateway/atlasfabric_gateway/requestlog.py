@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+from datetime import date, datetime, timedelta, timezone
 import logging
 import os
 import sqlite3
 import threading
+import time
 from pathlib import Path
 
 from .config import now_iso
@@ -283,6 +285,44 @@ class RequestLog:
                 "by_model": by_model,
                 "by_status": by_status,
             }
+
+    def daily_series(self, days: int, *, now: float | None = None) -> list[dict]:
+        """Q08 T1b（0.1.43，#1 收口）：本地时区自然日逐日序列——连续 days
+        天（1..30），空日补 0，无身份标签（任何遥测权限形态可见，与 totals
+        同权）。行桶按行 ts 的本地日期归置（fromisoformat→astimezone 本地）；
+        cutoff=本地首日零点的 UTC 形（与存储轴同轴）。只读零副作用。"""
+        days = max(1, min(int(days), 30))
+        now_t = time.time() if now is None else now
+        today = date.fromtimestamp(now_t)
+        start_local = datetime.combine(today - timedelta(days=days - 1),
+                                       datetime.min.time())
+        cutoff = start_local.astimezone(timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%S+00:00")
+        buckets: dict[str, dict] = {}
+        for i in range(days):
+            d = (today - timedelta(days=days - 1 - i)).isoformat()
+            buckets[d] = {"date": d, "requests": 0, "errors": 0, "tokens_in": 0,
+                          "tokens_in_cached": 0, "tokens_out": 0}
+        with self._write_lock:
+            cur = self._conn.execute(
+                "SELECT ts, status, error, tokens_in, tokens_in_cached, tokens_out"
+                " FROM requests WHERE ts >= ?", (cutoff,))
+            for (ts, status, error, tin, tic, tout) in cur.fetchall():
+                try:
+                    d = datetime.fromisoformat(ts).astimezone().date().isoformat()
+                except ValueError:
+                    continue   # 畸形 ts 不炸序列（如实丢行）
+                b = buckets.get(d)
+                if b is None:
+                    continue   # 时钟漂移落到窗外（如实丢弃）
+                b["requests"] += 1
+                if (status or 0) >= 400 or error:
+                    b["errors"] += 1
+                b["tokens_in"] += tin or 0
+                b["tokens_in_cached"] += tic or 0
+                b["tokens_out"] += tout or 0
+        return [buckets[(today - timedelta(days=days - 1 - i)).isoformat()]
+                for i in range(days)]
 
     # by_pool 窗读行上限（S3b-3，安全评审四批 #1 轻缓解）：行上限常量
     # POOL_ROWS_MAX（模块级）；本方法超限取最近 N 行 + truncated 标志，

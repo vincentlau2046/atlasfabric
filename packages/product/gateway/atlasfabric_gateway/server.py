@@ -782,9 +782,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             (root / "gateway.lock").read_text(encoding="utf-8"))
                     except (OSError, ValueError):
                         lock_now = None
+                    # v0.1.42-1（Mac 抽查发现）：/proc Linux-only——darwin
+                    # 恒 False 假报「陈旧锁」诱导清活锁。复用 pid_alive
+                    # （os.kill(pid,0) 跨端，engines.py 既有单写口）。
                     holder_alive = bool(
                         lock_now and lock_now.get("pid")
-                        and Path(f"/proc/{lock_now['pid']}").exists())
+                        and engine_mod.pid_alive(lock_now["pid"]))
                     engines_cfg = config.read_engines(root)["engines"]
                     oauth_statuses = oauth_mod.list_account_statuses(root)
                     self._json(200, diag_mod.build_diagnostics(
@@ -950,6 +953,19 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     stats.pop("by_model", None)
                     stats["restricted_sections"] = ["by_pool", "by_model"]
                 self._json(200, stats,
+                           headers={"Cache-Control": "no-store"})
+            elif path == "/api/metrics/daily":
+                # Q08 T1b（0.1.43，#1 收口）：逐日趋势序列——本地自然日桶
+                # 连续 days 天（空日补 0）；只读+no-store；无身份标签（凭据
+                # 门不影响，与 totals 同权可见）。days 1..30，非法回退 7。
+                qd = parse_qs(urlsplit(self.path).query)
+                try:
+                    days = int((qd.get("days") or ["7"])[0])
+                except ValueError:
+                    days = 7
+                if not 1 <= days <= 30:
+                    days = 7
+                self._json(200, {"days": log.daily_series(days)},
                            headers={"Cache-Control": "no-store"})
             elif path == "/api/metrics/providers":
                 # 块10 O4 S6：provider 归属聚合（v6 provider 记账列；窗口

@@ -88,6 +88,16 @@ export function UsageWorkbench() {
   const metrics: MetricsWindow | undefined = metricsQ.data;
   const restricted = (metrics?.restricted_sections ?? []).includes("by_pool")
     || (metrics?.restricted_sections ?? []).includes("by_model");
+  // Q08 T2（0.1.43）：四态严格区分——请求失败/权限不足/空数据/正常有数
+  //（空数据 ≠ 需钥匙：受限与空是两件事）。
+  const usagePhase: "error" | "restricted" | "empty" | "ok"
+    = metricsQ.isError ? "error"
+    : restricted ? "restricted"
+    : !metrics || metrics.totals.requests === 0 ? "empty"
+    : "ok";
+  const USAGE_PHASE_TEXT = {
+    error: "请求失败", restricted: "权限不足（明细段需钥匙）",
+    empty: "空数据", ok: "正常有数" } as const;
   const requests: RequestRow[] = requestsQ.data?.requests ?? [];
   const requestRestricted = requestsQ.data?.restricted_sections?.includes("requests.detail") ?? false;
 
@@ -167,12 +177,12 @@ export function UsageWorkbench() {
             <div key={name} className="af-quota__card" data-testid={`quota-card-${name}`}>
               <span className="af-quota__title">{name}</span>
               {entry.probe != null && (
-                <span>探针余额：{typeof entry.probe === "object" ? JSON.stringify(entry.probe) : String(entry.probe)}</span>
+                <span>探针余额（依据=上游探针）：{typeof entry.probe === "object" ? JSON.stringify(entry.probe) : String(entry.probe)}</span>
               )}
               {(entry.accounts ?? []).map((a) => (
                 <span key={a.account_id} className="af-num">
                   {a.account_id} {a.expired ? <Badge tone="crit">expired</Badge> : <Badge tone="ok">OAuth 有效</Badge>}
-                  {a.window ? ` · 窗口 ${JSON.stringify(a.window)}` : ""}
+                  {a.window ? ` · 窗口（依据=OAuth 窗口视图）${JSON.stringify(a.window)}` : ""}
                 </span>
               ))}
             </div>
@@ -190,7 +200,24 @@ export function UsageWorkbench() {
         </div>
       </Card>
 
-      {restricted ? (
+      <div className="af-conn__row" style={{ justifyContent: "space-between" }}>
+        <span data-testid="usage-phase">
+          <Badge tone={usagePhase === "error" ? "crit" : usagePhase === "empty" ? "neutral" : "info"}>
+            {USAGE_PHASE_TEXT[usagePhase]}
+          </Badge>
+        </span>
+        <span className="af-sb__hint af-product__muted">
+          余额为阈值/余量口径（依据=上游探针或 OAuth 窗口视图）——无单价依据，
+          不折算实付金额。
+        </span>
+      </div>
+      {usagePhase === "error" ? (
+        <Card title="池聚合与模型分布">
+          <p className="af-product__muted" role="alert" data-testid="usage-metrics-error">
+            指标请求失败（/api/metrics）——请重试或检查网关。
+          </p>
+        </Card>
+      ) : restricted ? (
         <Card title="池聚合与模型分布">
           <p className="af-product__muted" data-testid="usage-degraded">
             接入钥匙后可见——池聚合（by_pool）与物理模型分布（by_model）属受限明细：
@@ -199,6 +226,11 @@ export function UsageWorkbench() {
         </Card>
       ) : (
         <>
+          {usagePhase === "empty" && (
+            <p className="af-product__muted" data-testid="usage-empty-note">
+              空数据：窗口内无请求（非权限问题——by_pool/by_model 明细在钥匙面照常可见）。
+            </p>
+          )}
           <Card title={<span data-testid="by-pool-title">模型池聚合性能（by_pool · 用户视角）</span>}>
             <div className="usage-scroll" tabIndex={0}><table className="af-table" data-testid="by-pool-table">
               <thead>
@@ -254,7 +286,7 @@ export function UsageWorkbench() {
         )}
         <div className="usage-scroll" tabIndex={0}><table className="af-table" data-testid="requests-table">
           <thead>
-            <tr><th></th><th>时间</th><th>路由</th><th>状态</th><th>耗时</th><th>TTFT</th><th>Tokens 入/出</th></tr>
+            <tr><th></th><th>时间</th><th>路由</th><th>状态</th><th>耗时</th><th>TTFT</th><th>Tokens 入/出</th><th>物理模型（落点）</th><th>方向</th></tr>
           </thead>
           <tbody>
             {requests.map((r, i) => (
@@ -266,7 +298,7 @@ export function UsageWorkbench() {
                 onToggle={() => setExpanded((e) => (e === i ? null : i))}
               />
             ))}
-            {requests.length === 0 && <tr><td colSpan={7}>窗口内暂无请求。</td></tr>}
+            {requests.length === 0 && <tr><td colSpan={9}>窗口内暂无请求。</td></tr>}
           </tbody>
         </table></div>
       </Card>
@@ -334,13 +366,16 @@ function FragmentRow({ index, row, expanded, onToggle }: {
         <td className="af-num">{fmtMs(row.duration_ms)}</td>
         <td className="af-num">{fmtMs(row.ttft_ms)}</td>
         <td className="af-num">{row.tokens_in ?? "—"} / {row.tokens_out ?? "—"}</td>
+        <td>{row.model ?? "—"}</td>
+        <td>{row.direction ?? "—"}</td>
       </tr>
       {expanded && ps && (
         <tr>
           <td colSpan={7}>
             <div className="af-product__output" data-testid={`request-trajectory-${index}`}>
               {`池 ${ps.pool ?? "—"} · outcome=${ps.outcome ?? "—"} · 尝试 ${ps.attempt_count ?? 0}`
-                + `（重试 ${ps.retry_count ?? 0}/兜底 ${ps.fallback_count ?? 0}）\n`}
+                + `（重试 ${ps.retry_count ?? 0}/兜底 ${ps.fallback_count ?? 0}）`
+                + (row.direction ? ` · direction=${row.direction}` : "") + "\n"}
               {(ps.attempts ?? []).map((a, i) => a && (
                 <span key={i}>
                   {`#${a.ordinal ?? i + 1} ${a.candidate_id ?? "—"} route=${a.route ?? "—"}`

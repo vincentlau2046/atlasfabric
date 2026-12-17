@@ -24,6 +24,7 @@ import {
   fetchPoolsView,
   type PoolCandidate,
 } from "../api/pools";
+import { fetchMetricsDaily } from "../api/af/metrics";
 import { fetchMetricsWithKey } from "../api/af/metrics";
 import {
   buildConnectSnippet,
@@ -107,6 +108,11 @@ export function StatusWorkbench() {
     refetchInterval: 15000,
   });
   const trendQs = { "1h": m1h, "24h": m24h, day: mDay, "7d": m7d };
+  // Q08 T2（0.1.43，#1 收口）：逐日趋势序列（本地自然日桶，空日补 0）
+  const dailyQ = useQuery({
+    queryKey: ["af-metrics-daily", 7],
+    queryFn: () => fetchMetricsDaily(7),
+  });
 
   const [target, setTarget] = useState<ConnectTarget>("claude-code");
   const [poolName, setPoolName] = useState("");
@@ -162,18 +168,26 @@ export function StatusWorkbench() {
     ? Math.round((one.totals.tokens_in_cached / one.totals.tokens_in) * 100)
     : null;
   const successRate = one ? Math.round((1 - one.totals.error_rate) * 100) : null;
-  // TTFT p50：totals 无全局分位——按 by_model 行请求量加权聚合（凭据门内段；
-  // restricted → 如实标「需钥匙」，不伪造）
+  // Q08 T2（F05-a 收口）：TTFT p50 直消费 totals 全局分位（0.1.43 起后端
+  // 全样本直算；by_model 加权平均的统计错误废止）。四态严格区分：
+  // 请求失败（isError）/权限不足（restricted_sections 显式）/空数据
+  // （requests===0 或无有效 ttft 样本 → 「—」绝不显示「需钥匙」）/正常有数。
+  const metricsPhase: "error" | "restricted" | "empty" | "ok"
+    = m1h.isError ? "error"
+    : (one?.restricted_sections?.length ?? 0) > 0 ? "restricted"
+    : !one || one.totals.requests === 0 ? "empty"
+    : "ok";
+  const PHASE_TEXT: Record<typeof metricsPhase, string> = {
+    error: "请求失败", restricted: "权限不足（部分段需钥匙）",
+    empty: "空数据", ok: "正常有数" };
   const ttftLabel = useMemo(() => {
-    const rows = one?.by_model;
-    if (!rows?.length) return "—（需钥匙）";
-    const totalReq = rows.reduce((acc, r) => acc + r.requests, 0);
-    const withTtft = rows.filter((r) => r.ttft_p50_ms != null);
-    if (!withTtft.length || !totalReq) return "—";
-    const weighted = withTtft.reduce((acc, r) => acc + (r.ttft_p50_ms as number) * r.requests, 0)
-      / withTtft.reduce((acc, r) => acc + r.requests, 0);
-    return `${Math.round(weighted)}ms（${withTtft.length} 模型加权）`;
-  }, [one]);
+    if (metricsPhase === "error") return "请求失败";
+    const t = one?.totals;
+    if (!t || t.requests === 0 || t.ttft_samples === 0 || t.ttft_p50_ms == null) {
+      return "—";   // 空数据：绝不显示「需钥匙」（totals 无凭据门）
+    }
+    return `${Math.round(t.ttft_p50_ms)}ms（${t.ttft_samples} 样本）`;
+  }, [one, metricsPhase]);
   const trendMax = Math.max(1, ...TREND_WINDOWS.map(({ window }) => trendQs[window].data?.totals.requests ?? 0));
 
   // Q05 引导卡：空目录（无已配置模型）且空池才出现；跳过后本浏览器不再出现
@@ -218,13 +232,19 @@ export function StatusWorkbench() {
 
 
       <div className="af-grid2">
-        <Card title="近 1h 流量">
+        <Card title="近 1h 流量" actions={
+          <span data-testid="metrics-phase">
+            <Badge tone={metricsPhase === "error" ? "crit" : metricsPhase === "empty" ? "neutral" : "info"}>
+              {PHASE_TEXT[metricsPhase]}
+            </Badge>
+          </span>
+        }>
           {one ? (
             <dl className="af-product__kv" data-testid="traffic-1h">
               <div><dt>请求</dt><dd className="af-num">{one.totals.requests}</dd></div>
               <div><dt>成功率</dt><dd className="af-num">{successRate}%</dd></div>
               <div><dt>Token 缓存命中率</dt><dd className="af-num">{cacheHit === null ? "—" : `${cacheHit}%`}</dd></div>
-              <div><dt>TTFT p50</dt><dd className="af-num">{ttftLabel}</dd></div>
+              <div><dt>TTFT p50</dt><dd className="af-num" data-testid="ttft-p50">{ttftLabel}</dd></div>
               <div><dt>错误率</dt><dd className="af-num">{(one.totals.error_rate * 100).toFixed(1)}%</dd></div>
             </dl>
           ) : (
@@ -232,7 +252,7 @@ export function StatusWorkbench() {
           )}
         </Card>
 
-        <Card title="近 7 天调用趋势">
+        <Card title="多窗口累计对比（1h/24h/今日/7d）">
           <div className="af-trend" data-testid="trend-strip">
             {TREND_WINDOWS.map(({ window, label }) => {
               const n = trendQs[window].data?.totals.requests ?? 0;
@@ -247,7 +267,33 @@ export function StatusWorkbench() {
               );
             })}
           </div>
-          <p className="af-product__muted">口径 = 网关窗口聚合（1h/24h/今日自然窗/7d）；逐日序列端点未提供。</p>
+          <p className="af-product__muted">口径 = 网关窗口聚合（各窗独立累计；非逐日序列）。</p>
+        </Card>
+
+        <Card title="近 7 日逐日趋势" data-testid="trend-daily-wrap">
+          {dailyQ.isError ? (
+            <p className="af-product__muted" role="alert">逐日趋势请求失败（/api/metrics/daily）。</p>
+          ) : (dailyQ.data?.days ?? []).length === 0 ? (
+            <p className="af-product__muted">空数据。</p>
+          ) : (
+            <div className="af-trend" data-testid="trend-daily">
+              {(dailyQ.data?.days ?? []).map((d) => {
+                const maxReq = Math.max(1, ...(dailyQ.data?.days ?? []).map((x) => x.requests));
+                return (
+                  <div key={d.date} className="af-trend__col"
+                    data-testid={`trend-daily-${d.date}`}>
+                    <div className="af-trend__barbox">
+                      <div className="af-trend__bar"
+                        style={{ height: `${Math.max(4, (d.requests / maxReq) * 100)}%` }} />
+                    </div>
+                    <span className="af-num af-trend__n">{d.requests}</span>
+                    <span className="af-trend__label">{d.date.slice(5)}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <p className="af-product__muted">口径 = /api/metrics/daily（本地自然日桶，空日补 0；#1 收口）。</p>
         </Card>
       </div>
 

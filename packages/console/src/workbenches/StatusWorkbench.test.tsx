@@ -1,7 +1,7 @@
 /* S7-① 网关总览工作台（O5 设计 §3.1）：硬件遥测条（darwin/linux 双形态 +
  * 降级）+ 一键接入卡（三目标/池选择//pool 前缀/剪贴板）+ 近 1h 流量 +
  * 近 7 天调用趋势 + 今日活跃模型分布（受限降级引导）。 */
-import { render, screen, waitFor } from "@testing-library/react";
+import { within, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -40,7 +40,8 @@ const EMPTY_POOLS = { instance: "i", config_version: "c", revision: 0, pools: {}
 
 const METRICS = (window: string, requests: number) => ({
   window, from_ts: null, to_ts: "2026-12-12T00:00:00Z",
-  totals: { requests, errors: 1, error_rate: 0.1, tokens_in: 100, tokens_in_cached: 25, tokens_out: 50 },
+  totals: { requests, errors: 1, error_rate: 0.1, tokens_in: 100, tokens_in_cached: 25, tokens_out: 50,
+            p50_ms: 120, p95_ms: 300, ttft_p50_ms: 90, ttft_samples: requests },   // Q08 T1a 增键
   by_status: { "2xx": requests - 1, "5xx": 1 },
 });
 
@@ -56,7 +57,7 @@ const METRICS_WITH_MODEL = {
 
 /** 按宿主形态 stub 全部端点。 */
 function stubGateway(opts: { host: unknown; pools?: unknown; metricsDay?: unknown; runtime?: unknown;
-                            catalog?: unknown }) {
+                            catalog?: unknown; daily?: unknown; metrics1h?: unknown; metricsFail?: boolean }) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
     const path = url.pathname;
@@ -64,8 +65,17 @@ function stubGateway(opts: { host: unknown; pools?: unknown; metricsDay?: unknow
     if (path === "/api/status") return jsonResponse({ name: "af", version: "0.1.2", started_at: "", upstreams: 0, requests_total: 0 });
     if (path === "/admin/pools") return jsonResponse(opts.pools ?? EMPTY_POOLS);
     if (path === "/admin/pools/catalog") return jsonResponse(opts.catalog ?? { local: [], cloud: [] });
+    if (path === "/api/metrics/daily") {
+      return jsonResponse(opts.daily ?? { days: Array.from({ length: 7 }, (_v, i) => {
+        const d = new Date(Date.now() - (6 - i) * 86400000).toISOString().slice(0, 10);
+        return { date: d, requests: i === 3 ? 0 : 5 + i, errors: 0, tokens_in: 10, tokens_in_cached: 2, tokens_out: 4 };
+      }) });
+    }
     if (path === "/api/engines") return jsonResponse(opts.runtime ?? { engines: {}, switch_target: null });
-    if (path === "/api/metrics" && url.searchParams.get("window") === "1h") return jsonResponse(METRICS("1h", 5));
+    if (path === "/api/metrics" && url.searchParams.get("window") === "1h") {
+      if (opts.metricsFail) return jsonResponse({ error: "boom" }, 500);
+      return jsonResponse(opts.metrics1h ?? METRICS("1h", 5));
+    }
     if (path === "/api/metrics" && url.searchParams.get("window") === "24h") return jsonResponse(METRICS("24h", 40));
     if (path === "/api/metrics" && url.searchParams.get("window") === "7d") return jsonResponse(METRICS("7d", 300));
     if (path === "/api/metrics" && url.searchParams.get("window") === "day") {
@@ -192,8 +202,9 @@ describe("S7-① 流量与趋势", () => {
     await waitFor(() => {
       expect(one.textContent).toContain("5");        // 近 1h 请求
       expect(one.textContent).toContain("TTFT p50");
-      // METRICS 无 by_model（restricted）→ 如实「需钥匙」不伪造
-      expect(one.textContent).toContain("需钥匙");
+      // Q08 T2：TTFT= totals 全局分位直算（无凭据门；by_model 加权废止）——
+      // METRICS fixture ttft_p50_ms=90 × ttft_samples=5
+      expect(one.textContent).toContain("90ms（5 样本）");
     });
     const trend = screen.getByTestId("trend-strip");
     expect(trend.textContent).toContain("300");      // 7d 总量
@@ -259,5 +270,65 @@ describe("Q05 首次接入引导卡", () => {
     renderBench();
     await screen.findByTestId("workbench-status");
     await waitFor(() => expect(screen.queryByTestId("onboarding-card")).toBeNull());
+  });
+});
+
+
+/* ── Q08 T2：四态区分 + TTFT 直消费 + 双趋势分离（0.1.43） ── */
+describe("Q08 指标四态与 TTFT 直消费", () => {
+  it("正常有数：TTFT= totals 直算值（by_model 加权废止）；phase=正常有数", async () => {
+    stubGateway({ host: DARWIN_HOST,
+      metrics1h: { ...METRICS("1h", 5),
+        totals: { requests: 100, errors: 1, error_rate: 0.01, tokens_in: 100,
+                  tokens_in_cached: 25, tokens_out: 50, p50_ms: 120, p95_ms: 300,
+                  ttft_p50_ms: 137, ttft_samples: 42 },
+        by_model: [{ model: "m-x", requests: 100, errors: 0, tokens_in: 1,
+                     tokens_in_cached: 0, tokens_out: 1, duration_sum_ms: 1,
+                     duration_p50_ms: 999, duration_p95_ms: 999,
+                     ttft_p50_ms: 999, ttft_p95_ms: 999 }] } });
+    renderBench();
+    expect(await screen.findByTestId("ttft-p50")).toHaveTextContent("137ms（42 样本）");
+    expect(screen.getByTestId("ttft-p50").textContent).not.toContain("加权");
+    expect(screen.getByTestId("metrics-phase")).toHaveTextContent("正常有数");
+  });
+
+  it("空数据：requests=0 → TTFT「—」绝不显示「需钥匙」；phase=空数据", async () => {
+    stubGateway({ host: DARWIN_HOST,
+      metrics1h: { ...METRICS("1h", 0),
+        totals: { requests: 0, errors: 0, error_rate: 0, tokens_in: 0,
+                  tokens_in_cached: 0, tokens_out: 0, p50_ms: 0, p95_ms: 0,
+                  ttft_p50_ms: null, ttft_samples: 0 } } });
+    renderBench();
+    expect(await screen.findByTestId("ttft-p50")).toHaveTextContent("—");
+    expect(screen.getByTestId("metrics-phase")).toHaveTextContent("空数据");
+  });
+
+  it("请求失败：metrics 500 → phase=请求失败", async () => {
+    stubGateway({ host: DARWIN_HOST, metricsFail: true });
+    renderBench();
+    // error 态 traffic-1h 不渲染（{one ? …} 守卫）——直接等 phase 稳态
+    await waitFor(() => expect(screen.getByTestId("metrics-phase")).toHaveTextContent("请求失败"));
+  });
+
+  it("权限不足：restricted_sections 显式 → phase=权限不足（TTFT totals 仍可见）", async () => {
+    stubGateway({ host: DARWIN_HOST,
+      metrics1h: { ...METRICS("1h", 5), restricted_sections: ["by_model", "by_pool"] } });
+    renderBench();
+    await screen.findByTestId("traffic-1h");
+    await waitFor(() => expect(screen.getByTestId("metrics-phase")).toHaveTextContent("权限不足"));
+    expect(screen.getByTestId("ttft-p50").textContent).toContain("ms");
+  });
+});
+
+describe("Q08 双趋势分离", () => {
+  it("近 7 日逐日趋势（daily 端点 7 桶含空日）与多窗口累计并存在位", async () => {
+    stubGateway({ host: DARWIN_HOST });
+    renderBench();
+    const daily = await screen.findByTestId("trend-daily");
+    expect(within(daily).getAllByTestId(/^trend-daily-\d{4}-\d{2}-\d{2}$/)).toHaveLength(7);
+    // 空日（i===3）也在场（空日补 0 断言——值为 0 的柱）
+    const zeroCol = within(daily).getAllByTestId(/^trend-daily-\d{4}-\d{2}-\d{2}$/)
+      .find((el) => el.textContent?.includes("0"));
+    expect(zeroCol).toBeDefined();
   });
 });

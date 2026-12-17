@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.43] - 2026-12-17
+
+- 产品包 0.1.43（Q08 指标可信度与观测增强，#171；含 v0.1.42-1 修复）：**真实全局分位（F05-a 收口）**——/api/metrics totals 增 p50_ms/p95_ms/ttft_p50_ms/ttft_samples（窗口全部原始样本直算，无身份标签不受凭据门隐藏；by_model 加权平均统计错误废止，黄金数学样本钉 90×100+10×1000→p50=100）；**逐日趋势序列（#1 收口）**——新只读端点 GET /api/metrics/daily?days=N（1..30 非法回退 7；本地时区自然日桶+空日补 0；no-store）；**控制台四态**——请求失败/权限不足/空数据（绝不误报需钥匙）/正常有数，TTFT 直消费 totals，双趋势分离（近 7 日逐日+多窗口累计对比）；**归属核对呈现（A09）**——请求表物理模型（落点）/direction（v7 列）列+轨迹展开 direction+余额依据显式标注（无单价不折算实付金额）；**v0.1.42-1**——诊断 holder_alive /proc Linux-only（darwin 假陈旧锁）复用 engines.py pid_alive 跨端修复+接线钉；**《指标字典》**——docs/architecture/metrics-dictionary.md 五端点口径单源。
+
 ## [0.1.42] - 2026-12-17
 
 - 产品包 0.1.42（Q05–Q07 首次接入/访问保护/自助诊断，#170）：**Q05 首次接入**——cmdStart JSON 增 `tray` 状态键（additive；缺省随启托盘/--no-tray 退出）+usage 提示；StatusWorkbench 首次接入引导卡（空目录且空池三入口+跳过记忆）；PoolsWorkbench F08 收口（空池+有模型=「从已配置模型快速创建首池」预填编辑器，无模型=三入口）；#/settings?import=1 导入深链。**Q06 访问保护（F06 收口）**——鉴权卡单一三态（本机免密调用中/已启用 API 密钥保护（N 把有效密钥）/密钥保护已开启·暂无有效密钥），矛盾并列（未初始化+已拦截）消除；按钮文案改口（语义零变更同写口）；生命周期钉（一次性回显/一键填入/刷新即清/localStorage 零明文/最后一把强提示）；known-limitations #8 重审维持保留。**Q07 自助诊断**——新只读端点 `GET /admin/diagnostics`（7 域：runtime/gateway/config_refs/engines/cloud/storage/tray；_guard_local+no-store+零副作用；异常项带 next_step）；cmdDoctor 网关运行时只读合并（与控制台同源一致）；控制台自助诊断卡（逐域+next_step 路由链接+[重新检查]）；reconcile/reset 显式隔离手动维护折叠区；故障注入三场景验收（端口占用/悬空引用/运行时缺失，零用户数据写入）。

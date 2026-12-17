@@ -2,6 +2,29 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.43（2026-12-17）（Q08 指标可信度与观测增强）
+
+### 新增
+- **真实全局分位（F05-a 收口）**：/api/metrics totals 增 p50_ms/p95_ms/
+  ttft_p50_ms/ttft_samples——窗口全部原始样本直算（无身份标签，凭据门不
+  影响）；by_model 加权平均统计错误废止（黄金样本：90×100ms+10×1000ms →
+  全局 p50=100）。
+- **逐日趋势序列（#1 收口）**：GET /api/metrics/daily?days=N（1..30 非法
+  回退 7；本地时区自然日桶+空日补 0；no-store 只读）；总览台「近 7 日逐日
+  趋势」卡与「多窗口累计对比」分离。
+- **控制台四态**：请求失败/权限不足/空数据（绝不误报「需钥匙」）/正常有数；
+  指标卡常驻 phase 徽章。
+- **《指标字典》**：docs/architecture/metrics-dictionary.md——五端点口径
+  单一事实源（窗口/样本/单位/刷新/缺失-受限-失败语义/费用估算规则）。
+
+### 变更
+- **v0.1.42-1（Mac 抽查从紧挂账）**：/admin/diagnostics holder_alive
+  /proc Linux-only（darwin 假「陈旧锁」）→ 复用 engines.py pid_alive
+  （os.kill 跨端）+接线钉。
+- UsageWorkbench：请求表增「物理模型（落点）/方向」（direction v7 列）列，
+  轨迹展开补 direction；余额依据显式标注（上游探针/OAuth 窗口视图；无单价
+  不折算实付金额）。
+
 ## 0.1.42（2026-12-17）（Q05–Q07 首次接入/访问保护/自助诊断）
 
 ### 新增

@@ -58,6 +58,7 @@ const REQUEST_ROWS = {
       duration_ms: 150, request_bytes: 10, response_bytes: 20, ttft_ms: 80,
       tokens_in: 10, tokens_in_cached: 0, tokens_out: 5,
       model: "lm-1", upstream: "127.0.0.1:9301", provider: null, key_name: "k1",
+      direction: "responses_native",
       pool_summary: {
         v: 1, pool: "fabric-a", protocol: "openai", requested_model: "lm-1",
         first_attempted: { candidate_id: "c1", provider: null, requested_model_id: "lm-1", actual_model_id: "lm-1" },
@@ -234,5 +235,56 @@ describe("S7-⑤ 异常与请求轨迹", () => {
     renderBench();
     const list = await screen.findByTestId("anomaly-list");
     await waitFor(() => expect(list.textContent).toContain("model"));
+  });
+});
+
+
+/* ── Q08 T2：四态+归属核对呈现（0.1.43） ── */
+describe("Q08 UsageWorkbench 四态", () => {
+  it("正常有数：phase=正常有数；请求表带 direction 与物理模型列", async () => {
+    stubAll();
+    renderBench();
+    await screen.findByTestId("usage-phase");
+    await waitFor(() => expect(screen.getByTestId("usage-phase")).toHaveTextContent("正常有数"));
+    const table = screen.getByTestId("requests-table");
+    expect(table.textContent).toContain("responses_native");
+    expect(table.textContent).toContain("lm-1");
+    expect(table.textContent).toContain("方向");
+  });
+
+  it("空数据 ≠ 需钥匙：requests=0 → 空数据注记（明细照常可见）", async () => {
+    stubAll({ metrics: { window: "24h", from_ts: null, to_ts: "t",
+      totals: { requests: 0, errors: 0, error_rate: 0, tokens_in: 0,
+                tokens_in_cached: 0, tokens_out: 0, p50_ms: 0, p95_ms: 0,
+                ttft_p50_ms: null, ttft_samples: 0 },
+      by_status: { "2xx": 0 } } });
+    renderBench();
+    await waitFor(() => expect(screen.getByTestId("usage-phase")).toHaveTextContent("空数据"));
+    expect(screen.getByTestId("usage-empty-note").textContent).toContain("非权限问题");
+  });
+
+  it("请求失败：metrics 500 → 请求失败卡", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const path = new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname;
+      if (path === "/api/metrics") return jsonResponse({ error: "x" }, 500);
+      if (path === "/api/requests") return jsonResponse(REQUEST_ROWS);
+      if (path === "/admin/quota") return jsonResponse(QUOTA);
+      if (path === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
+      if (path === "/admin/anomalies") return jsonResponse([]);
+      return jsonResponse({}, 404);
+    }));
+    renderBench();
+    await waitFor(() => expect(screen.getByTestId("usage-phase")).toHaveTextContent("请求失败"));
+    expect(screen.getByTestId("usage-metrics-error")).toBeInTheDocument();
+  });
+
+  it("余额依据标注：探针卡与脚注（无单价不折算实付）", async () => {
+    stubAll();
+    renderBench();
+    const cards = await screen.findByTestId("quota-cards");
+    await waitFor(() => expect(cards.textContent).toContain("依据=上游探针"));   // 等 quota 数据稳态
+    // 脚注在 phase 行（quota-cards 外）——无单价依据不折算实付金额
+    expect(screen.getByTestId("usage-phase").parentElement?.textContent ?? "")
+      .toContain("不折算实付金额");
   });
 });
