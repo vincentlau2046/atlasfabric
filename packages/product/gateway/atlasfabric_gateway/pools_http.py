@@ -152,6 +152,25 @@ def _openai_responses_path(base_url: str) -> str:
     return "/responses" if stripped.endswith("/v1") else "/v1/responses"
 
 
+def _annotate_responses_transport(decisions, pool_body, runtime) -> None:
+    """Q38 T3：逐候选 responses 传输面标注（D-Q38-1 传输分流的可视化——
+    选择语义不变）：native=provider 声明 responses 直发（原形出站），
+    bridge=responses 入站经 chat 桥（现状语义）。本地/profile 候选恒
+    bridge（responses 入站经 chat 映射）。消费方=池控编排抽屉
+    （limitations #2 处置升级：transport 盲区消除，选择复用保留）。"""
+    by_id = {}
+    for c in (pool_body.get("candidates") or []):
+        if isinstance(c, dict) and c.get("id"):
+            by_id[c["id"]] = c
+    native = getattr(runtime, "responses_native", frozenset())
+    for d in decisions if isinstance(decisions, list) else []:
+        if not isinstance(d, dict):
+            continue
+        c = by_id.get(d.get("candidate_id")) or {}
+        d["responses_transport"] = (
+            "native" if c.get("provider") in native else "bridge")
+
+
 def responses_state_reject(body):
     """状态门禁：非空 previous_response_id → 拒绝消息（fail-closed）；
     缺省/None/空串 → None 放行。空白串视同非空（网关无会话状态库）。"""
@@ -1192,7 +1211,12 @@ class PoolsHandlersMixin:
         sel = pools_mod.select_pool(
             {**pool_body, "name": pool_name}, cand_view.get(pool_name, {}),
             pools_mod.RequestRequirements(protocol, vision=vision), runtime)
-        self._json(200, sel.as_dict())
+        out = sel.as_dict()
+        # Q38 T3：逐候选 responses 传输面标注（D-Q38-1 选择不变，transport
+        # 事实化——limitations #2 处置升级）
+        _annotate_responses_transport(out.get("decisions") or [], pool_body,
+                                      runtime)
+        self._json(200, out)
 
     def _handle_pools_status(self) -> None:
         """块4 T3：全池双协议决策表（同一选择函数；T5 接入 self.deps.mgr 运行态）。"""
@@ -1300,9 +1324,13 @@ class PoolsHandlersMixin:
         sel = pools_mod.select_pool(
             {**pool_body, "name": model}, cand_view.get(model, {}),
             pools_mod.RequestRequirements(protocol, vision=vision), runtime)
+        out = sel.as_dict()
+        # Q38 T3：逐候选 responses 传输面标注（同 dry-run，D-Q38-1）
+        _annotate_responses_transport(out.get("decisions") or [], pool_body,
+                                      runtime)
         self._json(200, {"model": model, "protocol": protocol,
                          "resolution": [],
-                         "pools": {model: {**sel.as_dict(),
+                         "pools": {model: {**out,
                                            "candidates_view":
                                            cand_view.get(model, {})}}})
 

@@ -244,5 +244,52 @@ class NonNativeBridgeParityTest(_ResponsesDispatchBase):
         self.assertNotIn("input", up_body)
 
 
+# ---------- T3：dry-run/explain 逐候选 responses_transport 标注 ----------
+
+class TransportAnnotationTest(_ResponsesDispatchBase):
+    """T3：混合池 dry-run/explain 决策行带 responses_transport
+    （native=provider 声明直发 / bridge=chat 桥）——D-Q38-1 选择不变。"""
+
+    provider_id = "prov-nat"
+
+    def test_dry_run_and_explain_annotate(self):
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {
+                "prov-nat": {"enabled": True, "native_responses": True,
+                             "openai_base": "https://nat.example/v1",
+                             "anthropic_base": None,
+                             "enabled_models": ["resp-model"],
+                             "model_specs": {}, "aliases": {}},
+                "prov-std": {"enabled": True,
+                             "openai_base": "https://std.example/v1",
+                             "anthropic_base": None,
+                             "enabled_models": ["resp-model"],
+                             "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, 0)
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 1,
+                          "pools": {"fabric-web": _pool(candidates=[
+                              {"id": "c1", "priority": 1, "kind": "cloud",
+                               "provider": "prov-nat",
+                               "model_id": "resp-model"},
+                              {"id": "c2", "priority": 2, "kind": "cloud",
+                               "provider": "prov-std",
+                               "model_id": "resp-model"}])}})
+        self.assertEqual(code, 200, out)
+        code, out = call(f"{self.gw.base_url}/admin/pools/dry-run", "POST",
+                         {"pool": "fabric-web", "protocol": "openai"})
+        self.assertEqual(code, 200, out)
+        dec = {d["candidate_id"]: d.get("responses_transport")
+               for d in out["decisions"]}
+        self.assertEqual(dec, {"c1": "native", "c2": "bridge"})
+        code, out = call(f"{self.gw.base_url}/admin/routing/explain"
+                         "?model=fabric-web")
+        self.assertEqual(code, 200, out)
+        entry = out["pools"]["fabric-web"]
+        dec = {d["candidate_id"]: d.get("responses_transport")
+               for d in entry["decisions"]}
+        self.assertEqual(dec, {"c1": "native", "c2": "bridge"})
+
+
 if __name__ == "__main__":
     unittest.main()
