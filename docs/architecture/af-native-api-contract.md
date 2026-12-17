@@ -1,0 +1,77 @@
+# AF 原生域契约源（af-native-api-contract）
+
+**定位（A02 收口，0.1.44/Q09）**：本文件是 AtlasFabric **AF 原生端点族的单一事实源**——
+迁移自 IF 的槽位面（profiles/bindings/keys/engines/packs/security/cloud）与推理代理面
+（`/v1/*`、`/pool/<name>/v1/*`）不在此列，各自契约见 `slot-11-routing.md`、
+`slot-12-config.md`、`providers-contract.md` 与 IF 冻结快照 `api-spec/openapi.yaml`
+（IF 侧不再扩写，AF 原生族只登载于此）。
+
+**防漏登钉**：`packages/product/gateway/tests/test_af_native_contract.py` 从
+`server.py` 的 `do_GET`/`do_POST` 分派提取 `path == "…"` / `path.startswith("…")`
+路由字面，与本文档登载集**双向比对**——AF 原生族新增端点未登载即红，文档幽灵行
+（源码已不存在的端点）同样红。本文档表格行格式即解析契约：
+`| `路径` | 方法 | 门 | 语义 | 实现锚点 |`（方法列只允许 `GET`/`PUT`/`POST` 及其 `+` 组合）。
+
+**门语义（全域统一）**：
+- 管理写（POST/PUT/DELETE）：`_guard_local` 逐请求校验 Host/Origin 须回环
+  （终审 C4：0.1.x admin 无鉴权，回环 + 本机控制台裁定；浏览器跨源 CSRF 为主要残面）；
+- 管理读（GET）：依赖网关仅绑定回环；响应带 `Cache-Control: no-store` 者在表中标注；
+- `/api/metrics*` 只读可见性不受凭据门影响（Q08 裁决：指标无身份标签）。
+
+## /admin/pools（块4 模型池域，R2 唯一池写者 = 管理API）
+
+| 路径 | 方法 | 门 | 语义 | 实现锚点 |
+|---|---|---|---|---|
+| `/admin/pools` | GET+PUT | 读=回环绑定；写=_guard_local | GET 池域管理读（全保真 + revision + 版本代，与三域 GET 同形）；PUT 池域 CAS 全量替换（唯一池写者 R2；同一校验器，错误形状与 validate 一致） | `_handle_put_pools`（server.py） |
+| `/admin/pools/status` | GET | 回环绑定 | 全池双协议决策表（同一选择函数 R2，零副作用） | `_handle_pools_status` |
+| `/admin/pools/catalog` | GET | 回环绑定 | 候选选择源：engines 声明 + cloud 启用模型 + profiles 声明（结构面，无 base/凭据字段；S5 D4） | do_GET 内联（server.py） |
+| `/admin/pools/validate` | POST | _guard_local | 只验不写（与 PUT 同一校验器、同一错误形状） | `_handle_validate_pools` |
+| `/admin/pools/dry-run` | POST | _guard_local | 真实选择函数的零副差别名（R2） | `_handle_pools_dry_run` |
+| `/admin/pools/servable-models` | POST | _guard_local | 管理面池可服务清单投影（与数据面发现同视图；0.1.29 F05） | `_handle_pools_servable_models` |
+| `/admin/pools/real-test` | POST | _guard_local | 管理面实发测试——显式触发、1-token 强制、走池路径全链（0.1.30 MP08，#133 契约已批） | `_handle_pools_real_test` |
+
+## /admin/diagnostics（Q07 自助诊断，0.1.42）
+
+| 路径 | 方法 | 门 | 语义 | 实现锚点 |
+|---|---|---|---|---|
+| `/admin/diagnostics` | GET | 回环绑定；no-store | 只读自助诊断 7 域——零副作用纯读（文件读+内存投影，不 spawn 不写盘）；异常项带 next_step；诊断自身故障 500 如实浮出 | `diagnostics.build_diagnostics` |
+
+## /admin/oauth（块10 O4 S2，OAuth 账号域）
+
+| 路径 | 方法 | 门 | 语义 | 实现锚点 |
+|---|---|---|---|---|
+| `/admin/oauth/accounts` | GET | 回环绑定；no-store | OAuth 账号掩码清单（R-O4-2：绝不含 token 明文） | `oauth.list_account_statuses` |
+| `/admin/oauth/login/<provider>` | GET | 回环绑定 | OAuth Device 授权流状态查询（掩码设备码面） | `_handle_oauth_login_status` |
+| `/admin/oauth/login` | POST | _guard_local | 发起 OAuth Device 授权流（掩码设备码面返回） | `_handle_oauth_login` |
+
+## /admin/quota（块10 O4 S4，余量视图）
+
+| 路径 | 方法 | 门 | 语义 | 实现锚点 |
+|---|---|---|---|---|
+| `/admin/quota` | GET | 回环绑定；no-store | 全 provider/账号余量视图（60s TTL 缓存；探针失败 = 该源无数据不误报 0） | `_quota_store.view` |
+| `/admin/quota/refresh` | POST | _guard_local | 强制刷余量视图（绕过 60s TTL） | `_quota_store.view(force=True)` |
+
+## /admin/config（配置域管理面；三域单域 PUT 见 slot-12-config.md）
+
+| 路径 | 方法 | 门 | 语义 | 实现锚点 |
+|---|---|---|---|---|
+| `/admin/config` | PUT | _guard_local | profiles/bindings/keys 三域同代组合提交（CAS 序 profiles→bindings→keys，凭据发布域最后落笔；F2 半代回滚；跨域 binding→profile 校验锁内终审） | do_PUT 内联（server.py） |
+| `/admin/config/version` | GET | 回环绑定；no-store | 轻量版本端点——实例标识 + 三域 revision + integrity 逐域诊断（ok/unknown/external_*/corrupted）；损坏域不炸端点（degraded 令牌） | `_generation_meta_locked` |
+| `/admin/config/export` | GET | 回环绑定；no-store | 只读脱敏导出（Q09）：profiles 明文可携（无凭据值）/bindings 只出形状/keys+secrets 只出指纹；零明文门禁钉 test_config_snapshots | `config_diff.redacted_export` |
+| `/admin/config/snapshots` | GET | 回环绑定；no-store | 最近有效配置快照清单（Q09：提交成功钩子滚动保留 5 份，mtime 降序） | `config_snapshots.list_snapshots` |
+| `/admin/config/diff` | POST | _guard_local | 两份脱敏导出的差异预览（Q09）：body `{local, other}` → 差异行数组（纯函数面，服务端不落盘）；新增=local 独有、移除=other 独有 | `config_diff.diff_export` |
+| `/admin/config/restore` | POST | _guard_local | 最近有效配置恢复（Q09）：CAS 预检（current revisions vs expected）→ 快照三域覆盖 + 重建 `.integrity.json` 基线；冲突 409 如实回执；快照无 secrets（零明文不涉及） | `config_snapshots.restore_snapshot` |
+
+## /api/metrics（Q08 指标可信度 + provider 归属）
+
+| 路径 | 方法 | 门 | 语义 | 实现锚点 |
+|---|---|---|---|---|
+| `/api/metrics/daily` | GET | 回环绑定；no-store | 逐日趋势序列（Q08 #1 收口）：本地自然日桶连续 days 天（空日补 0）；days 1..30 非法回退 7；无身份标签 | `requestlog.daily_series` |
+| `/api/metrics/providers` | GET | 回环绑定；no-store | provider 归属聚合（v6 记账列）：窗口 24h\|7d\|30d 非法回退 24h + cloud.json `budget_warning` 越线标注（仅标注不熔断）；口径 = 窗口 tokens_in+tokens_out（无价格数据，fixture 脱敏红线） | do_GET 内联（server.py） |
+
+## 变更规程
+
+1. 新增/修改 AF 原生族端点 → **先改本文档对应族表**（含方法、门、一句语义、实现锚点）；
+2. 同 PR 内 `test_af_native_contract.py` 必须绿（提取集 ⇄ 登载集双向一致）；
+3. 语义破坏性变更须在表行尾追加版本注记（如「0.1.44 起 CAS 恢复 409」），
+   不改写历史行语义。

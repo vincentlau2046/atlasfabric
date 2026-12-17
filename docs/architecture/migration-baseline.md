@@ -38,7 +38,7 @@
 | ID | 状态 | 依据/窗口 |
 |---|---|---|
 | A01 | **已关闭** | 0.1.x 发布链 SOP 化：npm `@atlaswork/atlasfabric` 双端验收（tar 层判据）+干净环境装机 start-then-check 四态三验（0.1.39 实证）；单安装物含网关+控制台 |
-| A02 | 主体已关闭；残余 → **v0.1.44（Q09）** | IF 冻结（8c9f490）；AF 契约单源 providers-contract v1.7 + pools_http 实现面；「AF 原生域契约源裁决」残余随 Q09 |
+| A02 | **已关闭（0.1.44）**：AF 原生域契约源裁决落地——`docs/architecture/af-native-api-contract.md` 单一事实源（pools/diagnostics/oauth/quota/config/metrics-daily+providers 族逐端点：方法/门/语义/实现锚点）+ 防漏登钉 `test_af_native_contract.py`（源码分派字面提取 ⇄ 文档登载集双向比对，方法列同钉） | IF 冻结（8c9f490）；providers-contract v1.7 与 slot-11/12 各管其面；新增 AF 原生端点未登载即红 |
 | A03 | **已关闭** | 0.1.35 Q03 池写面 + provider-models 单写口校验前置 fail-closed（0.1.40 #163）+ PoolsWorkbench 同代 raw+revision |
 | A04 | **已关闭（0.1.41）**：旧岛退订尾巴随 islands/* 下线核销（#169 f97c6ab 删 src/islands 21 文件+vite-env 岛桥死声明；退订面不复存在） | grep 全仓零 islands 残留；tsc/vitest/build 绿 |
 | A05 | **已关闭** | console 独立整页应用（六工作台 + e2e 四视口×双主题门禁）；网关伺服 dist |
