@@ -93,6 +93,23 @@ export function PoolsWorkbench() {
     } });
   };
 
+  // Q05/F08（0.1.42 T1b）：空池+有已配置模型 → 预填目录候选打开编辑器
+  //（确认保存走既有 CAS 写口；候选构建复用目录键单写口 helper）
+  const quickCreate = () => {
+    if (!poolsQ.data) return;
+    const cands = catalogKeys
+      .map((k, i) => candidateFromCatalogKey(k, `c${i + 1}`, i + 1))
+      .filter((c): c is PoolCandidate => c !== null);
+    setEditError("");
+    setEditing({ revision: poolsQ.data.revision, draft: {
+      name: "first-pool", isNew: true,
+      def: {
+        enabled: true, strategy: "priority_failover", allowed_locations: ["local", "cloud"],
+        allow_cross_location: false, max_attempts: 3, deadline_ms: 60000, candidates: cands,
+      },
+    } });
+  };
+
   const [search, setSearch] = useState("");
   const [degradedOnly, setDegradedOnly] = useState(false);
   const [drawerPool, setDrawerPool] = useState<string | null>(null);
@@ -340,9 +357,29 @@ export function PoolsWorkbench() {
         ) : poolsQ.isPending ? (
           <p className="af-product__muted">加载中…</p>
         ) : visibleNames.length === 0 ? (
-          <p className="af-product__muted">
-            {names.length === 0 ? "点击「新建模型池」，选择模型并排列调用顺序。" : "无匹配行（调整搜索/筛选）。"}
-          </p>
+          names.length === 0 ? (
+            // Q05/F08（0.1.42）：空池态按目录有无模型分两分支
+            <div className="af-product__form" data-testid="pools-empty-state">
+              {catalogKeys.length > 0 ? (
+                <>
+                  <p className="af-product__muted">已配置 {catalogKeys.length} 个模型——一键预填创建首池。</p>
+                  <button type="button" className="af-btn af-btn--primary" data-testid="pools-quick-create"
+                    onClick={quickCreate}>从已配置模型快速创建首池</button>
+                </>
+              ) : (
+                <>
+                  <p className="af-product__muted">尚无可路由模型——先接入模型来源：</p>
+                  <span className="af-conn__row">
+                    <a className="af-btn" href="#/cloud" data-testid="pools-empty-go-cloud">云端接入</a>
+                    <a className="af-btn" href="#/local" data-testid="pools-empty-go-local">本地推理</a>
+                    <a className="af-btn" href="#/settings?import=1" data-testid="pools-empty-go-import">导入配置</a>
+                  </span>
+                </>
+              )}
+            </div>
+          ) : (
+            <p className="af-product__muted">无匹配行（调整搜索/筛选）。</p>
+          )
         ) : (
           <div className="af-sb">
             {visibleNames.map((name) => {

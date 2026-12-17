@@ -88,6 +88,9 @@ test('test_start_status_stop_roundtrip', async () => {
     assert.equal(j.console_url, 'http://127.0.0.1:9188/');
     assert.equal(j.api_url, 'http://127.0.0.1:9188/v1');
     assert.ok(Number.isInteger(j.pid) && j.pid > 0);
+    // Q05（0.1.42 T1）：start JSON 增 tray 状态键（additive 兼容既有键）——
+    // 缺省随启托盘；--no-tray 显式退出方式如实回显
+    assert.equal(j.tray, true);
 
     const st = runCli(['status', '--root', root]);
     assert.equal(st.status, 0, `stderr=${st.stderr}`);
@@ -102,6 +105,77 @@ test('test_start_status_stop_roundtrip', async () => {
     assert.equal(st2.stdout.trim(), 'stopped');
   } finally {
     runCli(['stop', '--root', root]);  // 清理兜底（幂等）
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// Q07 故障注入验收（0.1.42 T3）：端口占用 + 运行时缺失（fresh root）→
+// doctor 如实报告 + next_step 指引；全程零用户数据写入。
+test('test_doctor_fault_hints_port_occupied_and_runtime_missing', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-fault-'));
+  const root = path.join(tmp, 'root');
+  fs.mkdirSync(root, { recursive: true });
+  const srv = net.createServer();
+  await new Promise((resolve) => srv.listen(9193, '127.0.0.1', resolve));
+  try {
+    const doc = runCli(['doctor', '--port', '9193', '--root', root], { ...devEnv() });
+    assert.equal(doc.status, 0, `stderr=${doc.stderr}`);
+    const j = JSON.parse(doc.stdout);
+    assert.equal(j.default_port_in_use, true);          // 场景①端口占用
+    assert.equal(j.runtime_marker_version, null);        // 场景③运行时缺失（fresh root 未起服）
+    assert.ok(j.root.present === true);
+    assert.equal(j.gateway_diagnostics, undefined);      // 未运行不伪造域
+    assert.match(j.next_step || '', /start/);            // 可解决问题的下一步指引
+  } finally {
+    srv.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// Q07（0.1.42 T3b）：doctor 网关运行时只读合并 /admin/diagnostics——
+// 7 域口径对齐；网关未跑时保留离线探测并给 next_step 提示。
+test('test_doctor_merges_gateway_diagnostics_when_running', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-doc-'));
+  const root = path.join(tmp, 'root');
+  const py = resolveDevPython();
+  assert.ok(py, 'dev python not found (ATLASFABRIC_PYTHON or uv 3.11)');
+  try {
+    const started = runCli(['start', '--port', '9191', '--root', root, '--no-tray'], { ...devEnv() });
+    assert.equal(started.status, 0, `stderr=${started.stderr}`);
+    const doc = runCli(['doctor', '--port', '9191', '--root', root], { ...devEnv() });
+    assert.equal(doc.status, 0, `stderr=${doc.stderr}`);
+    const dj = JSON.parse(doc.stdout);
+    assert.ok(dj.gateway_diagnostics, '运行时应合并 gateway_diagnostics');
+    for (const d of ['runtime', 'gateway', 'config_refs', 'engines', 'cloud', 'storage', 'tray']) {
+      assert.ok(dj.gateway_diagnostics.domains[d], `缺域 ${d}`);
+    }
+    const stop = runCli(['stop', '--root', root]);
+    assert.equal(stop.status, 0, `stderr=${stop.stderr}`);
+    const doc2 = runCli(['doctor', '--port', '9191', '--root', root], { ...devEnv() });
+    assert.equal(doc2.status, 0);
+    const dj2 = JSON.parse(doc2.stdout);
+    assert.equal(dj2.gateway_diagnostics, undefined);
+    assert.equal(dj2.lock.present, false);
+    assert.ok(dj2.default_port_in_use === false || typeof dj2.default_port_in_use === 'boolean');
+  } finally {
+    runCli(['stop', '--root', root]);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// Q05（0.1.42 T1）：--no-tray 启动 → start JSON tray=false（退出方式可见）
+test('test_start_no_tray_reports_tray_false', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-ntray-'));
+  const root = path.join(tmp, 'root');
+  const py = resolveDevPython();
+  assert.ok(py, 'dev python not found (ATLASFABRIC_PYTHON or uv 3.11)');
+  try {
+    const started = runCli(['start', '--port', '9190', '--root', root, '--no-tray'], { ...devEnv() });
+    assert.equal(started.status, 0, `stderr=${started.stderr}`);
+    const j = JSON.parse(started.stdout);
+    assert.equal(j.tray, false);
+  } finally {
+    runCli(['stop', '--root', root]);
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

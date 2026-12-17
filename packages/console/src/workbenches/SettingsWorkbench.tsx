@@ -35,7 +35,13 @@ export function SettingsWorkbench() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [issued, setIssued] = useState<string | null>(null);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  // Q05（0.1.42 T1b）：#/settings?import=1 深链 → 高级诊断折叠自动展开
+  //（引导卡/池空态三入口的「导入配置」落点）
+  const [advancedOpen, setAdvancedOpen] = useState(() => {
+    try {
+      return new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("import") === "1";
+    } catch { return false; }
+  });
   // 试验台内存会话密钥（S7-⑦ 同源：显式填入，不落存储）
   const [tryKey, setTryKey] = useState("");
 
@@ -80,15 +86,21 @@ export function SettingsWorkbench() {
 
   return (
     <div className="af-product" style={{ maxWidth: "none" }} data-testid="workbench-settings">
+      {/* Q06/F06（0.1.42 T2）：单一保护状态——矛盾并列（未初始化+已拦截）
+          消除；三态枚举：本机免密调用中 / 已启用 API 密钥保护（N 把有效
+          密钥）/ 密钥保护已开启 · 暂无有效密钥（即将全拦 warn）；存储可用性
+          等事实下沉 detail 行不再并列主态。 */}
       <Card title="鉴权与访问密钥" actions={<span data-testid="settings-auth-badges">
         {s && (
-          <>
-            <Badge tone={s.policy === "all" ? "info" : s.policy === "off" ? "warn" : "neutral"}>
-              {s.policy === "all" ? "全部请求鉴权" : s.policy === "off" ? "新策略关闭" : s.policy ?? "未设置"}
+          <span data-testid="settings-protection-status">
+            <Badge tone={!s.enforced ? "neutral" : (s.effective_keys ?? 0) > 0 ? "ok" : "warn"}>
+              {!s.enforced
+                ? "本机免密调用中"
+                : (s.effective_keys ?? 0) > 0
+                  ? `已启用 API 密钥保护（${s.effective_keys ?? 0} 把有效密钥）`
+                  : "密钥保护已开启 · 暂无有效密钥"}
             </Badge>
-            <Badge tone={s.active ? "ok" : "crit"}>{s.active ? "密钥存储可用" : "未初始化"}</Badge>
-            <Badge tone={s.enforced ? "ok" : "neutral"}>{s.enforced ? "已拦截" : "未拦截"}</Badge>
-          </>
+          </span>
         )}
       </span>}>
         {statusQ.isError && (
@@ -97,8 +109,11 @@ export function SettingsWorkbench() {
         {s && (
           <>
             <div className="af-conn__row">
-              <Button variant="primary" disabled={busy} onClick={() => void onEnable(true)}>开启鉴权</Button>
-              <Button disabled={busy} onClick={() => void onEnable(false)}>关闭新策略</Button>
+              {/* Q06：文案改口（语义零变更——同 /admin/security/enable 写口） */}
+              <Button variant="primary" disabled={busy} data-testid="settings-protection-enable"
+                onClick={() => void onEnable(true)}>启用 API 密钥保护</Button>
+              <Button disabled={busy} data-testid="settings-protection-disable"
+                onClick={() => void onEnable(false)}>允许本机免密调用</Button>
             </div>
             <p className="af-product__muted">开启前，请先为客户端配置有效密钥，避免调用中断。</p>
             <table className="af-table">
@@ -141,6 +156,9 @@ export function SettingsWorkbench() {
 
       <TryBench tryKey={tryKey} onKeyChange={setTryKey} />
 
+      {/* Q07（0.1.42 T3）：自助诊断只读状态卡——逐域 ok/items/next_step
+          （# 路由提示转链接）；[重新检查] refetch；与手动维护写操作显式分离 */}
+      <DiagnosticsCard />
       <Card title="高级诊断">
         <button type="button" className="af-fold__toggle" data-testid="settings-advanced-toggle"
           aria-expanded={advancedOpen}
@@ -154,7 +172,7 @@ export function SettingsWorkbench() {
               <Card title="配置导入">
                 <ImportCard />
               </Card>
-              <Card title="引擎域运维">
+              <Card title="手动维护（写操作——reconcile/reset 显式隔离区）">
                 <div className="af-conn__row">
                   <Button data-testid="settings-ops-reconcile"
                     onClick={() => void fetch("/admin/ops/reconcile", { method: "POST" }).catch(() => undefined)}>
@@ -283,6 +301,67 @@ function TryBench({ tryKey, onKeyChange }: {
       </div>
       {error && <p className="af-product__warn" role="alert" data-testid="try-error">{error}</p>}
       {output !== null && <pre className="af-try-output" data-testid="try-output">{output}</pre>}
+    </Card>
+  );
+}
+
+
+/** Q07（0.1.42 T3）：自助诊断只读状态卡——/admin/diagnostics 7 域呈现；
+ * [重新检查] refetch；next_step 以 # 开头者转控制台路由链接，其余为文本。
+ * 零写操作（写口在手动维护折叠区）。 */
+function DiagnosticsCard() {
+  const diagQ = useQuery({ queryKey: ["af-diagnostics"], queryFn: async () => {
+    const r = await fetch("/admin/diagnostics");
+    if (!r.ok) throw new Error(`API ${r.status}`);
+    return r.json() as Promise<{
+      generated_at: string;
+      ok: boolean;
+      domains: Record<string, { ok: boolean; items: { check: string; ok: boolean;
+                                          detail: string; next_step?: string }[] }>;
+    }>;
+  } });
+
+  return (
+    <Card title="自助诊断" actions={
+      <button type="button" className="af-btn" data-testid="settings-diagnostics-refresh"
+        onClick={() => void diagQ.refetch()}>[重新检查]</button>
+    }>
+      {diagQ.isError && (
+        <p className="af-product__muted" role="alert">
+          诊断不可用 — {apiErrorMessage(diagQ.error)}（网关未运行时请先 start；bin doctor 保留离线探测）
+        </p>
+      )}
+      {diagQ.data && (
+        <div data-testid="settings-diagnostics-card">
+          <p className="af-product__muted">
+            总体 {diagQ.data.ok ? "正常" : "存在异常项（见各域 next_step）"} ·
+            生成于 {diagQ.data.generated_at}
+          </p>
+          {Object.entries(diagQ.data.domains).map(([name, d]) => (
+            <div key={name} style={{ marginBottom: 8 }}>
+              <span className="af-md__title">
+                <Badge tone={d.ok ? "ok" : "warn"}>{name}</Badge>
+              </span>
+              {d.items.map((it, i) => {
+                const ns = it.next_step ?? "";
+                const hash = ns.indexOf("#");
+                const route = hash >= 0 ? ns.slice(hash).match(/#\/[a-z]+/)?.[0] : undefined;
+                return (
+                  <div key={`${name}-${i}`} className="af-conn__row">
+                    <span className="af-sb__hint af-product__muted">{it.check}</span>
+                    <span className="af-sb__hint">
+                      {it.ok ? "✓" : "✗"} {it.detail}
+                      {it.next_step && (route
+                        ? <>——<a href={route} data-testid={`diag-next-step-${name}`}>{ns.slice(ns.indexOf("#/"), (ns.indexOf("#/") + route.length))}</a>{ns.slice(ns.indexOf("#/") + route.length).replace(/^\)?[，。）]?/, "")}</>
+                        : <>——{ns}</>)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      )}
     </Card>
   );
 }

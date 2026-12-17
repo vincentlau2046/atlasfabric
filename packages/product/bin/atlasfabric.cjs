@@ -140,12 +140,16 @@ async function cmdStart(args) {
           child.stdout.destroy();
           child.stderr.destroy();
           child.removeAllListeners();
+          // Q05（0.1.42 T1）：tray 状态键（additive 兼容既有键）——缺省
+          // 随启托盘（tray=true）；--no-tray 显式退出方式（tray=false）。
+          // 无头环境网关侧托盘伴侣自检自跳过，此处回显的是启动意图。
           process.stdout.write(`${JSON.stringify({
             console_url: `http://${HOST}:${port}/`,
             api_url: `http://${HOST}:${port}/v1`,
             pid: child.pid,
             root,
             port,
+            tray: args.tray !== false,
           })}\n`);
           return;
         }
@@ -239,6 +243,23 @@ async function cmdDoctor(args) {
     default_port_in_use: await portInUse(port),
     runtime_marker_version: runtimeMarkerVersion({ root, runtime }), // Q13 T3（C2）：显式版本戳
   };
+  // Q07（0.1.42 T3b）：网关运行时（lock 持有者存活）→ 只读合并
+  // /admin/diagnostics（7 域口径单源）；未运行 → next_step 提示保持
+  // 离线探测形态（不伪造空域）。
+  if (out.lock.present && out.lock.holder_alive) {
+    try {
+      const r = await fetch(`http://${HOST}:${out.lock.port}/admin/diagnostics`, { signal: AbortSignal.timeout(5000) });
+      if (r.ok) {
+        out.gateway_diagnostics = await r.json();
+      } else {
+        out.gateway_diagnostics_error = `HTTP ${r.status}`;
+      }
+    } catch (e) {
+      out.gateway_diagnostics_error = String(e.message || e);
+    }
+  } else if (!out.lock.present) {
+    out.next_step = '网关未运行——atlasfabric start 起服后重跑 doctor（运行时将合并 /admin/diagnostics 7 域诊断）';
+  }
   process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
 }
 
@@ -283,7 +304,8 @@ async function main() {
   // 同名子命令直通（stdio 继承、退出码透传，与 init/config 同形）。
   if (cmd === 'tray') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'tray', ...raw], raw);
   if (cmd === 'open') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'open', ...raw], raw);
-  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|tray|open> [--port N] [--root R] [--no-tray]');
+  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|tray|open> [--port N] [--root R] [--no-tray]'
+    + '\n（start 缺省随启托盘伴侣；不需要时用 --no-tray 退出）');
 }
 
 main().catch((e) => fail(1, `启动器内部错误：${e && e.stack ? e.stack : e}`));

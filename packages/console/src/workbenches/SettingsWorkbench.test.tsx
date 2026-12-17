@@ -20,6 +20,8 @@ function stubAll(opts: {
   security?: unknown;
   posts?: { path: string; body: unknown }[];
   infer?: (path: string) => Response;
+  diag?: unknown;
+  diagCalls?: number[];
 } = {}) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
@@ -43,6 +45,24 @@ function stubAll(opts: {
     }
     if (path === "/admin/ops/reconcile" || path === "/admin/ops/reset") {
       return jsonResponse({ actions: [], stopped: [] });
+    }
+    if (path === "/admin/diagnostics") {
+      opts.diagCalls?.push(1);
+      return jsonResponse(opts.diag ?? {
+        generated_at: "2026-12-17T00:00:00+00:00", ok: false,
+        domains: {
+          runtime: { ok: true, items: [{ check: "gateway_version", ok: true, detail: "atlasfabric_gateway 0.1.41" }] },
+          gateway: { ok: true, items: [{ check: "lock_present", ok: true, detail: "lock pid=1 port=9200" }] },
+          engines: { ok: true, items: [{ check: "engines_config", ok: true, detail: "0 引擎" }] },
+          cloud: { ok: true, items: [{ check: "providers", ok: true, detail: "0 provider（启用 0）" }] },
+          storage: { ok: true, items: [{ check: "request_log_db", ok: true, detail: "在位" }] },
+          tray: { ok: true, items: [{ check: "tray_helper", ok: true, detail: "无头环境——自检自跳过" }] },
+          config_refs: { ok: false, items: [
+            { check: "pools_config_parses", ok: true, detail: "pools 配置解析 OK（1 池）" },
+            { check: "pool_reference_integrity", ok: false,
+              detail: "pool fabric-web 候选 c1 → cloud provider ghost 不存在",
+              next_step: "修正或删除悬空候选（#/settings）" } ] },
+        } });
     }
     return jsonResponse({}, 404);
   }));
@@ -146,5 +166,102 @@ describe("S7-⑥ 高级诊断（默认折叠）", () => {
     await waitFor(() => expect(posts.some((p) => p.path === "/admin/ops/reconcile")).toBe(true));
     await user.click(screen.getByTestId("settings-ops-reset"));
     await waitFor(() => expect(posts.some((p) => p.path === "/admin/ops/reset")).toBe(true));
+  });
+});
+
+
+/* ── Q05 导入深链（0.1.42 T1b）：#/settings?import=1 → 高级诊断自动展开 ── */
+describe("Q05 导入配置深链", () => {
+  it("#/settings?import=1 → settings-advanced 自动展开（ImportCard 可见）", async () => {
+    window.location.hash = "#/settings?import=1";
+    stubAll();
+    renderBench();
+    expect(await screen.findByTestId("settings-advanced")).toBeInTheDocument();
+    window.location.hash = "";
+  });
+});
+
+/* ── Q06 访问保护三态（0.1.42 T2，F06 收口） ── */
+describe("Q06 访问保护三态", () => {
+  it("enforced+有效密钥 → 单一状态「已启用 API 密钥保护（1 把有效密钥）」；矛盾并列消除；按钮文案改口且走既有写口", async () => {
+    const posts: { path: string; body: unknown }[] = [];
+    stubAll({ posts });
+    const user = userEvent.setup();
+    renderBench();
+    const st = await screen.findByTestId("settings-protection-status");
+    expect(st.textContent).toContain("已启用 API 密钥保护（1 把有效密钥）");
+    expect(st.textContent).not.toContain("未初始化");   // F06：矛盾并列消除
+    expect(st.textContent).not.toContain("已拦截");
+    // 按钮文案改口（语义零变更——同写口 /admin/security/enable）
+    await user.click(screen.getByTestId("settings-protection-enable"));
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/security/enable")).toBe(true));
+    await user.click(screen.getByTestId("settings-protection-disable"));
+    await waitFor(() => expect(posts.some((p) => p.path === "/admin/security/enable"
+      && (p.body as Record<string, unknown>).enforce === false)).toBe(true));
+  });
+
+  it("enforced+0 有效密钥 → 「密钥保护已开启 · 暂无有效密钥」（即将全拦提示）", async () => {
+    stubAll({ security: { active: true, policy: "all", enforced: true, key_count: 0, effective_keys: 0, keys: [] } });
+    renderBench();
+    const st = await screen.findByTestId("settings-protection-status");
+    expect(st.textContent).toContain("密钥保护已开启 · 暂无有效密钥");
+  });
+
+  it("未强制 → 「本机免密调用中」", async () => {
+    stubAll({ security: { active: true, policy: "off", enforced: false, key_count: 0, effective_keys: 0, keys: [] } });
+    renderBench();
+    const st = await screen.findByTestId("settings-protection-status");
+    expect(st.textContent).toContain("本机免密调用中");
+  });
+
+  it("签发回显刷新页面即清（不落 localStorage）", async () => {
+    stubAll();
+    const user = userEvent.setup();
+    const { unmount } = renderBench();
+    await user.click(await screen.findByTestId("settings-key-create"));
+    expect(await screen.findByTestId("settings-key-reveal").then((r) => r.textContent))
+      .toContain("sk-af-new-issued");
+    // 全部 localStorage 键值扫描：零明文
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)!;
+      expect(localStorage.getItem(k)).not.toContain("sk-af-new-issued");
+    }
+    unmount();
+    renderBench();   // 「刷新页面」= 全新挂载（React state 即签发态全部清空）
+    await screen.findByTestId("settings-auth-badges");
+    expect(screen.queryByTestId("settings-key-reveal")).toBeNull();
+  });
+
+  it("吊销最后一把 → confirm 强提示文案钉", async () => {
+    stubAll();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByTestId("settings-auth-badges");
+    await waitFor(() => expect(screen.getByTestId("settings-key-revoke-k1")).toBeInTheDocument());
+    await user.click(screen.getByTestId("settings-key-revoke-k1"));
+    expect(confirmSpy.mock.calls[0]?.[0]).toContain("最后一把有效密钥");
+    expect(confirmSpy.mock.calls[0]?.[0]).toContain("全部推理请求将 401");
+  });
+});
+
+
+/* ── Q07 自助诊断卡（0.1.42 T3） ── */
+describe("Q07 自助诊断卡", () => {
+  it("逐域渲染+异常项 next_step 可点击（# 路由转链接）+重新检查 refetch+写操作隔离手动维护", async () => {
+    const diagCalls: number[] = [];
+    stubAll({ diagCalls });
+    const user = userEvent.setup();
+    renderBench();
+    const card = await screen.findByTestId("settings-diagnostics-card");
+    expect(card.textContent).toContain("atlasfabric_gateway 0.1.41");
+    expect(card.textContent).toContain("cloud provider ghost 不存在");
+    const link = screen.getByTestId("diag-next-step-config_refs");
+    expect(link).toHaveAttribute("href", "#/settings");
+    // 重新检查 → 第二次拉取
+    await user.click(screen.getByTestId("settings-diagnostics-refresh"));
+    await waitFor(() => expect(diagCalls.length).toBe(2));
+    // 写操作隔离：reconcile/reset 仍在高级诊断折叠区内（默认不可见）
+    expect(screen.queryByTestId("settings-ops-reconcile")).toBeNull();
   });
 });

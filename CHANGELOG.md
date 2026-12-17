@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.42] - 2026-12-17
+
+- 产品包 0.1.42（Q05–Q07 首次接入/访问保护/自助诊断，#170）：**Q05 首次接入**——cmdStart JSON 增 `tray` 状态键（additive；缺省随启托盘/--no-tray 退出）+usage 提示；StatusWorkbench 首次接入引导卡（空目录且空池三入口+跳过记忆）；PoolsWorkbench F08 收口（空池+有模型=「从已配置模型快速创建首池」预填编辑器，无模型=三入口）；#/settings?import=1 导入深链。**Q06 访问保护（F06 收口）**——鉴权卡单一三态（本机免密调用中/已启用 API 密钥保护（N 把有效密钥）/密钥保护已开启·暂无有效密钥），矛盾并列（未初始化+已拦截）消除；按钮文案改口（语义零变更同写口）；生命周期钉（一次性回显/一键填入/刷新即清/localStorage 零明文/最后一把强提示）；known-limitations #8 重审维持保留。**Q07 自助诊断**——新只读端点 `GET /admin/diagnostics`（7 域：runtime/gateway/config_refs/engines/cloud/storage/tray；_guard_local+no-store+零副作用；异常项带 next_step）；cmdDoctor 网关运行时只读合并（与控制台同源一致）；控制台自助诊断卡（逐域+next_step 路由链接+[重新检查]）；reconcile/reset 显式隔离手动维护折叠区；故障注入三场景验收（端口占用/悬空引用/运行时缺失，零用户数据写入）。
+
 ## [0.1.41] - 2026-12-17
 
 - 产品包 0.1.41（清理与 responses 剥离，#169）：**旧前端下线（工作单 39cc T1）**——`src/features/*`+`src/islands/*` 全量移除（A04 尾/A10 债随下线核销；活跃消费面 6 文件先迁 `src/lib`+`src/workbenches/{pools,settings}` 后删残余；构建链收敛 `build` 纯 `vite build`，islands 逐岛构建退役）；**Responses 转换族剥离（T2）**——12 符号+内部私有件迁 `atlasfabric_gateway/responses.py`（严格单向依赖，parity-only 零行为变更）；**Q38-7 收口（T3，方案 (a) 实现化）**——native 非 200 该候选终态原形透传（不切发不桥回；合规 JSON 错误体逐字达客户端，非 JSON/超长体走脱敏信封兜底），上游 Retry-After 头随终态透传，429 账号冷却写口保留；记账 direction 枚举钉（requests 表 v7 迁移补列：chat/anthropic/responses_native/responses_bridge，池行 native/桥自此可辨）；**台账同步（T4）**——#141/#144/#151 留痕关闭（#144 升级 SOP runbook 吸收主干）、排期 v3 0.1.40 已发标注、baseline A04/A10 核销。
