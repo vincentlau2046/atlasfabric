@@ -767,6 +767,50 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "instance": meta["instance"],
                                  "config_version": meta["config_version"]},
                            headers={"Cache-Control": "no-store"})
+            elif path == "/admin/diagnostics":
+                # Q07（0.1.42 T3a，工作单 39cc）：只读自助诊断 7 域——
+                # 零副作用纯读（文件读+内存投影，不 spawn 不写盘）；
+                # _guard_local 回环门 + no-store；异常项带 next_step。
+                if not self._guard_local():
+                    return
+                try:
+                    from . import diagnostics as diag_mod
+                    from . import tray_helper
+                    lock_now = None
+                    try:
+                        lock_now = json.loads(
+                            (root / "gateway.lock").read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        lock_now = None
+                    holder_alive = bool(
+                        lock_now and lock_now.get("pid")
+                        and Path(f"/proc/{lock_now['pid']}").exists())
+                    engines_cfg = config.read_engines(root)["engines"]
+                    oauth_statuses = oauth_mod.list_account_statuses(root)
+                    self._json(200, diag_mod.build_diagnostics(
+                        gateway_version=__version__,
+                        marker_version=diag_mod.read_runtime_marker(root),
+                        python_source=sys.executable,
+                        lock=lock_now,
+                        holder_alive=holder_alive,
+                        pools_cfg=config.read_pools(root)["pools"],
+                        cloud_providers=cloud_mod.read_cloud(root)["providers"],
+                        profiles=config.read_profiles(root),
+                        engines_cfg=engines_cfg,
+                        engine_states=mgr.view(engines_cfg),
+                        oauth_account_count=len(oauth_statuses),
+                        oauth_expired_count=sum(
+                            1 for a in oauth_statuses if a.get("expired")),
+                        cooldown_count=len(self.deps._oauth_ledger.cooled_ids()),
+                        root=root,
+                        integrity=config.read_integrity(root),
+                        helper_path=(str(tray_helper.resolve_helper_path())
+                                     if tray_helper.resolve_helper_path() else None),
+                    ), headers={"Cache-Control": "no-store"})
+                except Exception as exc:  # noqa: BLE001 — 诊断自身故障如实浮出
+                    self._json(500, {"error": "diagnostics_failed",
+                                     "detail": type(exc).__name__},
+                               headers={"Cache-Control": "no-store"})
             elif path == "/admin/security/status":
                 self._handle_security_status()
             elif path == "/admin/packs/catalog":
