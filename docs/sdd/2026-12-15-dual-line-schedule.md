@@ -67,7 +67,8 @@ rebase-only，写入双方 PR 正文）**：server.py（P0-3 后消失）、prod
 | 已发 | 0.1.39 | **Q37R** follow-up 锁纪律四面 + s5b 计数器鲁棒性（#165/#166） | vince-pc | B | 已闭环 |
 | 已发 | 0.1.40 | Q38 responses 直发（#167）+ 云端接入交互闭环（OAuth 轮询闭环 P0/四入口接线/面板重构/Shell 导航对齐）+ 直连单锁快照 + #7 OAuth 429 联动冷却（#168，58fa0dc） | vince-pc | B | **已发布**（tag v0.1.40/Release/publish.yml success/npm latest；RELEASE-PROBE PASS 四态回执 2026-12-17；Mac 双端验收随链） |
 | **本块** | **0.1.41** | 旧前端下线 features/* islands/*（A04 尾/A10 债随下线消，工作单 39cc）+ pools_http 剥离 Responses 转换族→responses.py（parity-only）+ **Q38-7 收口**（方案 (a) 实现化：native 非 200 终态原形透传+脱敏信封兜底+Retry-After 透传+记账 direction 枚举钉 v7 列）+ 陈旧 PR 清理（#141/#144/#151 已留痕关闭）+ 台账同步 | vince-pc（下线+剥离+Q38-7+台账）/Mac（3b/3c/3d 后续批次） | A+B | **已发布**（#169 合入 d3a60e8，tag v0.1.41/Release/publish.yml success/npm latest；RELEASE-PROBE PASS 四态 2026-12-17；Mac 双端验收随链） |
-| **本块** | **0.1.42** | Q05–Q07 首次接入/访问保护/自助诊断（工作单 39cc 改派 vince-pc）：cmdStart tray 键+引导卡（F08 快建首池/三入口）、鉴权三态重构（F06）+生命周期五点+#8 重审落盘、/admin/diagnostics 只读 7 域+cmdDoctor 合并+诊断卡+故障注入验收 | vince-pc（改派） | B | 进行中（plan=2026-12-17-v0142-q05-q07-onboarding-security-doctor，PR #170） |
+| **本块** | **0.1.42** | Q05–Q07 首次接入/访问保护/自助诊断（工作单 39cc 改派 vince-pc）：cmdStart tray 键+引导卡（F08 快建首池/三入口）、鉴权三态重构（F06）+生命周期五点+#8 重审落盘、/admin/diagnostics 只读 7 域+cmdDoctor 合并+诊断卡+故障注入验收 | vince-pc（改派） | B | **已发布**（#170 合入 620ed06，tag/Release/publish.yml success 50000321497/npm latest；RELEASE-PROBE 探针跑中；Mac darwin 双端验收 PASS 7799006762） |
+| 插队 | **0.1.42-1** | **诊断面 holder_alive 跨端修复（Mac 抽查发现，inbox 07:22Z）**：server.py 诊断 handler /proc 形态 darwin 恒 False → 假「陈旧锁」+next_step 诱导清锁（Mac 生产 start 形态必现）；修法=复用 engines.py pid_alive（os.kill(pid,0) 跨端）+darwin 形态钉一例；Mac 建议从紧（比 Q38-7 重） | vince-pc | B | **挂账（0.1.43 候选首项或随下版 bump 前落）** |
 | 顺延 | 0.1.43 | Q08 指标校验与观测增强（含 #1 四窗柱状重审） | vince-pc | B | 排期 |
 | 顺延 | 0.1.44 | Q09 配置交互+AF 原生域契约源裁决+floor/model_specs 重审（收口 #3；owner=Mac 云端线活跃期内不先动 cloud.py） | vince-pc | B | 排期 |
 | 顺延 | 0.1.45 | Q10 六页工作台终态打磨 | Mac | A | 排期 |
