@@ -5,7 +5,7 @@
 //   （/v1/messages，anthropic 形）/ Responses（/v1/responses，input 形）。
 // - 默认折叠的高级诊断：.integrity.json 六域状态（复用 IntegrityCard）+
 //   InferFabric 配置导入（复用 ImportCard）+ reconcile/reset 运维区。
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge, Button, Card } from "@atlaswork/ui-kit";
 import {
@@ -17,6 +17,13 @@ import {
 } from "../api/security";
 import { apiErrorMessage } from "../api/client";
 import { setTelemetryKey } from "./telemetryKey";
+import { useConfigDraftGuard, useConfigSync } from "../lib/configSync";
+import { resolveConfigState } from "../lib/configEffectState";
+import { ConfigDiffPreview, ConfigStateBadge } from "../lib/configDiffPreview";
+import {
+  fetchConfigExport, fetchConfigSnapshots, postConfigDiff, postConfigRestore,
+  type ConfigExport, type ConfigSnapshot,
+} from "../api/configBackup";
 import { IntegrityCard } from "./settings/IntegrityCard";
 import { ImportCard } from "./settings/ImportCard";
 import "./workbenches.css";
@@ -156,6 +163,10 @@ export function SettingsWorkbench() {
 
       <TryBench tryKey={tryKey} onKeyChange={setTryKey} />
 
+      {/* Q09 T2（0.1.44）：配置备份与恢复——脱敏导出/差异预览/快照历史/
+          CAS 恢复（二次确认）；草稿守卫三动作（双标签页——绝不静默覆盖） */}
+      <ConfigBackupCard />
+
       {/* Q07（0.1.42 T3）：自助诊断只读状态卡——逐域 ok/items/next_step
           （# 路由提示转链接）；[重新检查] refetch；与手动维护写操作显式分离 */}
       <DiagnosticsCard />
@@ -196,6 +207,206 @@ export function SettingsWorkbench() {
         )}
       </Card>
     </div>
+  );
+}
+
+/** Q09 T2（0.1.44 工单 39cc）：配置备份与恢复卡。
+ * - 导出：GET /admin/config/export → 下载脱敏 JSON（零明文——keys/secrets
+ *   只含指纹）；
+ * - 差异：上传对端导出 → 草稿建立（基线=当前 config_version）→ POST diff
+ *   行呈现（带本域生效方式标注）；
+ * - 草稿守卫（T1 双标签页）：版本轮询发现远端推进 ∧ 草稿在场 → 冲突态 +
+ *   三动作 [对比差异]/[保留草稿重刷基线]/[放弃草稿加载最新]——草稿绝不
+ *   静默覆盖；
+ * - 快照恢复：最近有效配置快照列表（提交钩子滚动 5 份）→ 恢复（二次确认
+ *   + CAS：expected=快照 revision 摘要，不一致 409 逐域如实呈现）。 */
+function ConfigBackupCard() {
+  const qc = useQueryClient();
+  const guard = useConfigDraftGuard();
+  useConfigSync();   // 版本轮询驱动（App 级单一版本源——页面不自建定时器）
+  const [draft, setDraft] = useState<{ name: string; body: ConfigExport } | null>(null);
+  const [diffLines, setDiffLines] = useState<string[] | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const snapsQ = useQuery({ queryKey: ["af-config-snapshots"], queryFn: fetchConfigSnapshots });
+
+  const state = resolveConfigState({ localDirty: draft != null, remoteChanged: guard.conflict });
+
+  // 版本晚到补登记：上传瞬间版本查询未就绪（本地端点常态毫秒级，竞态仅
+  // 理论）——到位后立即补基线（同一渲染代），草稿基线绝不缺锚。
+  useEffect(() => {
+    if (draft && !guard.draft && guard.latest) {
+      guard.markDraft(guard.latest.instance, guard.latest.config_version);
+    }
+  }, [draft, guard]);
+
+  const runDiff = async (peer: ConfigExport) => {
+    const local = await fetchConfigExport();
+    const { diff } = await postConfigDiff(local, peer);
+    setDiffLines(diff);
+  };
+
+  const onExport = async () => {
+    setBusy(true); setMsg(null);
+    try {
+      const exp = await fetchConfigExport();
+      const blob = new Blob([JSON.stringify(exp, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `atlasfabric-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setMsg("导出已下载（零明文——keys/secrets 只含指纹，可携他端比差异）。");
+    } catch (e) {
+      setMsg(`导出失败：${apiErrorMessage(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onUpload = async (file: File) => {
+    setBusy(true); setMsg(null); setDiffLines(null);
+    try {
+      const body = JSON.parse(await file.text()) as ConfigExport;
+      if (!body || body.atlasfabric_export !== 1) {
+        setMsg("不是有效的 AtlasFabric 脱敏导出文件（atlasfabric_export 标记缺失）。");
+        return;
+      }
+      if (guard.latest) guard.markDraft(guard.latest.instance, guard.latest.config_version);
+      setDraft({ name: file.name, body });
+      await runDiff(body);
+    } catch (e) {
+      setMsg(`差异预览失败：${apiErrorMessage(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // 三动作（冲突裁决——草稿绝不静默覆盖）
+  const onCompare = async () => {
+    if (!draft) return;
+    setBusy(true); setMsg(null);
+    try {
+      await runDiff(draft.body);
+      setMsg("已按最新导出重算差异。");
+    } catch (e) {
+      setMsg(`差异预览失败：${apiErrorMessage(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const onRebase = () => {
+    guard.rebase();
+    setMsg("已保留草稿并把基线重刷到最新版本（草稿内容未改动）。");
+  };
+  const onDiscard = () => {
+    setDraft(null);
+    setDiffLines(null);
+    guard.discard();
+    setMsg("已放弃草稿并加载最新配置投影。");
+  };
+
+  const onRestore = async (snap: ConfigSnapshot) => {
+    const expected: Record<string, number> = {};
+    for (const [k, v] of Object.entries(snap.revisions ?? {})) {
+      if (typeof v === "number") expected[k] = v;
+    }
+    const first = "确认恢复快照 " + snap.name + "？三域声明面将覆盖为快照内容"
+      + "（CAS：当前代不一致则拒绝落盘；keys 明文不在快照内，恢复后需重签密钥）。";
+    if (!window.confirm(first)) return;
+    if (!window.confirm("再次确认：恢复会覆盖当前 profiles/bindings/keys 声明面。继续？")) return;
+    setBusy(true); setMsg(null);
+    try {
+      const v = await postConfigRestore(snap.name, expected);
+      if (v.ok) {
+        setMsg(`已恢复域：${v.restored_domains.join("、") || "（无文件域）"}。${v.note}`);
+        await qc.invalidateQueries({ predicate: (q) =>
+          typeof q.queryKey[0] === "string" && q.queryKey[0].startsWith("af-") });
+      } else if (v.kind === "conflict") {
+        const rows = Object.entries(v.conflict)
+          .map(([d, c]) => `${d}: 当前 ${c.current} ≠ 快照 ${c.expected}`).join("；");
+        setMsg(`恢复被拒（CAS 冲突，未落盘）：${rows}`);
+      } else if (v.kind === "no-such") {
+        setMsg("快照不存在（可能已被滚动清理）。");
+      } else {
+        setMsg(`恢复失败（${v.status}）：${v.message}`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title="配置备份与恢复" actions={
+      <ConfigStateBadge state={state} testid="settings-config-state" />
+    }>
+      <div className="af-conn__row">
+        <Button data-testid="settings-config-export" disabled={busy}
+          onClick={() => void onExport()}>导出配置（脱敏）</Button>
+        <label className="af-btn" style={{ cursor: "pointer" }}>
+          上传对端导出比差异
+          <input type="file" accept="application/json,.json" style={{ display: "none" }}
+            data-testid="settings-config-upload"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void onUpload(f);
+              e.target.value = "";
+            }} />
+        </label>
+        {draft && (
+          <Button variant="danger" data-testid="settings-draft-discard"
+            disabled={busy} onClick={onDiscard}>放弃草稿加载最新</Button>
+        )}
+      </div>
+      {draft && (
+        <p className="af-sb__hint" data-testid="settings-draft-note">
+          草稿：{draft.name}（基线 {guard.draft?.baselineVersion ?? "—"}；远端绝不静默覆盖草稿）
+        </p>
+      )}
+      {guard.conflict && draft && (
+        <div className="af-product__warn" role="alert" data-testid="settings-draft-conflict">
+          <p>远端配置已推进（{guard.latest?.config_version ?? "?"}），本地草稿基于旧版。</p>
+          <div className="af-conn__row">
+            <Button data-testid="settings-draft-compare" disabled={busy}
+              onClick={() => void onCompare()}>对比差异</Button>
+            <Button data-testid="settings-draft-rebase" disabled={busy}
+              onClick={onRebase}>保留草稿重刷基线</Button>
+          </div>
+        </div>
+      )}
+      {msg && <p className="af-sb__hint" data-testid="settings-config-note">{msg}</p>}
+      {diffLines !== null && (
+        <ConfigDiffPreview lines={diffLines} testid="settings-config-diff" />
+      )}
+      <h4 className="af-md__title">最近有效配置快照（提交成功自动滚动保留 5 份）</h4>
+      {snapsQ.isError && (
+        <p className="af-product__muted">快照清单不可用 — {apiErrorMessage(snapsQ.error)}</p>
+      )}
+      {snapsQ.data && (snapsQ.data.snapshots.length === 0
+        ? <p className="af-sb__hint af-product__muted" data-testid="settings-snapshots-empty">
+            暂无快照（任一配置提交成功后自动生成）。</p>
+        : <table className="af-table" data-testid="settings-config-snapshots">
+            <thead><tr><th>快照</th><th>生成时间</th><th>域代</th><th></th></tr></thead>
+            <tbody>
+              {snapsQ.data.snapshots.map((sn) => (
+                <tr key={sn.name}>
+                  <td>{sn.name}</td>
+                  <td>{sn.created_at ?? "—"}</td>
+                  <td>{Object.entries(sn.revisions ?? {})
+                    .map(([d, r]) => `${d}=${r ?? "?"}`).join(" ") || "—"}</td>
+                  <td><Button variant="danger" disabled={busy}
+                    data-testid={`settings-snapshot-restore-${sn.name}`}
+                    onClick={() => void onRestore(sn)}>恢复</Button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>)}
+      <p className="af-sb__hint af-product__muted">
+        导出/差异零明文（keys/secrets 只含指纹）；恢复 = 声明面覆盖 + integrity
+        基线重建，keys 明文需重签。
+      </p>
+    </Card>
   );
 }
 
