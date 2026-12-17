@@ -18,7 +18,10 @@ plan: docs/sdd/2026-12-17-v0140-cloud-routing-closure/plan.md
 
 - gateway 全量：**1687 passed, 1 skipped, 111 subtests passed**（EXIT=0，626.69s）。
 - console：`npx vitest run` 81 文件 749 例全绿（EXIT=0）；`npx tsc --noEmit` 零错（EXIT=0）。
-- e2e：发布门前跑（4 视口×双主题）。
+- e2e：**48 passed（8 project = 2 主题 × 4 视口 × 6 用例，5.0s）**——worktree 0.1.40
+  网关 + 现构建 dist（版本戳 0.1.40 在、0.1.34 无实证）；首跑失败根因=9175 被
+  12-14 陈旧 0.1.33 网关占座（reuseExistingServer 静默复用）+ fresh worktree 无
+  vendor runtime（ATLASFABRIC_PYTHON dev 桥解），非本块回归。
 
 ## 跨域协调回执
 
