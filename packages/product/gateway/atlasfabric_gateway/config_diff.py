@@ -104,7 +104,7 @@ def schema_drift(root: Path) -> tuple[list[str], list[str]]:
     与包内模板的字段集对照（模板含本机缺省字段=新版本可选项提示；
     本机含模板外字段=schema 允许的本地专有字段）。"""
     # 延迟导入：server 持有 _validate_*（schema 唯一事实源），避免 CLI 空转全量
-    from .server import _validate_bindings, _validate_keys, _validate_profiles
+    from .config_handlers import _validate_bindings, _validate_keys, _validate_profiles
 
     checks = (
         ("profiles.json",
