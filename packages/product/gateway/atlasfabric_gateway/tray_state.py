@@ -156,8 +156,21 @@ def _fetch_json(url: str, *, opener=None, timeout: float = FETCH_TIMEOUT_S):
             while True:
                 if total >= READ_BUDGET_BYTES:
                     return None
-                chunk = resp.read(min(READ_CHUNK_BYTES,
+                if time.monotonic() > deadline:
+                    return None
+                # Q11（0.1.46 #6 收口）：read1 逐「可用块」返回——read(n) 在
+                # chunked 流上会跨 chunk 累积阻塞至 n/EOF，deadline 判据只在
+                # read 返回间执行，滴流体可膨胀单次 read 窗口（真回环慢体
+                # 实证 0.5s 超时下墙钟 1.6s+，无限滴流不可界）。read1 每次至
+                # 多阻塞一个 sock timeout，总预算真实钳住。无 read1 的
+                # 注入面（mock 文件对象）回退 read（语义兼容）。
+                read1 = getattr(resp, "read1", None)
+                if read1 is not None:
+                    chunk = read1(min(READ_CHUNK_BYTES,
                                       READ_BUDGET_BYTES - total))
+                else:
+                    chunk = resp.read(min(READ_CHUNK_BYTES,
+                                          READ_BUDGET_BYTES - total))
                 if not chunk:
                     break
                 total += len(chunk)
