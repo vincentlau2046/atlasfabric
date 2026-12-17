@@ -140,12 +140,16 @@ async function cmdStart(args) {
           child.stdout.destroy();
           child.stderr.destroy();
           child.removeAllListeners();
+          // Q05（0.1.42 T1）：tray 状态键（additive 兼容既有键）——缺省
+          // 随启托盘（tray=true）；--no-tray 显式退出方式（tray=false）。
+          // 无头环境网关侧托盘伴侣自检自跳过，此处回显的是启动意图。
           process.stdout.write(`${JSON.stringify({
             console_url: `http://${HOST}:${port}/`,
             api_url: `http://${HOST}:${port}/v1`,
             pid: child.pid,
             root,
             port,
+            tray: args.tray !== false,
           })}\n`);
           return;
         }
@@ -283,7 +287,8 @@ async function main() {
   // 同名子命令直通（stdio 继承、退出码透传，与 init/config 同形）。
   if (cmd === 'tray') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'tray', ...raw], raw);
   if (cmd === 'open') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'open', ...raw], raw);
-  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|tray|open> [--port N] [--root R] [--no-tray]');
+  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|tray|open> [--port N] [--root R] [--no-tray]'
+    + '\n（start 缺省随启托盘伴侣；不需要时用 --no-tray 退出）');
 }
 
 main().catch((e) => fail(1, `启动器内部错误：${e && e.stack ? e.stack : e}`));

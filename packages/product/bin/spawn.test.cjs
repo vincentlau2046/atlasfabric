@@ -88,6 +88,9 @@ test('test_start_status_stop_roundtrip', async () => {
     assert.equal(j.console_url, 'http://127.0.0.1:9188/');
     assert.equal(j.api_url, 'http://127.0.0.1:9188/v1');
     assert.ok(Number.isInteger(j.pid) && j.pid > 0);
+    // Q05（0.1.42 T1）：start JSON 增 tray 状态键（additive 兼容既有键）——
+    // 缺省随启托盘；--no-tray 显式退出方式如实回显
+    assert.equal(j.tray, true);
 
     const st = runCli(['status', '--root', root]);
     assert.equal(st.status, 0, `stderr=${st.stderr}`);
@@ -102,6 +105,23 @@ test('test_start_status_stop_roundtrip', async () => {
     assert.equal(st2.stdout.trim(), 'stopped');
   } finally {
     runCli(['stop', '--root', root]);  // 清理兜底（幂等）
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// Q05（0.1.42 T1）：--no-tray 启动 → start JSON tray=false（退出方式可见）
+test('test_start_no_tray_reports_tray_false', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-ntray-'));
+  const root = path.join(tmp, 'root');
+  const py = resolveDevPython();
+  assert.ok(py, 'dev python not found (ATLASFABRIC_PYTHON or uv 3.11)');
+  try {
+    const started = runCli(['start', '--port', '9190', '--root', root, '--no-tray'], { ...devEnv() });
+    assert.equal(started.status, 0, `stderr=${started.stderr}`);
+    const j = JSON.parse(started.stdout);
+    assert.equal(j.tray, false);
+  } finally {
+    runCli(['stop', '--root', root]);
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
