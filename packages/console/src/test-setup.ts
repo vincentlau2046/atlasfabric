@@ -1,4 +1,10 @@
-import "@testing-library/jest-dom/vitest";
+// Q12 T2（A11，vitest 5）：jest-dom 5.x 兼容形态——/vitest 入口的模块级
+// expect.extend 在 vitest 5 每 expect 实例语义下不粘着（实测 Invalid Chai
+// property），改官方推荐 /matchers + 显式 extend。
+import { expect } from "vitest";
+import * as jestDomMatchers from "@testing-library/jest-dom/matchers";
+
+expect.extend(jestDomMatchers);
 import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 

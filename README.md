@@ -6,7 +6,7 @@ Atlas 家族：[AtlasCode](https://www.npmjs.com/package/@atlaswork/atlascode)�
 
 AtlasFabric 承接 [InferFabric](https://github.com/vincentlau2046/InferFabric)（本地 AI 工作站推理平台 + 有状态网关，NVIDIA Blackwell GPU）的控制台前端与可复用 UI 件：
 
-- **console** — InferFabric 网关控制台（六区：状态 / 请求 / 用量 / 路由 / 模型 / 配置），构建产物由网关静态伺服；
+- **console** — AtlasFabric 控制台（六区：网关总览 / 路由池组 / 本地推理 / 云端接入 / 用量观测 / 系统设置；npm 产品形态：网关+控制台一次安装启动），构建产物由网关静态伺服；
 - **@atlaswork/atlasfabric** — 设计 token、基础组件、数据层 hooks（发布到 npmjs，`0.1.x` patch-only）。
 
 ## 状态
