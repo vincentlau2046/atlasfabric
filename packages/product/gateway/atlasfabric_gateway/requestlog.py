@@ -102,6 +102,10 @@ _MIGRATION_COLUMNS: list[tuple[int, str, str]] = [
     # cloud 分支与池云候选 outcome 同面写入，S3 注入点同面顺手落）。存量行
     # NULL → 聚合面归 (unknown) 组（/api/metrics/providers）。
     (6, "provider", "TEXT"),
+    # v7（0.1.41 T3/Q38-7）：记账 direction 枚举列——responses 面 native/
+    # bridge 可辨（responses_native/responses_bridge），chat/anthropic 面
+    # 写面值；未达传输的 responses 行与存量行 NULL（不造假值）。
+    (7, "direction", "TEXT"),
 ]
 
 # v3：窗口查询时间索引（终审 Important——/metrics 抓取在写锁内，全表 SCAN 实测
@@ -112,7 +116,7 @@ _MIGRATION_INDEXES: list[tuple[int, str]] = [
 
 
 class RequestLog:
-    SCHEMA_VERSION = 6
+    SCHEMA_VERSION = 7
 
     def __init__(self, db_path: Path):
         # mode 0700：RequestLog 早于根布局初始化构造时父目录仍受控（正常流 data/ 已由
@@ -170,12 +174,13 @@ class RequestLog:
                tokens_in_cached: int = 0, tokens_out: int = 0,
                key_name: str | None = None,
                pool_summary: dict | None = None,
-               provider: str | None = None) -> None:
+               provider: str | None = None,
+               direction: str | None = None) -> None:
         with self._write_lock:
             self._conn.execute(
                 "INSERT INTO requests (ts, route, model, upstream, status, duration_ms, request_bytes, response_bytes, error,"
-                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary, provider) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary, provider, direction) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (now_iso(), route, model, upstream, int(status), int(duration_ms),
                  int(request_bytes), int(response_bytes), error,
                  None if ttft_ms is None else self._clamp_token(ttft_ms),
@@ -183,7 +188,7 @@ class RequestLog:
                  self._clamp_token(tokens_out), key_name,
                  json.dumps(pool_summary, ensure_ascii=False)
                  if pool_summary is not None else None,
-                 provider),
+                 provider, direction),
             )
             self._conn.commit()
 
@@ -199,12 +204,12 @@ class RequestLog:
         with self._write_lock:
             cur = self._conn.execute(
                 "SELECT ts, route, model, upstream, status, duration_ms, request_bytes, response_bytes, error,"
-                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary, provider "
+                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary, provider, direction "
                 "FROM requests ORDER BY rowid DESC LIMIT ?",
                 (int(limit),),
             )
             cols = ["ts", "route", "model", "upstream", "status", "duration_ms", "request_bytes", "response_bytes", "error",
-                    "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out", "key_name", "pool_summary", "provider"]
+                    "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out", "key_name", "pool_summary", "provider", "direction"]
             rows = []
             for row in cur.fetchall():
                 d = dict(zip(cols, row))

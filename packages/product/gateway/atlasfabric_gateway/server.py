@@ -27,9 +27,21 @@ from .pools_http import (  # P0-3 T4：池域搬移（mixin+符号回流）
     CHAT_COMPLETIONS,
     PoolsHandlersMixin,
     _ROUTE_READY_BUDGET_S,
+    _profile_ingress_allows,
+    _POOL_ANTHROPIC_ERROR_TYPES,
+    _POOL_COOLDOWNS,
+    _POOL_ERROR_STATUS,
+    _POOL_RETRY_AFTER_S,
+    _POOL_UPSTREAM_STATUS_TYPES,
+    _affected_pools_for_models,
+    _pool_no_eligible_message,
+)
+
+# 0.1.41 T2（工作单 39cc）：Responses 转换族自 responses.py 直导
+#（parity-only 迁出；server 面 re-export 供 test_responses_adapter 兼容）。
+from .responses import (
     ChatSseToResponses,
     ResponsesSseChain,
-    _profile_ingress_allows,
     responses_state_reject,
     _responses_error_envelope,
     _responses_count,
@@ -39,13 +51,6 @@ from .pools_http import (  # P0-3 T4：池域搬移（mixin+符号回流）
     _responses_status_of,
     _new_responses_id,
     chat_to_responses,
-    _POOL_ANTHROPIC_ERROR_TYPES,
-    _POOL_COOLDOWNS,
-    _POOL_ERROR_STATUS,
-    _POOL_RETRY_AFTER_S,
-    _POOL_UPSTREAM_STATUS_TYPES,
-    _affected_pools_for_models,
-    _pool_no_eligible_message,
 )
 from .cloud_handlers import (  # P0-3 T3：云端域搬移（mixin+符号回流）
     ANTHROPIC_MESSAGES,
@@ -104,7 +109,10 @@ _POOL_ENTRY_RE = re.compile(
 _REQUESTS_ROW_SAFE_FIELDS = frozenset({
     "ts", "route", "status", "duration_ms", "request_bytes",
     "response_bytes", "error", "ttft_ms", "tokens_in",
-    "tokens_in_cached", "tokens_out"})
+    "tokens_in_cached", "tokens_out",
+    # 0.1.41 T3/Q38-7：direction 记账枚举（chat/anthropic/responses_native/
+    # responses_bridge）——固定枚举非身份字段，受限面同样可见。
+    "direction"})
 
 # A-B1（块6 T9，bridge-packs D3-6）：云出站显式 User-Agent（IF
 # forwarder.py:33-36 同构——缺 UA 被云入口边缘 CDN 判客户端签名封禁
@@ -631,7 +639,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     tokens_in: int = 0, tokens_in_cached: int = 0,
                     tokens_out: int = 0,
                     pool_summary: dict | None = None,
-                    provider: str | None = None) -> None:
+                    provider: str | None = None,
+                    direction: str | None = None) -> None:
             log.record(route=route, model=_acct_safe_model(model),
                        upstream=_sanitize_acct_text(upstream), status=status,
                        duration_ms=duration_ms, request_bytes=request_bytes,
@@ -641,7 +650,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                        key_name=getattr(self, "_req_key_name", None),
                        pool_summary=(None if pool_summary is None
                                      else _scrub_pool_summary_models(pool_summary)),
-                       provider=provider)
+                       provider=provider, direction=direction)
 
         def _emit(self, category: str, severity: str, model, status_code,
                   message: str, possible_cause: str, detail: str | None = None) -> None:

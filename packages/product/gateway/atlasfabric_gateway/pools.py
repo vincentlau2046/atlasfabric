@@ -546,6 +546,10 @@ class AttemptResult:
     ttft_ms: int | None = None
     route: str | None = None
     phase: str | None = None
+    # Q38-7（0.1.41 T3）：记账 direction 枚举（responses_native/
+    # responses_bridge/chat/anthropic）——仅真实传输尝试行携带；
+    # responses 面 native/桥自此在 ledger 可辨（Q38-3 残留收口）。
+    direction: str | None = None
 
 
 @dataclass(frozen=True)
@@ -583,6 +587,7 @@ class AttemptOutcome:
     ttft_ms: int | None = None
     attempts: tuple = ()
     cooldown_events: tuple = ()   # S3 熔断诊断事件（server 数据面发射）
+    direction: str | None = None   # Q38-7：记账 direction（见 AttemptResult）
 
 
 class CooldownStore:
@@ -864,7 +869,8 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
                                   cloud_provider=cand.cloud_provider,
                                   usage=res.usage, ttft_ms=res.ttft_ms,
                                   attempts=tuple(records),
-                                  cooldown_events=tuple(cd_events))
+                                  cooldown_events=tuple(cd_events),
+                                  direction=res.direction)
         if res.committed:
             # 响应已提交（含流中断）→ 终止，不重试不切换（§6.4）
             return AttemptOutcome(ok=False, committed=True, status=res.status,
@@ -874,7 +880,8 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
                                   cloud_provider=cand.cloud_provider,
                                   usage=res.usage, ttft_ms=res.ttft_ms,
                                   attempts=tuple(records),
-                                  cooldown_events=tuple(cd_events))
+                                  cooldown_events=tuple(cd_events),
+                                  direction=res.direction)
         if res.incompatible and res.status == 400:
             # 能力不匹配本请求（引擎 400 parallel_tool_use 类）→ 切下一候选，
             # 不冷却端点。状态守卫：incompatible 只对 400 生效——带它的
