@@ -2242,6 +2242,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
 
         # ---------- 双协议推理代理 ----------
+        def _snapshot_routing_state(self) -> tuple[dict, dict, dict]:
+            """T2（v0.1.40 用户工作单）：直连路径单锁快照——engines/cloud/
+            upstreams 在单次 _ADMIN_WRITE_LOCK 段内一次读全（S5b #2 同代
+            纪律对齐 _handle_pool_inference）；调用方持快照完成寻址/凭据/
+            转发，管理写在途提交不再产出混代直连出站。鉴权面读取（派发段）
+            先于本快照：两代各司其职（鉴权用派发代、路由/转发用快照代）。"""
+            with self.deps._ADMIN_WRITE_LOCK:
+                return (config.read_engines(root)["engines"],
+                        cloud_mod.read_cloud(root)["providers"],
+                        config.read_effective_upstreams(root)["upstreams"])
+
         def _handle_inference(self, path: str, *, route: str | None = None,
                               forced_pool: str | None = None) -> None:
             """S4 入口 2（#92 §2.1.3）可选形态：route = 记账 route 列（/pool
@@ -2398,11 +2409,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # Q03 #21 契约①：目标 record 的 anthropic 面鉴权 scheme（engine
             # 分支用缺省=D1 引擎不入 MaaS 鉴权面；cloud/upstream 分支随 record）
             auth_scheme = "x-api-key"
-            engines_cfg = config.read_engines(root)["engines"]
-            cproviders = cloud_mod.read_cloud(root)["providers"]
+            engines_cfg, cproviders, routing_upstreams = \
+                self._snapshot_routing_state()
             resolved = self._resolve_direct_target(
                 model if isinstance(model, str) else None,
-                engines_cfg, view["upstreams"], cproviders)
+                engines_cfg, routing_upstreams, cproviders)
             if resolved is None:
                 self._record(req_route, model, None, 404, _ms(t0), len(body), 0, "no_route")
                 self._emit("routing", "warning", model, 404, "no_route",
