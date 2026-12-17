@@ -35,7 +35,13 @@ export function SettingsWorkbench() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [issued, setIssued] = useState<string | null>(null);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  // Q05（0.1.42 T1b）：#/settings?import=1 深链 → 高级诊断折叠自动展开
+  //（引导卡/池空态三入口的「导入配置」落点）
+  const [advancedOpen, setAdvancedOpen] = useState(() => {
+    try {
+      return new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("import") === "1";
+    } catch { return false; }
+  });
   // 试验台内存会话密钥（S7-⑦ 同源：显式填入，不落存储）
   const [tryKey, setTryKey] = useState("");
 

@@ -55,13 +55,15 @@ const METRICS_WITH_MODEL = {
 };
 
 /** 按宿主形态 stub 全部端点。 */
-function stubGateway(opts: { host: unknown; pools?: unknown; metricsDay?: unknown; runtime?: unknown }) {
+function stubGateway(opts: { host: unknown; pools?: unknown; metricsDay?: unknown; runtime?: unknown;
+                            catalog?: unknown }) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
     const path = url.pathname;
     if (path === "/api/gpu") return jsonResponse({ ...GPU_VIEW, host: opts.host });
     if (path === "/api/status") return jsonResponse({ name: "af", version: "0.1.2", started_at: "", upstreams: 0, requests_total: 0 });
     if (path === "/admin/pools") return jsonResponse(opts.pools ?? EMPTY_POOLS);
+    if (path === "/admin/pools/catalog") return jsonResponse(opts.catalog ?? { local: [], cloud: [] });
     if (path === "/api/engines") return jsonResponse(opts.runtime ?? { engines: {}, switch_target: null });
     if (path === "/api/metrics" && url.searchParams.get("window") === "1h") return jsonResponse(METRICS("1h", 5));
     if (path === "/api/metrics" && url.searchParams.get("window") === "24h") return jsonResponse(METRICS("24h", 40));
@@ -232,5 +234,30 @@ describe("S7-① 流量与趋势", () => {
     await waitFor(() => expect(auth).toBe("Bearer sk-af-session"));
     await waitFor(() =>
       expect(screen.getByTestId("today-models").textContent).toContain("m1"));
+  });
+});
+
+
+/* ── Q05 首次接入引导卡（0.1.42 T1b） ── */
+describe("Q05 首次接入引导卡", () => {
+  it("空目录+空池 → 引导卡三入口；跳过落 localStorage 不再出现", async () => {
+    const user = userEvent.setup();
+    stubGateway({ host: DARWIN_HOST });
+    renderBench();
+    await screen.findByTestId("onboarding-card");
+    expect(screen.getByTestId("onboard-go-cloud")).toHaveAttribute("href", "#/cloud");
+    expect(screen.getByTestId("onboard-go-local")).toHaveAttribute("href", "#/local");
+    expect(screen.getByTestId("onboard-go-import")).toHaveAttribute("href", "#/settings?import=1");
+    await user.click(screen.getByTestId("onboard-skip"));
+    await waitFor(() => expect(screen.queryByTestId("onboarding-card")).toBeNull());
+    expect(localStorage.getItem("af-onboarding-dismissed")).toBe("1");
+  });
+
+  it("目录有已配置模型 → 不出现引导卡（F08 归池页承接）", async () => {
+    stubGateway({ host: DARWIN_HOST,
+      catalog: { local: [{ id: "e1", models: ["lm-1"] }], cloud: [] } });
+    renderBench();
+    await screen.findByTestId("workbench-status");
+    await waitFor(() => expect(screen.queryByTestId("onboarding-card")).toBeNull());
   });
 });

@@ -18,7 +18,12 @@ import {
   fetchGpuView,
   type HostProfile,
 } from "../api/af/engines";
-import { fetchPoolsView, type PoolCandidate } from "../api/pools";
+import {
+  catalogKeysOf,
+  fetchPoolsCatalog,
+  fetchPoolsView,
+  type PoolCandidate,
+} from "../api/pools";
 import { fetchMetricsWithKey } from "../api/af/metrics";
 import {
   buildConnectSnippet,
@@ -72,6 +77,8 @@ export function StatusWorkbench() {
     refetchInterval: 5000,
   });
   const poolsQ = useQuery({ queryKey: ["af-pools"], queryFn: fetchPoolsView });
+  // Q05（0.1.42 T1b）：首次接入引导——已配置模型目录（云端/本地/导入三源并集）
+  const catalogQ = useQuery({ queryKey: ["af-pools-catalog"], queryFn: fetchPoolsCatalog });
   const runtimeQ = useQuery({
     queryKey: ["af-engines-runtime"],
     queryFn: fetchEnginesRuntime,
@@ -169,8 +176,37 @@ export function StatusWorkbench() {
   }, [one]);
   const trendMax = Math.max(1, ...TREND_WINDOWS.map(({ window }) => trendQs[window].data?.totals.requests ?? 0));
 
+  // Q05 引导卡：空目录（无已配置模型）且空池才出现；跳过后本浏览器不再出现
+  const [onboardGone, setOnboardGone] = useState(() => {
+    try { return localStorage.getItem("af-onboarding-dismissed") === "1"; }
+    catch { return false; }
+  });
+  const showOnboarding = !onboardGone
+    && catalogKeysOf(catalogQ.data).length === 0
+    && Object.keys(poolsQ.data?.pools ?? {}).length === 0;
+  const dismissOnboarding = () => {
+    try { localStorage.setItem("af-onboarding-dismissed", "1"); } catch { /* 便利性存储失败静默 */ }
+    setOnboardGone(true);
+  };
+
   return (
     <div className="af-product" style={{ maxWidth: "none" }} data-testid="workbench-status">
+      {showOnboarding && (
+        <div data-testid="onboarding-card">
+        <Card title="首次接入">
+          <p className="af-product__muted">
+            三步开始：配置云端或本地模型 → 创建模型池 → 从客户端接入。先把模型接进来：
+          </p>
+          <div className="af-conn__row">
+            <a className="af-btn af-btn--primary" href="#/cloud" data-testid="onboard-go-cloud">云端接入</a>
+            <a className="af-btn" href="#/local" data-testid="onboard-go-local">本地推理</a>
+            <a className="af-btn" href="#/settings?import=1" data-testid="onboard-go-import">导入已有配置</a>
+            <button type="button" className="af-btn" data-testid="onboard-skip"
+              onClick={dismissOnboarding}>跳过</button>
+          </div>
+        </Card>
+        </div>
+      )}
       <Card title="宿主硬件" actions={<Badge tone="neutral">{gpuQ.data?.source ?? "—"}</Badge>}>
         <HardwareStrip host={host} mode={modeLabel}
           externalHint={host?.external_hint === true || gpuQ.data?.external_hint === true}

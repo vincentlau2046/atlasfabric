@@ -148,3 +148,15 @@ describe("S7-⑥ 高级诊断（默认折叠）", () => {
     await waitFor(() => expect(posts.some((p) => p.path === "/admin/ops/reset")).toBe(true));
   });
 });
+
+
+/* ── Q05 导入深链（0.1.42 T1b）：#/settings?import=1 → 高级诊断自动展开 ── */
+describe("Q05 导入配置深链", () => {
+  it("#/settings?import=1 → settings-advanced 自动展开（ImportCard 可见）", async () => {
+    window.location.hash = "#/settings?import=1";
+    stubAll();
+    renderBench();
+    expect(await screen.findByTestId("settings-advanced")).toBeInTheDocument();
+    window.location.hash = "";
+  });
+});

@@ -363,11 +363,15 @@ describe("S7-② 编排抽屉", () => {
 });
 
 /* ── stub 基座 ── */
-function stubBase(opts: { onPut?: unknown[]; dryRun?: unknown; status?: unknown; realTest?: unknown } = {}) {
+function stubBase(opts: { onPut?: unknown[]; dryRun?: unknown; status?: unknown; realTest?: unknown;
+                          seedPools?: unknown; catalog?: unknown } = {}) {
   // 0.1.30 MP03：有状态仓——PUT 后 GET 服新态（真服务端契约；重编后续操作的
   // 前置读不再是旧样）。revision 随 PUT 递增。
   let store: { pools: unknown; revision: number } = {
-    pools: JSON.parse(JSON.stringify(POOLS_VIEW.pools)), revision: POOLS_VIEW.revision,
+    pools: opts.seedPools !== undefined
+      ? JSON.parse(JSON.stringify(opts.seedPools))
+      : JSON.parse(JSON.stringify(POOLS_VIEW.pools)),
+    revision: POOLS_VIEW.revision,
   };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
@@ -382,7 +386,7 @@ function stubBase(opts: { onPut?: unknown[]; dryRun?: unknown; status?: unknown;
       store = { pools: body.pools, revision: store.revision + 1 };
       return jsonResponse({ revision: store.revision, pools: body.pools });
     }
-    if (path === "/admin/pools/catalog") return jsonResponse(CATALOG);
+    if (path === "/admin/pools/catalog") return jsonResponse(opts.catalog ?? CATALOG);
     if (path === "/admin/pools/status") return jsonResponse(opts.status ?? poolsStatus());
     if (path === "/admin/pools/dry-run") return jsonResponse(opts.dryRun ?? null);
     if (path === "/admin/pools/real-test") return jsonResponse(opts.realTest ?? { status: "error", detail: "stub" });
@@ -426,4 +430,37 @@ it("标题折叠保留首选，重载记忆，支持全部收放", async () => {
   expect(screen.queryByTestId("sb-queue-out-fabric-b")).toBeNull();
   await user.click(screen.getByText("全部展开"));
   expect(screen.getByTestId("sb-queue-out-fabric-a")).toBeVisible();
+});
+
+
+/* ── Q05/F08 首池空态（0.1.42 T1b） ── */
+describe("Q05 首池空态（F08 收口）", () => {
+  it("空池+有已配置模型 → 快建首池按钮（预填目录候选打开编辑器，确认保存 PUT）", async () => {
+    const user = userEvent.setup();
+    const onPut: unknown[] = [];
+    stubBase({ seedPools: {}, onPut });
+    renderBench();
+    await screen.findByTestId("pools-empty-state");
+    expect(screen.getByTestId("pools-quick-create")).toBeInTheDocument();
+    await user.click(screen.getByTestId("pools-quick-create"));
+    // 编辑器抽屉打开（poledit 面在即抽屉开）：候选预填目录 4 键、缺省名可改
+    expect(screen.getByTestId("poledit-name")).toBeInTheDocument();
+    const putCountBefore = onPut.length;
+    // 确认保存（编辑器保存按钮走既有 CAS 写口）
+    await user.click(screen.getByTestId("poledit-save"));
+    await waitFor(() => expect(onPut.length).toBeGreaterThan(putCountBefore));
+    const body = onPut.at(-1) as { pools: Record<string, { candidates: unknown[] }> };
+    const created = Object.values(body.pools)[0];
+    expect(created.candidates.length).toBe(4);   // 目录 4 键全预填（2 local + 2 cloud）
+  });
+
+  it("空池+无模型 → 云端/本地/导入三入口", async () => {
+    stubBase({ seedPools: {}, catalog: { local: [], cloud: [] } });
+    renderBench();
+    await screen.findByTestId("pools-empty-state");
+    expect(screen.queryByTestId("pools-quick-create")).toBeNull();
+    expect(screen.getByTestId("pools-empty-go-cloud")).toHaveAttribute("href", "#/cloud");
+    expect(screen.getByTestId("pools-empty-go-local")).toHaveAttribute("href", "#/local");
+    expect(screen.getByTestId("pools-empty-go-import")).toHaveAttribute("href", "#/settings?import=1");
+  });
 });
