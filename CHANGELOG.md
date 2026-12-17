@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.41] - 2026-12-17
+
+- 产品包 0.1.41（清理与 responses 剥离，#169）：**旧前端下线（工作单 39cc T1）**——`src/features/*`+`src/islands/*` 全量移除（A04 尾/A10 债随下线核销；活跃消费面 6 文件先迁 `src/lib`+`src/workbenches/{pools,settings}` 后删残余；构建链收敛 `build` 纯 `vite build`，islands 逐岛构建退役）；**Responses 转换族剥离（T2）**——12 符号+内部私有件迁 `atlasfabric_gateway/responses.py`（严格单向依赖，parity-only 零行为变更）；**Q38-7 收口（T3，方案 (a) 实现化）**——native 非 200 该候选终态原形透传（不切发不桥回；合规 JSON 错误体逐字达客户端，非 JSON/超长体走脱敏信封兜底），上游 Retry-After 头随终态透传，429 账号冷却写口保留；记账 direction 枚举钉（requests 表 v7 迁移补列：chat/anthropic/responses_native/responses_bridge，池行 native/桥自此可辨）；**台账同步（T4）**——#141/#144/#151 留痕关闭（#144 升级 SOP runbook 吸收主干）、排期 v3 0.1.40 已发标注、baseline A04/A10 核销。
+
 ## [0.1.40] - 2026-12-17
 
 - 产品包 0.1.40（v0.1.40 云端+路由收口，#168）：**/v1/responses 原生直发（Q38，#167）**——provider 级 `native_responses`（契约 v1.7 激活 D4′ 预留位）生效，直发路径 `_openai_responses_path` 路径矩阵 + SSE 直通泵 + responses 用量入账；传输分流选择不变（D-Q38-1），直发失败不降级桥接（D-Q38-2），S2 无状态门控 4 顶上限（Q38-4）；**known-limitations #7 收口**——池面 OAuth 上游 429 → 账号冷却（`OAuthLedger.note_429` 记 Retry-After），`_cloud_oauth_pick` 跳过冷却中账号，池 429 与账号冷却联动语义翻转（R-O4-1 修订，测试翻绿）；**直发路径单锁快照**——`_snapshot_routing_state()` 以单 `_ADMIN_WRITE_LOCK` 事务取 engines/cloud/upstreams 三态，消除跨锁代际窗口（Q37R-1 锁纪律延伸至直发面）；**console 云端面板收口**——Device Flow 轮询闭环（状态机+两击式解绑）、接入源删除（两击式）/别名行内编辑（指纹 CAS）/余量探针与配额摘要结构化（百分比条，弃 JSON dump）+配额手动刷新/两步式添加抽屉/左列表状态灯与认证徽章/导航 模型池→路由池组；**版本戳同源（用户裁决）**——面板 dist 版本改读 `packages/product/package.json`，0.1.40 起 npm 版本与面板版本一致（console manifest 曾停更 0.1.34 致脱钩三版）。

@@ -2,6 +2,31 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.41（2026-12-17）（清理与 responses 剥离）
+
+### 变更
+- **旧前端下线（A04 尾/A10 核销）**：`src/features/*`+`src/islands/*` 全量移除；
+  活跃消费面（configSync→`src/lib`、PoolEditorPanel/CandidatePicker/reorder→
+  `src/workbenches/pools/`、IntegrityCard/ImportCard→`src/workbenches/settings/`）
+  先迁后删；构建链收敛（`build` 纯 `vite build`，islands 逐岛构建退役；
+  dist/ 不再产 islands 子树）。IF 宿主岛面收敛（R-O5-2 兼容期结束）。
+- **Responses 转换族剥离（parity-only）**：12 符号+内部私有件自 pools_http.py
+  迁新件 `atlasfabric_gateway/responses.py`——严格单向依赖（stdlib+translate
+  叶模块，禁反向 import server/pools_http）；池域按名导入、server 直导。
+- **Q38-7 收口（方案 (a) 实现化）**：native 非 200 = 该候选**终态原形透传**
+  （不切发不桥回，D-Q38-2 落地）——合规 JSON 错误体逐字达客户端（≤64KB 采样
+  上限），非 JSON/超长体走脱敏信封兜底（上游体内容不回显）；上游 Retry-After
+  头原值随终态透传；429 账号冷却写口保留（选号面状态与响应整形正交）。
+- **记账 direction 枚举钉**：requests 表 v7 迁移补列（原子事务形态保留）；
+  枚举 chat/anthropic/responses_native/responses_bridge——responses 面
+  native/桥自此在 ledger 可辨（Q38-3 残留收口）；未达传输行 NULL 不造假值；
+  /api/requests 受限白名单收录（固定枚举非身份字段）。
+
+### 台账
+- #141/#144/#151 留痕关闭（#144 升级 SOP runbook 吸收主干；
+  tray 旧句核销——主干现行为已是修正语义）；排期 v3 0.1.40 已发标注；
+  migration-baseline A04/A10 核销行回填。
+
 ## 0.1.40（2026-12-17）（v0.1.40 云端+路由收口）
 
 ### 新增
