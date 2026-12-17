@@ -32,7 +32,19 @@ _counter = iter(range(1, 10 ** 6))
 
 
 def fresh_port() -> int:
-    return _PORT_BASE + next(_counter)
+    # Q11R 同修（0.1.46 CI + 0.1.47 本地实证）：固定基址+计数器在残留进程
+    # 占口时撞号（engine_port_foreign 误报）。改 OS 实时探测空闲口——任何
+    # 被占端口一律跳过；segment 判据（_PORT_BASE<32768）不受影响（探测口
+    # 同为临时口段）。
+    import socket as _socket
+    for _ in range(64):
+        s = _socket.socket()
+        try:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+        finally:
+            s.close()
+    raise RuntimeError("fresh_port: 64 次探测未得空闲端口（异常环境）")
 
 
 def engine_spec(port: int, mode: str = "healthy", **over) -> dict:
