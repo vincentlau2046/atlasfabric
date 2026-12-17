@@ -156,6 +156,9 @@ export function SettingsWorkbench() {
 
       <TryBench tryKey={tryKey} onKeyChange={setTryKey} />
 
+      {/* Q07（0.1.42 T3）：自助诊断只读状态卡——逐域 ok/items/next_step
+          （# 路由提示转链接）；[重新检查] refetch；与手动维护写操作显式分离 */}
+      <DiagnosticsCard />
       <Card title="高级诊断">
         <button type="button" className="af-fold__toggle" data-testid="settings-advanced-toggle"
           aria-expanded={advancedOpen}
@@ -169,7 +172,7 @@ export function SettingsWorkbench() {
               <Card title="配置导入">
                 <ImportCard />
               </Card>
-              <Card title="引擎域运维">
+              <Card title="手动维护（写操作——reconcile/reset 显式隔离区）">
                 <div className="af-conn__row">
                   <Button data-testid="settings-ops-reconcile"
                     onClick={() => void fetch("/admin/ops/reconcile", { method: "POST" }).catch(() => undefined)}>
@@ -298,6 +301,67 @@ function TryBench({ tryKey, onKeyChange }: {
       </div>
       {error && <p className="af-product__warn" role="alert" data-testid="try-error">{error}</p>}
       {output !== null && <pre className="af-try-output" data-testid="try-output">{output}</pre>}
+    </Card>
+  );
+}
+
+
+/** Q07（0.1.42 T3）：自助诊断只读状态卡——/admin/diagnostics 7 域呈现；
+ * [重新检查] refetch；next_step 以 # 开头者转控制台路由链接，其余为文本。
+ * 零写操作（写口在手动维护折叠区）。 */
+function DiagnosticsCard() {
+  const diagQ = useQuery({ queryKey: ["af-diagnostics"], queryFn: async () => {
+    const r = await fetch("/admin/diagnostics");
+    if (!r.ok) throw new Error(`API ${r.status}`);
+    return r.json() as Promise<{
+      generated_at: string;
+      ok: boolean;
+      domains: Record<string, { ok: boolean; items: { check: string; ok: boolean;
+                                          detail: string; next_step?: string }[] }>;
+    }>;
+  } });
+
+  return (
+    <Card title="自助诊断" actions={
+      <button type="button" className="af-btn" data-testid="settings-diagnostics-refresh"
+        onClick={() => void diagQ.refetch()}>[重新检查]</button>
+    }>
+      {diagQ.isError && (
+        <p className="af-product__muted" role="alert">
+          诊断不可用 — {apiErrorMessage(diagQ.error)}（网关未运行时请先 start；bin doctor 保留离线探测）
+        </p>
+      )}
+      {diagQ.data && (
+        <div data-testid="settings-diagnostics-card">
+          <p className="af-product__muted">
+            总体 {diagQ.data.ok ? "正常" : "存在异常项（见各域 next_step）"} ·
+            生成于 {diagQ.data.generated_at}
+          </p>
+          {Object.entries(diagQ.data.domains).map(([name, d]) => (
+            <div key={name} style={{ marginBottom: 8 }}>
+              <span className="af-md__title">
+                <Badge tone={d.ok ? "ok" : "warn"}>{name}</Badge>
+              </span>
+              {d.items.map((it, i) => {
+                const ns = it.next_step ?? "";
+                const hash = ns.indexOf("#");
+                const route = hash >= 0 ? ns.slice(hash).match(/#\/[a-z]+/)?.[0] : undefined;
+                return (
+                  <div key={`${name}-${i}`} className="af-conn__row">
+                    <span className="af-sb__hint af-product__muted">{it.check}</span>
+                    <span className="af-sb__hint">
+                      {it.ok ? "✓" : "✗"} {it.detail}
+                      {it.next_step && (route
+                        ? <>——<a href={route} data-testid={`diag-next-step-${name}`}>{ns.slice(ns.indexOf("#/"), (ns.indexOf("#/") + route.length))}</a>{ns.slice(ns.indexOf("#/") + route.length).replace(/^\)?[，。）]?/, "")}</>
+                        : <>——{ns}</>)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      )}
     </Card>
   );
 }
