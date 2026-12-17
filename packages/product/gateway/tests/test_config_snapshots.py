@@ -68,6 +68,18 @@ class SnapshotRollingTest(unittest.TestCase):
         # 恢复后快照钩子语义：restore 也可再快照（调用方职责——此处只钉纯函数面）
 
 
+    def test_restore_rejects_traversal_names(self):
+        # 安全评审钉（0.1.44 auto review HIGH）：恢复名严格语法整匹配先于
+        # 路径拼接——snap- 前缀 + ../ 穿越形一律 no_such_snapshot
+        snapshot_last_good(self.root)
+        for evil in ("snap-../../config", "snap-../../secrets",
+                     "../config", "snap-x", "snap-20260101T000000-ZZ",
+                     "snap-20260101T000000-deadbeef"):
+            out = restore_snapshot(self.root, evil, {})
+            self.assertFalse(out["restored"], evil)
+            self.assertEqual(out["error"], "no_such_snapshot", evil)
+
+
 class SnapshotEndpointTest(unittest.TestCase):
     def setUp(self):
         self.gw = GatewayFixture()

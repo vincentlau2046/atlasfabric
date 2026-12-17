@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -25,6 +26,10 @@ from . import config
 from .config import _atomic_write, _content_digest
 
 KEEP = 5
+# 快照名严格语法（snapshot_last_good 生成形唯一匹配）——请求侧恢复名先按此
+# 整匹配再拼路径：startswith 前缀校验允许 snap-../../ 形穿越（安全评审 HIGH，
+# 0.1.44 内修）；语法形无分隔符，构造上不可穿越。
+_SNAP_NAME_RE = re.compile(r"snap-\d{8}T\d{6}-[0-9a-f]{4}")
 _DOMAINS = ("profiles", "bindings", "keys")
 _READERS = {"profiles": config.read_profiles, "bindings": config.read_bindings,
             "keys": config.read_keys}
@@ -68,7 +73,7 @@ def snapshot_last_good(root: Path) -> str | None:
             json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         os.chmod(dst / "metadata.json", 0o600)
         snaps = sorted((d for d in base.iterdir()
-                        if d.is_dir() and d.name.startswith("snap-")),
+                        if d.is_dir() and _SNAP_NAME_RE.fullmatch(d.name)),
                        key=lambda d: (d.stat().st_mtime_ns, d.name))
         for old in snaps[:-KEEP]:
             shutil.rmtree(old, ignore_errors=True)
@@ -83,7 +88,7 @@ def list_snapshots(root: Path) -> list[dict[str, Any]]:
         return []
     out: list[dict[str, Any]] = []
     for d in sorted((x for x in base.iterdir()
-                     if x.is_dir() and x.name.startswith("snap-")),
+                     if x.is_dir() and _SNAP_NAME_RE.fullmatch(x.name)),
                     key=lambda x: (x.stat().st_mtime_ns, x.name), reverse=True):
         meta: dict[str, Any] = {}
         try:
@@ -101,8 +106,14 @@ def restore_snapshot(root: Path, name: str, expected: dict[str, int]) -> dict[st
     语义（返回 {"restored": False, "conflict": {...}}，调用方映射状态码）。
     落盘=快照三域 json 覆盖 + 重建 .integrity.json 基线（digest 与 CAS 写
     同形）。零明文涉及（快照本就无 secrets）。"""
-    d = last_good_dir(root) / name
-    if not d.is_dir() or not name.startswith("snap-"):
+    # 安全评审（0.1.44 auto review）：name 先按严格语法整匹配（生成形唯一），
+    # 再拼路径并核在场/非符号链接/父目录锚定——三重都在 no_such_snapshot
+    # 同一拒绝面，无路径拼接先于校验的窗口。
+    if not isinstance(name, str) or not _SNAP_NAME_RE.fullmatch(name):
+        return {"restored": False, "error": "no_such_snapshot", "name": name}
+    base = last_good_dir(root)
+    d = base / name
+    if d.is_symlink() or not d.is_dir() or d.resolve().parent != base.resolve():
         return {"restored": False, "error": "no_such_snapshot", "name": name}
     current: dict[str, int] = {}
     for dom, reader in _READERS.items():
