@@ -782,9 +782,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                             (root / "gateway.lock").read_text(encoding="utf-8"))
                     except (OSError, ValueError):
                         lock_now = None
+                    # v0.1.42-1（Mac 抽查发现）：/proc Linux-only——darwin
+                    # 恒 False 假报「陈旧锁」诱导清活锁。复用 pid_alive
+                    # （os.kill(pid,0) 跨端，engines.py 既有单写口）。
                     holder_alive = bool(
                         lock_now and lock_now.get("pid")
-                        and Path(f"/proc/{lock_now['pid']}").exists())
+                        and engine_mod.pid_alive(lock_now["pid"]))
                     engines_cfg = config.read_engines(root)["engines"]
                     oauth_statuses = oauth_mod.list_account_statuses(root)
                     self._json(200, diag_mod.build_diagnostics(

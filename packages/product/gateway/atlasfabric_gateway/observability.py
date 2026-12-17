@@ -66,9 +66,15 @@ def _num(value) -> int:
 
 
 def aggregate_metrics(rows: list[dict], window: str, from_ts: str, to_ts: str) -> dict:
-    """请求日志窗口聚合（纯函数；无伪造：无数据 → 零值结构，TTFT 缺失 → null）。"""
+    """请求日志窗口聚合（纯函数；无伪造：无数据 → 零值结构，TTFT 缺失 → null）。
+    Q08 T1a（0.1.43，F05-a 收口）：totals 增全局真实分位 p50_ms/p95_ms/
+    ttft_p50_ms/ttft_samples——窗口内全部有效原始样本直算（无身份标签，
+    不受 by_model 凭据门隐藏；by_model 加权平均的统计错误就此废止）。"""
     totals = {"requests": 0, "errors": 0, "error_rate": 0.0,
-              "tokens_in": 0, "tokens_in_cached": 0, "tokens_out": 0}
+              "tokens_in": 0, "tokens_in_cached": 0, "tokens_out": 0,
+              "p50_ms": 0, "p95_ms": 0, "ttft_p50_ms": None, "ttft_samples": 0}
+    all_durations: list[int] = []
+    all_ttfts: list[int] = []
     by_model_acc: dict[str, dict] = {}
     by_status = {"2xx": 0, "4xx": 0, "5xx": 0}
     for r in rows:
@@ -97,8 +103,16 @@ def aggregate_metrics(rows: list[dict], window: str, from_ts: str, to_ts: str) -
         acc["durations"].append(int(r.get("duration_ms") or 0))
         if r.get("ttft_ms") is not None:
             acc["ttfts"].append(int(r["ttft_ms"]))
+        all_durations.append(int(r.get("duration_ms") or 0))
+        if r.get("ttft_ms") is not None:
+            all_ttfts.append(int(r["ttft_ms"]))
     if totals["requests"]:
         totals["error_rate"] = round(totals["errors"] / totals["requests"], 6)
+    # Q08 T1a：全局真实分位（全样本直算；TTFT 只对有值行取分位，样本数如实）
+    totals["p50_ms"] = quantile(all_durations, 0.50) if all_durations else 0
+    totals["p95_ms"] = quantile(all_durations, 0.95) if all_durations else 0
+    totals["ttft_p50_ms"] = quantile(all_ttfts, 0.50) if all_ttfts else None
+    totals["ttft_samples"] = len(all_ttfts)
     by_model = []
     for model, acc in by_model_acc.items():
         by_model.append({

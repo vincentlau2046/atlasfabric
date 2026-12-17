@@ -2,6 +2,7 @@
 # 门=_guard_local（回环）+ Cache-Control: no-store + 零副作用（纯读）；异常
 # 项带 next_step；cloud 元数据掩码纪律（零 token 明文）。
 import json
+import os
 import unittest
 import urllib.request
 
@@ -102,3 +103,38 @@ class DiagnosticsEndpointTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HolderAliveCrossPlatformTest(unittest.TestCase):
+    """v0.1.42-1（Mac 抽查）：holder_alive 经 pid_alive 单写口（os.kill
+    跨端）——mock 翻转即翻转判定，钉死 /proc 形态不再参与（darwin 回归钉）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _seed_lock(self, pid):
+        import json as _json
+        (self.gw.root / "gateway.lock").parent.mkdir(parents=True, exist_ok=True)
+        (self.gw.root / "gateway.lock").write_text(
+            _json.dumps({"pid": pid, "port": self.gw.port, "token": "t"}))
+
+    def test_holder_alive_routes_through_pid_alive(self):
+        from unittest import mock
+        from atlasfabric_gateway import engines as engine_mod
+        self._seed_lock(os.getpid())   # 活 pid
+        with mock.patch.object(engine_mod, "pid_alive", return_value=False):
+            _c, _h, body = _diag(self.gw)
+        gw_items = {it["check"]: it for it in body["domains"]["gateway"]["items"]}
+        self.assertFalse(gw_items["holder_alive"]["ok"])   # pid_alive 说了算（活 pid 也可判死=mock 生效）
+        self._seed_lock(999999)   # 死 pid（无此进程）
+        with mock.patch.object(engine_mod, "pid_alive", return_value=True):
+            _c, _h, body = _diag(self.gw)
+        gw_items = {it["check"]: it for it in body["domains"]["gateway"]["items"]}
+        self.assertTrue(gw_items["holder_alive"]["ok"])
+        self.assertIn("pid_alive", open(
+            "atlasfabric_gateway/server.py").read())   # 源面单写口在位
+
