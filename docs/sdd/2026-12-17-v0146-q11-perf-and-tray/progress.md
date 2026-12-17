@@ -23,8 +23,9 @@ plan: docs/sdd/2026-12-17-v0146-q11-perf-and-tray/plan.md
   - SQLite 0/1k/10k：**api100@10k=2.46ms**（长列表无需虚拟化的实测依据，A09 收口）
   - 1h soak：**GATE PASS**——RSS 49.27→49.27MB（Δ0.0，判据 <32）；FD 5→5（Δ0，判据 <10）；5xx=0；采样点全量 raw json
 - 报告：docs/architecture/perf-baseline-0.1.46.md（实测数字+8h/24h 异步命令+红线核验）
-- gateway：新钉 test_tray_state_slowpeer 6 passed；存量 tray 42 passed；全量见 CI。
-- console：零业务改动（仅版本位）——vitest/tsc/build/e2e 随 CI 复跑。
+- gateway 全量：**1729 passed, 1 skipped**（645.03s，含 slowpeer 新钉与 tray 读面修复回归）。
+- console：vitest 44 文件 **387 passed** + tsc 0 + build 绿 + **lint 0 error**（0.1.45 门禁补遗纳入）；
+  e2e **128 passed**（16×8）。
 
 ## 红灯记录（全部红灯即停→修复→复绿）
 
