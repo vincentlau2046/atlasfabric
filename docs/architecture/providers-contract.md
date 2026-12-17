@@ -106,9 +106,16 @@
    两号）否决——保持单指纹契约面，仅收窄覆盖域；发现代际由候选行自带
    `discovered_at`/`gen` 承载。
 
-**responses 预留字段位（D4′/0.1.38）**：provider 记录预留
-`native_responses: bool`（缺省 false）——/v1/responses 形直发可服务性声明位；
-0.1.38 前任何实现不得读取（契约测试钉「预留字段零行为」）。
+**responses 直发声明位（v1.7 激活；原 D4′/0.1.38 预留位）**：provider 记录
+`native_responses: bool`（缺省 false）——/v1/responses 形直发可服务性声明。
+读投影=`RuntimeView.responses_native`（build_runtime_view：native_responses=true
+且 enabled 的 provider 名集；读失败=空集 fail-closed——全量回桥语义）；
+写口=模型发现统一配置面（归属 3b/3c，D2′ 域；激活过渡期配置文件手填为合法
+声明形）；消费者=池转发分派（native 候选原形直发，记账 direction="responses"，
+D-Q38-1 传输分流——池选择算法零改动）+dry-run/explain transport 标注；
+失败语义=直发上游错误原形透传不降级（D-Q38-2，声明失真由探活暴露，探活
+第五面随 3b，D-Q38-3）。0.1.38-0.1.39 预留窗口的「零读取」为结构性未引用
+（原条款声称的契约测试钉未落测试，v1.1 Q38 方案已注记）。
 
 ## 3. 双协议 URL/鉴权/OAuth/寻址/凭据边界
 

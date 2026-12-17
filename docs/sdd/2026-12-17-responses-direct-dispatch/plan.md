@@ -39,9 +39,12 @@
 
 **推荐做法（传输分流，选择不变）**：
 
-1. **候选资格**：`model_specs` cap `responses_native: true`（键缺省/false=桥）。
-   读口=`build_runtime_view` 既有 caps 读取族新增 `responses_native_yes` 双键集
-   （与 vision_known_yes 同构：spec 键+model_id 双标，读失败=空 fail-closed 回桥）。
+1. **候选资格（v1.1 修正——按 P0-1 契约原文）**：provider 记录级
+   `native_responses: bool`（缺省 false；D4'/0.1.38 预留位激活，**非** model_specs
+   cap——原草案此处误设，已按契约原文纠正）。读口=`build_runtime_view` 新增
+   `responses_native` 集合（native_responses=true 的 enabled provider 名集；
+   读失败=空集 fail-closed 回桥）。契约事实注记：原预留条款声称的「零行为契约
+   测试钉」实际未落测试（结构性未引用），v1.7 激活行直接以激活语义新钉替换。
 2. **分派**：responses 入站过 S2 门禁后，若**选中候选** ∈ responses_native_yes →
    原形直发（upstream_face_path 四面单写口加 responses 面；SSE 原生透传免
    ChatSseToResponses 链；记账 direction="responses"）；否则现状桥逐字不变。
