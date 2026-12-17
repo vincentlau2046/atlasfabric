@@ -13,7 +13,7 @@ import "./shell.css";
  * 旧 src/islands/* 暂留不删（R-O5-2，旧 IF 宿主兼容）——主壳只挂六工作台。 */
 const ZONES: { route: string; label: string }[] = [
   { route: "status", label: "网关总览" },
-  { route: "pools", label: "模型池" },
+  { route: "pools", label: "路由池组" },
   { route: "local", label: "本地推理" },
   { route: "cloud", label: "云端接入" },
   { route: "usage", label: "用量观测" },

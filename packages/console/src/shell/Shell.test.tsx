@@ -31,10 +31,10 @@ function renderWithProviders(ui: React.ReactElement) {
 }
 
 describe("Shell（S6 六区工作台骨架）", () => {
-  it("六区导航渲染（O5 设计 §1 四字名）", () => {
+  it("六区导航渲染（O5 设计 §1 四字名；v0.1.40 模型池→路由池组）", () => {
     stubGateway();
     renderWithProviders(<Shell />);
-    for (const zone of ["网关总览", "模型池", "本地推理", "云端接入", "用量观测", "系统设置"]) {
+    for (const zone of ["网关总览", "路由池组", "本地推理", "云端接入", "用量观测", "系统设置"]) {
       expect(screen.getByRole("button", { name: zone })).toBeInTheDocument();
     }
     // 旧十二区标签不再出现在主壳导航
@@ -47,7 +47,7 @@ describe("Shell（S6 六区工作台骨架）", () => {
     stubGateway();
     const user = userEvent.setup();
     renderWithProviders(<Shell />);
-    await user.click(screen.getByRole("button", { name: "模型池" }));
+    await user.click(screen.getByRole("button", { name: "路由池组" }));
     expect(window.location.hash).toBe("#/pools");
     expect(await screen.findByTestId("workbench-pools")).toBeInTheDocument();
   });
@@ -62,6 +62,14 @@ describe("Shell（S6 六区工作台骨架）", () => {
     stubGateway();
     renderWithProviders(<Shell />);
     expect(screen.getByTestId("dist-version")).toHaveTextContent(/dist \d+\.\d+\.\d+/);
+  });
+
+  it("dist 版本 = npm 产品版本（v0.1.40 起同源 packages/product/package.json，面板不再各自漂移）", () => {
+    stubGateway();
+    renderWithProviders(<Shell />);
+    const productPkg = JSON.parse(
+      readFileSync("../product/package.json", "utf-8")) as { version: string };   // cwd = packages/console（与 index.html 同款相对读法）
+    expect(screen.getByTestId("dist-version")).toHaveTextContent(`dist ${productPkg.version}`);
   });
 
   it("heading 契约保留：AtlasFabric Console", () => {

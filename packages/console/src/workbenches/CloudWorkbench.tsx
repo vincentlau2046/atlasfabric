@@ -9,15 +9,17 @@
 //   配额摘要 + device flow 绑定新账号）；可路由模型勾选网格（enabled_models
 //   ∪ model_specs ∪ 注册表并集——provider-models enable/disable/add；
 //   短别名 aliases 展示）。
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge, Card, Drawer } from "@atlaswork/ui-kit";
 import {
   addCloudProviderManual,
   addCloudProviderPreset,
   aliasOf,
+  deleteCloudProvider,
   fetchCloudPresets,
   fetchCloudProviders,
+  postProviderAlias,
   postProviderModels,
   postProviderUpdate,
   providerTest,
@@ -89,8 +91,13 @@ export function CloudWorkbench() {
       >
         <div className="af-md">
           <div className="af-md__list" data-testid="cloud-list">
-            <p className="af-sb__hint af-product__muted">服务商</p>
-            {providers.map((p) => (
+            <p className="af-sb__hint af-product__muted">服务商（按接入源统一）</p>
+            {providers.map((p) => {
+              // Q38/v0.1.40 面板重构：状态灯（启停）+ 认证徽章（API Key/OAuth
+              // 可并存——双凭据设计）+ 可路由模型数
+              const oauthCount = oauthAccounts.filter(
+                (a) => (a.provider || "(unknown)") === p.name).length;
+              return (
               <button key={p.name} type="button"
                 className={`af-md__item${active === `provider:${p.name}` ? " is-active" : ""}`}
                 data-testid={`cloud-item-${p.name}`}
@@ -100,12 +107,16 @@ export function CloudWorkbench() {
                       if (window.innerWidth <= 900) requestAnimationFrame(() => detail?.scrollIntoView?.({ block: "start" }));
                     }}>
                 <span className="af-md__title">
+                  <span aria-hidden style={{ color: p.enabled === false ? "#a8a29e" : "#16a34a", marginRight: 6 }}>●</span>
                   {p.display_name || p.name}
                   {p.enabled === false && <Badge tone="neutral">停用</Badge>}
+                  <Badge tone="info">API Key</Badge>
+                  {oauthCount > 0 && <Badge tone="ok">OAuth ×{oauthCount}</Badge>}
                 </span>
                 <span className="af-md__meta">{p.routable_count ?? 0} 可路由 · {p.preset_id ?? "手填"}</span>
               </button>
-            ))}
+              );
+            })}
             <p className="af-sb__hint af-product__muted">OAuth 账号池（掩码）</p>
             {oauthProviders.map((prov) => (
               <button key={prov} type="button"
@@ -123,18 +134,22 @@ export function CloudWorkbench() {
                 </span>
               </button>
             ))}
-            <p className="af-sb__hint af-product__muted">兼容配置</p>
-            {(profilesQ.data?.rows ?? []).map((row) => (
-              <div key={row.id} className="af-md__item" data-testid={`cloud-profile-${row.id}`} style={{ cursor: "default" }}>
-                <span className="af-md__title">{row.id} {row.enabled ? "" : <Badge tone="neutral">停用</Badge>}</span>
-                <span className="af-md__meta">{row.kind} · {(row.models ?? []).join(", ") || "—"} · {row.note}</span>
-              </div>
-            ))}
+            <details className="af-md__compat" data-testid="cloud-compat">
+              <summary className="af-sb__hint af-product__muted">兼容配置（只读折叠）</summary>
+              {(profilesQ.data?.rows ?? []).map((row) => (
+                <div key={row.id} className="af-md__item" data-testid={`cloud-profile-${row.id}`} style={{ cursor: "default" }}>
+                  <span className="af-md__title">{row.id} {row.enabled ? "" : <Badge tone="neutral">停用</Badge>}</span>
+                  <span className="af-md__meta">{row.kind} · {(row.models ?? []).join(", ") || "—"} · {row.note}</span>
+                </div>
+              ))}
+              <p className="af-sb__hint af-product__muted">无前缀裸模型名默认优先于云端接入（路由判定序）。</p>
+            </details>
           </div>
 
           <div>
             {activeProvider && activeProviderName && (
-              <ProviderDetail key={activeProviderName} provider={activeProvider} quota={quotaQ.data} />
+              <ProviderDetail key={activeProviderName} provider={activeProvider} quota={quotaQ.data}
+                onDeleted={() => setSelected(null)} />
             )}
             {activeOAuthProvider && (
               <OAuthDetail provider={activeOAuthProvider}
@@ -162,6 +177,9 @@ function AddSourceDrawer(props: { open: boolean; onClose: () => void }) {
   const [presetKeys, setPresetKeys] = useState<Record<string, string>>({});
   const [inFlight, setInFlight] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  // v0.1.40（用户工作单）两步式抽屉：第一步选形态（预设 id 或 "manual"），
+  // 第二步才出凭据表单——凭据输入不与形态选择同屏（S7i-2 per-预设键控保留）。
+  const [pick, setPick] = useState<string | null>(null);
   const [manual, setManual] = useState({ name: "", openai: "", anthropic: "", key: "" });
   if (!props.open) return null;
 
@@ -200,40 +218,68 @@ function AddSourceDrawer(props: { open: boolean; onClose: () => void }) {
   return (
     <Drawer open onClose={props.onClose} title="添加接入源" ariaLabel="添加接入源">
       <div data-testid="cloud-add-drawer">
-        <h4 className="af-md__title">预设快添（每预设独立凭据输入）</h4>
-        {(presetsQ.data ?? []).map((p) => (
-          <div key={p.id} className="af-sb__row">
-            <div>
-              <div className="af-sb__name">{p.display_name || p.id}</div>
-              <div className="af-sb__hint af-product__muted">{p.id} · {p.model_count ?? "—"} 模型</div>
-              <input className="af-input" type="password" style={{ width: 220 }}
-                data-testid={`cloud-add-preset-key-${p.id}`}
-                placeholder="api_key（只经请求体透传）"
-                value={presetKeys[p.id] ?? ""}
-                onChange={(e) => setPresetKeys((prev) => ({ ...prev, [p.id]: e.target.value }))} />
-            </div>
-            <button type="button" className="af-btn af-btn--primary"
-              data-testid={`cloud-add-preset-apply-${p.id}`}
-              disabled={inFlight !== null}
-              onClick={() => void addPreset(p.id)}>
-              {inFlight === p.id ? "添加中…" : "添加"}
+        {!pick && (
+          <>
+            <h4 className="af-md__title">第一步：选择接入形态</h4>
+            {(presetsQ.data ?? []).map((p) => (
+              <button key={p.id} type="button" className="af-md__item"
+                data-testid={`cloud-add-pick-${p.id}`}
+                onClick={() => { setPick(p.id); setNote(null); }}>
+                <span className="af-md__title">{p.display_name || p.id}</span>
+                <span className="af-md__meta">{p.id} · {p.model_count ?? "—"} 模型 · API Key 接入</span>
+              </button>
+            ))}
+            <button type="button" className="af-md__item" data-testid="cloud-add-pick-manual"
+              onClick={() => { setPick("manual"); setNote(null); }}>
+              <span className="af-md__title">手填接入</span>
+              <span className="af-md__meta">自定义 base URL + API Key</span>
             </button>
-          </div>
-        ))}
-        <h4 className="af-md__title">手填接入</h4>
-        <div className="af-product__form">
-          <label>名称<input className="af-input" data-testid="cloud-add-manual-name" value={manual.name}
-            onChange={(e) => setManual((m) => ({ ...m, name: e.target.value }))} /></label>
-          <label>OpenAI Base<input className="af-input" data-testid="cloud-add-manual-openai" value={manual.openai}
-            onChange={(e) => setManual((m) => ({ ...m, openai: e.target.value }))} /></label>
-          <label>Anthropic Base<input className="af-input" data-testid="cloud-add-manual-anthropic" value={manual.anthropic}
-            onChange={(e) => setManual((m) => ({ ...m, anthropic: e.target.value }))} /></label>
-          <label>API Key<input className="af-input" type="password" data-testid="cloud-add-manual-key" value={manual.key}
-            onChange={(e) => setManual((m) => ({ ...m, key: e.target.value }))} /></label>
-          <button type="button" className="af-btn af-btn--primary" data-testid="cloud-add-manual-apply"
-            disabled={inFlight !== null}
-            onClick={() => void addManual()}>添加</button>
-        </div>
+          </>
+        )}
+        {pick && (() => {
+          const picked = pick === "manual"
+            ? null
+            : (presetsQ.data ?? []).find((p) => p.id === pick);
+          return (
+            <>
+              <h4 className="af-md__title">第二步：凭据{picked ? `（${picked.display_name || picked.id}）` : "（手填接入）"}</h4>
+              {picked ? (
+                <div className="af-product__form">
+                  <div className="af-sb__hint af-product__muted">{picked.id} · {picked.model_count ?? "—"} 模型</div>
+                  <label>API Key
+                    <input className="af-input" type="password" style={{ width: 220 }}
+                      data-testid={`cloud-add-preset-key-${picked.id}`}
+                      placeholder="api_key（只经请求体透传）"
+                      value={presetKeys[picked.id] ?? ""}
+                      onChange={(e) => setPresetKeys((prev) => ({ ...prev, [picked.id]: e.target.value }))} />
+                  </label>
+                  <button type="button" className="af-btn af-btn--primary"
+                    data-testid={`cloud-add-preset-apply-${picked.id}`}
+                    disabled={inFlight !== null}
+                    onClick={() => void addPreset(picked.id)}>
+                    {inFlight === picked.id ? "添加中…" : "添加"}
+                  </button>
+                </div>
+              ) : (
+                <div className="af-product__form">
+                  <label>名称<input className="af-input" data-testid="cloud-add-manual-name" value={manual.name}
+                    onChange={(e) => setManual((m) => ({ ...m, name: e.target.value }))} /></label>
+                  <label>OpenAI Base<input className="af-input" data-testid="cloud-add-manual-openai" value={manual.openai}
+                    onChange={(e) => setManual((m) => ({ ...m, openai: e.target.value }))} /></label>
+                  <label>Anthropic Base<input className="af-input" data-testid="cloud-add-manual-anthropic" value={manual.anthropic}
+                    onChange={(e) => setManual((m) => ({ ...m, anthropic: e.target.value }))} /></label>
+                  <label>API Key<input className="af-input" type="password" data-testid="cloud-add-manual-key" value={manual.key}
+                    onChange={(e) => setManual((m) => ({ ...m, key: e.target.value }))} /></label>
+                  <button type="button" className="af-btn af-btn--primary" data-testid="cloud-add-manual-apply"
+                    disabled={inFlight !== null}
+                    onClick={() => void addManual()}>添加</button>
+                </div>
+              )}
+              <button type="button" className="af-btn" data-testid="cloud-add-back"
+                onClick={() => { setPick(null); setNote(null); }}>← 返回重选</button>
+            </>
+          );
+        })()}
         {note && <p className="af-sb__hint af-product__muted">{note}</p>}
       </div>
     </Drawer>
@@ -252,9 +298,10 @@ function AddSourceDrawer(props: { open: boolean; onClose: () => void }) {
  * （cloud.py 实核）——声明面模型（model_specs 键）恒可路由，disable 对其
  * 无效 → 锁定呈现「可路由（声明面）」不给无效控件；仅 user-added（非
  * spec）模型提供有效 enable/disable。 */
-function ProviderDetail({ provider, quota }: {
+function ProviderDetail({ provider, quota, onDeleted }: {
   provider: CloudProvider;
   quota: QuotaView | undefined;
+  onDeleted: () => void;
 }) {
   const qc = useQueryClient();
   // S7i-3：草稿期锚定（挂载即捕获，key={name} 切换重挂重锚）。
@@ -345,6 +392,40 @@ function ProviderDetail({ provider, quota }: {
     setProbe({ text: s.pass ? (s.msg || "连通正常") : (s.msg || "探测失败"), fp: draftFp });
   };
 
+  // v0.1.40（用户工作单）：删除服务商——两击式二次确认；成功后清选中
+  //（onDeleted），失败如实浮出。
+  const [deleteArmed, setDeleteArmed] = useState(false);
+  const doDelete = async () => {
+    try {
+      await deleteCloudProvider(name);
+      setDeleteArmed(false);
+      onDeleted();
+    } catch (e) {
+      setNote(`删除失败：${apiErrorMessage(e)}`);
+      setDeleteArmed(false);
+    }
+  };
+
+  // v0.1.40（用户工作单）：别名行内编辑——POST /admin/cloud/provider-alias
+  //（expected_config_fingerprint=最新确认态）；409 config_conflict → 刷新
+  // 快照提示复核（与 S7i-3 保存冲突同语义）。
+  const [aliasEdit, setAliasEdit] = useState<{ model: string; value: string } | null>(null);
+  const saveAlias = async (modelId: string, alias: string) => {
+    try {
+      const v = await postProviderAlias(name, modelId, alias, latestFp);
+      if (v.kind === "conflict") {
+        setNote("配置冲突：他端已更新——别名未保存，请核对合并后重试。");
+        await qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
+        reanchor();
+        return;
+      }
+      setAliasEdit(null);
+      await refresh();
+    } catch (e) {
+      setNote(`别名保存失败：${apiErrorMessage(e)}`);
+    }
+  };
+
   const probeQuota = quota?.providers?.[name]?.probe;
   // S7i-4：渲染前比对——fingerprint 不匹配即丢弃旧结果
   const probeVisible = probe !== null && probe.fp === (provider.config_fingerprint ?? draftFp);
@@ -367,6 +448,12 @@ function ProviderDetail({ provider, quota }: {
         </label>
         <strong>{provider.display_name || name}</strong>
         <button type="button" className="af-btn" data-testid={`cloud-probe-${name}`} onClick={() => void doProbe()}>探测连通性</button>
+        <button type="button" className="af-btn af-btn--danger" data-testid={`cloud-delete-${name}`}
+          onClick={() => {
+            // 两击式二次确认（与 OAuth 解绑同款）
+            if (!deleteArmed) { setDeleteArmed(true); return; }
+            void doDelete();
+          }}>{deleteArmed ? "确认删除？（不可恢复）" : "删除接入源"}</button>
         {probeVisible && (
           <span className="af-sb__hint" data-testid={`cloud-probe-result-${name}`}>{probe.text}</span>
         )}
@@ -422,13 +509,40 @@ function ProviderDetail({ provider, quota }: {
           <span className="af-sb__hint af-product__muted" data-testid={`cloud-save-note-${name}`}>{note ?? ""}</span>
         </div>
         {probeQuota != null && (
-          <p className="af-sb__hint af-product__muted">余量探针：{JSON.stringify(probeQuota)}</p>
+          <div className="af-product__form" data-testid={`cloud-probe-quota-${name}`}>
+            <strong className="af-sb__hint">余量探针（结构化）</strong>
+            {typeof probeQuota === "object" && probeQuota !== null
+              ? Object.entries(probeQuota as Record<string, unknown>).map(([k, v]) => (
+                <div key={k} className="af-conn__row">
+                  <span className="af-sb__hint af-product__muted">{k}</span>
+                  <span className="af-num">{typeof v === "object" ? JSON.stringify(v) : String(v)}</span>
+                </div>))
+              : <span className="af-sb__hint af-product__muted">{String(probeQuota)}</span>}
+          </div>
         )}
       </div>
       <h4 className="af-md__title">可路由模型（声明面锁定；user-added 模型勾选有效）</h4>
       <div className="af-quota__grid" data-testid={`cloud-models-${name}`}>
         {models.map((m) => {
           const alias = aliasOf(provider, m);
+          const aliasCell = aliasEdit?.model === m ? (
+            <span className="af-conn__row">
+              <input className="af-input" style={{ width: 140 }}
+                data-testid={`cloud-alias-input-${name}-${m}`}
+                value={aliasEdit.value}
+                placeholder="短别名（空=清除）"
+                onChange={(e) => setAliasEdit({ model: m, value: e.target.value })} />
+              <button type="button" className="af-btn"
+                data-testid={`cloud-alias-save-${name}-${m}`}
+                onClick={() => void saveAlias(m, aliasEdit.value)}>存</button>
+              <button type="button" className="af-btn"
+                onClick={() => setAliasEdit(null)}>取消</button>
+            </span>
+          ) : (
+            <button type="button" className="af-btn" style={{ padding: "2px 8px" }}
+              data-testid={`cloud-alias-edit-${name}-${m}`}
+              onClick={() => setAliasEdit({ model: m, value: alias ?? "" })}>别名✎</button>
+          );
           if (specBacked.has(m)) {
             // S7i-5：声明面恒可路由——锁定呈现，不给无效控件
             return (
@@ -437,6 +551,7 @@ function ProviderDetail({ provider, quota }: {
                   <span>{m}</span>
                   <Badge tone="info">可路由（声明面）</Badge>
                   {alias && <Badge tone="neutral">别名 {alias}</Badge>}
+                  {aliasCell}
                 </span>
               </div>
             );
@@ -449,6 +564,7 @@ function ProviderDetail({ provider, quota }: {
                   checked={checked} onChange={(e) => void toggleModel(m, e.target.checked)} />
                 <span>{m}</span>
                 {alias && <Badge tone="info">别名 {alias}</Badge>}
+                {aliasCell}
               </span>
             </label>
           );
@@ -467,25 +583,149 @@ function ProviderDetail({ provider, quota }: {
   );
 }
 
-/** OAuth 凭据形态：掩码账号 + 配额摘要 + device flow 绑定。 */
+/** OAuth 凭据形态：掩码账号 + 配额摘要 + device flow 绑定。
+ * Q38/v0.1.40（用户工作单 P0）：Device Flow 轮询闭环——POST login 取得
+ * flow_id 后按 max(interval_s,2)s 定时轮询 GET /admin/oauth/login/<flow_id>，
+ * 状态机 pending（续轮询）→ done（停+刷新三查询）/ expired 或倒计时归零
+ * （停，可重新生成）/ gone（404 流失效终止）/ 连续 3 次 502（error=暂停
+ * 给重试）；卸载清理定时器（代际序号防串——重生成/重试旧回包一律丢弃）。 */
+type FlowPhase = "idle" | "authorizing" | "polling" | "done" | "expired" | "gone" | "error";
+
+const PHASE_TEXT: Record<FlowPhase, string> = {
+  idle: "",
+  authorizing: "发起授权中…",
+  polling: "等待浏览器确认——轮询中…",
+  done: "授权完成——账号已入档。",
+  expired: "授权已过期——点上方按钮重新生成。",
+  gone: "授权流已失效（404）——请重新生成。",
+  error: "轮询已暂停——点上方按钮重试。",
+};
+
 function OAuthDetail({ provider, accounts, quota }: {
   provider: string;
   accounts: OAuthAccount[];
   quota: QuotaView | undefined;
 }) {
   const qc = useQueryClient();
-  const [flow, setFlow] = useState<{ flow_id?: string; user_code?: string; verification_uri?: string } | null>(null);
+  const [flow, setFlow] = useState<{ flow_id: string; user_code?: string; verification_uri?: string; expires_at?: number } | null>(null);
+  const [phase, setPhase] = useState<FlowPhase>("idle");
   const [note, setNote] = useState<string | null>(null);
-  const entry = quota?.providers?.[provider];
+  const timerRef = useRef<number | null>(null);
+  const seqRef = useRef(0);     // 轮询代际：重生成/重试/卸载后旧回包与旧定时器一律失效
+  const failRef = useRef(0);    // 连续 502 计数（成功 pending 归零）
+  const intervalRef = useRef(2000);
+
+  const clearTimer = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  // 卸载清理：代际失效 + 定时器清除（用户工作单 P0 硬性要求）
+  useEffect(() => () => {
+    seqRef.current += 1;
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+  }, []);
+
+  const finish = (next: FlowPhase, msg?: string) => {
+    seqRef.current += 1;
+    clearTimer();
+    setPhase(next);
+    if (msg) setNote(msg);
+  };
+
+  const schedule = (flowId: string, seq: number) => {
+    timerRef.current = window.setTimeout(
+      () => void pollOnce(flowId, seq), intervalRef.current);
+  };
+
+  const pollOnce = async (flowId: string, seq: number) => {
+    if (seq !== seqRef.current) return;
+    if (flow && flow.expires_at && Date.now() / 1000 > flow.expires_at) {
+      finish("expired", "授权已过期（倒计时归零）——请重新生成。");
+      return;
+    }
+    try {
+      const { data } = await apiGet<{ status?: string }>(
+        `/admin/oauth/login/${flowId}`);
+      if (seq !== seqRef.current) return;
+      if (data.status === "done") {
+        finish("done", "授权完成——账号已入档。");
+        await qc.invalidateQueries({ queryKey: ["af-oauth-accounts"] });
+        await qc.invalidateQueries({ queryKey: ["af-quota"] });
+        await qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
+        return;
+      }
+      if (data.status === "expired") {
+        finish("expired", "授权已过期——请重新生成。");
+        return;
+      }
+      failRef.current = 0;  // pending/在途：连击计数归零
+      schedule(flowId, seq);
+    } catch (e) {
+      if (seq !== seqRef.current) return;
+      const msg = apiErrorMessage(e);
+      if (msg.includes("API 404")) {
+        finish("gone");   // 终态：授权流已被网关回收——非「暂停」
+        return;
+      }
+      if (msg.includes("API 502")) {
+        failRef.current += 1;
+        if (failRef.current >= 3) {
+          finish("error", "网关连续 3 次未应答（502）——轮询已暂停，请稍后重试。");
+          return;
+        }
+      }
+      schedule(flowId, seq);  // 瞬时故障：按间隔重试
+    }
+  };
 
   const bind = async () => {
+    clearTimer();
+    seqRef.current += 1;
+    const seq = seqRef.current;
+    failRef.current = 0;
+    setPhase("authorizing");
+    setNote(null);
     try {
-      const { data } = await apiGet<{ flow_id?: string; user_code?: string; verification_uri?: string }, { provider: string }>(
+      const { data } = await apiGet<{ flow_id: string; user_code?: string; verification_uri?: string; interval_s?: number; expires_at?: number }, { provider: string }>(
         "/admin/oauth/login", { method: "POST", json: { provider } });
       setFlow(data);
-      await qc.invalidateQueries({ queryKey: ["af-oauth-accounts"] });
+      intervalRef.current = Math.max(data.interval_s ?? 5, 2) * 1000;
+      setPhase("polling");
+      schedule(data.flow_id, seq);
     } catch (e) {
+      setPhase("error");
       setNote(`发起授权失败：${apiErrorMessage(e)}`);
+    }
+  };
+
+  const entry = quota?.providers?.[provider];
+
+  // v0.1.40（用户工作单）：配额手动刷新——POST /admin/quota/refresh 后失效
+  // af-quota 缓存重取（视图 60s TTL 的即时不等）。
+  const [quotaRefreshing, setQuotaRefreshing] = useState(false);
+  const refreshQuota = async () => {
+    setQuotaRefreshing(true);
+    try {
+      await apiGet("/admin/quota/refresh", { method: "POST" });
+      await qc.invalidateQueries({ queryKey: ["af-quota"] });
+    } catch (e) {
+      setNote(`配额刷新失败：${apiErrorMessage(e)}`);
+    } finally {
+      setQuotaRefreshing(false);
+    }
+  };
+
+  const unbind = async (accountId: string) => {
+    try {
+      await apiGet(`/admin/oauth/${accountId}`, { method: "DELETE" });
+      setNote(`账号 ${accountId} 已解绑。`);
+      await qc.invalidateQueries({ queryKey: ["af-oauth-accounts"] });
+      await qc.invalidateQueries({ queryKey: ["af-quota"] });
+    } catch (e) {
+      setNote(`解绑失败：${apiErrorMessage(e)}`);
     }
   };
 
@@ -495,7 +735,7 @@ function OAuthDetail({ provider, accounts, quota }: {
         账号池掩码清单（绝不含 token 明文）；转发经选号器注入，双凭据与静态 key 并存。
       </p>
       <table className="af-table">
-        <thead><tr><th>账号</th><th>状态</th><th>过期时刻</th><th>可刷新</th></tr></thead>
+        <thead><tr><th>账号</th><th>状态</th><th>过期时刻</th><th>可刷新</th><th>操作</th></tr></thead>
         <tbody>
           {accounts.map((a) => (
             <tr key={a.account_id}>
@@ -503,22 +743,80 @@ function OAuthDetail({ provider, accounts, quota }: {
               <td>{a.expired ? <Badge tone="crit">expired</Badge> : <Badge tone="ok">有效</Badge>}</td>
               <td className="af-num">{fmtExpires(a.expires_at)}</td>
               <td>{a.has_refresh ? "是" : "否"}</td>
+              <td>
+                <button type="button" className="af-btn"
+                  data-testid={`cloud-oauth-unbind-${provider}-${a.account_id}`}
+                  onClick={(e) => {
+                    // 二次确认（两击式：首击武装，再击执行）
+                    const btn = e.currentTarget;
+                    if (btn.dataset.armed !== "1") {
+                      btn.dataset.armed = "1";
+                      btn.textContent = "确认解绑？";
+                      return;
+                    }
+                    btn.dataset.armed = "0";
+                    btn.textContent = "解绑";
+                    void unbind(a.account_id);
+                  }}>解绑</button>
+              </td>
             </tr>
           ))}
         </tbody>
       </table>
-      <p className="af-sb__hint af-product__muted">
-        配额摘要：{entry?.accounts?.length
-          ? entry.accounts.map((a) => `${a.account_id ?? "—"} 窗口 ${JSON.stringify(a.window ?? {})}`).join("；")
-          : "暂无余量数据（视图 60s TTL）"}
-      </p>
+      {/* v0.1.40（用户工作单）：配额摘要结构化——每账号一行，窗口百分比
+          渲染为配额条，替代原 JSON.stringify 整行 dump。 */}
+      <div className="af-conn__row" style={{ justifyContent: "space-between" }}>
+        <span className="af-sb__hint af-product__muted">配额摘要（结构化）</span>
+        <button type="button" className="af-btn" data-testid={`cloud-oauth-quota-refresh-${provider}`}
+          disabled={quotaRefreshing} onClick={() => void refreshQuota()}>
+          {quotaRefreshing ? "刷新中…" : "刷新配额"}
+        </button>
+      </div>
+      <div data-testid={`cloud-oauth-quota-${provider}`} className="af-product__form">
+        {entry?.accounts?.length
+          ? entry.accounts.map((a) => (
+            <div key={a.account_id ?? "?"}
+              data-testid={`cloud-oauth-quota-acct-${provider}-${a.account_id}`}>
+              <span className="af-md__title">{a.account_id ?? "—"}
+                {a.expired && <Badge tone="crit">expired</Badge>}
+              </span>
+              {Object.entries(a.window ?? {}).map(([k, v]) => {
+                const pct = k.endsWith("_percent") && typeof v === "number" ? v : null;
+                return (
+                  <div key={k} className="af-conn__row">
+                    <span className="af-sb__hint af-product__muted">{k}</span>
+                    {pct !== null && (
+                      <span aria-hidden style={{
+                        display: "inline-block", width: 120, height: 8,
+                        background: "#e7e5e4", borderRadius: 4, overflow: "hidden",
+                      }}>
+                        <span style={{
+                          display: "block", height: "100%",
+                          width: `${Math.max(0, Math.min(100, pct))}%`,
+                          background: pct >= 90 ? "#dc2626" : pct >= 70 ? "#d97706" : "#16a34a",
+                        }} />
+                      </span>
+                    )}
+                    <span className="af-num">{pct !== null ? `${pct}%` : typeof v === "object" ? JSON.stringify(v) : String(v)}</span>
+                  </div>
+                );
+              })}
+              {!Object.keys(a.window ?? {}).length && (
+                <span className="af-sb__hint af-product__muted">窗口数据缺省</span>
+              )}
+            </div>
+          ))
+          : <span className="af-sb__hint af-product__muted">暂无余量数据（视图 60s TTL）</span>}
+      </div>
       <button type="button" className="af-btn af-btn--primary" data-testid={`cloud-oauth-bind-${provider}`}
         onClick={() => void bind()}>+ 绑定新账号（device flow）</button>
       {flow && (
         <div className="af-product__output" data-testid="cloud-oauth-flow">
           user_code: {flow.user_code ?? "—"}
           {"\n"}确认地址: {flow.verification_uri ?? "—"}
-          {"\n"}（在浏览器确认后网关自动完成轮询入档）
+          {"\n"}过期时刻: {fmtExpires(flow.expires_at)}
+          {"\n"}状态: <span data-testid="cloud-oauth-flow-status">{PHASE_TEXT[phase]}</span>
+          {"\n"}（前端按 interval 轮询授权态；完成后自动刷新账号/配额/厂商）
         </div>
       )}
       {note && <p className="af-product__warn af-sb__hint">{note}</p>}
