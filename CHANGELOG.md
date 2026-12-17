@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.47] - 2026-12-18
+
+- 产品包 0.1.47（Q12+Q14 架构与文档收口，三版串行第三棒；**路由内核与前端业务零行为变更**）：**Q12 T1 server.py 三步拆分（parity-only）**——Handler 类方法按域迁出 config_handlers.py/security_handlers.py/engine_handlers.py（ServerDeps 前缀注入同既有 cloud_handlers/pools_http；新模块禁反向 import server，config_diff 既有反向引用一并解除），server.py 4030→2521 行，每步全量 pytest 1729 passed 等值；**Q14 T3 文档与限制终审**——README 六区行对齐现行控制台、known-limitations 九条终审计 sweep（九条全数有主：1→0.1.43、2→0.1.40、3→0.1.44、4→核销、5/6→0.1.46、7→0.1.40、8→0.1.42 重审保留、9→本版 denylist 验证钉收口）；**A07 双根隔离演练测试 3 例 + A11 Vitest 5.1.2**（jest-dom matchers 显式 extend+双参 d.ts；npm audit 0 漏洞）+ baseline A06/A07/A11/A12 核销；**干净环境首通+卸载演练抓出两缺陷随版修复**——① doctor config_integrity 聚合对齐 config-domain-effect-matrix.md 外部直改节（unknown/external_versioned 不再误告警「外部直改域」，干净首启曾顶层 ok:false；告警集合对齐控制台 IntegrityCard）、② ATLASFABRIC_HOME 经 lib.cjs resolveRoot 单写口兑现（--root > ATLASFABRIC_HOME > ~/.atlasfabric，与网关 config.py 同优先级；start/status/stop/doctor 此前静默忽略）；**遗留注记**——cloud 域损坏时 /admin/diagnostics 500（server.py 本版红线面待裁决）；时延感知按预设裁决不引入（维持确定性路由内核，本条即记录）；**随包 CHANGELOG 补录**——0.1.44/45/46 三条随包账缺失行（根账原有，随包账 0.1.47 补齐并标注）。
+
 ## [0.1.46] - 2026-12-17
 
 - 产品包 0.1.46（Q11 性能基线+托盘收口，三版串行第二棒；**零路由/前端改动**）：**perf-baseline.py（stdlib-only 七节实测）**——包体大小（对照 0.1.40 基线）、首屏 API 装载序列（9/9 对照基线 9）、60s 轮询开销（p50≈1.5ms）、SSE 经网关 vs 直连 TTFB 差（p50≈2ms，最小桩真实流形）、SQLite 0/1k/10k 三点+长列表（api100@10k≈10ms——路由长列表无需虚拟化的实测依据，A09 收口）、RSS/FD/5xx soak 采样门禁；**1h soak 发版门禁 PASS**（8h/24h 异步命令落报告）；**托盘 #6 收口（含真实缺陷修复）**——真回环慢对端钉（慢头/慢体墙钟 ≤2×timeout×1.5）+实证滴流形可越过 2×timeout 上界（read(n) 跨 chunk 累积阻塞）→ read1 逐可用块+读前 deadline 判，总预算真实钳住；**托盘 #5 收口**——read_bearer_key 真函数三态钉（S4b-1 语义不变，状态读面已不调用）；known-limitations #5/#6 关闭行+baseline A09 关闭。

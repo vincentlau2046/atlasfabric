@@ -67,12 +67,12 @@ rebase-only，写入双方 PR 正文）**：server.py（P0-3 后消失）、prod
 | 已发 | 0.1.39 | **Q37R** follow-up 锁纪律四面 + s5b 计数器鲁棒性（#165/#166） | vince-pc | B | 已闭环 |
 | 已发 | 0.1.40 | Q38 responses 直发（#167）+ 云端接入交互闭环（OAuth 轮询闭环 P0/四入口接线/面板重构/Shell 导航对齐）+ 直连单锁快照 + #7 OAuth 429 联动冷却（#168，58fa0dc） | vince-pc | B | **已发布**（tag v0.1.40/Release/publish.yml success/npm latest；RELEASE-PROBE PASS 四态回执 2026-12-17；Mac 双端验收随链） |
 | **本块** | **0.1.41** | 旧前端下线 features/* islands/*（A04 尾/A10 债随下线消，工作单 39cc）+ pools_http 剥离 Responses 转换族→responses.py（parity-only）+ **Q38-7 收口**（方案 (a) 实现化：native 非 200 终态原形透传+脱敏信封兜底+Retry-After 透传+记账 direction 枚举钉 v7 列）+ 陈旧 PR 清理（#141/#144/#151 已留痕关闭）+ 台账同步 | vince-pc（下线+剥离+Q38-7+台账）/Mac（3b/3c/3d 后续批次） | A+B | **已发布**（#169 合入 d3a60e8，tag v0.1.41/Release/publish.yml success/npm latest；RELEASE-PROBE PASS 四态 2026-12-17；Mac 双端验收随链） |
-| **本块** | **0.1.42** | Q05–Q07 首次接入/访问保护/自助诊断（工作单 39cc 改派 vince-pc）：cmdStart tray 键+引导卡（F08 快建首池/三入口）、鉴权三态重构（F06）+生命周期五点+#8 重审落盘、/admin/diagnostics 只读 7 域+cmdDoctor 合并+诊断卡+故障注入验收 | vince-pc（改派） | B | 进行中（plan=2026-12-17-v0142-q05-q07-onboarding-security-doctor，PR #170） |
+| **本块** | **0.1.42** | Q05–Q07 首次接入/访问保护/自助诊断（工作单 39cc 改派 vince-pc）：cmdStart tray 键+引导卡（F08 快建首池/三入口）、鉴权三态重构（F06）+生命周期五点+#8 重审落盘、/admin/diagnostics 只读 7 域+cmdDoctor 合并+诊断卡+故障注入验收 | vince-pc（改派） | B | **已发布**（#170 合入，tag v0.1.42/Release/publish.yml success/npm latest；RELEASE-PROBE PASS 四态 2026-12-17；双机生产随升确认） |
 | **本块** | **0.1.43** | Q08 指标可信度与观测增强（工作单 39cc）：totals 真实全局分位（F05-a）/逐日序列端点（#1 收口）/四态区分+双趋势/归属核对呈现（A09）/《指标字典》；**含 v0.1.42-1 修复**（诊断 holder_alive 跨端，候选首项） | vince-pc | B | **已发布**（#171 合入，tag v0.1.43/Release/publish.yml success/npm latest；RELEASE-PROBE PASS 四态 2026-12-17；Mac 双端验收 PASS+pid_alive darwin 实跑核验随链） |
-| **本块** | **0.1.44** | Q09 配置生效闭环+契约源+floor 收口（工作单 39cc + 实施中增补 T0）：T0 CloudWorkbench 三高优回归修复（label 误触/discover 真实化+candidates 渲染/VL 三态回补）+ T2a 脱敏导出/diff/快照 CAS 恢复（安全评审穿越修复随链）+ T3 AF 原生域契约源+A02 收口 + T4 floor_models disabled_models（Mac 3b 回执照准，keep 函数边界）+ T1 六态+草稿守卫三动作+SettingsWorkbench 备份恢复卡 | vince-pc | B | 进行中（plan=2026-12-17-v0144-q09-config-effect-and-contracts，PR #172 draft） |
+| **本块** | **0.1.44** | Q09 配置生效闭环+契约源+floor 收口（工作单 39cc + 实施中增补 T0）：T0 CloudWorkbench 三高优回归修复（label 误触/discover 真实化+candidates 渲染/VL 三态回补）+ T2a 脱敏导出/diff/快照 CAS 恢复（安全评审穿越修复随链）+ T3 AF 原生域契约源+A02 收口 + T4 floor_models disabled_models（Mac 3b 回执照准，keep 函数边界）+ T1 六态+草稿守卫三动作+SettingsWorkbench 备份恢复卡 | vince-pc | B | **已发布**（#172 合入，tag v0.1.44/Release/publish.yml success/npm latest；RELEASE-PROBE PASS 四态 2026-12-17；双机生产随升确认） |
 | **本块** | **0.1.45** | Q10 六工作台打磨+空池删除（工作单 39cc，三版串行第一棒）：空池删除（candidates 清空启用+二次确认+CAS 409 保留抽屉）/剪贴板兜底 F07（统一口三形 verdict，修假报「已复制」）/Drawer 键盘四契约 F11（ui-kit 单点）/六区渲染+防溢出+异常态矩阵（e2e 10 用例×8 project） | vince-pc（**用户改派**：原排期 Mac A 线，预告已发） | B | **已合入打 tag**（PR #173 合入 f22998b，tag v0.1.45；lint 门禁补遗随链） |
-| **本块** | **0.1.46** | Q11 性能基线+托盘 #5/#6 收口+A09（工作单 39cc，三版串行第二棒）：perf-baseline.py 七节实测（stdlib-only）+1h soak 发版门禁（8h/24h 命令落报告异步补跑）/托盘真回环慢对端钉+滴流界洞修复（read1）/read_bearer_key 复核钉 | vince-pc | B | 进行中（plan=2026-12-17-v0146-q11-perf-and-tray） |
-| 顺延 | 0.1.47 | Q12+Q14：server.py 续拆（目标 <1800 行）/raw 生成器/Vitest5（A11）/A07 存量演练/A12 收官审计/**策略扩展独立审视**（时延感知动摇确定性内核——须用户裁决，Q12 治理窗口）/全量文档刷新 | vince-pc | B | 排期 |
+| **本块** | **0.1.46** | Q11 性能基线+托盘 #5/#6 收口+A09（工作单 39cc，三版串行第二棒）：perf-baseline.py 七节实测（stdlib-only）+1h soak 发版门禁（8h/24h 命令落报告异步补跑）/托盘真回环慢对端钉+滴流界洞修复（read1）/read_bearer_key 复核钉 | vince-pc | B | **已发布**（#174 合入 9da3034，tag v0.1.46/Release/publish.yml success/npm latest；1h soak GATE PASS RSS Δ0.0/FD Δ0/5xx=0） |
+| **本块** | **0.1.47** | Q12+Q14（工作单 39cc，三版串行第三棒）：server.py 三步拆分 config_handlers→security_handlers→engine_handlers（parity-only，4030→2521 行，每步全量 pytest 1729 等值；config_diff 反向导入解除）/ Vitest5+A11 核销 / A07 双根隔离演练测试 / bind-mount denylist 验证钉（#9 收口）/ Q14 文档终审（README 六区+九条 limitations sweep）/ 干净环境首通+卸载演练（抓出 doctor 聚合误告警+ATLASFABRIC_HOME 静默忽略两缺陷随版修复）；**预设裁决落档：时延感知不引入——维持确定性路由内核，本行即记录位**（raw 生成器未纳入本版，仍挂账） | vince-pc | B | 进行中（plan=2026-12-17-v0147-q12-q14-architecture-and-docs-closure，补登注记见 plan） |
 
 ## 挂账与随行件索引
 
@@ -81,7 +81,7 @@ rebase-only，写入双方 PR 正文）**：server.py（P0-3 后消失）、prod
   主干现行为已是修正后语义（托盘缺省开启、--no-tray 显式关闭——bin 注释与
   测试钉）；#144 PR 全量内容（升级 SOP runbook）已吸收主干（工作单 39cc T4，
   PR 留痕关闭）；
-- known-limitations 重审窗口（2026-12-17 重排）：#1→0.1.43（已收口）、#2→0.1.40 收口、
-  #3→0.1.44（随 T4 收口）、#5/#6→0.1.46、#7→0.1.40 收口、#8→0.1.42、#9→0.1.47、#4→核销
-  （0.1.47 文档终审复核）；
-- raw 生成器/AF 原生域契约源：Q12/Q09（0.1.38 路由专项可先落端点契约 docs，裁决单列）。
+- known-limitations 终审计（0.1.47 Q14 九条 sweep，全数有主）：#1→0.1.43 收口、
+  #2→0.1.40 收口、#3→0.1.44 收口、#4→核销（0.1.47 复核确认）、#5/#6→0.1.46 收口、
+  #7→0.1.40 收口、#8→0.1.42 重审维持保留、#9→0.1.47 收口（denylist 验证钉 6 例）；
+- raw 生成器：未纳入 0.1.47（工作单三棒外），仍挂账未排期；AF 原生域契约源→0.1.44 已收口（A02）。

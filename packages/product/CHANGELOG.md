@@ -2,6 +2,55 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.47（2026-12-18）（Q12 server.py 按域拆分 + Q14 文档与限制终审）
+
+### 变更
+- **Q12 T1 server.py 三步拆分（parity-only）**：Handler 类方法按域迁出
+  config_handlers.py（4 方法+校验/键助手+常量族）/ security_handlers.py
+  （10 方法）/ engine_handlers.py（10 方法+助手+`_ENGINE_ACTIONS`）；server.py
+  4030→2521 行；依赖经 ServerDeps 前缀注入（cloud_handlers/pools_http 同型）；
+  新模块禁反向 import server（config_diff 既有反向引用一并解除）；每步全量
+  pytest 1729 passed 等值（1 skipped 前后一致）；路由内核与前端业务零行为变更。
+- **Q14 T3 文档与限制终审**：README 六区行对齐现行控制台；known-limitations
+  九条终审计 sweep（1→0.1.43、2→0.1.40、3→0.1.44、4→核销、5/6→0.1.46、
+  7→0.1.40、8→0.1.42 重审保留、9→本版收口——九条全数有主）。
+
+### 新增
+- **bind-mount denylist 验证钉（#9 收口）**：test_bind_mount_denylist.py 6 例
+  （根/系统目录、symlink 逃逸 realpath、socket 文件、docker.sock 运行时名、
+  普通工作区放行、启动复检同 denylist+缺径拒绝+换链逃逸+受保护 env 键）。
+- **A07 双根隔离演练测试**：导入注册/二次应用幂等（status noop）/旧源掩蔽新根
+  可用/回滚还原配置且零触碰 models/（3 例）。
+- **A11 Vitest 5**：vitest 5.1.2 + jest-dom /matchers 显式 expect.extend（5.x
+  模块级 extend 不粘着）+ Assertion 双参 d.ts；npm audit 0 漏洞。
+
+### 修复（随包文档干净环境首通+卸载演练抓出）
+- **doctor config_integrity 聚合对齐契约**：unknown（新根/未部署）与
+  external_versioned（合法外部改动）不再误告警「外部直改域」（干净首启曾顶层
+  ok:false）；告警集合对齐控制台 IntegrityCard={external_unversioned,
+  corrupted}（config-domain-effect-matrix.md 外部直改节）。
+- **ATLASFABRIC_HOME 兑现**：lib.cjs resolveRoot 单写口（--root >
+  ATLASFABRIC_HOME > ~/.atlasfabric，与网关 config.py 同优先级）；start/status/
+  stop/doctor 四命令此前静默忽略环境变量（随包 README 承诺 vs 行为不符）。
+
+### 遗留注记
+- cloud 域损坏时 /admin/diagnostics 500（兜底 except 把被诊断对象损坏同归
+  「诊断自身故障」）——server.py 本版红线面不行动，待裁决。
+- 策略扩展独立审视（预设裁决）：时延感知不引入——维持确定性路由内核，本条即
+  文档记录。
+
+## 0.1.46（2026-12-17）（Q11 性能基线+托盘收口；0.1.47 补录随包账）
+
+- 产品包 0.1.46（Q11 性能基线+托盘收口，三版串行第二棒；**零路由/前端改动**）：**perf-baseline.py（stdlib-only 七节实测）**——包体大小（对照 0.1.40 基线）、首屏 API 装载序列（9/9 对照基线 9）、60s 轮询开销、SSE 经网关 vs 直连 TTFB 差（最小桩真实流形）、SQLite 0/1k/10k 三点+长列表（路由长列表无需虚拟化的实测依据，A09 收口）、RSS/FD/5xx soak 采样门禁；**1h soak 发版门禁 PASS**（8h/24h 异步命令落报告）；**托盘 #6 收口（含真实缺陷修复）**——真回环慢对端钉+实证滴流形可越过 2×timeout 上界（read(n) 跨 chunk 累积阻塞）→ read1 逐可用块+读前 deadline 判，总预算真实钳住；**托盘 #5 收口**——read_bearer_key 真函数三态钉（语义不变，状态读面已不调用）；known-limitations #5/#6 关闭行+baseline A09 关闭。
+
+## 0.1.45（2026-12-17）（Q10 六工作台打磨+空池删除；0.1.47 补录随包账）
+
+- 产品包 0.1.45（Q10 六工作台打磨+空池删除，三版串行 0.1.45→46→47 第一棒）：**空池删除**——编辑态「删除路由池」（候选未清空禁用+提示；清空后二次确认经既有 PUT /admin/pools CAS 写口移除；409 冲突保留抽屉如实提示）；**剪贴板兜底（F07 收口）**——lib/clipboard.ts 统一口（clipboard→execCommand 回退→手动框三形 verdict），修复 navigator.clipboard 缺失时假报「已复制」，全站复制点单口；**Drawer 键盘闭环（F11 收口）**——ui-kit Drawer 单点四契约（初始焦点/面板内循环/Esc 关闭/关闭焦点恢复触发钮），全站调用方零改动；**六区矩阵**——e2e zones.spec（六区渲染+390×844 防溢出+导航闭环+500 异常态+受限态+剪贴板受限不假报，10 用例×8 project）。
+
+## 0.1.44（2026-12-17）（Q09 配置生效闭环+契约源+floor 收口；0.1.47 补录随包账）
+
+- 产品包 0.1.44（Q09 配置生效闭环+契约源+floor 收口，#172；工作单 39cc + 实施中增补 T0）：**T0 三高优回归修复（增补工单）**——CloudWorkbench 模型卡 label 误触、「刷新远端目录」真实化（POST /admin/cloud/discover+candidates 渲染）、VL（supports_vision）三态打标回补；**T2a 配置备份与恢复**——`GET /admin/config/export`（脱敏导出，零明文门禁钉）、`POST /admin/config/diff`、提交成功快照钩子（backups/last-good/ 滚动 5 份）、`GET /admin/config/snapshots`+`POST /admin/config/restore`（CAS 预检 409 逐域如实+integrity 基线重建）；**T3 AF 原生域契约源（A02 收口）**——af-native-api-contract.md 单一事实源+防漏登钉（21 端点双向同钉）；**T4 floor 可停用（known-limitations #3 收口）**——floor_models=(enabled∪specs)−disabled_models+provider-models 写口+声明面解锁勾选；**T1 六态+草稿守卫**——ConfigStateBadge 六态+useConfigDraftGuard 双标签页草稿保护（绝不静默覆盖钉）+SettingsWorkbench「配置备份与恢复」卡。
+
 ## 0.1.43（2026-12-17）（Q08 指标可信度与观测增强）
 
 ### 新增
