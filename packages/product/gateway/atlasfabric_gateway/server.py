@@ -1337,8 +1337,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(409, {"error": "revision_conflict",
                                  "current_revision": exc.current_revision})
                 return
-            self._json(200, {"revision": revision})
+            # 快照钩子在响应前落盘：200 到达客户端即快照在场（读后写满载
+            # 窗口消除，0.1.44 终验实证）；钩子全捕获不阻断提交。
             self._snapshot_hook()
+            self._json(200, {"revision": revision})
 
         def _handle_put_bindings(self, body: bytes) -> None:
             try:
@@ -1361,8 +1363,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(409, {"error": "revision_conflict",
                                  "current_revision": exc.current_revision})
                 return
-            self._json(200, {"revision": revision})
+            # 快照钩子在响应前落盘：200 到达客户端即快照在场（读后写满载
+            # 窗口消除，0.1.44 终验实证）；钩子全捕获不阻断提交。
             self._snapshot_hook()
+            self._json(200, {"revision": revision})
 
         def _handle_put_keys(self, body: bytes) -> None:
             try:
@@ -1428,8 +1432,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(409, {"error": "revision_conflict",
                                  "current_revision": exc.current_revision})
                 return
-            self._json(200, {"revision": revision})
+            # 快照钩子在响应前落盘：200 到达客户端即快照在场（读后写满载
+            # 窗口消除，0.1.44 终验实证）；钩子全捕获不阻断提交。
             self._snapshot_hook()
+            self._json(200, {"revision": revision})
 
         # ---------- 块1 T2：多域同代提交 ----------
         def _handle_put_config(self, body: bytes) -> None:
@@ -1667,10 +1673,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     # 并发管理写楔入两锁之间——回执显示「本提交+他人」叠加代，
                     # 极端边（楔入者致域损坏）甚至对已成功的提交回 500。
                     meta = _generation_meta_locked()
+            # 快照钩子在响应前落盘（同单域 PUT——200 即快照在场）。
+            self._snapshot_hook()
             self._json(200, {"revisions": meta["revisions"],
                              "instance": meta["instance"],
                              "config_version": meta["config_version"]})
-            self._snapshot_hook()
 
         # ---------- P2 安全深化：/admin/security/*（console schema.ts 契约） ----------
 
