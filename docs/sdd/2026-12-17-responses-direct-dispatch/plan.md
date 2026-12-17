@@ -86,5 +86,6 @@ product-e2e 增 responses native 案；全量绿+双端验收后随下一 patch 
 | T1 | 契约 v1.7 行+读口集 RED（build_runtime_view responses_native_yes 双键） | D-Q38-1 |
 | T2 | 分派分支+native 泵（json/SSE）+记账 direction | T1 |
 | T3 | dry-run/explain transport 标注+limitations #2 回填 | T2 |
-| T4 | parity 钉（无 native 全链逐字同）+全量+e2e | T2 |
+| T4 | parity 钉（无 native 全链逐字同）+全量 | T2 |
+| T4-注记 | e2e native 案**随 3b 声明面补**：e2e 云桩当前仅 chat 形，native 案需手填配置夹具声明 native_responses——待 3b 统一声明面落地后以产品面写声明再补案（避免夹具先于写口被迭代淘汰）；33 桥案续钉 responses 入站现状 | D-Q38-3 |
 | T5 | bump（版本按合入序）+发布链 | T4 |
