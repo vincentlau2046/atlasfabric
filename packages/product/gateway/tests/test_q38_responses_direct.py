@@ -78,6 +78,7 @@ def test_responses_path_matrix():
         assert full == base.rstrip("/") + path, f"base={base}"
 
 import json
+import time
 import urllib.error
 import urllib.request
 
@@ -142,11 +143,19 @@ class _ResponsesDispatchBase(unittest.TestCase):
         self.gw.cleanup()
 
     def _last_request_row(self):
-        with urllib.request.urlopen(
-                f"{self.gw.base_url}/api/requests?limit=1", timeout=5) as r:
-            rows = json.loads(r.read())["requests"]
-        self.assertTrue(rows)
-        return rows[0]
+        # 记账行落库收口于响应回流之后（duration/字节数在响应完才定）——
+        # 满载套件下有毫秒级读后写窗口（0.1.44 实发两例）：轮询至行在场
+        # （≤2s）防时序脆断，不放松任何断言强度。
+        deadline = time.monotonic() + 2.0
+        rows: list = []
+        while time.monotonic() < deadline:
+            with urllib.request.urlopen(
+                    f"{self.gw.base_url}/api/requests?limit=1", timeout=5) as r:
+                rows = json.loads(r.read())["requests"]
+            if rows:
+                return rows[0]
+            time.sleep(0.05)
+        self.fail("记账行 2s 内未落库（读后写窗口超限）")
 
 
 class NativeJsonDirectDispatchTest(_ResponsesDispatchBase):
