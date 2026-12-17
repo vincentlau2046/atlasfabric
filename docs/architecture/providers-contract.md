@@ -111,11 +111,15 @@
 读投影=`RuntimeView.responses_native`（build_runtime_view：native_responses=true
 且 enabled 的 provider 名集；读失败=空集 fail-closed——全量回桥语义）；
 写口=模型发现统一配置面（归属 3b/3c，D2′ 域；激活过渡期配置文件手填为合法
-声明形）；消费者=池转发分派（native 候选原形直发，记账 direction="responses"，
-D-Q38-1 传输分流——池选择算法零改动）+dry-run/explain transport 标注；
-失败语义=直发上游错误原形透传不降级（D-Q38-2，声明失真由探活暴露，探活
-第五面随 3b，D-Q38-3）。0.1.38-0.1.39 预留窗口的「零读取」为结构性未引用
-（原条款声称的契约测试钉未落测试，v1.1 Q38 方案已注记）。
+声明形）；消费者=池转发分派（native 候选原形直发，D-Q38-1 传输分流——池
+选择算法零改动）+dry-run/explain `responses_transport` 标注；
+失败语义=直发上游错误原形透传不降级（D-Q38-2，声明失真暴露面=transport
+标注+人工声明纪律+客户端原形报错，探活第五面随 3b，D-Q38-3）。
+**能力盖帽（评审 Q38-4）**：S2 无状态门禁不动——native 候选本期同样只服务
+stateless responses（stateful 体仍 400 unsupported_stateful_response），
+native ≠ 全量 Responses API 能力，stateful 解锁须独立审视。
+0.1.38-0.1.39 预留窗口的「零读取」为结构性未引用（原条款声称的契约测试钉
+未落测试，v1.1 Q38 方案已注记）。
 
 ## 3. 双协议 URL/鉴权/OAuth/寻址/凭据边界
 

@@ -132,7 +132,8 @@ _ERR_BODY_WALL_CLOCK_S = 5.0
 
 
 # ── 0.1.19 S2 无状态 /v1/responses 入站适配（#92 §2.2.1）──────────────────
-# R-O2-2：0.1.19 无原生 responses 目标（responses_native 声明字段预留）——
+# R-O2-2：0.1.19 无原生 responses 目标（native_responses 声明字段预留，
+# Q38/0.1.40 起激活——评审 Q38-2 定名对齐契约）——
 # 一律映射至内部 Chat Completions 调用，复用既有转发/池选/桥路面；出站按
 # Responses 形还原（非流式 response 对象 / 流式 response.* 标准 SSE 事件流）。
 # 状态门禁 fail-closed：网关绝不建会话状态库，非空 previous_response_id →
@@ -2330,7 +2331,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # S2（0.1.19，#92 §2.2.1）：无状态 /v1/responses 入站适配——
             # 状态门禁 fail-closed（网关绝不建会话状态库）+ 请求体映射至
             # Chat Completions（R-O2-2：0.1.19 无原生 responses 目标，
-            # responses_native 声明字段预留未用——一律映射）。此后 path
+            # native_responses 声明字段预留未用——一律映射）。此后 path
             # 协议面 = chat，复用既有寻址/池选/桥转发与记账；req_route
             # 保持 /v1/responses（记账 route 列 = 真实入站路由）。
             if path == RESPONSES:

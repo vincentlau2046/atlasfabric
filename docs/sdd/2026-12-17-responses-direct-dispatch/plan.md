@@ -45,12 +45,19 @@
    `responses_native` 集合（native_responses=true 的 enabled provider 名集；
    读失败=空集 fail-closed 回桥）。契约事实注记：原预留条款声称的「零行为契约
    测试钉」实际未落测试（结构性未引用），v1.7 激活行直接以激活语义新钉替换。
-2. **分派**：responses 入站过 S2 门禁后，若**选中候选** ∈ responses_native_yes →
+2. **分派**：responses 入站过 S2 门禁后，若**选中候选** ∈ responses_native →
    原形直发（upstream_face_path 四面单写口加 responses 面；SSE 原生透传免
-   ChatSseToResponses 链；记账 direction="responses"）；否则现状桥逐字不变。
+   ChatSseToResponses 链）；否则现状桥逐字不变。
    **池选择算法零改动**（openai 形选择同序同集）——桥语义「同选择」前提保留。
-3. **探活/dry-run/explain**：探针第五面（native 上游 /v1/responses 打桩最小体）；
-   dry-run/explain 决策行补 `transport: native|bridge` 标注；limitations #2 回填。
+   **记账（评审 Q38-3 修正）**：req_route 恒记 /v1/responses 真实入站；native
+   不经桥转换器、无 direction 值（撞名结构性消除——`responses` 值仍专属既有
+   桥枚举）；ledger 传输区分=upstream 列（/responses vs /chat/completions）+
+   pool_summary 身份段+管理面 `responses_transport` 标注。**等价性边界（评审
+   Q38-5）**：native 集 ⊆ openai 兼容集——选择仍按 openai 形协议证据；
+   responses-only 上游不在本块（属被否备选「优选集」语义）。
+3. **探活/dry-run/explain**：dry-run/explain 决策行补 `responses_transport`
+   （native|bridge）标注；**探活第五面随 3b（D-Q38-3，评审 Q38-1 定稿——本
+   节原第五面句撤）**。
 4. **契约**：providers-contract.md「responses 预留位」激活为实体行（v1.7）——
    声明字段/读投影/消费者/失败码；声明写口行标注「归属 3b 统一配置面」。
 
@@ -63,8 +70,13 @@
 表一行）+pools.py（读口集）+tests/**+契约 docs——零交叠 Mac 3b（cloud_handlers/
 统一配置面）；contract 行先合方写（我线，Mac rebase-only）。
 
-**失败语义**：native 直发上游报错原形透传（不降级桥重试——声明失真由探活面暴露，
-自动回退掩盖漂移）；SSE 中途断=既有泵收场纪律。
+**失败语义**：native 直发上游报错原形透传（不降级桥重试——**失真暴露面
+（评审 Q38-1 改口，探活随 3b）**=dry-run/explain `responses_transport` 标注
++人工声明纪律+客户端原形报错（D-Q38-2 不降级使失真显性），自动回退掩盖
+漂移）；SSE 中途断=既有泵收场纪律。**能力盖帽（评审 Q38-4）**：S2 无状态
+门禁不动 ⇒ native 候选本期同样只服务 stateless responses（stateful 体仍
+unsupported_stateful_response）——native ≠ 全量 Responses API 能力，
+stateful 解锁须独立审视。
 
 **验收与回退**：单测矩阵（native×{json,SSE}×{流式,非流式}+记账 direction+
 无 native parity 对拍逐字同+探活第五面+dry-run/explain transport 标注）；
