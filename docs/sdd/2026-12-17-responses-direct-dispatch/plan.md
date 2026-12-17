@@ -1,9 +1,10 @@
 # 路由专项下：/v1/responses 形直发（Q38）— 方案草案 v1
 
-> 设计状态：**草案（待审视链+用户裁决）**｜拟稿 2026-12-17｜负责端 vince-pc（线 B
-> routing 域）｜排期依据 dual-line-schedule P2「路由专项下：/v1/responses 形直发
-> （独立迁前审视小节；limitations #2 处置升级）」｜评审链=altasfabric-review（整体
-> 层）→Mac fabric-main（跨端终审）。
+> 设计状态：**获准（2026-12-17 用户三裁全落——D-Q38-1 传输分流/D-Q38-2 不降级/
+> D-Q38-3 探活随 3b；评审链 altasfabric-review+Mac 终审随链吸收）**｜拟稿
+> 2026-12-17｜负责端 vince-pc（线 B routing 域）｜排期依据 dual-line-schedule P2
+> 「路由专项下：/v1/responses 形直发（独立迁前审视小节；limitations #2 处置升
+> 级）」｜评审链=altasfabric-review（整体层）→Mac fabric-main（跨端终审）。
 
 ## 0. 迁前审视（先审视，不设计实现）
 
@@ -69,11 +70,11 @@ product-e2e 增 responses native 案；全量绿+双端验收后随下一 patch 
 
 ## 2. 裁决清单（待用户）
 
-| ID | 事项 | 推荐 |
+| ID | 事项 | 裁决（2026-12-17 用户） |
 |---|---|---|
-| D-Q38-1 | 池选择语义：传输分流（推荐）vs native 优选集（备选） | 传输分流 |
-| D-Q38-2 | native 直发失败不降级桥（推荐）vs 自动回退桥 | 不降级 |
-| D-Q38-3 | 探活第五面本轮纳入（推荐）vs 延后（native 声明暂以人工 tag 为准，探活随 3b 统一面） | 随 3b 延后——本轮探活只验 openai 形既有四面，native 打桩面待声明面落地（避免探活先于声明面造半截契约） |
+| D-Q38-1 | 池选择语义：传输分流 vs native 优选集 | **传输分流**——选择算法零改动，选中候选∈native 集则直发，否则现状桥 |
+| D-Q38-2 | native 直发失败降级与否 | **不降级**——上游报错原形透传，声明失真由探活面暴露 |
+| D-Q38-3 | 探活第五面本轮纳入与否 | **随 3b 延后**——本轮探活只验既有四面，native 声明以人工 tag 为准 |
 
 ## 3. 任务账（草案，裁决后细化）
 
