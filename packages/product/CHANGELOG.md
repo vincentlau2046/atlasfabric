@@ -2,6 +2,40 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.40（2026-12-17）（v0.1.40 云端+路由收口）
+
+### 新增
+- **/v1/responses 原生直发（Q38，#167）**：provider 级 `native_responses`
+  （契约 v1.7，激活 D4′ 预留位）生效——`RuntimeView.responses_native`
+  fail-closed；直发路径 `_openai_responses_path()` 路径矩阵（base 末位 /v1
+  有无自适应）+ `ResponsesSseScanner` SSE 直通泵 + `_responses_usage_of`
+  用量入账。裁决钉死：传输分流选择不变（D-Q38-1）；直发失败不降级桥接，
+  错误如实透出（D-Q38-2）；S2 无状态门控 4 顶上限（Q38-4）。
+- **console Device Flow 轮询闭环（P0）**：FlowPhase 状态机
+  （idle/authorizing/polling/done/expired/gone/error），按
+  max(interval_s,2)s 轮询 `GET /admin/oauth/login/<flow_id>`；done 停表并
+  刷新账号/配额/厂商三查询；expired/倒计时归零终态；404→gone 终态（区别
+  于 502 暂停）；连续 3×502 暂停；卸载清理定时器 + 代际序号防旧回包串扰。
+- **console 四端点接线**：OAuth 解绑（DELETE /admin/oauth/<account_id>，
+  两击式）、接入源删除（DELETE /admin/cloud/providers，两击式）、别名行内
+  编辑（POST /admin/cloud/provider-alias，最新指纹 CAS，409 如实提示）、
+  配额手动刷新（POST /admin/quota/refresh）。
+- **console 面板重构**：左列表状态灯（启停）+ API Key/OAuth ×N 徽章；
+  余量探针/配额摘要结构化（每账号窗口行+百分比条，70/90 分档着色，弃
+  JSON.stringify 整行 dump）；两步式添加抽屉（先选形态后出凭据，
+  S7i-2 per-预设键控保留）；导航 模型池→路由池组。
+
+### 变更
+- **known-limitations #7 收口**：池面 OAuth 上游 429 → 账号冷却
+  （`OAuthLedger.note_429` 记 Retry-After），`_cloud_oauth_pick` 跳过冷却中
+  账号；池 429 与账号冷却联动（R-O4-1 语义修订，测试翻绿）。
+- **直发路径单锁快照**：`_snapshot_routing_state()` 单 `_ADMIN_WRITE_LOCK`
+  事务取 engines/cloud/upstreams 三态（Q37R-1 锁纪律延伸至直发面，
+  消除跨锁代际窗口；栈过滤仪器钉 tests/test_direct_snapshot.py）。
+- **版本戳同源（用户裁决）**：面板 dist 版本改读
+  `packages/product/package.json`——0.1.40 起 npm 版本与面板版本一致
+  （console manifest 曾停更 0.1.34 致脱钩三版）。
+
 ## 0.1.39（2026-12-17）（Q37R follow-up 锁纪律+测试鲁棒性）
 
 ### 变更
