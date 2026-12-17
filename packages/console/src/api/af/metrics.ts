@@ -15,6 +15,22 @@ export interface MetricsTotals {
   tokens_in: number;
   tokens_in_cached: number;
   tokens_out: number;
+  /** Q08 T1a（0.1.43，F05-a）：全局真实分位——窗口全部原始样本直算
+   * （无身份标签，凭据门不影响）；TTFT 缺失 null+样本数如实。 */
+  p50_ms: number;
+  p95_ms: number;
+  ttft_p50_ms: number | null;
+  ttft_samples: number;
+}
+
+/** Q08 T1b（0.1.43，#1 收口）：逐日趋势序列行（本地自然日桶，空日补 0）。 */
+export interface DailySeriesRow {
+  date: string;
+  requests: number;
+  errors: number;
+  tokens_in: number;
+  tokens_in_cached: number;
+  tokens_out: number;
 }
 
 export interface ModelUsageRow {
@@ -70,6 +86,13 @@ export async function fetchMetrics(window: MetricsWindowName = "24h"): Promise<M
 }
 
 /** 带内存会话凭据的 metrics 读取（S7-⑦ 钥匙面：key 在场 → Bearer 头）。 */
+/** Q08 T1b：逐日趋势序列（本地自然日；days 1..30 服务端钳制非法回退 7）。 */
+export async function fetchMetricsDaily(days = 7): Promise<{ days: DailySeriesRow[] }> {
+  const { data } = await apiFetch<{ days: DailySeriesRow[] }>(
+    `/api/metrics/daily?days=${days}`);
+  return data;
+}
+
 export async function fetchMetricsWithKey(
   window: MetricsWindowName,
   key: string | null,

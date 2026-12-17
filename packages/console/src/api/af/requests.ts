@@ -62,6 +62,9 @@ export interface RequestRow {
   tokens_in_cached?: number | null;
   tokens_out?: number | null;
   pool_summary?: PoolSummary | null;
+  /** Q08（0.1.43）：记账 direction 枚举（chat/anthropic/responses_native/
+   * responses_bridge）——v7 列，受限面白名单内（非身份字段）。 */
+  direction?: string | null;
 }
 
 export async function fetchRecentRequests(limit = 50): Promise<RequestRow[]> {
