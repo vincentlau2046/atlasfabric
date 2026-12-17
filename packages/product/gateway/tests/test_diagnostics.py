@@ -138,3 +138,64 @@ class HolderAliveCrossPlatformTest(unittest.TestCase):
         self.assertIn("pid_alive", open(
             "atlasfabric_gateway/server.py").read())   # 源面单写口在位
 
+
+
+class ConfigIntegrityDoctorAggregationTest(unittest.TestCase):
+    """Q14（0.1.47 T3）doctor 聚合对齐 config-domain-effect-matrix.md 外部直改节：
+    告警态仅 external_unversioned（坏候选）/ corrupted（损坏 fail-closed）——
+    与控制台 IntegrityCard 告警集合一致；unknown（新根/未部署/无基线可核）与
+    external_versioned（合法外部原子替换）不告警。干净首启 doctor 不得假报
+    「外部直改」（0.1.46 干净环境首通演练实发：六域全 unknown → 顶层 ok:false）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _integrity_item(self):
+        _code, _h, body = _diag(self.gw)
+        items = body["domains"]["storage"]["items"]
+        return [it for it in items if it["check"] == "config_integrity"][0]
+
+    def test_fresh_root_unknown_is_not_alarm(self):
+        item = self._integrity_item()
+        self.assertTrue(item["ok"])
+        self.assertIn("非告警态", item["detail"])
+        self.assertIn("unknown", item["detail"])
+        self.assertNotIn("外部直改", item["detail"])
+
+    def test_external_versioned_is_not_alarm(self):
+        # 合法外部原子替换：CAS 建基线后 revision 合法前移 → external_versioned
+        cloud_mod.write_cloud(self.gw.root, {"providers": {}, "retired_aliases": {}}, 0)
+        path = cloud_mod.cloud_path(self.gw.root)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw["revision"] = int(raw["revision"]) + 1
+        path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        item = self._integrity_item()
+        self.assertTrue(item["ok"])
+        self.assertIn("external_versioned", item["detail"])
+
+    def test_external_unversioned_is_alarm(self):
+        cloud_mod.write_cloud(self.gw.root, {"providers": {}, "retired_aliases": {}}, 0)
+        path = cloud_mod.cloud_path(self.gw.root)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw["cloud"]["providers"]["p"] = {"enabled": True}
+        path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        item = self._integrity_item()
+        self.assertFalse(item["ok"])
+        self.assertIn("external_unversioned", item["detail"])
+        self.assertIn("next_step", item)
+
+    def test_corrupted_is_alarm(self):
+        # 单元级钉聚合（HTTP 面在 cloud 损坏时 500——server.py 兜底 except，
+        # 本版 server.py 红线内不动，遗留注记待裁决）；本例只钉 domain_storage
+        # 对 integrity 状态的告警分类与控制台 IntegrityCard 告警集合一致。
+        from atlasfabric_gateway import diagnostics as diag_mod
+        dom = diag_mod.domain_storage(root=self.gw.root,
+                                      integrity={"cloud": "corrupted"})
+        item = [it for it in dom["items"] if it["check"] == "config_integrity"][0]
+        self.assertFalse(item["ok"])
+        self.assertIn("corrupted", item["detail"])
+        self.assertIn("next_step", item)

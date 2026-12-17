@@ -4,6 +4,7 @@
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 
 const RUNTIMES = {
   'darwin+arm64': 'atlasfabric-runtime-darwin-arm64',
@@ -134,4 +135,18 @@ function runtimeMarkerVersion({ root, runtime }) {
   }
 }
 
-module.exports = { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion };
+// Q14（0.1.47 T3）：数据根解析统一单写口——--root 显式 > ATLASFABRIC_HOME
+// （随包 README 承诺；网关侧 config.py 同优先级）> ~/.atlasfabric。
+// start/status/stop/doctor 与 init/config/tray/open 共用本口——四生命周期命令
+// 不再静默忽略环境变量（0.1.46 随包文档干净环境首通演练实发：export
+// ATLASFABRIC_HOME 后 start 仍落 ~/.atlasfabric，数据根指鹿为马）。
+function resolveRoot(args, env) {
+  const flag = args && args.root;
+  const envHome = env && typeof env.ATLASFABRIC_HOME === 'string'
+    ? env.ATLASFABRIC_HOME.trim() : '';
+  return path.resolve(flag
+    || (envHome || null)
+    || path.join(os.homedir(), '.atlasfabric'));
+}
+
+module.exports = { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion, resolveRoot };

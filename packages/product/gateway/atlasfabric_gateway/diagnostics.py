@@ -133,12 +133,27 @@ def domain_storage(*, root: Path, integrity: dict[str, str]) -> dict[str, Any]:
                    (f"requests.db 在位（{db.stat().st_size} bytes）" if db.is_file()
                     else "data/requests.db 缺失（尚未有请求或存储目录异常）"),
                    "atlasfabric doctor 检查 root 布局；需要时 init 重建（不动既有配置）")]
-    external = {d: st for d, st in (integrity or {}).items() if st != "ok"}
+    # Q14（0.1.47 T3）告警分类对齐 config-domain-effect-matrix.md 外部直改节 +
+    # 控制台 IntegrityCard 告警集合：仅 external_unversioned（坏候选）与
+    # corrupted（损坏 fail-closed）告警；unknown（新根/未部署/无基线可核）与
+    # external_versioned（合法外部原子替换）不告警——干净首启不得假报「外部直改」
+    # （0.1.46 随包文档干净环境首通演练实发：六域全 unknown → 顶层 ok:false）。
+    alarm = {d: st for d, st in (integrity or {}).items()
+             if st in ("external_unversioned", "corrupted")}
+    info = {d: st for d, st in (integrity or {}).items()
+            if st != "ok" and d not in alarm}
+    if alarm:
+        detail = ("配置完整性告警域："
+                  + "；".join(f"{d}={st}" for d, st in sorted(alarm.items())))
+    elif info:
+        detail = ("配置完整性 OK（非告警态："
+                  + "；".join(f"{d}={st}" for d, st in sorted(info.items()))
+                  + "）")
+    else:
+        detail = "配置完整性 OK（.integrity.json 全域 ok）"
     items.append(_item(
-        "config_integrity", not external,
-        ("配置完整性 OK（.integrity.json 全域 ok）" if not external
-         else "外部直改域：" + "；".join(f"{d}={st}" for d, st in sorted(external.items()))),
-        "外部直改配置域经控制台 #/settings 导入面重新收编，或 /admin/config 版本核对后恢复"))
+        "config_integrity", not alarm, detail,
+        "坏候选/损坏域经控制台 #/settings 导入面重新收编，或 /admin/config 版本核对后恢复"))
     return _domain(items)
 
 

@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, consoleIndexPath, runtimeMarkerVersion } = require('./lib.cjs');
+const { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, consoleIndexPath, runtimeMarkerVersion, resolveRoot } = require('./lib.cjs');
 
 test('test_pick_runtime_known_platforms', () => {
   assert.equal(pickRuntime('darwin', 'arm64'), 'atlasfabric-runtime-darwin-arm64');
@@ -200,4 +200,26 @@ test('test_runtime_marker_version_missing_returns_null', () => {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+// Q14（0.1.47 T3）：resolveRoot 数据根解析单写口契约——显式 --root >
+// ATLASFABRIC_HOME > ~/.atlasfabric（与网关 config.py 同优先级，随包 README 兑现）。
+test('test_resolve_root_explicit_flag_wins_over_env', () => {
+  assert.equal(resolveRoot({ root: '/tmp/flag-r' }, { ATLASFABRIC_HOME: '/tmp/env-r' }),
+    path.resolve('/tmp/flag-r'));
+});
+
+test('test_resolve_root_env_beats_homedir', () => {
+  assert.equal(resolveRoot({}, { ATLASFABRIC_HOME: '/tmp/env-r' }), path.resolve('/tmp/env-r'));
+  assert.equal(resolveRoot(undefined, { ATLASFABRIC_HOME: '  /tmp/env-r  ' }),
+    path.resolve('/tmp/env-r')); // 环境变量带空白仍可用
+  assert.equal(resolveRoot({ root: '' }, { ATLASFABRIC_HOME: '/tmp/env-r' }),
+    path.resolve('/tmp/env-r')); // 空串 --root 等同未给
+});
+
+test('test_resolve_root_defaults_to_homedir', () => {
+  const fallback = path.join(os.homedir(), '.atlasfabric');
+  assert.equal(resolveRoot({}, {}), fallback);
+  assert.equal(resolveRoot({}, { ATLASFABRIC_HOME: '' }), fallback); // 空环境变量视同未设
+  assert.equal(resolveRoot({}, { ATLASFABRIC_HOME: '   ' }), fallback);
 });

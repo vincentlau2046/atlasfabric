@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { pickRuntime, buildStartArgs, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion } = require('./lib.cjs');
+const { pickRuntime, buildStartArgs, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion, resolveRoot } = require('./lib.cjs');
 
 const HOST = '127.0.0.1';
 const HEALTHZ_TIMEOUT_MS = 15000;
@@ -80,7 +80,7 @@ async function cmdStart(args) {
     fail(2, String(e.message));
   }
   const port = Number.isInteger(args.port) ? args.port : 9200;
-  const root = path.resolve(args.root || path.join(os.homedir(), '.atlasfabric'));
+  const root = resolveRoot(args, process.env);
   let py;
   try {
     py = resolvePython({ binDir: __dirname, env: process.env, runtime, root });
@@ -162,7 +162,7 @@ async function cmdStart(args) {
 }
 
 async function cmdStatus(args) {
-  const root = path.resolve(args.root || path.join(os.homedir(), '.atlasfabric'));
+  const root = resolveRoot(args, process.env);
   const lock = readJson(path.join(root, 'gateway.lock'));
   if (!lock || !pidAlive(lock.pid)) {
     process.stdout.write('stopped\n');
@@ -194,7 +194,7 @@ async function cmdStatus(args) {
 }
 
 async function cmdStop(args) {
-  const root = path.resolve(args.root || path.join(os.homedir(), '.atlasfabric'));
+  const root = resolveRoot(args, process.env);
   const lockPath = path.join(root, 'gateway.lock');
   const statePath = path.join(root, 'launcher.json');
   const lock = readJson(lockPath);
@@ -219,7 +219,7 @@ async function cmdStop(args) {
 }
 
 async function cmdDoctor(args) {
-  const root = path.resolve(args.root || path.join(os.homedir(), '.atlasfabric'));
+  const root = resolveRoot(args, process.env);
   let runtime = null;
   let runtimeError = null;
   try {
@@ -273,9 +273,8 @@ function cmdPythonPassthrough(pythonArgs, rest) {
     fail(2, String(e.message));
   }
   const ri = rest.indexOf('--root');
-  const root = path.resolve(ri >= 0 && rest[ri + 1]
-    ? rest[ri + 1]
-    : (process.env.ATLASFABRIC_HOME || path.join(os.homedir(), '.atlasfabric')));
+  const root = resolveRoot({ root: ri >= 0 ? rest[ri + 1] : undefined },
+    process.env);
   let py;
   try {
     py = resolvePython({ binDir: __dirname, env: process.env, runtime, root });
