@@ -109,6 +109,29 @@ test('test_start_status_stop_roundtrip', async () => {
   }
 });
 
+// Q07 故障注入验收（0.1.42 T3）：端口占用 + 运行时缺失（fresh root）→
+// doctor 如实报告 + next_step 指引；全程零用户数据写入。
+test('test_doctor_fault_hints_port_occupied_and_runtime_missing', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-fault-'));
+  const root = path.join(tmp, 'root');
+  fs.mkdirSync(root, { recursive: true });
+  const srv = net.createServer();
+  await new Promise((resolve) => srv.listen(9193, '127.0.0.1', resolve));
+  try {
+    const doc = runCli(['doctor', '--port', '9193', '--root', root], { ...devEnv() });
+    assert.equal(doc.status, 0, `stderr=${doc.stderr}`);
+    const j = JSON.parse(doc.stdout);
+    assert.equal(j.default_port_in_use, true);          // 场景①端口占用
+    assert.equal(j.runtime_marker_version, null);        // 场景③运行时缺失（fresh root 未起服）
+    assert.ok(j.root.present === true);
+    assert.equal(j.gateway_diagnostics, undefined);      // 未运行不伪造域
+    assert.match(j.next_step || '', /start/);            // 可解决问题的下一步指引
+  } finally {
+    srv.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 // Q07（0.1.42 T3b）：doctor 网关运行时只读合并 /admin/diagnostics——
 // 7 域口径对齐；网关未跑时保留离线探测并给 next_step 提示。
 test('test_doctor_merges_gateway_diagnostics_when_running', async () => {
