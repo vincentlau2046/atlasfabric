@@ -42,13 +42,13 @@
 | A03 | **已关闭** | 0.1.35 Q03 池写面 + provider-models 单写口校验前置 fail-closed（0.1.40 #163）+ PoolsWorkbench 同代 raw+revision |
 | A04 | **已关闭（0.1.41）**：旧岛退订尾巴随 islands/* 下线核销（#169 f97c6ab 删 src/islands 21 文件+vite-env 岛桥死声明；退订面不复存在） | grep 全仓零 islands 残留；tsc/vitest/build 绿 |
 | A05 | **已关闭** | console 独立整页应用（六工作台 + e2e 四视口×双主题门禁）；网关伺服 dist |
-| A06 | 主体已关闭；vllm 门面接线残余 → **v0.1.47（随 A12 窗口）** | 0.1.9 起 vendored runtime（build-product 双平台 python-build-standalone SHA256 钉），不依赖开发机 `_deps` |
-| A07 | **开放 → v0.1.47** | 存量切换隔离演练未执行（IF 冻结后由导入域承接）；收官审计窗口逐项复核 |
+| A06 | **已关闭（0.1.47 终审计）**：AF 产品单轨分发常态运行 0.1.40–0.1.47 七版（vendored runtime + 确定性构建 + 隔离装机 start-then-check 门禁每版必过；0.1.44/45/46 probe 回执在案）；IF `_deps` 相邻注入面随 IF 冻结失效（AF 无此路径）；Docker/非 Docker 分支由真实适配器+真实门面测试覆盖（test_block9_s3_docker_spec 等），无静态接线缺口残留 |
+| A07 | **已关闭（0.1.47 终审计）**：槽位 12 边界裁定维持（配置统一、模型库原地只引用）；双根隔离演练落地 `test_a07_dual_root_drill.py`（临时双根导入登记/重复导入幂等 noop/屏蔽旧源新根独立可用/回退不碰模型库 3 例全绿）；导入面幂等由指纹状态内建（二刷 noop 实证） |
 | A08 | **已关闭（转常规约束）** | 保留语义转门禁/评审常规：Q04 引擎生命周期 0.1.36 + Q37R 锁纪律 0.1.39 + 双协议 parity 钉 |
 | A09 | **已关闭（0.1.46）**：性能记录尾巴随 perf-baseline.py 落地——包体/首屏 API 数/轮询开销/长列表/RSS/SSE 代理延迟/SQLite 七节实测基线（docs/architecture/perf-baseline-0.1.46.md）+1h soak 门禁 PASS；路由长候选列表实测（SQLite api100@10k=10ms 级）虚拟列表无需引入（记录结论，不预许诺收益） | 无相邻 IF 环境验证 = console 独立后常态 |
 | A10 | **已关闭（0.1.41）**：岛测试隔离债随 islands/* 下线核销（①teardown/②全局兜底/③waitFor/④过时注释四项主体随目录删除消亡；test-setup 保持 jest-dom 现状）——#169 第一轮全链绿（vitest 343 例+e2e 48 例+tsc/build 0 错）；三轮绿关闭条件：发布链 CI+后续版本复验累计 | 实现证据 #169 f97c6ab |
-| A11 | **开放 → v0.1.47（Q12）** | vitest5 breaking 升级 + dev 面 audit 复核（与 A10 同属测试基建，窗分两段：下线消债/升级消暴露） |
-| A12 | **开放 → v0.1.47** | 收官审计逐项复核两端现网等价交付证据（原 0.1.8/0.1.9 指派随排期重排并入本窗口） |
+| A11 | **已关闭（0.1.47）**：vitest 3→5.1.2 升级落地（console+ui-kit 全链回归 387+14 passed/e2e 128 passed/jest-dom 匹配器 vitest5 形态适配）；`npm audit --registry=npmjs` **0 vulnerabilities**（dev 面 tinypool critical/@vitest/mocker moderate 随升级消除，关闭条件达成） |
+| A12 | **已关闭（0.1.47 终审计，用户工单 39cc 裁决）**：两端现网能力在 AF 的等价交付路径已验收——包运行时桥（manifest→engines.json→生命周期）+ NInfer Docker 生产主力路径 0.1.38 起七版在用（vince-pc 生产随升 0.1.44 实证）；AF packs_catalog 合成演示包 + ④ 导入域已装包清单（importer preview_packs/apply_packs 在案）；vllm/sglang/asr/tts 包化残面按工单裁决记入 0.2.0 候选（非 0.1.x 交付面） |
 
 ## 决策与发布顺序
 
