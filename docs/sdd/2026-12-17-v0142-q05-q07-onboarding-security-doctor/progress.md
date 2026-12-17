@@ -19,7 +19,8 @@ plan: docs/sdd/2026-12-17-v0142-q05-q07-onboarding-security-doctor/plan.md
 
 - bin：11 passed（tray 键/doctor 合并两态/故障注入）。
 - console：vitest 354 例全绿+tsc 0 错+vite build 纯单文件；e2e **48 passed**（8-project 矩阵，worktree 网关+0.1.42 构建件）。
-- gateway：定向 test_diagnostics 4 passed；全量终版回执待补（运行中）。
+- gateway：定向 test_diagnostics 4 passed；全量 **1697 passed, 1 skipped**
+  （0.1.42 终版回执，624.20s）。
 - **Q05 实测记录（工作单 T1 要求，如实）**：合成桩面交互验证完成（引导卡/
   快建首池/深链/诊断卡）；「有可用 API Key 新用户 ≤3 分钟」的真实环境端到端
   计时**待真实凭据环境执行**（Mac/用户侧），本端不伪造计时数据。
