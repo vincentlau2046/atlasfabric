@@ -70,7 +70,7 @@ rebase-only，写入双方 PR 正文）**：server.py（P0-3 后消失）、prod
 | **本块** | **0.1.42** | Q05–Q07 首次接入/访问保护/自助诊断（工作单 39cc 改派 vince-pc）：cmdStart tray 键+引导卡（F08 快建首池/三入口）、鉴权三态重构（F06）+生命周期五点+#8 重审落盘、/admin/diagnostics 只读 7 域+cmdDoctor 合并+诊断卡+故障注入验收 | vince-pc（改派） | B | 进行中（plan=2026-12-17-v0142-q05-q07-onboarding-security-doctor，PR #170） |
 | **本块** | **0.1.43** | Q08 指标可信度与观测增强（工作单 39cc）：totals 真实全局分位（F05-a）/逐日序列端点（#1 收口）/四态区分+双趋势/归属核对呈现（A09）/《指标字典》；**含 v0.1.42-1 修复**（诊断 holder_alive 跨端，候选首项） | vince-pc | B | **已发布**（#171 合入，tag v0.1.43/Release/publish.yml success/npm latest；RELEASE-PROBE PASS 四态 2026-12-17；Mac 双端验收 PASS+pid_alive darwin 实跑核验随链） |
 | **本块** | **0.1.44** | Q09 配置生效闭环+契约源+floor 收口（工作单 39cc + 实施中增补 T0）：T0 CloudWorkbench 三高优回归修复（label 误触/discover 真实化+candidates 渲染/VL 三态回补）+ T2a 脱敏导出/diff/快照 CAS 恢复（安全评审穿越修复随链）+ T3 AF 原生域契约源+A02 收口 + T4 floor_models disabled_models（Mac 3b 回执照准，keep 函数边界）+ T1 六态+草稿守卫三动作+SettingsWorkbench 备份恢复卡 | vince-pc | B | 进行中（plan=2026-12-17-v0144-q09-config-effect-and-contracts，PR #172 draft） |
-| 顺延 | 0.1.45 | Q10 六页工作台终态打磨 | Mac | A | 排期 |
+| **本块** | **0.1.45** | Q10 六工作台打磨+空池删除（工作单 39cc，三版串行第一棒）：空池删除（candidates 清空启用+二次确认+CAS 409 保留抽屉）/剪贴板兜底 F07（统一口三形 verdict，修假报「已复制」）/Drawer 键盘四契约 F11（ui-kit 单点）/六区渲染+防溢出+异常态矩阵（e2e 10 用例×8 project） | vince-pc（**用户改派**：原排期 Mac A 线，预告已发） | B | 进行中（plan=2026-12-17-v0145-q10-six-workbench-polish，PR 见认领板） |
 | 顺延 | 0.1.46 | Q11 性能与托盘体验（收口 #5/#6） | 双端 | 双线 | 排期 |
 | 顺延 | 0.1.47 | Q12+Q14：server.py 续拆（目标 <1800 行）/raw 生成器/Vitest5（A11）/A07 存量演练/A12 收官审计/**策略扩展独立审视**（时延感知动摇确定性内核——须用户裁决，Q12 治理窗口）/全量文档刷新 | vince-pc | B | 排期 |
 

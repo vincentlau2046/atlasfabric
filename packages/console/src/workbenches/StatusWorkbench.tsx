@@ -34,6 +34,7 @@ import {
   getTelemetryKey,
   subscribeTelemetryKey,
 } from "./telemetryKey";
+import { copyTextWithFallback } from "../lib/clipboard";
 import "./workbenches.css";
 
 const GIB = 1024 ** 3;
@@ -117,7 +118,9 @@ export function StatusWorkbench() {
   const [target, setTarget] = useState<ConnectTarget>("claude-code");
   const [poolName, setPoolName] = useState("");
   const [poolPrefix, setPoolPrefix] = useState(false);
-  const [copied, setCopied] = useState(false);
+  // Q10 T2（0.1.45，F07）：复制三形 verdict——clipboard/exec 回落/手动；
+  // navigator.clipboard 缺失时旧实现 await undefined 假报「已复制」，本钉消除。
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "manual">("idle");
   const [releaseNote, setReleaseNote] = useState<string | null>(null);
 
   const poolNames = Object.keys(poolsQ.data?.pools ?? {}).sort();
@@ -139,11 +142,13 @@ export function StatusWorkbench() {
   const modeLabel = mode === "exclusive" ? "独占" : mode === "shared" ? "共享" : "空闲";
 
   const copy = async () => {
-    try {
-      await navigator.clipboard?.writeText(snippet.text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch { /* 剪贴板不可达：片段仍可视可手抄 */ }
+    const v = await copyTextWithFallback(snippet.text);
+    if (v.ok) {
+      setCopyState("copied");
+      setTimeout(() => setCopyState((cur) => (cur === "copied" ? "idle" : cur)), 2000);
+    } else {
+      setCopyState("manual");   // 绝不假报——展开只读选中框引导手动复制
+    }
   };
 
   const releaseAf = async () => {
@@ -335,9 +340,17 @@ export function StatusWorkbench() {
           使用 /pool/{poolName || "<name>"}/v1 独立路径前缀（池锁定路由）
         </label>
         <pre className="af-try-output" data-testid="connect-snippet">{snippet.text}</pre>
+        {copyState === "manual" && (
+          <div className="af-product__warn" role="alert" data-testid="connect-copy-manual">
+            剪贴板不可用（权限或浏览器限制）——请在下方框内手动复制（内容已全选）：
+            <textarea readOnly className="af-input" style={{ width: "100%", minHeight: 120 }}
+              value={snippet.text} data-testid="connect-copy-manual-text"
+              autoFocus onFocus={(e) => e.currentTarget.select()} />
+          </div>
+        )}
         <div className="af-conn__row">
           <button type="button" className="af-btn af-btn--primary" data-testid="connect-copy" onClick={() => void copy()}>
-            {copied ? "已复制" : "复制片段"}
+            {copyState === "copied" ? "已复制" : copyState === "manual" ? "重试复制" : "复制片段"}
           </button>
           <span className="af-product__muted">
             只读生成，凭据为占位符（真实 key 请自行填入）；不改宿主任何配置文件。

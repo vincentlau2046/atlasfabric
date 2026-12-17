@@ -137,3 +137,39 @@ describe("MP05 池编辑宽面板", () => {
     }));
   });
 });
+
+
+/* Q10 T1（0.1.45 工单 39cc）：空池删除——禁用语义/二次确认/回调。 */
+describe("Q10 T1 空池删除", () => {
+  function renderWithDelete(draft: PoolEditorDraft) {
+    const onDelete = vi.fn();
+    render(<PoolEditorPanel draft={draft} catalog={CATALOG} onSave={vi.fn()} onDelete={onDelete} onCancel={vi.fn()} />);
+    return { onDelete };
+  }
+
+  it("编辑态渲染删除钮；candidates>0 禁用并提示先清空", () => {
+    renderWithDelete({ name: "fabric-a", isNew: false, def: baseDef() });
+    const btn = screen.getByTestId("poledit-delete") as HTMLButtonElement;
+    expect(btn).toBeDisabled();
+    expect(btn.title).toContain("请先清空候选模型后再删除");
+  });
+
+  it("candidates 清空后启用；confirm 拒绝零回调；确认后回调 onDelete", async () => {
+    const user = userEvent.setup();
+    const { onDelete } = renderWithDelete({ name: "fabric-a", isNew: false, def: baseDef({ candidates: [] }) });
+    const btn = screen.getByTestId("poledit-delete") as HTMLButtonElement;
+    expect(btn).toBeEnabled();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false);
+    await user.click(btn);
+    expect(onDelete).not.toHaveBeenCalled();
+    confirm.mockReturnValueOnce(true);
+    await user.click(btn);
+    expect(onDelete).toHaveBeenCalledTimes(1);
+    confirm.mockRestore();
+  });
+
+  it("新建态不渲染删除钮（无既有池可删）", () => {
+    renderWithDelete({ name: "fabric-new", isNew: true, def: baseDef() });
+    expect(screen.queryByTestId("poledit-delete")).toBeNull();
+  });
+});
