@@ -31,7 +31,7 @@
 - **处置（0.1.32）**：**保留**——等价性由桥语义单写口保证且 0.1.29/30 后更强（upstream_face_path 四面路径单写口，探测/路由/桥不分叉）；代码实证：PoolsWorkbench.tsx:575 标注在位（0.1.35 Q03 修正行号引用，原 611 系 T6 终修前漂移）。
 - **处置升级（0.1.40 Q38，D-Q38-1 传输分流裁决）**：选择复用**保留**（responses 入站与 openai 形同一选择函数、同序同集——选择等价性与桥解耦）；**transport 盲区消除**——dry-run/explain 决策行新增 `responses_transport`（native=provider 声明 `native_responses` → /responses 面原形直发免桥 / bridge=responses 入站经 chat 桥），池控抽屉可逐候选展示；native 声明面=provider 记录 `native_responses`（契约 v1.7，写口归 3b 统一配置面）；能力盖帽（评审 Q38-4）：S2 无状态门禁不动，native 候选本期同样只服务 stateless responses，native ≠ 全量 Responses API 能力。——**收口（0.1.40，#167 已合 3332375）**。
 
-## 3. 声明面模型（model_specs）不可经 UI 停用
+## 3. 声明面模型（model_specs）不可经 UI 停用（**已收口 0.1.44**）
 
 - **现状**：cloud.py `floor_models = enabled_models ∪ model_specs 键`——声明面模型恒可路由；UI 锁定呈现「可路由（声明面）」不给无效勾选（仅 user-added 模型可 disable）。
 - **影响**：声明面模型无法经 UI 停用（需删 spec 或 provider 级 disable）。
@@ -40,6 +40,7 @@
 - **处置（0.1.32）**：**保留**——缓解面已更新：0.1.30 MP06 候选级 enabled（池内单候选停用，pools.py candidate_disabled 网关侧排除）+既存 provider 级开关；floor 语义变更仍待网关契约裁决（重审窗口不变）。代码实证：cloud.py floor_models 在位。
 - **处置（0.1.35 Q03）**：**保留+契约钉死**（Mac fabric-reviewer #145 裁决）——floor 变更留 Q09；「可路由（声明面）」语义由池族测试锚定（test_pools_dataplane/selector），候选级 enabled 为池内停用正道。
 - **窗口重排（0.1.40 台账刷新）**：→ **v0.1.44（Q09 配置交互+floor/model_specs 重审，收口本条）**。
+- **收口（0.1.44 Q09 T4）**：**已关闭**——cloud.py `floor_models = (enabled_models ∪ model_specs 键) − disabled_models`（provider 级可选停用集，缺省/空=存量零行为差）；写口 provider-models disable（spec 键写 disabled_models，声明保留）/enable（移出+enabled 加回）/remove+add（僵尸清理）；serialize_providers 投影 disabled_models；CloudWorkbench 声明面解锁勾选（勾选=地板可达，T0 回归修复同链，保留「声明面」徽章）。存量字段向后兼容：回退后 disabled_models 被忽略=行为回 0.1.43。
 
 ## 4. requested_model 历史暴露面（实证不存在）
 
