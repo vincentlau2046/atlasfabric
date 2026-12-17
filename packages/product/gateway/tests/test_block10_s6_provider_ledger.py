@@ -67,31 +67,38 @@ class MigrationV6Test(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_fresh_db_creates_v6_with_provider_column(self):
+    def test_fresh_db_creates_v7_with_provider_and_direction_columns(self):
+        # 0.1.41 T3/Q38-7：v7 = provider(v6)+direction(v7) 双迁移列
         log = RequestLog(self.db)
         version = int(sqlite3.connect(str(self.db)).execute(
             "PRAGMA user_version").fetchone()[0])
-        self.assertEqual(RequestLog.SCHEMA_VERSION, 6)
-        self.assertEqual(version, 6)
+        self.assertEqual(RequestLog.SCHEMA_VERSION, 7)
+        self.assertEqual(version, 7)
         cols = {r[1] for r in sqlite3.connect(str(self.db)).execute(
             "PRAGMA table_info(requests)").fetchall()}
         self.assertIn("provider", cols)
+        self.assertIn("direction", cols)
 
     def test_v5_db_migrates_to_v6_rows_intact(self):
         _seed_v5_db(self.db, rows=2)
         log = RequestLog(self.db)
         version = int(sqlite3.connect(str(self.db)).execute(
             "PRAGMA user_version").fetchone()[0])
-        self.assertEqual(version, 6)
+        self.assertEqual(version, 7)   # 0.1.41 T3：v7（direction 列）顺延迁移
         self.assertEqual(log.total(), 2)
         rows = log.recent(limit=5)
         self.assertEqual(len(rows), 2)
         self.assertIsNone(rows[0]["provider"])  # 存量行 NULL
-        # v6 写面可用
+        self.assertIsNone(rows[0]["direction"])  # v7：存量行 direction NULL
+        # v6/v7 写面可用
         log.record("/v1/chat/completions", "synthetic-model", "cloud:prov", 200,
                    10, 8, 8, provider="synthetic-provider")
         self.assertEqual(log.recent(limit=1)[0]["provider"],
                          "synthetic-provider")
+        log.record("/v1/responses", "m", "cloud:prov", 200, 10, 8, 8,
+                   direction="responses_native")
+        self.assertEqual(log.recent(limit=1)[0]["direction"],
+                         "responses_native")
 
     def test_record_provider_persists_and_read_faces_expose(self):
         log = RequestLog(self.db)
@@ -156,7 +163,7 @@ class MigrationV6Test(unittest.TestCase):
         # 中途失败注入：provider 列迁移成功后重复同列 → 第二条 ALTER
         # duplicate column 报错（SQLite 对 "TEXT BOGUS" 这类怪类型名宽容，
         # 重复列是确定性的中途失败形态）
-        bogus = list(rl._MIGRATION_COLUMNS) + [(6, "provider", "TEXT")]
+        bogus = list(rl._MIGRATION_COLUMNS) + [(6, "provider", "TEXT")]  # 重复 provider 列=确定性中途失败
         with mock.patch.object(rl, "_MIGRATION_COLUMNS", bogus):
             with self.assertRaises(sqlite3.Error):
                 RequestLog(self.db)  # 重复 ALTER provider → 中途失败
@@ -175,7 +182,8 @@ class MigrationV6Test(unittest.TestCase):
         log = RequestLog(self.db)
         self.assertEqual(log.total(), 1)
         self.assertEqual(int(sqlite3.connect(str(self.db)).execute(
-            "PRAGMA user_version").fetchone()[0]), 6)
+            "PRAGMA user_version").fetchone()[0]),
+            RequestLog.SCHEMA_VERSION)
 
 
 class BackupExcludesOAuthTest(unittest.TestCase):

@@ -956,6 +956,7 @@ class PoolsHandlersMixin:
         重组 body。"""
         c = cand.candidate
         native = False  # Q38：native 直发旗标（cloud openai 面判定，见下）
+        row_direction = None  # Q38-7：记账 direction（云/桥候选分类处覆写；profile/local 行 None）
         _pf_oauth_acct = None  # Q38/T1（#7）：OAuth 账号冷却联动（cloud 分支赋值）
         # Q03 #21 契约①：目标 record 的 anthropic 面鉴权 scheme（local
         # 分支用缺省=D1；cloud/profile 分支随 record）
