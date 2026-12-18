@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.48] - 2026-12-18
+
+- 产品包 0.1.48（收口 patch，#177 先行合入）：**/admin/diagnostics 损坏域 200 降级**——pools/cloud/profiles/engines 四配置读域级 try/except 降级（损坏域 None → 既有 isinstance 检查如实标 false+修复建议），被诊断对象损坏不再落外层 500（外层 except 保留给真自身故障）；「诊断面永不 500」对齐 config-domain-effect-matrix.md；解析失败项补 next_step（Q07 契约既有缺口）；product-quality 台账 Q05–Q14 对齐 dual-line-schedule。
+
 ## [0.1.47] - 2026-12-18
 
 - 产品包 0.1.47（Q12+Q14 架构与文档收口，三版串行第三棒；**路由内核与前端业务零行为变更**）：**Q12 T1 server.py 三步拆分（parity-only）**——Handler 类方法按域迁出 config_handlers.py/security_handlers.py/engine_handlers.py（ServerDeps 前缀注入同既有 cloud_handlers/pools_http；新模块禁反向 import server，config_diff 既有反向引用一并解除），server.py 4030→2521 行，每步全量 pytest 1729 passed 等值；**Q14 T3 文档与限制终审**——README 六区行对齐现行控制台、known-limitations 九条终审计 sweep（九条全数有主：1→0.1.43、2→0.1.40、3→0.1.44、4→核销、5/6→0.1.46、7→0.1.40、8→0.1.42 重审保留、9→本版 denylist 验证钉收口）；**A07 双根隔离演练测试 3 例 + A11 Vitest 5.1.2**（jest-dom matchers 显式 extend+双参 d.ts；npm audit 0 漏洞）+ baseline A06/A07/A11/A12 核销；**干净环境首通+卸载演练抓出两缺陷随版修复**——① doctor config_integrity 聚合对齐 config-domain-effect-matrix.md 外部直改节（unknown/external_versioned 不再误告警「外部直改域」，干净首启曾顶层 ok:false；告警集合对齐控制台 IntegrityCard）、② ATLASFABRIC_HOME 经 lib.cjs resolveRoot 单写口兑现（--root > ATLASFABRIC_HOME > ~/.atlasfabric，与网关 config.py 同优先级；start/status/stop/doctor 此前静默忽略）；**遗留注记**——cloud 域损坏时 /admin/diagnostics 500（server.py 本版红线面待裁决）；时延感知按预设裁决不引入（维持确定性路由内核，本条即记录）；**随包 CHANGELOG 补录**——0.1.44/45/46 三条随包账缺失行（根账原有，随包账 0.1.47 补齐并标注）。

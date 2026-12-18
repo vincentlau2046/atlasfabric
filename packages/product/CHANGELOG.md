@@ -2,6 +2,21 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.48（2026-12-18）（收口 patch：诊断面损坏域降级）
+
+### 修复
+- **/admin/diagnostics 损坏域 200 降级（0.1.47 遗留注记收口）**：pools/cloud/
+  profiles/engines 四配置读各自域级降级（损坏域传 None → 既有 isinstance 检查
+  如实标 false），被诊断对象损坏不再落外层 500；外层 except 保留给真自身故障
+  （lock/oauth/ledger 读面）——「诊断面永不 500」语义对齐
+  config-domain-effect-matrix.md（此前仅 /admin/config/version 明示）。
+- **解析失败项补修复建议**：pools/cloud 解析项增 next_step（Q07 契约「异常项带
+  next_step」既有缺口；仅 ok=False 渲染，正常态零影响）。
+
+### 变更
+- docs/sdd/2026-12-13-product-quality/progress.md：Q05–Q14 对齐
+  dual-line-schedule（Q13=发布验证实跑状态 0.1.40–0.1.47）。
+
 ## 0.1.47（2026-12-18）（Q12 server.py 按域拆分 + Q14 文档与限制终审）
 
 ### 变更
