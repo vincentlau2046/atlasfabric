@@ -189,8 +189,8 @@ class ConfigIntegrityDoctorAggregationTest(unittest.TestCase):
         self.assertIn("next_step", item)
 
     def test_corrupted_is_alarm(self):
-        # 单元级钉聚合（HTTP 面在 cloud 损坏时 500——server.py 兜底 except，
-        # 本版 server.py 红线内不动，遗留注记待裁决）；本例只钉 domain_storage
+        # 单元级钉聚合（HTTP 面降级行为另见 DiagnosticsCorruptedDomainGracefulTest
+        # ——0.1.47 时 server.py 红线内挂账，收口 PR 补齐）；本例钉 domain_storage
         # 对 integrity 状态的告警分类与控制台 IntegrityCard 告警集合一致。
         from atlasfabric_gateway import diagnostics as diag_mod
         dom = diag_mod.domain_storage(root=self.gw.root,
@@ -199,3 +199,34 @@ class ConfigIntegrityDoctorAggregationTest(unittest.TestCase):
         self.assertFalse(item["ok"])
         self.assertIn("corrupted", item["detail"])
         self.assertIn("next_step", item)
+
+
+class DiagnosticsCorruptedDomainGracefulTest(unittest.TestCase):
+    """0.1.47 遗留注记收口：被诊断对象损坏 ≠ 诊断自身故障——cloud.json 损坏
+    （非法 JSON）时 /admin/diagnostics 须 200 如实降级（不再落外层 500）：
+    config_refs.cloud_config_parses=false（带修复建议）+ storage integrity 告警
+    cloud=corrupted，顶层 ok:false。对齐 config-domain-effect-matrix.md
+    「诊断面」永不 500 语义（此前仅 /admin/config/version 明示）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+
+    def tearDown(self):
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def test_corrupted_cloud_json_degrades_to_200(self):
+        path = config_mod.cloud_path(self.gw.root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json", encoding="utf-8")
+        code, _h, body = _diag(self.gw)
+        self.assertEqual(code, 200)
+        self.assertFalse(body["ok"])
+        refs = body["domains"]["config_refs"]
+        item = [it for it in refs["items"] if it["check"] == "cloud_config_parses"][0]
+        self.assertFalse(item["ok"])
+        self.assertIn("next_step", item)  # 修复建议随异常项（Q07 契约）
+        storage = body["domains"]["storage"]
+        integ = [it for it in storage["items"] if it["check"] == "config_integrity"][0]
+        self.assertFalse(integ["ok"])
+        self.assertIn("corrupted", integ["detail"])
