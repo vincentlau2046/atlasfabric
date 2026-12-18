@@ -73,6 +73,7 @@ rebase-only，写入双方 PR 正文）**：server.py（P0-3 后消失）、prod
 | **本块** | **0.1.45** | Q10 六工作台打磨+空池删除（工作单 39cc，三版串行第一棒）：空池删除（candidates 清空启用+二次确认+CAS 409 保留抽屉）/剪贴板兜底 F07（统一口三形 verdict，修假报「已复制」）/Drawer 键盘四契约 F11（ui-kit 单点）/六区渲染+防溢出+异常态矩阵（e2e 10 用例×8 project） | vince-pc（**用户改派**：原排期 Mac A 线，预告已发） | B | **已合入打 tag**（PR #173 合入 f22998b，tag v0.1.45；lint 门禁补遗随链） |
 | **本块** | **0.1.46** | Q11 性能基线+托盘 #5/#6 收口+A09（工作单 39cc，三版串行第二棒）：perf-baseline.py 七节实测（stdlib-only）+1h soak 发版门禁（8h/24h 命令落报告异步补跑）/托盘真回环慢对端钉+滴流界洞修复（read1）/read_bearer_key 复核钉 | vince-pc | B | **已发布**（#174 合入 9da3034，tag v0.1.46/Release/publish.yml success/npm latest；1h soak GATE PASS RSS Δ0.0/FD Δ0/5xx=0） |
 | **本块** | **0.1.47** | Q12+Q14（工作单 39cc，三版串行第三棒）：server.py 三步拆分 config_handlers→security_handlers→engine_handlers（parity-only，4030→2521 行，每步全量 pytest 1729 等值；config_diff 反向导入解除）/ Vitest5+A11 核销 / A07 双根隔离演练测试 / bind-mount denylist 验证钉（#9 收口）/ Q14 文档终审（README 六区+九条 limitations sweep）/ 干净环境首通+卸载演练（抓出 doctor 聚合误告警+ATLASFABRIC_HOME 静默忽略两缺陷随版修复）；**预设裁决落档：时延感知不引入——维持确定性路由内核，本行即记录位**（raw 生成器未纳入本版，仍挂账） | vince-pc | B | **已发布**（#175 合入 15db665，tag v0.1.47/Release/publish.yml success/npm latest；RELEASE-PROBE PASS 四态 ②旁路 2026-12-18；tar 层 sha256 11603a6b…896；遗留注记随 CHANGELOG） |
+| **本块** | **0.1.48** | 收口 patch（#177 先行合入）：/admin/diagnostics 损坏域 200 降级（0.1.47 遗留注记收口，诊断面永不 500 对齐契约）+解析项 next_step 补齐+product-quality 台账 Q05–Q14 对齐 | vince-pc | B | 进行中（bump+发布链随本 PR） |
 
 ## 挂账与随行件索引
 
