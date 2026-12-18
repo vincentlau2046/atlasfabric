@@ -491,7 +491,7 @@ describe("Q09 #3 spec 模型解锁勾选（disabled_models 面）", () => {
 });
 
 describe("T0 高优回归修复（0.1.44 工单 39cc）", () => {
-  it("T0-1：点「别名✎」绝不触发 provider-models POST（label 误触回归）", async () => {
+  it("T0-1：点「设置别名」绝不触发 provider-models POST（label 误触回归）", async () => {
     const posts: { path: string; body: unknown }[] = [];
     stubAll(posts);
     const user = userEvent.setup();
@@ -580,19 +580,19 @@ describe("T0 高优回归修复（0.1.44 工单 39cc）", () => {
     renderBench();
     await user.click(await screen.findByTestId("cloud-item-prov-a"));
     const grid = await screen.findByTestId("cloud-models-prov-a");
-    // 未声明 → VL—；点击 1 → tag supports_vision:true → VL✓
-    expect(screen.getByTestId("cloud-model-vl-prov-a-m1")).toHaveTextContent("VL—");
+    // 未声明 → VL 未标；点击 1 → tag supports_vision:true → VL 已支持
+    expect(screen.getByTestId("cloud-model-vl-prov-a-m1")).toHaveTextContent("VL 未标");
     await user.click(screen.getByTestId("cloud-model-vl-prov-a-m1"));
     await waitFor(() => expect(posts.some((p) => p.path === "/admin/cloud/provider-models"
       && (p.body as Record<string, unknown>).action === "tag"
       && (p.body as Record<string, unknown>).model === "m1"
       && (p.body as Record<string, unknown>).supports_vision === true)).toBe(true));
-    expect(await screen.findByTestId("cloud-model-vl-prov-a-m1")).toHaveTextContent("VL✓");
-    // 点击 2 → tag supports_vision:false → VL✗
+    expect(await screen.findByTestId("cloud-model-vl-prov-a-m1")).toHaveTextContent("VL 已支持");
+    // 点击 2 → tag supports_vision:false → 纯文本
     await user.click(screen.getByTestId("cloud-model-vl-prov-a-m1"));
     await waitFor(() => expect(posts.filter((p) => p.path === "/admin/cloud/provider-models"
       && (p.body as Record<string, unknown>).action === "tag").length).toBe(2));
-    expect(await screen.findByTestId("cloud-model-vl-prov-a-m1")).toHaveTextContent("VL✗");
+    expect(await screen.findByTestId("cloud-model-vl-prov-a-m1")).toHaveTextContent("纯文本");
     // 点击 3 → 清除（supports_vision:null）
     await user.click(screen.getByTestId("cloud-model-vl-prov-a-m1"));
     await waitFor(() => expect(posts.some((p) => p.path === "/admin/cloud/provider-models"
@@ -1009,5 +1009,49 @@ describe("v0.1.40 接入源删除两击式 + 别名行内编辑", () => {
     await waitFor(() => expect(screen.getByTestId("cloud-save-note-prov-a"))
       .toHaveTextContent("配置冲突"));
     expect(posts.some((p) => p.path === "/admin/cloud/provider-alias")).toBe(true);
+  });
+});
+
+
+describe("模型区状态过滤（0.1.49 前收口，工作单 39cc）", () => {
+  it("计数 已启用 N/共 M 同源 + 全部/已启用/未启用 三态筛选（纯视图态，不触服务端）", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      if (path === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0 });
+      if (path === "/admin/cloud/providers") {
+        // m1/m2 ∈ specs（m2 停用）；m-user 仅 enabled_models（user-added）→ 共 3，已启用 2
+        return jsonResponse({ ...PROVIDERS, providers: [{
+          ...PROVIDERS.providers[0],
+          enabled_models: ["m1", "m-user"],
+          model_specs: [{ id: "m1" }, { id: "m2" }],
+          disabled_models: ["m2"],
+        }] });
+      }
+      if (path === "/admin/profiles") return jsonResponse(PROFILES);
+      if (path === "/admin/bindings") return jsonResponse({ revision: 1, bindings: {} });
+      if (path === "/admin/oauth/accounts") return jsonResponse(OAUTH_ACCOUNTS);
+      if (path === "/admin/quota") return jsonResponse(QUOTA);
+      return jsonResponse({}, 404);
+    }));
+    const user = userEvent.setup();
+    renderBench();
+    await user.click(await screen.findByTestId("cloud-item-prov-a"));
+    await screen.findByTestId("cloud-models-prov-a");
+    expect(screen.getByTestId("cloud-model-count-prov-a")).toHaveTextContent("已启用 2 / 共 3");
+    const grid = screen.getByTestId("cloud-models-prov-a");
+    for (const m of ["m1", "m2", "m-user"]) {
+      expect(within(grid).getByTestId(`cloud-model-check-prov-a-${m}`)).toBeInTheDocument();
+    }
+    await user.click(screen.getByTestId("cloud-model-filter-prov-a-disabled"));
+    expect(within(grid).getByTestId("cloud-model-check-prov-a-m2")).toBeInTheDocument();
+    expect(within(grid).queryByTestId("cloud-model-check-prov-a-m1")).toBeNull();
+    expect(within(grid).queryByTestId("cloud-model-check-prov-a-m-user")).toBeNull();
+    await user.click(screen.getByTestId("cloud-model-filter-prov-a-enabled"));
+    expect(within(grid).getByTestId("cloud-model-check-prov-a-m1")).toBeInTheDocument();
+    expect(within(grid).getByTestId("cloud-model-check-prov-a-m-user")).toBeInTheDocument();
+    expect(within(grid).queryByTestId("cloud-model-check-prov-a-m2")).toBeNull();
+    await user.click(screen.getByTestId("cloud-model-filter-prov-a-all"));
+    expect(within(grid).getByTestId("cloud-model-check-prov-a-m2")).toBeInTheDocument();
   });
 });
