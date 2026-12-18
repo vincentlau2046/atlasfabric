@@ -68,13 +68,19 @@ def domain_gateway(*, lock: dict | None, holder_alive: bool) -> dict[str, Any]:
 def domain_config_refs(*, pools_cfg: dict[str, Any],
                        cloud_providers: dict[str, Any],
                        profiles: dict[str, Any]) -> dict[str, Any]:
+    # 0.1.47 后收口：解析失败项带修复建议（Q07 契约「异常项带 next_step」
+    # 的既有缺口——_item 仅在 ok=False 时输出该键，正常态零渲染）。
+    _parse_repair = ("域文件损坏（fail-closed 拒读）：检查网关日志与盘上文件；"
+                     "恢复后经控制台 #/settings 导入面或管理 API 重提交")
     items: list[dict[str, Any]] = [
         _item("pools_config_parses", isinstance(pools_cfg, dict),
               f"pools 配置解析 {'OK' if isinstance(pools_cfg, dict) else '失败'}"
-              f"（{len(pools_cfg) if isinstance(pools_cfg, dict) else 0} 池）"),
+              f"（{len(pools_cfg) if isinstance(pools_cfg, dict) else 0} 池）",
+              _parse_repair),
         _item("cloud_config_parses", isinstance(cloud_providers, dict),
               f"cloud 配置解析 {'OK' if isinstance(cloud_providers, dict) else '失败'}"
-              f"（{len(cloud_providers) if isinstance(cloud_providers, dict) else 0} provider）"),
+              f"（{len(cloud_providers) if isinstance(cloud_providers, dict) else 0} provider）",
+              _parse_repair),
     ]
     dangling: list[str] = []
     for pool_name, pool in (pools_cfg or {}).items():

@@ -838,7 +838,29 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     holder_alive = bool(
                         lock_now and lock_now.get("pid")
                         and engine_mod.pid_alive(lock_now["pid"]))
-                    engines_cfg = config.read_engines(root)["engines"]
+                    # 0.1.47 后收口：被诊断对象损坏 ≠ 诊断自身故障——域文件
+                    # fail-closed 抛出走域级降级（None → 既有 isinstance 检查
+                    # 如实标 false + 修复建议），不落外层 500；「诊断面」永不
+                    # 500 语义对齐 config-domain-effect-matrix.md（此前仅
+                    # /admin/config/version 明示）。外层 except 仍保留给真
+                    # 自身故障（lock/oauth/ledger 读面等）。
+                    try:
+                        pools_cfg = config.read_pools(root)["pools"]
+                    except Exception:  # noqa: BLE001 — 损坏域降级，诊断面不 500
+                        pools_cfg = None
+                    try:
+                        cloud_providers = cloud_mod.read_cloud(root)["providers"]
+                    except Exception:  # noqa: BLE001 — 同上
+                        cloud_providers = None
+                    try:
+                        profiles = config.read_profiles(root)
+                    except Exception:  # noqa: BLE001 — 同上
+                        profiles = None
+                    try:
+                        engines_cfg = config.read_engines(root)["engines"]
+                    except Exception:  # noqa: BLE001 — 同上
+                        engines_cfg = None
+                    engine_states = mgr.view(engines_cfg) if engines_cfg is not None else {}
                     oauth_statuses = oauth_mod.list_account_statuses(root)
                     self._json(200, diag_mod.build_diagnostics(
                         gateway_version=__version__,
@@ -846,11 +868,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         python_source=sys.executable,
                         lock=lock_now,
                         holder_alive=holder_alive,
-                        pools_cfg=config.read_pools(root)["pools"],
-                        cloud_providers=cloud_mod.read_cloud(root)["providers"],
-                        profiles=config.read_profiles(root),
+                        pools_cfg=pools_cfg,
+                        cloud_providers=cloud_providers,
+                        profiles=profiles,
                         engines_cfg=engines_cfg,
-                        engine_states=mgr.view(engines_cfg),
+                        engine_states=engine_states,
                         oauth_account_count=len(oauth_statuses),
                         oauth_expired_count=sum(
                             1 for a in oauth_statuses if a.get("expired")),
