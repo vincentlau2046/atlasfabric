@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.49] - 2026-12-18
+
+- 产品包 0.1.49（#/cloud UI 精修，#181）：模型目录改 `.af-model-list/.af-model-row` 精密行列表（左右两区 grid 对齐，零换行错位）；VL 三态 SVG 眼形胶囊+语义文字（VL 已支持/纯文本/VL 未标，token+color-mix 双主题协调）；状态过滤条（已启用 N/共 M+三态筛选，纯视图态同源计数）；设置别名幽灵按钮；ProviderDetail 包 .af-card+顶栏左开关右操作+四字段 .af-form-grid2 2 列栅格；全站 .af-input 34px/8px+focus accent 光晕+120ms 过渡。既有 data-testid 全保留、业务语义零变更。
+
 ## [0.1.48] - 2026-12-18
 
 - 产品包 0.1.48（收口 patch，#177 先行合入）：**/admin/diagnostics 损坏域 200 降级**——pools/cloud/profiles/engines 四配置读域级 try/except 降级（损坏域 None → 既有 isinstance 检查如实标 false+修复建议），被诊断对象损坏不再落外层 500（外层 except 保留给真自身故障）；「诊断面永不 500」对齐 config-domain-effect-matrix.md；解析失败项补 next_step（Q07 契约既有缺口）；product-quality 台账 Q05–Q14 对齐 dual-line-schedule。

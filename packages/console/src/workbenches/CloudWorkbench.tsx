@@ -299,6 +299,29 @@ function AddSourceDrawer(props: { open: boolean; onClose: () => void }) {
  * (enabled_models ∪ model_specs 键) − disabled_models（cloud.py 实核）——
  * 声明面模型（spec 键）勾选=地板可达，停用进 disabled_models（声明保留、
  * 地板退出）；user-added 维持 enabled_models 面。徽章标注声明来源。 */
+// 0.1.49 前收口（工作单 39cc）：VL 三态视觉字形——眼（已支持）/斜眼（纯文本）/
+// 虚瞳眼（未标）；stroke=currentColor 随胶囊 token 着色（theme 纪律：零颜色字面量）。
+function VlGlyph({ state }: { state: boolean | null | undefined }) {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {state === false ? (
+        <>
+          <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+          <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+          <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+          <line x1="1" y1="1" x2="23" y2="23" />
+        </>
+      ) : (
+        <>
+          <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8Z" />
+          <circle cx="12" cy="12" r="3" strokeDasharray={state === true ? undefined : "2.4 2.2"} />
+        </>
+      )}
+    </svg>
+  );
+}
+
 function ProviderDetail({ provider, quota, onDeleted }: {
   provider: CloudProvider;
   quota: QuotaView | undefined;
@@ -376,6 +399,11 @@ function ProviderDetail({ provider, quota, onDeleted }: {
   }, [provider]);
   const specBacked = useMemo(() => new Set((provider.model_specs ?? [])
     .map((sp) => typeof sp === "string" ? sp : sp.id)), [provider]);
+  // 勾选态单写判定（渲染行 checked 与过滤条计数同源——0.1.44 契约：spec 键=
+  // 声明并集减 disabled_models；user-added/candidate=enabled_models）。
+  const isEnabledModel = (m: string) => specBacked.has(m)
+    ? !(provider.disabled_models ?? []).includes(m)
+    : (provider.enabled_models ?? []).includes(m);
 
   const refresh = () => void qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
 
@@ -459,6 +487,9 @@ function ProviderDetail({ provider, quota, onDeleted }: {
   //（expected_config_fingerprint=最新确认态）；409 config_conflict → 刷新
   // 快照提示复核（与 S7i-3 保存冲突同语义）。
   const [aliasEdit, setAliasEdit] = useState<{ model: string; value: string } | null>(null);
+  // 0.1.49 前收口（工作单 39cc）：模型区状态过滤——全部/已启用/未启用（纯视图态，
+  // 不触服务端；计数与筛选同源 isEnabledModel，绝不假报）。
+  const [modelFilter, setModelFilter] = useState<"all" | "enabled" | "disabled">("all");
   const saveAlias = async (modelId: string, alias: string) => {
     try {
       const v = await postProviderAlias(name, modelId, alias, latestFp);
@@ -480,8 +511,8 @@ function ProviderDetail({ provider, quota, onDeleted }: {
   const probeVisible = probe !== null && probe.fp === (provider.config_fingerprint ?? draftFp);
 
   return (
-    <div data-testid={`cloud-detail-${name}`}>
-      <div className="af-sb__toolbar">
+    <div className="af-card" data-testid={`cloud-detail-${name}`}>
+      <div className="af-detail-head">
         <label className="af-switch" aria-label={`启用 ${name}`}>
           <input type="checkbox" data-testid={`cloud-enabled-${name}`}
             checked={draft.enabled}
@@ -495,9 +526,12 @@ function ProviderDetail({ provider, quota, onDeleted }: {
             }} />
           <span className="af-switch__track"><span className="af-switch__thumb" /></span>
         </label>
-        <strong>{provider.display_name || name}</strong>
+        <strong className="af-detail-head__name">{provider.display_name || name}</strong>
+        <span className="af-detail-head__spacer" />
         <button type="button" className="af-btn" data-testid={`cloud-probe-${name}`} onClick={() => void doProbe()}>探测连通性</button>
-        <button type="button" className="af-btn af-btn--danger" data-testid={`cloud-delete-${name}`}
+        <button type="button"
+          className={"af-btn " + (deleteArmed ? "af-btn--danger" : "af-btn--ghost")}
+          data-testid={`cloud-delete-${name}`}
           onClick={() => {
             // 两击式二次确认（与 OAuth 解绑同款）
             if (!deleteArmed) { setDeleteArmed(true); return; }
@@ -508,6 +542,7 @@ function ProviderDetail({ provider, quota, onDeleted }: {
         )}
       </div>
       <div className="af-product__form">
+        <div className="af-form-grid2">
         <label>OpenAI Base URL
           <input className="af-input" data-testid={`cloud-openai-base-${name}`} value={draft.openaiBase}
             onChange={(e) => setDraft((d) => ({ ...d, openaiBase: e.target.value }))} />
@@ -531,6 +566,7 @@ function ProviderDetail({ provider, quota, onDeleted }: {
             placeholder={provider.key_env_set ? "已由 env 配置" : "sk-…"}
             onChange={(e) => setDraft((d) => ({ ...d, apiKey: e.target.value }))} />
         </label>
+        </div>
         <div className="af-conn__row">
           <button type="button" className="af-btn af-btn--primary" data-testid={`cloud-save-${name}`}
             onClick={() => void update({
@@ -570,9 +606,28 @@ function ProviderDetail({ provider, quota, onDeleted }: {
           </div>
         )}
       </div>
+      {/* 0.1.49 前收口（工作单 39cc）：模型区从 quota 卡复用改精密行列表——
+          左（勾选+等宽名+徽章）/ 右（能力胶囊+别名，flex-shrink:0 不折行）grid
+          两区对齐，名长差异零换行错位；.af-quota__* 归还用量观测独用。
+          既有 testid 全保留；label 边界维持 T0-1 契约（只包勾选+名）。 */}
       <h4 className="af-md__title">可路由模型（勾选=地板可达；声明面停用保留声明）</h4>
-      <div className="af-quota__grid" data-testid={`cloud-models-${name}`}>
-        {models.map((m) => {
+      <div className="af-model-filter">
+        <span className="af-sb__hint" data-testid={`cloud-model-count-${name}`}>
+          可路由模型（已启用 {models.filter(isEnabledModel).length} / 共 {models.length}）
+        </span>
+        <span className="af-model-filter__pills" role="group" aria-label="模型启用态过滤">
+          {([["all", "全部"], ["enabled", "已启用"], ["disabled", "未启用"]] as const).map(([k, label]) => (
+            <button key={k} type="button"
+              className={"af-pill" + (modelFilter === k ? " is-active" : "")}
+              data-testid={`cloud-model-filter-${name}-${k}`}
+              aria-pressed={modelFilter === k}
+              onClick={() => setModelFilter(k)}>{label}</button>
+          ))}
+        </span>
+      </div>
+      <div className="af-model-list" data-testid={`cloud-models-${name}`}>
+        {models.filter((m) => modelFilter === "all"
+          || (modelFilter === "enabled" ? isEnabledModel(m) : !isEnabledModel(m))).map((m) => {
           const alias = aliasOf(provider, m);
           const aliasCell = aliasEdit?.model === m ? (
             <span className="af-conn__row">
@@ -588,36 +643,38 @@ function ProviderDetail({ provider, quota, onDeleted }: {
                 onClick={() => setAliasEdit(null)}>取消</button>
             </span>
           ) : (
-            <button type="button" className="af-btn" style={{ padding: "2px 8px" }}
+            <button type="button" className="af-btn af-btn--ghost"
               data-testid={`cloud-alias-edit-${name}-${m}`}
-              onClick={() => setAliasEdit({ model: m, value: alias ?? "" })}>别名✎</button>
+              onClick={() => setAliasEdit({ model: m, value: alias ?? "" })}>设置别名</button>
           );
           const isSpec = specBacked.has(m);
           // Q09 #3（0.1.44）+ T0-1（工单 39cc）：勾选=地板可达——spec 键恒在
           // 声明并集（停用走 disabled_models，声明保留）；user-added/candidate
-          // 面 = enabled_models。卡片外层 div：label 只包 checkbox+模型名，
-          // 别名/能力控件移出 label（杜绝点「别名✎」触发 checkbox onChange →
-          // user-added 模型被取消勾选后从并集消失的回归）。
-          const checked = isSpec
-            ? !(provider.disabled_models ?? []).includes(m)
-            : (provider.enabled_models ?? []).includes(m);
+          // 面 = enabled_models。label 只包 checkbox+模型名（别名/能力控件在
+          // 右侧 actions 区——杜绝点别名/能力控件触发 checkbox 的回归）。
+          const checked = isEnabledModel(m);
           const vl = (provider.model_specs ?? []).find(
             (sp) => sp && sp.id === m)?.supports_vision;
           return (
-            <div key={m} className="af-quota__card">
-              <span className="af-conn__row">
-                <label className="af-conn__row">
+            <div key={m} className="af-model-row">
+              <span className="af-model-row__name">
+                <label className="af-model-row__check">
                   <input type="checkbox" data-testid={`cloud-model-check-${name}-${m}`}
                     checked={checked} onChange={(e) => void toggleModel(m, e.target.checked)} />
-                  <span>{m}</span>
+                  <span className="af-model-row__id" title={m}>{m}</span>
                 </label>
                 {isSpec && <Badge tone="info">声明面</Badge>}
                 {alias && <Badge tone="neutral">别名 {alias}</Badge>}
-                <button type="button" className="af-btn" style={{ padding: "2px 8px" }}
+              </span>
+              <span className="af-model-row__actions">
+                <button type="button"
+                  className={"af-vlpill "
+                    + (vl === true ? "af-vlpill--yes" : vl === false ? "af-vlpill--no" : "af-vlpill--unset")}
                   data-testid={`cloud-model-vl-${name}-${m}`} disabled={tagBusy === m}
                   title="视觉能力三态：未声明→true→false→清除"
                   onClick={() => void tagVision(m)}>
-                  {vl === true ? "VL✓" : vl === false ? "VL✗" : "VL—"}
+                  <VlGlyph state={vl} />
+                  <span>{vl === true ? "VL 已支持" : vl === false ? "纯文本" : "VL 未标"}</span>
                 </button>
                 {aliasCell}
               </span>
