@@ -66,3 +66,53 @@ def test_reads_and_concurrent_requests_do_not_wait_on_registry():
             release.set()
         assert first.result(timeout=2)["version"] == "0.1.50"
     assert len(attempts) == 1
+
+
+def test_http_status_and_refresh_share_release_state(tmp_path, monkeypatch):
+    import json
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
+
+    import pytest
+    from atlasfabric_gateway import __version__, upgrade_discovery
+    from tests._harness import GatewayFixture
+
+    manifest = tmp_path / "package.json"
+    manifest.write_text('{"name":"@atlaswork/atlasfabric","version":"0.1.51"}')
+    monkeypatch.setenv("ATLASFABRIC_PACKAGE_MANIFEST", str(manifest))
+    attempts = []
+    def fetch():
+        attempts.append(True)
+        return {"name": "@atlaswork/atlasfabric", "version": "0.1.52",
+                "dist": {"integrity": INTEGRITY}}
+
+    cache = ReleaseCache(fetch)
+    monkeypatch.setattr(upgrade_discovery, "ReleaseCache", lambda: cache)
+    gw = GatewayFixture()
+
+    def request(path, method="GET", headers=None):
+        req = Request(gw.base_url + "/admin/upgrade/" + path,
+                      method=method, headers=headers or {})
+        with urlopen(req, timeout=3) as response:
+            assert response.headers["Cache-Control"] == "no-store"
+            return json.load(response)
+
+    try:
+        before = request("status")
+        assert not attempts
+        assert before["installed"] == "0.1.51"
+        assert before["running"] == __version__
+        assert before["runtime"] is None
+        with pytest.raises(HTTPError) as exc:
+            request("check", "POST", {"Origin": "https://example.invalid"})
+        assert exc.value.code == 403
+        assert not attempts
+        refreshed = request("check", "POST")
+        assert refreshed["latest"] == "0.1.52"
+        assert refreshed["update_available"]
+        assert not refreshed["eligible"]
+        assert request("status") == refreshed
+        assert len(attempts) == 1
+    finally:
+        gw.stop()
+        gw.cleanup()

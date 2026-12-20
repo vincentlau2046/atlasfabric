@@ -2,6 +2,10 @@
 import base64
 import http.client
 import json
+import os
+import platform
+import shutil
+from pathlib import Path
 import re
 import threading
 import time
@@ -116,13 +120,12 @@ def version_report(installed, running, runtime, release):
     }
 
 
-def local_report(root, running, release):
+def local_report(root, running, release, *, instance_token=None):
     """Read local evidence; return only versions and reason codes."""
-    import os
-    from pathlib import Path
     from .diagnostics import read_runtime_marker
 
     installed = None
+    blockers = ["compatibility_unverified", "rollback_artifact_unverified"]
     filename = os.environ.get("ATLASFABRIC_PACKAGE_MANIFEST")
     if filename:
         try:
@@ -140,8 +143,32 @@ def local_report(root, running, release):
         runtime = None
     report = version_report(installed, running,
                             runtime if patch_version(runtime) is not None else None, release)
-    if not installed:
-        report["blockers"].append("install_ownership_unknown")
+    if installed:
+        package_dir = Path(filename).resolve().parent
+        if not os.access(package_dir.parent, os.W_OK):
+            blockers.append("install_prefix_not_writable")
+        try:
+            free = min(shutil.disk_usage(package_dir).free, shutil.disk_usage(root).free)
+            if free < 128 * 1024 * 1024:
+                blockers.append("disk_space_insufficient")
+        except OSError:
+            blockers.append("disk_space_unknown")
+    else:
+        blockers.append("install_ownership_unknown")
+    if (platform.system(), platform.machine()) not in {
+        ("Darwin", "arm64"), ("Linux", "x86_64"), ("Linux", "aarch64"),
+    }:
+        blockers.append("unsupported_platform")
+    if not shutil.which("node") or not shutil.which("npm"):
+        blockers.append("node_or_npm_unavailable")
+    try:
+        launcher = json.loads((root / "launcher.json").read_text(encoding="utf-8"))
+        if (not isinstance(launcher, dict) or not instance_token
+                or launcher.get("token") != instance_token or launcher.get("pid") != os.getpid()):
+            blockers.append("instance_ownership_unknown")
+    except (OSError, ValueError):
+        blockers.append("instance_ownership_unknown")
+    report["blockers"].extend(blockers)
     if not report["target_integrity"] or report["stale"]:
         report["blockers"].append("release_evidence_unavailable")
     if not report["update_available"]:

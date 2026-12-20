@@ -380,7 +380,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
 
     def update_report(refresh=False):
         release = release_cache.refresh(manual=True) if refresh else release_cache.snapshot()
-        return upgrade_discovery.local_report(root, __version__, release)
+        return upgrade_discovery.local_report(root, __version__, release, instance_token=token)
     # 引擎管理器（③-2）：网关进程内单实例；跨进程由 gateway.lock 单写者保证。
     mgr = engine_mod.EngineManager(root)
     anomalies = AnomalyCollector()  # ③-3：纯内存环形缓冲；引擎健康断连事件经 sink 注入
