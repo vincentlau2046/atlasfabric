@@ -2,15 +2,17 @@
 import base64
 import http.client
 import json
+import math
 import os
 import platform
-import shutil
-from pathlib import Path
 import re
+import shutil
 import threading
 import time
-import urllib.error
 import urllib.request
+from pathlib import Path
+
+from .config import _atomic_write
 
 PACKAGE = "@atlaswork/atlasfabric"
 REGISTRY = "https://registry.npmjs.org/@atlaswork%2fatlasfabric/latest"
@@ -53,7 +55,7 @@ def _validate_release(metadata):
 
 
 class ReleaseCache:
-    def __init__(self, fetch=fetch_release, clock=time.time):
+    def __init__(self, fetch=fetch_release, clock=time.time, *, cache_path=None):
         self._fetch = fetch
         self._clock = clock
         self._lock = threading.Lock()
@@ -64,6 +66,31 @@ class ReleaseCache:
         self._retry_at = 0
         self._failures = 0
         self._checking = False
+        self._cache_path = cache_path
+        if cache_path is not None:
+            self._load()
+
+    def _load(self):
+        try:
+            with self._cache_path.open("rb") as stream:
+                record = json.loads(stream.read(2048))
+            version, integrity = _validate_release(record)
+            checked_at = record.get("checked_at")
+            if type(checked_at) in (int, float) and 0 < checked_at <= self._clock() and math.isfinite(checked_at):
+                self._version, self._integrity, self._checked_at = version, integrity, checked_at
+        except (OSError, ValueError):
+            pass
+
+    def _save(self, version, integrity, checked_at):
+        if self._cache_path is None:
+            return
+        try:
+            _atomic_write(self._cache_path, {
+                "name": PACKAGE, "version": version,
+                "dist": {"integrity": integrity}, "checked_at": checked_at,
+            }, mode=0o600)
+        except OSError:
+            pass
 
     def snapshot(self):
         with self._lock:
@@ -94,9 +121,11 @@ class ReleaseCache:
                 self._failures += 1
                 self._retry_at = self._clock() + 30 * 2 ** min(self._failures - 1, 7)
         else:
+            checked_at = self._clock()
+            self._save(version, integrity, checked_at)
             with self._lock:
                 self._version, self._integrity = version, integrity
-                self._checked_at = self._clock()
+                self._checked_at = checked_at
                 self._error = None
                 self._failures = 0
                 self._retry_at = 0

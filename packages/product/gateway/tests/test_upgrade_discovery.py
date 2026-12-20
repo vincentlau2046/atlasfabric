@@ -116,3 +116,20 @@ def test_http_status_and_refresh_share_release_state(tmp_path, monkeypatch):
     finally:
         gw.stop()
         gw.cleanup()
+
+
+def test_restart_offline_retains_last_success(tmp_path):
+    cache_path = tmp_path / "release.json"
+    metadata = {"name": "@atlaswork/atlasfabric", "version": "0.1.51",
+                "dist": {"integrity": INTEGRITY}}
+    first = ReleaseCache(lambda: metadata, clock=lambda: 1000, cache_path=cache_path)
+    assert first.refresh()["checked_at"] == 1000
+
+    def offline():
+        raise TimeoutError
+
+    second = ReleaseCache(offline, clock=lambda: 100000, cache_path=cache_path)
+    assert second.refresh()["stale"] is True
+    assert second.snapshot()["version"] == "0.1.51"
+    assert second.snapshot()["checked_at"] == 1000
+    assert cache_path.stat().st_mode & 0o777 == 0o600
