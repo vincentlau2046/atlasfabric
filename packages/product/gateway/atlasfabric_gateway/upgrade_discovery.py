@@ -156,7 +156,7 @@ def local_report(root, running, release, *, instance_token=None):
     else:
         blockers.append("install_ownership_unknown")
     if (platform.system(), platform.machine()) not in {
-        ("Darwin", "arm64"), ("Linux", "x86_64"), ("Linux", "aarch64"),
+        ("Darwin", "arm64"), ("Linux", "x86_64"),
     }:
         blockers.append("unsupported_platform")
     if not shutil.which("node") or not shutil.which("npm"):
