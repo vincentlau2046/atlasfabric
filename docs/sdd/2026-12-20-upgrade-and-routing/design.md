@@ -22,13 +22,14 @@ stateDiagram-v2
     backed_up --> switching
     switching --> verifying
     switching --> rolling_back: 安装失败
-    verifying --> succeeded: 本地硬检查通过
+    verifying --> committed: 本地硬检查通过且决定已落盘
+    committed --> succeeded: 幂等恢复管理器与写入
     verifying --> rolling_back: 验证失败
     rolling_back --> rolled_back: 旧版复验通过
     rolling_back --> recovery_required: 救援接管
 ```
 
-准备或试跑失败时旧服务继续运行，任务以 failed_precheck 结束。切换前恢复旧服务失败时转 recovery_required。回退次数在执行前落盘，最多一次。恢复业务写入后禁止自动覆盖数据。保留备份清单和独立救援命令。
+准备或试跑失败时旧服务继续运行，任务以 failed_precheck 结束。切换前恢复旧服务失败时转 recovery_required。持久化 committed 后只允许向前恢复接入，即使尚未记录 succeeded。回退使用单一持久化身份，停新、回装旧包、恢复 runtime、起旧、复验逐步记录意图和结果。重启后续办同一次回退，结果或归属无法核验时进入 recovery_required。保留备份清单和独立救援命令。
 
 ## U3
 
