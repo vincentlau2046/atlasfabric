@@ -1,0 +1,104 @@
+"""Read-only update discovery for the official AtlasFabric product."""
+import base64
+import http.client
+import json
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+
+PACKAGE = "@atlaswork/atlasfabric"
+REGISTRY = "https://registry.npmjs.org/@atlaswork%2fatlasfabric/latest"
+MAX_BYTES = 512 * 1024
+TTL = 86400
+
+
+def patch_version(value):
+    if isinstance(value, str) and re.fullmatch(r"0\.1\.(0|[1-9][0-9]{0,8})", value):
+        return int(value.split(".")[-1])
+    return None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def fetch_release():
+    opener = urllib.request.build_opener(_NoRedirect)
+    with opener.open(REGISTRY, timeout=4) as response:
+        body = response.read(MAX_BYTES + 1)
+    if len(body) > MAX_BYTES:
+        raise ValueError("release metadata too large")
+    return json.loads(body)
+
+
+def _validate_release(metadata):
+    if not isinstance(metadata, dict) or metadata.get("name") != PACKAGE:
+        raise ValueError("invalid package")
+    version = metadata.get("version")
+    dist = metadata.get("dist")
+    integrity = dist.get("integrity") if isinstance(dist, dict) else None
+    if patch_version(version) is None or not isinstance(integrity, str):
+        raise ValueError("invalid release")
+    algorithm, _, digest = integrity.partition("-")
+    if algorithm != "sha512" or len(digest) != 88 or len(base64.b64decode(digest, validate=True)) != 64:
+        raise ValueError("invalid release integrity")
+    return version, integrity
+
+
+class ReleaseCache:
+    def __init__(self, fetch=fetch_release, clock=time.time):
+        self._fetch = fetch
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._version = None
+        self._integrity = None
+        self._checked_at = None
+        self._error = None
+        self._retry_at = 0
+        self._failures = 0
+
+    def snapshot(self):
+        with self._lock:
+            return self._snapshot()
+
+    def _snapshot(self):
+        return {
+            "version": self._version, "integrity": self._integrity,
+            "checked_at": self._checked_at, "error": self._error,
+            "stale": (self._checked_at is None or self._error is not None
+                      or self._clock() >= self._checked_at + TTL),
+        }
+
+    def refresh(self):
+        with self._lock:
+            now = self._clock()
+            if now < self._retry_at or not self._snapshot()["stale"]:
+                return self._snapshot()
+            try:
+                self._version, self._integrity = _validate_release(self._fetch())
+            except (OSError, ValueError, http.client.HTTPException):
+                self._error = "registry_unavailable_or_invalid"
+                self._failures += 1
+                self._retry_at = self._clock() + 30 * 2 ** min(self._failures - 1, 7)
+            else:
+                self._checked_at = self._clock()
+                self._error = None
+                self._failures = 0
+                self._retry_at = 0
+            return self._snapshot()
+
+
+def version_report(installed, running, runtime, release):
+    latest = release.get("version")
+    current, target = patch_version(installed), patch_version(latest)
+    return {
+        "installed": installed, "running": running, "runtime": runtime, "latest": latest,
+        "update_available": current is not None and target is not None and target > current,
+        "restart_required": bool(installed and running and installed != running),
+        "checked_at": release.get("checked_at"), "stale": release.get("stale", True),
+        "target_integrity": release.get("integrity"), "error": release.get("error"),
+        "eligible": False, "blockers": ["upgrade_executor_unavailable"],
+    }
