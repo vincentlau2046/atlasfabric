@@ -6,7 +6,7 @@
 
 ## U1
 
-FR-01 至 FR-03。启动器读取实际安装前缀和数据根，网关报告 running、runtime，页面从构建产物读取 page_version。更新检查按固定包名异步取 latest，记录 checked_at 与 stale。GET /admin/upgrade/status 只读缓存，POST /admin/upgrade/check 合并同轮刷新。值缺失使用 null 并附原因。候选计划记录源版本、目标、包摘要、平台、实例和兼容证据；任一阻断项存在时 eligible=false。
+FR-01 至 FR-03。启动器读取实际安装前缀和数据根，网关报告 running、runtime，页面从构建产物读取 page_version。更新检查按固定包名从官方 registry.npmjs.org 异步取 latest，记录 checked_at 与 stale。GET /admin/upgrade/status 只读缓存，POST /admin/upgrade/check 合并同轮刷新。值缺失使用 null 并附原因。候选计划记录源版本、目标、包摘要、平台、实例和兼容证据；任一阻断项存在时 eligible=false。
 
 ## U2
 
@@ -30,6 +30,8 @@ stateDiagram-v2
 ```
 
 准备或试跑失败时旧服务继续运行，任务以 failed_precheck 结束。切换前恢复旧服务失败时转 recovery_required。持久化 committed 后只允许向前恢复接入，即使尚未记录 succeeded。回退使用单一持久化身份，停新、回装旧包、恢复 runtime、起旧、复验逐步记录意图和结果。重启后续办同一次回退，结果或归属无法核验时进入 recovery_required。保留备份清单和独立救援命令。
+
+升级器使用包外的用户级监督服务和本机任务目录。仅传递执行计划所需的标识和路径，凭据由受管实例按原有路径读取。任务日志禁止写入凭据。源 tgz 与 SHA256 存入独立私有缓存，成功升级后至少保留最近一份已验证的回退包，活动任务引用的包不得清理。兼容性由实际双向演练和覆盖配置清单证明，证据绑定双包摘要、平台、数据格式及冻结快照的配置代次。版本号或 registry 元数据无法单独证明兼容性。
 
 ## U3
 
