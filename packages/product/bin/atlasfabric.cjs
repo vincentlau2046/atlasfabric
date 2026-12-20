@@ -305,12 +305,21 @@ async function cmdUpgradeCheck(args) {
   if (!live?.root || fs.realpathSync(live.root) !== fs.realpathSync(root)) {
     fail(1, '运行实例归属不明；请先用 doctor 核对');
   }
-  const response = await fetch(`${origin}/admin/upgrade/check`, {
-    method: 'POST',
-    signal: AbortSignal.timeout(10000),
-  });
-  if (!response.ok) fail(1, `升级检查不可用：HTTP ${response.status}`);
-  process.stdout.write(`${JSON.stringify(await response.json(), null, 2)}\n`);
+  const deadline = Date.now() + 10000;
+  const readReport = async (action, method) => {
+    const response = await fetch(`${origin}/admin/upgrade/${action}`, {
+      method,
+      signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+    });
+    if (!response.ok) fail(1, `升级检查不可用：HTTP ${response.status}`);
+    return response.json();
+  };
+  let report = await readReport('check', 'POST');
+  while (report.checking && Date.now() < deadline - 250) {
+    await sleep(250);
+    report = await readReport('status', 'GET');
+  }
+  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
 }
 
 async function main() {
