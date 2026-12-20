@@ -25,7 +25,7 @@ def _bootstrap_vendor() -> None:
 
 _bootstrap_vendor()
 
-from . import __version__, config, connect, locking, server  # noqa: E402
+from . import __version__, config, connect, locking, server, upgrade_discovery  # noqa: E402
 from . import tray_helper, tray_linux  # noqa: E402
 
 
@@ -423,9 +423,11 @@ def main(argv=None) -> int:
         print(json.dumps({"error": "config_error", "detail": str(exc)}), flush=True)
         return 2
 
+    release_cache = upgrade_discovery.ReleaseCache()
     try:
         srv = server.make_server(root, args.host, args.port, lock.token, None,
-                                 console_path=Path(args.console) if args.console else None)
+                                 console_path=Path(args.console) if args.console else None,
+                                 release_cache=release_cache)
     except OSError as exc:
         locking.release(lock)
         print(json.dumps({"error": "port_unavailable", "detail": str(exc)}), flush=True)
@@ -444,6 +446,8 @@ def main(argv=None) -> int:
 
     print(json.dumps({"ok": True, "version": __version__, "root": str(root),
                       "host": args.host, "port": args.port}), flush=True)
+    if os.environ.get("ATLASFABRIC_PACKAGE_MANIFEST"):
+        threading.Thread(target=release_cache.refresh, daemon=True).start()
     try:
         srv.serve_forever()
     finally:

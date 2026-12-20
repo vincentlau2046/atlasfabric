@@ -38,3 +38,31 @@ def test_prerelease_is_not_an_upgrade_target():
         "dist": {"integrity": INTEGRITY},
     })
     assert cache.refresh()["version"] is None
+
+
+def test_reads_and_concurrent_requests_do_not_wait_on_registry():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    started = Event()
+    release = Event()
+    attempts = []
+
+    def fetch():
+        attempts.append(True)
+        started.set()
+        assert release.wait(2)
+        return {"name": "@atlaswork/atlasfabric", "version": "0.1.50",
+                "dist": {"integrity": INTEGRITY}}
+
+    cache = ReleaseCache(fetch)
+    with ThreadPoolExecutor() as pool:
+        first = pool.submit(cache.refresh)
+        try:
+            assert started.wait(2)
+            assert cache.snapshot()["checking"]
+            assert cache.refresh(manual=True)["checking"]
+        finally:
+            release.set()
+        assert first.result(timeout=2)["version"] == "0.1.50"
+    assert len(attempts) == 1

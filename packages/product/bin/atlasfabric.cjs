@@ -11,6 +11,7 @@ const path = require('node:path');
 const { pickRuntime, buildStartArgs, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion, resolveRoot } = require('./lib.cjs');
 
 const HOST = '127.0.0.1';
+const PACKAGE_MANIFEST = path.resolve(__dirname, '../package.json');
 const HEALTHZ_TIMEOUT_MS = 15000;
 const HEALTHZ_INTERVAL_MS = 250;
 const STOP_GRACE_MS = 10000;
@@ -92,7 +93,8 @@ async function cmdStart(args) {
   const child = spawn(py.path, buildStartArgs({ root, host: HOST, port, console: consoleIndexPath({ binDir: __dirname }), tray: args.tray }), {
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PYTHONPATH: gwDir, PYTHONSAFEPATH: '1' },
+    env: { ...process.env, PYTHONPATH: gwDir, PYTHONSAFEPATH: '1',
+      ATLASFABRIC_PACKAGE_MANIFEST: PACKAGE_MANIFEST },
   });
   let out = '';
   let errOut = '';
@@ -231,6 +233,7 @@ async function cmdDoctor(args) {
   const lock = readJson(path.join(root, 'gateway.lock'));
   const port = Number.isInteger(args.port) ? args.port : 9200;
   const out = {
+    installed_version: readJson(PACKAGE_MANIFEST)?.version ?? null,
     platform: process.platform,
     arch: process.arch,
     runtime,
@@ -289,6 +292,27 @@ function cmdPythonPassthrough(pythonArgs, rest) {
   process.exit(r.status ?? 1);
 }
 
+async function cmdUpgradeCheck(args) {
+  const root = resolveRoot(args, process.env);
+  const lock = readJson(path.join(root, 'gateway.lock'));
+  const port = args.port ?? lock?.port;
+  if (!Number.isInteger(port) || !pidAlive(lock?.pid) || port !== lock.port || port < 1 || port > 65535) {
+    fail(1, '升级检查需要本数据根的网关运行中；请先用 doctor 核对');
+  }
+  const origin = `http://${HOST}:${port}`;
+  const status = await fetchOk(`${origin}/api/status`, 2000);
+  const live = status ? await status.json() : null;
+  if (!live?.root || fs.realpathSync(live.root) !== fs.realpathSync(root)) {
+    fail(1, '运行实例归属不明；请先用 doctor 核对');
+  }
+  const response = await fetch(`${origin}/admin/upgrade/check`, {
+    method: 'POST',
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) fail(1, `升级检查不可用：HTTP ${response.status}`);
+  process.stdout.write(`${JSON.stringify(await response.json(), null, 2)}\n`);
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const args = parseArgs(rest);
@@ -297,13 +321,14 @@ async function main() {
   if (cmd === 'status') return cmdStatus(args);
   if (cmd === 'stop') return cmdStop(args);
   if (cmd === 'doctor') return cmdDoctor(args);
+  if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'check') return cmdUpgradeCheck(args);
   if (cmd === 'init') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'init', ...raw], raw);
   if (cmd === 'config') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'config', ...raw], raw);
   // 块12 O6 S3：托盘伴侣 CLI（tray=独立托盘/open=打开控制台）——python 侧
   // 同名子命令直通（stdio 继承、退出码透传，与 init/config 同形）。
   if (cmd === 'tray') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'tray', ...raw], raw);
   if (cmd === 'open') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'open', ...raw], raw);
-  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|tray|open> [--port N] [--root R] [--no-tray]'
+  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|tray|open|upgrade check> [--port N] [--root R] [--no-tray]'
     + '\n（start 缺省随启托盘伴侣；不需要时用 --no-tray 退出）');
 }
 

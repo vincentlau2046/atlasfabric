@@ -169,6 +169,7 @@ export function SettingsWorkbench() {
 
       {/* Q07（0.1.42 T3）：自助诊断只读状态卡——逐域 ok/items/next_step
           （# 路由提示转链接）；[重新检查] refetch；与手动维护写操作显式分离 */}
+      <VersionCard />
       <DiagnosticsCard />
       <Card title="高级诊断">
         <button type="button" className="af-fold__toggle" data-testid="settings-advanced-toggle"
@@ -516,6 +517,70 @@ function TryBench({ tryKey, onKeyChange }: {
   );
 }
 
+
+type VersionReport = {
+  installed: string | null;
+  running: string | null;
+  runtime: string | null;
+  latest: string | null;
+  checked_at: number | null;
+  stale: boolean;
+  update_available: boolean;
+  restart_required: boolean;
+};
+
+async function fetchVersionReport(check = false): Promise<VersionReport> {
+  const path = check ? "check" : "status";
+  const response = await fetch(`/admin/upgrade/${path}`, {
+    method: check ? "POST" : "GET",
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json() as Promise<VersionReport>;
+}
+
+function VersionCard() {
+  const client = useQueryClient();
+  const [checking, setChecking] = useState(false);
+  const [checkFailed, setCheckFailed] = useState(false);
+  const query = useQuery({
+    queryKey: ["af-versions"],
+    queryFn: () => fetchVersionReport(),
+    retry: false,
+    refetchInterval: 30_000,
+  });
+  const report = query.data;
+  async function check() {
+    setChecking(true);
+    setCheckFailed(false);
+    try {
+      await client.cancelQueries({ queryKey: ["af-versions"] });
+      client.setQueryData(["af-versions"], await fetchVersionReport(true));
+    } catch {
+      setCheckFailed(true);
+    } finally {
+      setChecking(false);
+    }
+  }
+  return (
+    <Card title="产品版本" actions={
+      <Button disabled={checking} onClick={() => void check()}>检查更新</Button>
+    }>
+      {query.isError && <p role="status">无法读取运行版本</p>}
+      {checkFailed && <p role="alert">检查更新失败</p>}
+      <dl>
+        <dt>当前页面</dt><dd>{__APP_VERSION__}</dd>
+        <dt>安装包</dt><dd>{report?.installed ?? "未知"}</dd>
+        <dt>运行网关</dt><dd>{report?.running ?? "未知"}</dd>
+        <dt>运行时标记</dt><dd>{report?.runtime ?? "未知"}</dd>
+        <dt>npm 最新版</dt><dd>{report?.latest ?? "未知"}{report?.stale ? "（待核实）" : ""}</dd>
+      </dl>
+      {report?.checked_at != null && <p>上次检查 {new Date(report.checked_at * 1000).toLocaleString()}</p>}
+      {report?.restart_required && <p role="status">安装包与运行网关版本不同，请核对实例后重启网关。</p>}
+      {report?.running && report.running !== __APP_VERSION__ && <p role="status">当前页面与网关版本不同，请刷新页面。</p>}
+      {report?.update_available && !report.stale && <p role="status">有新版本可用。</p>}
+    </Card>
+  );
+}
 
 /** Q07（0.1.42 T3）：自助诊断只读状态卡——/admin/diagnostics 7 域呈现；
  * [重新检查] refetch；next_step 以 # 开头者转控制台路由链接，其余为文本。

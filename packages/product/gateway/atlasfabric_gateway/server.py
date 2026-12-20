@@ -107,7 +107,7 @@ from .anthropic_sanitize import native_messages_bytes
 _ADMIN_WRITE_LOCK = threading.Lock()
 from .observability import AnomalyCollector
 from .requestlog import RequestLog
-from . import upgrade
+from . import upgrade, upgrade_discovery
 
 RESPONSES = "/v1/responses"
 INFERENCE_PATHS = (CHAT_COMPLETIONS, ANTHROPIC_MESSAGES, RESPONSES)
@@ -365,7 +365,8 @@ class CloudRuntimeState:
 
 
 def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | None,
-                console_path: Path | None = None) -> GatewayServer:
+                console_path: Path | None = None, *,
+                release_cache: upgrade_discovery.ReleaseCache | None = None) -> GatewayServer:
     """组装网关服务；log=None 时在 <root>/data/requests.db 自建请求日志；
     console_path 缺省取包内 console/index.html（测试可注入）。"""
     root = Path(root)
@@ -375,6 +376,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     log = log if log is not None else RequestLog(root / "data" / "requests.db")
     console_file = Path(console_path) if console_path is not None else _default_console_path()
     started_at = config.now_iso()
+    release_cache = release_cache if release_cache is not None else upgrade_discovery.ReleaseCache()
+
+    def update_report(refresh=False):
+        release = release_cache.refresh(manual=True) if refresh else release_cache.snapshot()
+        return upgrade_discovery.local_report(root, __version__, release)
     # 引擎管理器（③-2）：网关进程内单实例；跨进程由 gateway.lock 单写者保证。
     mgr = engine_mod.EngineManager(root)
     anomalies = AnomalyCollector()  # ③-3：纯内存环形缓冲；引擎健康断连事件经 sink 注入
@@ -704,6 +710,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(200, {"ok": True})
             elif path == "/":
                 self._serve_console()
+            elif path == "/admin/upgrade/status":
+                if self._guard_local():
+                    self._json(200, update_report(), headers={"Cache-Control": "no-store"})
             elif path == "/api/status":
                 view = config.read_effective_upstreams(root)
                 engines = config.read_engines(root)["engines"]
@@ -1137,7 +1146,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 return
             path = urlsplit(self.path).path
             m_pool_entry = _POOL_ENTRY_RE.match(path)
-            if path in INFERENCE_PATHS:
+            if path == "/admin/upgrade/check":
+                self._json(200, update_report(refresh=True), headers={"Cache-Control": "no-store"})
+            elif path in INFERENCE_PATHS:
                 self._handle_inference(path)
             elif m_pool_entry is not None and m_pool_entry.group(2) != "models":
                 # S4 入口 2（#92 §2.1.3）：POST /pool/<name>/v1/{chat/
