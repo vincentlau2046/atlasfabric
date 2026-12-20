@@ -21,7 +21,7 @@
 | FR-04 | 确认与互斥 D1 | 只有用户确认的版本和摘要可执行。重复提交同一请求复用任务，冲突实例不得并发切换。 | [U2](design.md#u2) | [T-04](tasks.md#t-04) | [AC-04](acceptance.md#ac-04) |
 | FR-05 | 脱离发起端 | 接管成功后，关闭页面、退出 Claude Code 或停止网关均不影响任务继续。 | [U2](design.md#u2) | [T-05](tasks.md#t-05) | [AC-05](acceptance.md#ac-05) |
 | FR-06 | 切换与备份 | 试跑通过且流已排空后，方可冻结写入并形成经验证的一致性备份。排空超时须恢复旧服务。 | [U2](design.md#u2) | [T-06](tasks.md#t-06) | [AC-06](acceptance.md#ac-06) |
-| FR-07 | 受控回退 D2 | 已验证兼容的版本发生本地硬检查失败时，离线回退一次并复验。失败时保留救援材料。 | [U2](design.md#u2) | [T-07](tasks.md#t-07) | [AC-07](acceptance.md#ac-07) |
+| FR-07 | 受控回退 D2 | 已验证兼容的版本发生安装失败或本地硬检查失败时，离线回退一次并复验。失败时保留救援材料。 | [U2](design.md#u2) | [T-07](tasks.md#t-07) | [AC-07](acceptance.md#ac-07) |
 | FR-08 | 断线续查 | 控制台切换期间显示最后确认状态，重连后找回同一任务。 | [U3](design.md#u3) | [T-08](tasks.md#t-08) | [AC-08](acceptance.md#ac-08) |
 | FR-09 | 客户端复核 D3 | 默认仅发本地模拟请求。单次授权后才允许真实 Claude 请求，外部失败独立记录。 | [U3](design.md#u3) | [T-09](tasks.md#t-09) | [AC-09](acceptance.md#ac-09) |
 | FR-10 | 健康证据 | 状态区分端点、模型、账号作用域及证据时间，TCP 成功不能替代业务成功。 | [R1](design.md#r1) | [T-10](tasks.md#t-10) | [AC-10](acceptance.md#ac-10) |
