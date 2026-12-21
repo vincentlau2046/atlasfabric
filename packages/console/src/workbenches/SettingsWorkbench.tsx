@@ -528,6 +528,7 @@ type VersionReport = {
   update_available: boolean;
   restart_required: boolean;
   blockers?: string[];
+  release_notes?: string | null;
 };
 
 const upgradeBlockerLabels: Record<string, string> = {
@@ -607,6 +608,12 @@ function VersionCard() {
       {report?.restart_required && <p role="status">安装包与运行网关版本不同，请核对实例后重启网关。</p>}
       {report?.running && report.running !== __APP_VERSION__ && <p role="status">当前页面与网关版本不同，请刷新页面。</p>}
       {report?.update_available && !report.stale && <p role="status">有新版本可用。</p>}
+      {report?.release_notes && (
+        <details>
+          <summary>版本更新日志</summary>
+          <p style={{ whiteSpace: "pre-wrap" }}>{report.release_notes}</p>
+        </details>
+      )}
       {!!report?.blockers?.length && (
         <details>
           <summary>升级准入详情</summary>

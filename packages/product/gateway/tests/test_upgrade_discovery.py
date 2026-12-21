@@ -173,3 +173,11 @@ def test_foreign_runtime_does_not_supply_active_marker(tmp_path, monkeypatch):
     foreign.mkdir(parents=True)
     (foreign / ".extracted").write_text("0.1.50")
     assert local_report(tmp_path, "0.1.50", {})["runtime"] is None
+
+
+def test_release_notes_match_only_the_requested_version():
+    from atlasfabric_gateway.upgrade_discovery import _release_notes
+
+    changelog = "# Log\n\n## 0.1.500（date）\nOther\n\n## 0.1.50（date）\nTarget\n\n### Details\nText\n\n## 0.1.49\nOld"
+    assert _release_notes(changelog, "0.1.50") == "Target\n\n### Details\nText"
+    assert _release_notes(changelog, "0.1.5") is None

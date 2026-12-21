@@ -36,13 +36,34 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def fetch_release():
+def _read_remote(url):
     opener = urllib.request.build_opener(_NoRedirect)
-    with opener.open(REGISTRY, timeout=4) as response:
+    with opener.open(url, timeout=4) as response:
         body = response.read(MAX_BYTES + 1)
     if len(body) > MAX_BYTES:
-        raise ValueError("release metadata too large")
-    return json.loads(body)
+        raise ValueError("release data too large")
+    return body
+
+
+def _release_notes(changelog, version):
+    sections = re.split(r"(?m)^## ", changelog)
+    for section in sections[1:]:
+        heading, _, body = section.partition("\n")
+        if re.match(rf"^{re.escape(version)}(?=\s|（|$)", heading):
+            return body.strip()[:4000] or None
+    return None
+
+
+def fetch_release():
+    release = json.loads(_read_remote(REGISTRY))
+    version, _ = _validate_release(release)
+    try:
+        url = ("https://raw.githubusercontent.com/vincentlau2046/atlasfabric/"
+               f"v{version}/packages/product/CHANGELOG.md")
+        release["notes"] = _release_notes(_read_remote(url).decode("utf-8"), version)
+    except (OSError, ValueError, http.client.HTTPException):
+        release["notes"] = None
+    return release
 
 
 def _validate_release(metadata):
@@ -66,6 +87,7 @@ class ReleaseCache:
         self._lock = threading.Lock()
         self._version = None
         self._integrity = None
+        self._notes = None
         self._checked_at = None
         self._error = None
         self._retry_at = 0
@@ -78,21 +100,27 @@ class ReleaseCache:
     def _load(self):
         try:
             with self._cache_path.open("rb") as stream:
-                record = json.loads(stream.read(2048))
+                record = json.loads(stream.read(64 * 1024))
             version, integrity = _validate_release(record)
             checked_at = record.get("checked_at")
             if type(checked_at) in (int, float) and 0 < checked_at <= self._clock() and math.isfinite(checked_at):
                 self._version, self._integrity, self._checked_at = version, integrity, checked_at
+                self._notes = self._clean_notes(record)
         except (OSError, ValueError, RecursionError):
             pass
 
-    def _save(self, version, integrity, checked_at):
+    @staticmethod
+    def _clean_notes(record):
+        notes = record.get("notes")
+        return notes[:4000] if isinstance(notes, str) else None
+
+    def _save(self, version, integrity, checked_at, notes):
         if self._cache_path is None:
             return
         try:
             _atomic_write(self._cache_path, {
                 "name": PACKAGE, "version": version,
-                "dist": {"integrity": integrity}, "checked_at": checked_at,
+                "dist": {"integrity": integrity}, "checked_at": checked_at, "notes": notes,
             }, mode=0o600)
         except OSError:
             pass
@@ -103,7 +131,7 @@ class ReleaseCache:
 
     def _snapshot(self):
         return {
-            "version": self._version, "integrity": self._integrity,
+            "version": self._version, "integrity": self._integrity, "notes": self._notes,
             "checked_at": self._checked_at, "error": self._error, "checking": self._checking,
             "stale": (self._checked_at is None or self._error is not None
                       or self._clock() >= self._checked_at + TTL),
@@ -119,7 +147,9 @@ class ReleaseCache:
                 return self._snapshot()
             self._checking = True
         try:
-            version, integrity = _validate_release(self._fetch())
+            record = self._fetch()
+            version, integrity = _validate_release(record)
+            notes = self._clean_notes(record)
         except (OSError, ValueError, http.client.HTTPException, RecursionError):
             with self._lock:
                 self._error = "registry_unavailable_or_invalid"
@@ -127,9 +157,10 @@ class ReleaseCache:
                 self._retry_at = self._clock() + 30 * 2 ** min(self._failures - 1, 7)
         else:
             checked_at = self._clock()
-            self._save(version, integrity, checked_at)
+            self._save(version, integrity, checked_at, notes)
             with self._lock:
                 self._version, self._integrity = version, integrity
+                self._notes = notes
                 self._checked_at = checked_at
                 self._error = None
                 self._failures = 0
@@ -149,6 +180,7 @@ def version_report(installed, running, runtime, release):
         "restart_required": bool(installed and running and installed != running),
         "checked_at": release.get("checked_at"), "stale": release.get("stale", True),
         "checking": release.get("checking", False),
+        "release_notes": release.get("notes"),
         "target_integrity": release.get("integrity"), "error": release.get("error"),
         "eligible": False, "blockers": ["upgrade_executor_unavailable"],
     }
