@@ -21,6 +21,7 @@ function stubAll(opts: {
   posts?: { path: string; body: unknown }[];
   infer?: (path: string) => Response;
   diag?: unknown;
+  upgrade?: unknown;
   diagCalls?: number[];
   version?: { instance: string; config_version: string };
   exportBody?: unknown;
@@ -61,6 +62,9 @@ function stubAll(opts: {
     }
     if (path === "/admin/ops/reconcile" || path === "/admin/ops/reset") {
       return jsonResponse({ actions: [], stopped: [] });
+    }
+    if (path.startsWith("/admin/upgrade/") && opts.upgrade) {
+      return jsonResponse(opts.upgrade);
     }
     if (path === "/admin/diagnostics") {
       opts.diagCalls?.push(1);
@@ -399,4 +403,23 @@ describe("Q09 配置备份与恢复", () => {
     expect(await screen.findByTestId("settings-config-note")).toHaveTextContent("已恢复域");
     confirm.mockRestore();
   });
+});
+
+it("separates the installed, running and page builds and checks without installing", async () => {
+  const calls: { path: string; method: string }[] = [];
+  stubAll({ calls, upgrade: {
+    installed: "0.1.51", running: "0.1.48", runtime: null,
+    latest: "0.1.52", update_available: true, restart_required: true, stale: false,
+  } });
+  renderBench();
+  expect(await screen.findByText("0.1.51")).toBeInTheDocument();
+  expect(screen.getByText("0.1.48")).toBeInTheDocument();
+  expect(screen.getByText("0.1.52")).toBeInTheDocument();
+  expect(screen.getByText(__APP_VERSION__)).toBeInTheDocument();
+  expect(screen.getByText(/请核对实例后重启/)).toBeInTheDocument();
+  expect(screen.getByText(/请刷新页面/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "检查更新" }));
+  await waitFor(() => expect(calls.filter((entry) => entry.method === "POST")).toEqual([
+    { path: "/admin/upgrade/check", method: "POST" },
+  ]));
 });

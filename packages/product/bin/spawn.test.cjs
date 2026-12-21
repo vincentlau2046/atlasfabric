@@ -3,8 +3,10 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { spawnSync } = require('node:child_process');
+const { execFile, spawnSync } = require('node:child_process');
 const net = require('node:net');
+const http = require('node:http');
+const { promisify } = require('node:util');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -269,19 +271,26 @@ test('test_version_alignment_package_gateway', () => {
 });
 
 // 块12 O6 S5：出货 bin 必须放行 tray 与 open 子命令（S3 托盘伴侣 CLI 面——
-// python 侧同名子命令直通）。tray 无头（DISPLAY/WAYLAND_DISPLAY 空串=falsy）
-// 静默 rc 0 零输出；open 经 BROWSER=/bin/true 消费 URL rc 0（零副作用）。
+// python 侧同名子命令直通）。Linux 无头静默退出，macOS 在助手缺席时
+// 输出降级信息。open 经 BROWSER=/bin/true 消费 URL。
 test('test_tray_and_open_subcommands_passthrough', () => {
   const py = resolveDevPython();
   assert.ok(py, 'dev python not found (ATLASFABRIC_PYTHON or uv 3.11)');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-tray-'));
   const env = { ATLASFABRIC_PYTHON: py,
                 ATLASFABRIC_GATEWAY_DIR: path.join(__dirname, '..', 'gateway'),
+                ATLASFABRIC_TRAY_HELPER: path.join(tmp, 'missing-helper'),
                 DISPLAY: '', WAYLAND_DISPLAY: '' };
   try {
     const tray = runCli(['tray', '--root', path.join(tmp, 'root')], env);
     assert.equal(tray.status, 0, `stderr=${tray.stderr} stdout=${tray.stdout}`);
-    assert.equal(tray.stdout.trim(), '', '无头 tray 应零输出');
+    if (process.platform === 'linux') {
+      assert.equal(tray.stdout.trim(), '', 'Linux 无头 tray 应零输出');
+    } else {
+      const result = JSON.parse(tray.stdout);
+      assert.equal(result.ok, true);
+      assert.match(result.detail, /平台助手缺席/);
+    }
 
     const open = runCli(['open', '--root', path.join(tmp, 'root'), '--port', '59999'],
                         { ...env, BROWSER: '/bin/true' });
@@ -318,5 +327,34 @@ test('test_shadow_cwd_package_never_wins', () => {
               `阴影包被执行（canary 在场）——PYTHONSAFEPATH 未生效: stderr=${r.stderr}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+
+test('upgrade check reports the old version when gateway lacks discovery', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'af-old-gateway-'));
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/status') {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ root, version: '0.1.49' }));
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = server.address().port;
+    fs.writeFileSync(path.join(root, 'gateway.lock'), JSON.stringify({ pid: process.pid, port }));
+    const { stdout } = await promisify(execFile)(process.execPath,
+      [CLI, 'upgrade', 'check', '--root', root], { timeout: 15000 });
+    const status = JSON.parse(stdout);
+    assert.equal(status.installed, require('../package.json').version);
+    assert.equal(status.running, '0.1.49');
+    assert.equal(status.runtime, null);
+    assert.equal(status.restart_required, true);
+    assert.equal(status.eligible, false);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

@@ -169,6 +169,7 @@ export function SettingsWorkbench() {
 
       {/* Q07（0.1.42 T3）：自助诊断只读状态卡——逐域 ok/items/next_step
           （# 路由提示转链接）；[重新检查] refetch；与手动维护写操作显式分离 */}
+      <VersionCard />
       <DiagnosticsCard />
       <Card title="高级诊断">
         <button type="button" className="af-fold__toggle" data-testid="settings-advanced-toggle"
@@ -516,6 +517,116 @@ function TryBench({ tryKey, onKeyChange }: {
   );
 }
 
+
+type VersionReport = {
+  installed: string | null;
+  running: string | null;
+  runtime: string | null;
+  latest: string | null;
+  checked_at: number | null;
+  stale: boolean;
+  update_available: boolean;
+  restart_required: boolean;
+  blockers?: string[];
+  release_notes?: string | null;
+};
+
+const upgradeBlockerLabels: Record<string, string> = {
+  upgrade_executor_unavailable: "当前版本仅支持检查更新",
+  running_gateway_upgrade_status_unavailable: "运行中的网关尚未提供升级诊断，请用新版 CLI 检查安装包版本",
+  compatibility_unverified: "尚未验证数据兼容性",
+  rollback_artifact_unverified: "尚未验证回退包",
+  install_prefix_not_writable: "安装目录不可写",
+  disk_space_insufficient: "可用磁盘空间不足",
+  disk_space_unknown: "无法读取可用磁盘空间",
+  install_ownership_unknown: "无法识别安装来源",
+  unsupported_platform: "平台暂不支持",
+  node_or_npm_unavailable: "未找到 Node.js 或 npm",
+  instance_ownership_unknown: "无法确认网关进程归属",
+  service_manager_unverified: "尚未验证服务管理器的接管能力",
+  configuration_integrity_failed: "配置完整性检查失败",
+  database_schema_unknown: "无法读取请求库版本",
+  database_schema_mismatch: "请求库版本与运行网关不匹配",
+  release_evidence_unavailable: "官方发布信息暂未核实",
+  no_newer_release: "没有较新的正式版本",
+};
+
+async function fetchVersionReport(check = false): Promise<VersionReport> {
+  const path = check ? "check" : "status";
+  const response = await fetch(`/admin/upgrade/${path}`, {
+    method: check ? "POST" : "GET",
+  });
+  if (response.status === 404) {
+    const legacy = await fetch("/api/status");
+    if (!legacy.ok) throw new Error(`HTTP ${legacy.status}`);
+    const status = await legacy.json() as { version?: string };
+    return {
+      installed: null, running: status.version ?? null, runtime: null, latest: null,
+      checked_at: null, stale: true, update_available: false, restart_required: false,
+      blockers: ["running_gateway_upgrade_status_unavailable"],
+    };
+  }
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json() as Promise<VersionReport>;
+}
+
+function VersionCard() {
+  const client = useQueryClient();
+  const [checking, setChecking] = useState(false);
+  const [checkFailed, setCheckFailed] = useState(false);
+  const query = useQuery({
+    queryKey: ["af-versions"],
+    queryFn: () => fetchVersionReport(),
+    retry: false,
+    refetchInterval: 30_000,
+  });
+  const report = query.data;
+  async function check() {
+    setChecking(true);
+    setCheckFailed(false);
+    try {
+      await client.cancelQueries({ queryKey: ["af-versions"] });
+      client.setQueryData(["af-versions"], await fetchVersionReport(true));
+    } catch {
+      setCheckFailed(true);
+    } finally {
+      setChecking(false);
+    }
+  }
+  return (
+    <Card title="产品版本" actions={
+      <Button disabled={checking} onClick={() => void check()}>检查更新</Button>
+    }>
+      {query.isError && <p role="status">无法读取运行版本</p>}
+      {checkFailed && <p role="alert">检查更新失败</p>}
+      <dl>
+        <dt>当前页面</dt><dd>{__APP_VERSION__}</dd>
+        <dt>安装包</dt><dd>{report?.installed ?? "未知"}</dd>
+        <dt>运行网关</dt><dd>{report?.running ?? "未知"}</dd>
+        <dt>运行时标记</dt><dd>{report?.runtime ?? "未知"}</dd>
+        <dt>npm 最新版</dt><dd>{report?.latest ?? "未知"}{report?.stale ? "（待核实）" : ""}</dd>
+      </dl>
+      {report?.checked_at != null && <p>上次检查 {new Date(report.checked_at * 1000).toLocaleString()}</p>}
+      {report?.restart_required && <p role="status">安装包与运行网关版本不同，请核对实例后重启网关。</p>}
+      {report?.running && report.running !== __APP_VERSION__ && <p role="status">当前页面与网关版本不同，请刷新页面。</p>}
+      {report?.update_available && !report.stale && <p role="status">有新版本可用。</p>}
+      {report?.release_notes && (
+        <details>
+          <summary>版本更新日志</summary>
+          <p style={{ whiteSpace: "pre-wrap" }}>{report.release_notes}</p>
+        </details>
+      )}
+      {!!report?.blockers?.length && (
+        <details>
+          <summary>升级准入详情</summary>
+          <ul>
+            {report.blockers.map((code) => <li key={code}>{upgradeBlockerLabels[code] ?? code}</li>)}
+          </ul>
+        </details>
+      )}
+    </Card>
+  );
+}
 
 /** Q07（0.1.42 T3）：自助诊断只读状态卡——/admin/diagnostics 7 域呈现；
  * [重新检查] refetch；next_step 以 # 开头者转控制台路由链接，其余为文本。
