@@ -7,6 +7,7 @@ import os
 import platform
 import re
 import shutil
+import sqlite3
 import threading
 import time
 import urllib.request
@@ -152,6 +153,8 @@ def version_report(installed, running, runtime, release):
 def local_report(root, running, release, *, instance_token=None):
     """Read local evidence; return only versions and reason codes."""
     from .diagnostics import read_runtime_marker
+    from .requestlog import RequestLog
+    from .upgrade import _db_user_version
 
     installed = None
     blockers = ["compatibility_unverified", "rollback_artifact_unverified"]
@@ -197,9 +200,18 @@ def local_report(root, running, release, *, instance_token=None):
             blockers.append("instance_ownership_unknown")
     except (OSError, ValueError):
         blockers.append("instance_ownership_unknown")
+    try:
+        schema = _db_user_version(root / "data" / "requests.db")
+    except sqlite3.Error:
+        schema = None
+    if schema is None:
+        blockers.append("database_schema_unknown")
+    elif schema != RequestLog.SCHEMA_VERSION:
+        blockers.append("database_schema_mismatch")
+    report["database_schema"] = schema
     report["blockers"].extend(blockers)
     if not report["target_integrity"] or report["stale"]:
         report["blockers"].append("release_evidence_unavailable")
-    if not report["update_available"]:
+    if report["latest"] is not None and installed and not report["update_available"]:
         report["blockers"].append("no_newer_release")
     return report

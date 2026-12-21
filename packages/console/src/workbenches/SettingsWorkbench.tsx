@@ -527,6 +527,24 @@ type VersionReport = {
   stale: boolean;
   update_available: boolean;
   restart_required: boolean;
+  blockers?: string[];
+};
+
+const upgradeBlockerLabels: Record<string, string> = {
+  upgrade_executor_unavailable: "当前版本仅支持检查更新",
+  compatibility_unverified: "尚未验证数据兼容性",
+  rollback_artifact_unverified: "尚未验证回退包",
+  install_prefix_not_writable: "安装目录不可写",
+  disk_space_insufficient: "可用磁盘空间不足",
+  disk_space_unknown: "无法读取可用磁盘空间",
+  install_ownership_unknown: "无法识别安装来源",
+  unsupported_platform: "平台暂不支持",
+  node_or_npm_unavailable: "未找到 Node.js 或 npm",
+  instance_ownership_unknown: "无法确认网关进程归属",
+  database_schema_unknown: "无法读取请求库版本",
+  database_schema_mismatch: "请求库版本与运行网关不匹配",
+  release_evidence_unavailable: "官方发布信息暂未核实",
+  no_newer_release: "没有较新的正式版本",
 };
 
 async function fetchVersionReport(check = false): Promise<VersionReport> {
@@ -578,6 +596,14 @@ function VersionCard() {
       {report?.restart_required && <p role="status">安装包与运行网关版本不同，请核对实例后重启网关。</p>}
       {report?.running && report.running !== __APP_VERSION__ && <p role="status">当前页面与网关版本不同，请刷新页面。</p>}
       {report?.update_available && !report.stale && <p role="status">有新版本可用。</p>}
+      {!!report?.blockers?.length && (
+        <details>
+          <summary>升级准入详情</summary>
+          <ul>
+            {report.blockers.map((code) => <li key={code}>{upgradeBlockerLabels[code] ?? code}</li>)}
+          </ul>
+        </details>
+      )}
     </Card>
   );
 }
