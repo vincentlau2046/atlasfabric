@@ -544,6 +544,7 @@ const upgradeBlockerLabels: Record<string, string> = {
   node_or_npm_unavailable: "未找到 Node.js 或 npm",
   instance_ownership_unknown: "无法确认网关进程归属",
   service_manager_unverified: "尚未验证服务管理器的接管能力",
+  configuration_integrity_failed: "配置完整性检查失败",
   database_schema_unknown: "无法读取请求库版本",
   database_schema_mismatch: "请求库版本与运行网关不匹配",
   release_evidence_unavailable: "官方发布信息暂未核实",

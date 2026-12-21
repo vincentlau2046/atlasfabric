@@ -113,6 +113,19 @@ def test_http_status_and_refresh_share_release_state(tmp_path, monkeypatch):
         assert not refreshed["eligible"]
         assert request("status") == refreshed
         assert len(attempts) == 1
+
+        # A broken configuration blocks cutover even with the current DB schema.
+        from atlasfabric_gateway.config import profiles_path
+
+        profiles = profiles_path(gw.root)
+        profiles.write_text("{")
+        rejected = request("status")
+        assert rejected["database_schema"] == refreshed["database_schema"]
+        assert "configuration_integrity_failed" in rejected["blockers"]
+        assert not rejected["eligible"]
+        assert profiles.read_text() == "{"
+        with urlopen(gw.base_url + "/healthz", timeout=3) as response:
+            assert json.load(response) == {"ok": True}
     finally:
         gw.stop()
         gw.cleanup()

@@ -13,7 +13,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from .config import _atomic_write
+from .config import _atomic_write, read_integrity
 
 PACKAGE = "@atlaswork/atlasfabric"
 REGISTRY = "https://registry.npmjs.org/@atlaswork%2fatlasfabric/latest"
@@ -252,6 +252,8 @@ def local_report(root, running, release, *, instance_token=None):
     except (OSError, ValueError, RecursionError):
         blockers.append("instance_ownership_unknown")
     blockers.append("service_manager_unverified")
+    if any(state in ("corrupted", "external_unversioned") for state in read_integrity(root).values()):
+        blockers.append("configuration_integrity_failed")
     try:
         schema = _db_user_version(root / "data" / "requests.db")
     except sqlite3.Error:
