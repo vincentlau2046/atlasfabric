@@ -29,6 +29,10 @@
 
 Mac 的 T-04 初稿已推至 `codex/upgrade-executor`，提交 `2414f6f6473f0e6d40d841bbe60d5ab00ae3725c`。仅计划绑定辅助函数和单测，缺模块时 RED，随后 node --test 通过 2/2。持久化、互斥和执行链待实现。接手时先复核 AC-03，按协作协议更新基线并开实现 PR。
 
+## 2026-12-21 vince-pc 接手回执
+
+基点 #188 合入提交 `89a1551` 复核一致，交接台账与远端 SHA 无漂移。0.1.50 发布收尾回执：tag `v0.1.50`@`89a1551`、Release 原件 digest 一致（730cc726…f4a0f）、publish.yml run `50817556500` success、RELEASE-PROBE 四态 PASS（②=CDN 直链传播窗旁路，registry API 面散列一致）、vince-pc 生产随升 0.1.50 全验（healthz/console 200、marker 0.1.50）。用户**整体发布预授权**：五阶段全部规划版本（U2/U3、R1–R3 及阶段三至五 C/W/S 各包，0.1.x patch 按合入序分配）——每包完成即走 PR→全门禁→bump→发布→生产随升整链，不再逐版请示。主写转移登记：U2（AC-03 复核完成，T-04 起自 `codex/upgrade-executor` 2414f6f 接手）自本回执起主写=vince-pc，发布主责与三验同步转移；阶段三至五规格（T-18–26、D5–D7）接手待审，随各包开工复核。
+
 ## 评审与基线
 
 - Mac fabric-main 已审 b16e4a6，总体同意进入实施，指出监督状态目录隔离和 Linux 脱离发起端两项放行前置。修订内容已落阶段一方案，待复核。
