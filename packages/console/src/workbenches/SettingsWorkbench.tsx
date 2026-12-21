@@ -532,6 +532,7 @@ type VersionReport = {
 
 const upgradeBlockerLabels: Record<string, string> = {
   upgrade_executor_unavailable: "当前版本仅支持检查更新",
+  running_gateway_upgrade_status_unavailable: "运行中的网关尚未提供升级诊断，请用新版 CLI 检查安装包版本",
   compatibility_unverified: "尚未验证数据兼容性",
   rollback_artifact_unverified: "尚未验证回退包",
   install_prefix_not_writable: "安装目录不可写",
@@ -552,6 +553,16 @@ async function fetchVersionReport(check = false): Promise<VersionReport> {
   const response = await fetch(`/admin/upgrade/${path}`, {
     method: check ? "POST" : "GET",
   });
+  if (response.status === 404) {
+    const legacy = await fetch("/api/status");
+    if (!legacy.ok) throw new Error(`HTTP ${legacy.status}`);
+    const status = await legacy.json() as { version?: string };
+    return {
+      installed: null, running: status.version ?? null, runtime: null, latest: null,
+      checked_at: null, stale: true, update_available: false, restart_required: false,
+      blockers: ["running_gateway_upgrade_status_unavailable"],
+    };
+  }
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json() as Promise<VersionReport>;
 }
