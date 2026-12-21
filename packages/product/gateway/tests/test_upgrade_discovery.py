@@ -181,3 +181,19 @@ def test_release_notes_match_only_the_requested_version():
     changelog = "# Log\n\n## 0.1.500（date）\nOther\n\n## 0.1.50（date）\nTarget\n\n### Details\nText\n\n## 0.1.49\nOld"
     assert _release_notes(changelog, "0.1.50") == "Target\n\n### Details\nText"
     assert _release_notes(changelog, "0.1.5") is None
+
+
+def test_disk_minimum_includes_copy_space_for_managed_stores(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from atlasfabric_gateway.upgrade_discovery import local_report
+
+    manifest = tmp_path / "package.json"
+    manifest.write_text('{"name":"@atlaswork/atlasfabric","version":"0.1.50"}')
+    monkeypatch.setenv("ATLASFABRIC_PACKAGE_MANIFEST", str(manifest))
+    monkeypatch.setattr("shutil.disk_usage", lambda path: SimpleNamespace(free=128 * 1024 * 1024 + 1))
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "profiles.json").write_text("{}")
+    report = local_report(tmp_path, "0.1.50", {})
+    assert "disk_space_insufficient" in report["blockers"]
+    assert "service_manager_unverified" in report["blockers"]
+    assert not report["eligible"]

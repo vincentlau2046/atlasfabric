@@ -186,10 +186,20 @@ def version_report(installed, running, runtime, release):
     }
 
 
+def _stored_bytes(root, paths):
+    size = 0
+    for relative in paths:
+        try:
+            size += (root / relative).stat().st_size
+        except FileNotFoundError:
+            continue
+    return size
+
+
 def local_report(root, running, release, *, instance_token=None):
     """Read local evidence; return only versions and reason codes."""
     from .requestlog import RequestLog
-    from .upgrade import _db_user_version
+    from .upgrade import MANAGED_STORES, _db_user_version
 
     installed = None
     blockers = ["compatibility_unverified", "rollback_artifact_unverified"]
@@ -220,7 +230,11 @@ def local_report(root, running, release, *, instance_token=None):
             blockers.append("install_prefix_not_writable")
         try:
             free = min(shutil.disk_usage(package_dir).free, shutil.disk_usage(root).free)
-            if free < 128 * 1024 * 1024:
+            managed_bytes = _stored_bytes(root, (*MANAGED_STORES, "data/requests.db-wal"))
+            # Lower bound for the installed binaries plus two copies of persisted data.
+            # The executor must measure the verified target and full snapshot separately.
+            minimum = 128 * 1024 * 1024 + 2 * managed_bytes
+            if free < minimum:
                 blockers.append("disk_space_insufficient")
         except OSError:
             blockers.append("disk_space_unknown")
@@ -235,8 +249,9 @@ def local_report(root, running, release, *, instance_token=None):
         if (not isinstance(launcher, dict) or not instance_token
                 or launcher.get("token") != instance_token or launcher.get("pid") != os.getpid()):
             blockers.append("instance_ownership_unknown")
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         blockers.append("instance_ownership_unknown")
+    blockers.append("service_manager_unverified")
     try:
         schema = _db_user_version(root / "data" / "requests.db")
     except sqlite3.Error:
