@@ -3,8 +3,10 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { spawnSync } = require('node:child_process');
+const { execFile, spawnSync } = require('node:child_process');
 const net = require('node:net');
+const http = require('node:http');
+const { promisify } = require('node:util');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -325,5 +327,34 @@ test('test_shadow_cwd_package_never_wins', () => {
               `阴影包被执行（canary 在场）——PYTHONSAFEPATH 未生效: stderr=${r.stderr}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+
+test('upgrade check reports the old version when gateway lacks discovery', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'af-old-gateway-'));
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/status') {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ root, version: '0.1.49' }));
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = server.address().port;
+    fs.writeFileSync(path.join(root, 'gateway.lock'), JSON.stringify({ pid: process.pid, port }));
+    const { stdout } = await promisify(execFile)(process.execPath,
+      [CLI, 'upgrade', 'check', '--root', root], { timeout: 15000 });
+    const status = JSON.parse(stdout);
+    assert.equal(status.installed, require('../package.json').version);
+    assert.equal(status.running, '0.1.49');
+    assert.equal(status.runtime, null);
+    assert.equal(status.restart_required, true);
+    assert.equal(status.eligible, false);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
