@@ -1,0 +1,108 @@
+'use strict';
+// U2 执行器·任务持久化与前缀/根目录双锁（T-04；docs/sdd/2026-12-20-upgrade-and-routing
+// design.md U2 节）。纪律：
+// ①外部动作前持久化意图——intent 原子小文件先落盘，任务体 steps 随后登记（崩溃可枚举续办）；
+// ②任务目录零凭据明文——instance token 在 plan 侧已摘要化（upgrade-plan.cjs evidence），
+//   本模块原样持有摘要，全文落盘不含原文；
+// ③锁=O_EXCL 原子创建（前缀锁→根目录锁依次），任一冲突即整体失败并释放已取得锁；
+// ④幂等键同键复用原任务（不产生第二执行面），同计划异键=冲突（D1 确认绑定精确目标，
+//   重入须显式新键+新确认）；
+// ⑤过期/伪造确认一律拒绝（verifyConfirmation 单写口）。
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { verifyConfirmation } = require('./upgrade-plan.cjs');
+
+function digest(value) { return createHash('sha256').update(value).digest('hex'); }
+
+function atomicWrite(file, data) {
+  const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
+  fs.writeFileSync(tmp, data);
+  fs.renameSync(tmp, file);
+}
+
+function jobPath(jobsDir, jobId) { return path.join(jobsDir, `job-${jobId}.json`); }
+
+function loadJob(jobsDir, jobId) {
+  return JSON.parse(fs.readFileSync(jobPath(jobsDir, jobId), 'utf8'));
+}
+
+function createJob(jobsDir, plan, confirmation, idempotencyKey, observed, now = Date.now()) {
+  if (!verifyConfirmation(plan, confirmation, observed, now)) {
+    if (plan && Number.isFinite(plan.expiresAt) && now >= plan.expiresAt) {
+      throw new Error('升级计划已过期（expired），需重新生成计划并确认');
+    }
+    throw new Error('确认串与计划不匹配（confirmation）：D1 要求确认绑定精确目标版本与摘要');
+  }
+  fs.mkdirSync(jobsDir, { recursive: true });
+  for (const f of fs.readdirSync(jobsDir)) {
+    if (!f.startsWith('job-') || !f.endsWith('.json')) continue;
+    const j = JSON.parse(fs.readFileSync(path.join(jobsDir, f), 'utf8'));
+    if (j.idempotencyKey === idempotencyKey) return j; // 同键幂等复用原任务
+    if (j.planId === plan.id) {
+      throw new Error('冲突（conflict）：该升级计划已有其他幂等键的在册任务');
+    }
+  }
+  const jobId = digest(`${plan.id}:${idempotencyKey}`).slice(0, 16);
+  const job = {
+    jobId, idempotencyKey, planId: plan.id,
+    // planDigest=计划引用指纹（≠plan.id；用于备份/审计面脱敏关联）
+    planDigest: digest(JSON.stringify({ planId: plan.id, nonce: plan.nonce, expiresAt: plan.expiresAt })),
+    state: 'prepared', steps: [], rollbackCount: 0, createdAt: now,
+    source: { version: plan.facts.sourceVersion, sha256: plan.facts.sourceSha256 },
+    target: { version: plan.facts.targetVersion, sha256: plan.facts.targetSha256 },
+    platform: plan.facts.platform,
+    prefix: plan.facts.prefix, root: plan.facts.root,
+    instance: plan.facts.instance,
+  };
+  atomicWrite(jobPath(jobsDir, jobId), JSON.stringify(job, null, 2));
+  return job;
+}
+
+function acquireLocks(prefix, root, owner) {
+  const locks = [];
+  const make = (dir, name) => {
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `.${name}.lock`);
+    let fd;
+    try {
+      fd = fs.openSync(file, 'wx'); // O_EXCL：原子独占
+    } catch (e) {
+      if (e.code === 'EEXIST') {
+        throw new Error(`锁冲突（lock held）：${name} 正在被其他升级任务持有`);
+      }
+      throw e;
+    }
+    fs.writeFileSync(fd, JSON.stringify({ owner, pid: process.pid, at: Date.now() }));
+    fs.closeSync(fd);
+    return file;
+  };
+  try {
+    locks.push(make(prefix, 'upgrade-prefix'));
+    locks.push(make(root, 'upgrade-root'));
+  } catch (e) {
+    for (const f of locks) { try { fs.unlinkSync(f); } catch { /* 尽力释放 */ } }
+    throw e;
+  }
+  return { files: locks, owner };
+}
+
+function releaseLocks(locks) {
+  for (const f of locks.files) { try { fs.unlinkSync(f); } catch { /* 已释放容忍 */ } }
+}
+
+function recordIntent(jobsDir, jobId, intent) {
+  fs.mkdirSync(jobsDir, { recursive: true });
+  const seq = fs.readdirSync(jobsDir)
+    .filter((f) => f.startsWith(`intent-${jobId}-`)).length + 1;
+  const file = path.join(jobsDir, `intent-${jobId}-${String(seq).padStart(4, '0')}.json`);
+  atomicWrite(file, JSON.stringify({ jobId, seq, ...intent }, null, 2));
+  const jp = jobPath(jobsDir, jobId);
+  const job = JSON.parse(fs.readFileSync(jp, 'utf8'));
+  job.steps.push({ seq, step: intent.step, detail: intent.detail, at: intent.at });
+  atomicWrite(jp, JSON.stringify(job, null, 2));
+  return seq;
+}
+
+module.exports = { createJob, loadJob, acquireLocks, releaseLocks, recordIntent };
