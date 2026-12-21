@@ -19,6 +19,10 @@ PACKAGE = "@atlaswork/atlasfabric"
 REGISTRY = "https://registry.npmjs.org/@atlaswork%2fatlasfabric/latest"
 MAX_BYTES = 512 * 1024
 TTL = 86400
+RUNTIMES = {
+    ("Darwin", "arm64"): "atlasfabric-runtime-darwin-arm64",
+    ("Linux", "x86_64"): "atlasfabric-runtime-linux-x64",
+}
 
 
 def patch_version(value):
@@ -79,7 +83,7 @@ class ReleaseCache:
             checked_at = record.get("checked_at")
             if type(checked_at) in (int, float) and 0 < checked_at <= self._clock() and math.isfinite(checked_at):
                 self._version, self._integrity, self._checked_at = version, integrity, checked_at
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             pass
 
     def _save(self, version, integrity, checked_at):
@@ -105,10 +109,10 @@ class ReleaseCache:
                       or self._clock() >= self._checked_at + TTL),
         }
 
-    def refresh(self, *, manual=False):
+    def refresh(self, *, manual=False, startup=False):
         with self._lock:
             now = self._clock()
-            due = self._snapshot()["stale"] or (
+            due = startup or self._snapshot()["stale"] or (
                 manual and self._checked_at is not None and now >= self._checked_at + 30
             )
             if self._checking or now < self._retry_at or not due:
@@ -116,7 +120,7 @@ class ReleaseCache:
             self._checking = True
         try:
             version, integrity = _validate_release(self._fetch())
-        except (OSError, ValueError, http.client.HTTPException):
+        except (OSError, ValueError, http.client.HTTPException, RecursionError):
             with self._lock:
                 self._error = "registry_unavailable_or_invalid"
                 self._failures += 1
@@ -152,7 +156,6 @@ def version_report(installed, running, runtime, release):
 
 def local_report(root, running, release, *, instance_token=None):
     """Read local evidence; return only versions and reason codes."""
-    from .diagnostics import read_runtime_marker
     from .requestlog import RequestLog
     from .upgrade import _db_user_version
 
@@ -169,10 +172,14 @@ def local_report(root, running, release, *, instance_token=None):
         except (OSError, ValueError):
             pass
 
-    try:
-        runtime = read_runtime_marker(root)
-    except (OSError, ValueError):
-        runtime = None
+    platform_runtime = RUNTIMES.get((platform.system(), platform.machine()))
+    runtime = None
+    if platform_runtime:
+        try:
+            runtime = (root / "runtime" / platform_runtime / ".extracted").read_text(
+                encoding="utf-8").strip()
+        except (OSError, ValueError):
+            pass
     report = version_report(installed, running,
                             runtime if patch_version(runtime) is not None else None, release)
     if installed:
@@ -187,9 +194,7 @@ def local_report(root, running, release, *, instance_token=None):
             blockers.append("disk_space_unknown")
     else:
         blockers.append("install_ownership_unknown")
-    if (platform.system(), platform.machine()) not in {
-        ("Darwin", "arm64"), ("Linux", "x86_64"),
-    }:
+    if not platform_runtime:
         blockers.append("unsupported_platform")
     if not shutil.which("node") or not shutil.which("npm"):
         blockers.append("node_or_npm_unavailable")

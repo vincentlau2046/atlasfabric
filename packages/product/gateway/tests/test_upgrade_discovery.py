@@ -128,8 +128,8 @@ def test_restart_offline_retains_last_success(tmp_path):
     def offline():
         raise TimeoutError
 
-    second = ReleaseCache(offline, clock=lambda: 100000, cache_path=cache_path)
-    assert second.refresh()["stale"] is True
+    second = ReleaseCache(offline, clock=lambda: 1100, cache_path=cache_path)
+    assert second.refresh(startup=True)["stale"] is True
     assert second.snapshot()["version"] == "0.1.51"
     assert second.snapshot()["checked_at"] == 1000
     assert cache_path.stat().st_mode & 0o777 == 0o600
@@ -156,3 +156,20 @@ def test_preflight_reports_incompatible_schema_without_changing_database(tmp_pat
     assert "instance_ownership_unknown" in report["blockers"]
     assert not report["eligible"]
     assert db.read_bytes() == before
+
+
+def test_corrupt_deep_cache_is_ignored(tmp_path):
+    cache_path = tmp_path / "release.json"
+    cache_path.write_text("[" * 1800)
+    assert ReleaseCache(cache_path=cache_path).snapshot()["stale"]
+
+
+def test_foreign_runtime_does_not_supply_active_marker(tmp_path, monkeypatch):
+    from atlasfabric_gateway.upgrade_discovery import local_report
+
+    monkeypatch.setattr("platform.system", lambda: "Darwin")
+    monkeypatch.setattr("platform.machine", lambda: "arm64")
+    foreign = tmp_path / "runtime" / "atlasfabric-runtime-linux-x64"
+    foreign.mkdir(parents=True)
+    (foreign / ".extracted").write_text("0.1.50")
+    assert local_report(tmp_path, "0.1.50", {})["runtime"] is None

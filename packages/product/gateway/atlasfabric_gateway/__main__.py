@@ -451,9 +451,9 @@ def main(argv=None) -> int:
     stop_release_checks = threading.Event()
 
     def check_releases():
-        while not stop_release_checks.is_set():
+        release_cache.refresh(startup=True)
+        while not stop_release_checks.wait(60):
             release_cache.refresh()
-            stop_release_checks.wait(60)
 
     if packaged:
         threading.Thread(target=check_releases, name="upgrade-discovery", daemon=True).start()

@@ -311,6 +311,16 @@ async function cmdUpgradeCheck(args) {
       method,
       signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
     });
+    if (response.status === 404) {
+      const installed = readJson(PACKAGE_MANIFEST)?.version ?? null;
+      const runtime = runtimeMarkerVersion({ root, runtime: pickRuntime(process.platform, process.arch) });
+      return {
+        installed, running: live.version ?? null, runtime, latest: null,
+        stale: true, checking: false, eligible: false,
+        restart_required: Boolean(installed && live.version && installed !== live.version),
+        blockers: ['running_gateway_upgrade_status_unavailable'],
+      };
+    }
     if (!response.ok) fail(1, `升级检查不可用：HTTP ${response.status}`);
     return response.json();
   };
