@@ -26,6 +26,7 @@ dry-run / status 与真实选择共用同一函数（零副差别名，R2）。
 """
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 
 
@@ -605,7 +606,8 @@ class CooldownStore:
     """
 
     def __init__(self, ttl_s: float = DEFAULT_COOLDOWN_TTL_S,
-                 quarantine_ttl_s: float = QUARANTINE_TTL_S):
+                 quarantine_ttl_s: float = QUARANTINE_TTL_S,
+                 wall: Callable[[], float] | None = None):
         self._ttl = float(ttl_s)
         self._quarantine_ttl = float(quarantine_ttl_s)
         self._until: dict[str, float] = {}
@@ -613,6 +615,10 @@ class CooldownStore:
         self._conn_streak: dict[str, int] = {}
         self._h5_streak: dict[str, int] = {}
         self._breaker_level: dict[str, int] = {}
+        # R1 · T-10 健康证据记账（只读投影的事实源；零新写口——note_* 顺带记）
+        self._wall = wall if wall is not None else _time.time
+        self._last_success: dict[str, tuple[float, float]] = {}   # fp -> (mono, wall)
+        self._last_failure: dict[str, tuple[float, float, str]] = {}  # fp -> (mono, wall, kind)
         self._lock = threading.Lock()
 
     @staticmethod
@@ -685,6 +691,8 @@ class CooldownStore:
             threshold = (BREAKER_CONNECT_THRESHOLD if kind == "connect"
                          else BREAKER_HTTP5_THRESHOLD)
             streaks[fingerprint] = streaks.get(fingerprint, 0) + 1
+            t = self._now(now)
+            self._last_failure[fingerprint] = (t, self._wall(), kind)
             if streaks[fingerprint] < threshold:
                 return None
             level = min(self._breaker_level.get(fingerprint, 0) + 1,
@@ -703,6 +711,7 @@ class CooldownStore:
         """成功请求清零 streak 与熔断阶梯（S3「成功即清零计数」）；该端点
         曾处熔断状态 → 返回 pool_breaker_recovered 事件。"""
         with self._lock:
+            self._last_success[fingerprint] = (self._now(now), self._wall())
             self._conn_streak.pop(fingerprint, None)
             self._h5_streak.pop(fingerprint, None)
             level = self._breaker_level.pop(fingerprint, 0)
@@ -710,6 +719,38 @@ class CooldownStore:
                 return {"code": "pool_breaker_recovered",
                         "fingerprint": fingerprint, "level": level}
             return None
+
+    def evidence_snapshot(self, now: float | None = None) -> dict:
+        """R1 · T-10 只读证据快照（同一观察时点一次性派生；零写副作用）。
+
+        每指纹：until_mono（生效冷却截止，无则 None）、remaining_ms、
+        probe_in_flight、last_success_at（墙钟）、last_success_mono、
+        last_failure_at、last_failure_mono、last_failure_kind。
+        remaining_ms 由注入 now 与单调截止推导（API 返回观察时间与剩余
+        毫秒——浏览器倒计时归零后请求新快照，内部单调钟不出网关）。"""
+        with self._lock:
+            t = self._now(now)
+            out: dict[str, dict] = {}
+            keys = set(self._until) | set(self._last_success) \
+                | set(self._last_failure) | self._probing
+            for fp in keys:
+                until = self._until.get(fp)
+                # until_mono 如实保留（含已到期条目——半开语义：到期条目不被
+                # 扫描清除，投影据此区分「曾冷却已到期=可试探」与「从未冷却」）
+                cooling = until is not None and t < until
+                ls = self._last_success.get(fp)
+                lf = self._last_failure.get(fp)
+                out[fp] = {
+                    "until_mono": until,
+                    "remaining_ms": (max(0.0, until - t) * 1000.0) if cooling else 0,
+                    "probe_in_flight": fp in self._probing,
+                    "last_success_at": ls[1] if ls else None,
+                    "last_success_mono": ls[0] if ls else None,
+                    "last_failure_at": lf[1] if lf else None,
+                    "last_failure_mono": lf[0] if lf else None,
+                    "last_failure_kind": lf[2] if lf else None,
+                }
+            return out
 
 
 def _is_non_fallback(status: int | None) -> bool:

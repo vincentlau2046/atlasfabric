@@ -713,11 +713,28 @@ class PoolsHandlersMixin:
     def _handle_pools_status(self) -> None:
         """块4 T3：全池双协议决策表（同一选择函数；T5 接入 self.deps.mgr 运行态）。"""
         pools_map = config.read_pools(self.deps.root)["pools"]
+        import time as _time
+        mono_now = _time.monotonic()
+        wall_now = _time.time()
         with self.deps._ADMIN_WRITE_LOCK:
             engines_cfg = config.read_engines(self.deps.root)["engines"]
             cproviders = cloud_mod.read_cloud(self.deps.root)["providers"]
             upstreams = config.read_effective_upstreams(self.deps.root)["upstreams"]
             cooling = self.deps._POOL_COOLDOWNS.cooling_fingerprints()
+            # R1 · T-10：证据快照与冷却集合同一观察时点（同锁同代一次性派生）
+            evidence = self.deps._POOL_COOLDOWNS.evidence_snapshot(now=mono_now)
+            # 账号域证据（FR-10：OAuth 限流按账号记录）——provider→{total, cooled}
+            from . import oauth as oauth_mod
+            cooled_ids = self.deps._oauth_ledger.cooled_ids()
+            accounts_by_provider: dict[str, dict] = {}
+            for acct in oauth_mod.list_account_statuses(self.deps.root):
+                prov = acct.get("provider")
+                if not prov:
+                    continue
+                agg = accounts_by_provider.setdefault(prov, {"total": 0, "cooled": 0})
+                agg["total"] += 1
+                if acct.get("account_id") in cooled_ids:
+                    agg["cooled"] += 1
         # Q37R follow-up（锁纪律同款 Q37R-1）：运行态组装（classify→
         # port_owner lsof/fuser timeout=5s/引擎）移出管理写锁——锁内零进程
         # spawn，只做配置快照；engines 快照同传入（S5b #2 同代语义保留）
@@ -727,6 +744,7 @@ class PoolsHandlersMixin:
             providers=cproviders, upstreams=upstreams,
             cooling_fingerprints=cooling)
         cand_view = pools_mod.build_candidates_view(self.deps.root, pools_map)
+        from . import pool_health
         out = {}
         for pname, pool_body in pools_map.items():
             entry = {}
@@ -735,8 +753,40 @@ class PoolsHandlersMixin:
                     {**pool_body, "name": pname}, cand_view.get(pname, {}),
                     pools_mod.RequestRequirements(proto), runtime)
                 entry[proto] = sel.as_dict()
+            # R1 · T-10 可选 health 投影（附加字段——旧客户端只读协议键不受
+            # 影响；准入仍由 select_pool 决定，本投影零写权限）
+            cand_health = {}
+            for cand in (pool_body.get("candidates") or []):
+                if not isinstance(cand, dict) or not cand.get("id"):
+                    continue
+                # 指纹在候选视图（build_candidates_view 依上游配置派生），
+                # 池体原始候选不带——投影按视图指纹对齐冷却证据
+                cview = (cand_view.get(pname, {}) or {}).get(str(cand["id"])) or {}
+                cand_h = {**cand,
+                          "fingerprint": cview.get("fingerprint"),
+                          "target_fingerprint": cview.get("target_fingerprint")}
+                # 账号域证据按候选 provider 聚合（仅 kind=cloud 且该 provider
+                # 有在册账号时附注；账号冷却不改变候选状态——准入语义不动）
+                acct_note = accounts_by_provider.get(cand.get("provider")) \
+                    if cand.get("kind") == "cloud" else None
+                cand_health[str(cand["id"])] = pool_health.derive_candidate_health(
+                    cand_h, evidence, now=mono_now, wall=wall_now,
+                    accounts=acct_note)
+            summary = {}
+            for proto in ("openai", "anthropic"):
+                decisions = entry[proto].get("decisions") or []
+                available = sum(1 for d in decisions if d.get("included"))
+                exclusions: dict[str, int] = {}
+                for d in decisions:
+                    if not d.get("included"):
+                        exclusions[d.get("reason") or "?"] = (
+                            exclusions.get(d.get("reason") or "?", 0) + 1)
+                summary[proto] = {"available": available, "total": len(decisions),
+                                  "exclusions": exclusions}
+            entry["health"] = {"observed_at": wall_now,
+                               "candidates": cand_health, "summary": summary}
             out[pname] = entry
-        self._json(200, {"pools": out})
+        self._json(200, {"pools": out, "observed_at": wall_now})
 
     def _handle_routing_explain(self) -> None:
         """Q37 T2（D1-D3）：解析解释面——管理读面给出与真实路由同判定序
