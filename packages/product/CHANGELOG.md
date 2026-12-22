@@ -2,6 +2,22 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.54（2026-12-22）（R1 统一健康证据）
+
+### 新增
+- **R1 健康证据与零副作用投影（#202，SDD docs/sdd/2026-12-20-upgrade-and-routing T-10/T-11）**：
+  CooldownStore 证据记账（note_success/note_failure 既有写入点顺带记——零新写口，
+  不引入第二份准入状态表）+ evidence_snapshot() 只读快照（过期条目如实保留——
+  半开「可试探」与「从未冷却」可分辨；remaining_ms 单调推导）；pool_health 统一
+  投影——状态优先级表（已停用>冷却>可试探>异常>健康>未知）、scope 隔离域
+  （endpoint 端点键连坐 / target 404 仅该物理模型）、多重冷却全部解除才可试探
+  （scope 展示剩余更长键）、OAuth 账号域证据按 provider 聚合附注（不改写候选
+  状态——准入仍由 select_pool 决定）；GET /admin/pools/status 附加 health 投影
+  （同锁同代同观察时点；池级 summary 可选 X/Y+排除原因；附加字段旧客户端兼容）；
+  控制台池行健康条（状态文字+色彩双通道、冷却倒计时归零取新快照、旧服务
+  「暂无健康数据」/读取失败降级语、旧快照标观察时间）+ StatusWorkbench 异常
+  入口（冷却/异常候选池深链 #/pools）。
+
 ## 0.1.53（2026-12-22）（U3 客户端复核 D3）
 
 ### 新增
