@@ -6,7 +6,8 @@
 · 确认串=计划标识重放（D1）；实例凭据仅进 digest，零明文过 HTTP/日志；
 · 申请同步在册（校验失败即 409 明确原因）后 --handoff detached 交接
   worker——监督接管前任务已持久，断线续查按任务 ID 找回（FR-08）；
-· 0.1.52 仅合成验证（verify_mode=real 显式拒绝，入口随 D3 后续包开放）。
+· 提交面仅接受 verify_mode=synthetic；真实验证在升级成功后经
+  /admin/upgrade/verify 授权面单次发起（T-09/D3——恢复业务后执行）。
 """
 
 from __future__ import annotations
@@ -123,7 +124,7 @@ def submit_job(root: Path, body: dict) -> tuple[int, dict]:
         return 400, {"error": "bad_request", "detail": "idempotency_key 形不符"}
     if verify_mode != "synthetic":
         return 400, {"error": "verify_mode_unavailable",
-                     "detail": "真实 Claude 验证入口随 D3 后续包开放；本版仅本地合成验证（默认）"}
+                     "detail": "真实验证在升级成功后于任务面板单次授权发起（D3）；提交面仅本地合成验证（默认）"}
     rc, out, err_out = _spawn_cli(root, [
         "upgrade", "apply", "--root", str(root), "--plan", plan_id,
         "--confirm", confirmation, "--idempotency-key", key, "--handoff"], _APPLY_TIMEOUT_S)

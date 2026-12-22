@@ -478,6 +478,181 @@ function cmdUpgradeApply(args) {
   process.exit(out.exit);
 }
 
+// 账本边界脱敏（与 gateway upgrade_verify._redact 同形——上游错误文本可能
+// 回显凭据形态串，入 stderr/账本前统一抹除）。
+function redactSecrets(text) {
+  return String(text)
+    .replace(/sk-[A-Za-z0-9._-]{6,}/g, '[REDACTED]')
+    .replace(/Bearer\s+\S+/g, 'Bearer [REDACTED]')
+    .replace(/[A-Fa-f0-9]{32,}/g, '[REDACTED]');
+}
+
+// 复核目标身份核验（安全复审：向"本实例"发送密钥前 fail-closed）——
+// launcher.json × gateway.lock 双源相符 + 持锁进程存活 + /api/status.root
+// 归属所选数据根。任何一项不符即拒（陈旧锁/端口复用冒充面）。
+function assertVerifyTargetIdentity(root, lock) {
+  const launcher = readJson(path.join(root, 'launcher.json'));
+  const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  if (!launcher || launcher.pid !== lock.pid || launcher.port !== lock.port
+      || launcher.token !== lock.token || !pidAlive(lock.pid)) {
+    fail(1, '实例归属核验失败：launcher.json 与 gateway.lock 不一致或进程不在——拒绝发送凭据');
+  }
+  return true;
+}
+
+// U3 · T-09（D3）客户端复核：默认合成验证（零外部模型调用——healthz +
+// /api/status 版本对 + pools dry-run 零副作用选择）；--real 走授权面
+// （网关单次消费账本）后对本实例发无工具、max_tokens=1 的短请求并回写
+// 结果。stdout 只输出结果 JSON，人类诊断全部走 stderr（不污染 JSON）。
+async function cmdUpgradeVerify(args) {
+  if (!args.job) fail(2, 'upgrade verify 需要 --job <id>');
+  const root = resolveRoot(args, process.env);
+  const lock = readJson(path.join(root, 'gateway.lock'));
+  if (!Number.isInteger(lock?.port) || lock.port < 1 || lock.port > 65535) {
+    fail(1, '复核需要本数据根的网关运行中（gateway.lock 缺失或不完整）');
+  }
+  const base = `http://127.0.0.1:${lock.port}`; // D3：确认实际 base URL 指向本实例
+  // 发送任何凭据前先核验对端身份（含 /api/status.root 归属所选数据根）
+  assertVerifyTargetIdentity(root, lock);
+  const timeoutMs = Number(args['timeout-ms']) || 30000;
+  const job = readJson(path.join(root, 'upgrade-jobs', `job-${args.job}.json`));
+  if (!job) fail(1, `任务未知或不在册：${args.job}`);
+  const jget = async (p, opts = {}) => {
+    const r = await fetch(`${base}${p}`, { signal: AbortSignal.timeout(timeoutMs), ...opts });
+    return r;
+  };
+  // 密码学面：HMAC 挑战（/admin/instance/proof）——只有持有锁 token 的
+  // 受管实例能给出正确签名；自报 root 的冒充者（陈旧锁/端口复用）在此
+  // fail-closed，凭据零出站。
+  {
+    const nonce = require('node:crypto').randomBytes(16).toString('hex');
+    let proof = null;
+    try {
+      const pr = await jget(`/admin/instance/proof?nonce=${nonce}`);
+      proof = (await pr.json()).proof ?? null;
+    } catch (e) {
+      fail(1, `实例身份挑战不可达：${e && e.message ? e.message : e}`);
+    }
+    const { createHmac, timingSafeEqual } = require('node:crypto');
+    const expected = createHmac('sha256', lock.token).update(nonce).digest('hex');
+    const a = Buffer.from(String(proof ?? ''), 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      fail(1, '实例身份挑战失败（对端非受管实例）——拒绝发送凭据');
+    }
+  }
+  let live = null;
+  try {
+    live = await (await jget('/api/status')).json();
+  } catch (e) {
+    fail(1, `实例归属核验不可达：${e && e.message ? e.message : e}`);
+  }
+  if (!live?.root) {
+    fail(1, '运行实例归属不明（/api/status 无 root）——拒绝发送凭据');
+  }
+  try {
+    if (fs.realpathSync(live.root) !== fs.realpathSync(root)) {
+      fail(1, '运行实例归属不明（/api/status.root 与所选数据根不符）——拒绝发送凭据');
+    }
+  } catch {
+    fail(1, '运行实例归属不明（/api/status.root 无法解析为实路径）——拒绝发送凭据');
+  }
+  if (!args.real) {
+    // 合成验证：零外部模型流量（检查面本身不含任何 /v1 出口请求）
+    const checks = { external_calls: 0 };
+    let ok = true;
+    try {
+      const h = await jget('/healthz');
+      checks.healthz = h.ok;
+      ok = ok && h.ok;
+    } catch (e) { checks.healthz = false; ok = false; checks.healthz_err = String(e.message ?? e); }
+    try {
+      const s = await (await jget('/api/status')).json();
+      checks.status_version = s.version ?? null;
+      checks.version_match = s.version === job.target?.version;
+      ok = ok && checks.version_match === true;
+    } catch (e) { checks.version_match = false; ok = false; checks.status_err = String(e.message ?? e); }
+    try {
+      const d = await (await jget('/admin/pools/dry-run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
+      checks.pools_dryrun = typeof d === 'object' && d !== null;
+      ok = ok && checks.pools_dryrun;
+    } catch (e) { checks.pools_dryrun = false; ok = false; checks.dryrun_err = String(e.message ?? e); }
+    const outcome = ok ? 'ok' : 'failed';
+    process.stderr.write(`合成验证（零外部调用）：${outcome}\n`);
+    process.stdout.write(`${JSON.stringify({ job_id: args.job, mode: 'synthetic', outcome, checks, retry: false }, null, 2)}\n`);
+    process.exit(ok ? 0 : 3);
+  }
+  // 真实验证：授权面（单次消费，网关账本）
+  const grantRes = await jget('/admin/upgrade/verify', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ job_id: args.job, mode: 'real' }),
+  });
+  if (grantRes.status === 409) {
+    const body = await grantRes.json().catch(() => ({}));
+    fail(4, `授权拒绝：${body.detail ?? body.error ?? 'verify_already_consumed'}`);
+  }
+  if (!grantRes.ok) fail(1, `授权面不可用：HTTP ${grantRes.status}`);
+  const grant = await grantRes.json();
+  process.stderr.write(`授权已消费（单次）：${grant.grant}\n`);
+  // 短请求：无工具、无会话持久化、max_tokens=1、单条用户消息。
+  // 密钥来源（安全复审：argv 可被本机进程枚举——优先 env/stdin）：
+  // env ATLASFABRIC_VERIFY_KEY > --key-stdin（读全 stdin）> --key（兼容，stderr 提示迁移）。
+  let verifyKey = process.env.ATLASFABRIC_VERIFY_KEY ?? '';
+  if (!verifyKey && args['key-stdin']) {
+    verifyKey = fs.readFileSync(0, 'utf8').trim();
+  } else if (!verifyKey && args.key) {
+    verifyKey = String(args.key);
+    process.stderr.write('提示：--key 经 argv 传密可被本机进程枚举——建议改用 ATLASFABRIC_VERIFY_KEY 或 --key-stdin\n');
+  }
+  const inferStart = Date.now();
+  let outcome = 'failed', reply = null, requestId = null, detail = '';
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${verifyKey}` },
+      body: JSON.stringify({ model: args.model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 429) {
+      outcome = 'rate_limited';
+      detail = redactSecrets(`外部限流（429）${body?.error?.message ? `：${body.error.message}` : ''}`);
+    } else if (!res.ok) {
+      outcome = 'failed';
+      detail = redactSecrets(`HTTP ${res.status}${body?.error?.message ? `：${body.error.message}` : ''}`);
+    } else {
+      reply = body?.choices?.[0]?.message?.content ?? null;
+      requestId = typeof body?.id === 'string' ? body.id : null;
+      if (typeof reply !== 'string') {
+        outcome = 'failed';
+        detail = '回复形态不符（choices[0].message.content 非字符串）';
+      } else {
+        outcome = 'ok';
+        detail = `耗时 ${Date.now() - inferStart}ms`;
+      }
+    }
+  } catch (e) {
+    if (e?.name === 'TimeoutError' || /timeout|abort/i.test(String(e.message ?? e))) {
+      outcome = 'timeout'; // 结果未知态：禁止自动补发，单列待复核
+      detail = `上游 ${timeoutMs}ms 无响应`;
+    } else {
+      outcome = 'failed';
+      detail = redactSecrets(String(e.message ?? e));
+    }
+  }
+  await jget('/admin/upgrade/verify/outcome', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ job_id: args.job, outcome, detail: redactSecrets(detail) }),
+  }).catch(() => {});
+  process.stderr.write(`真实验证结果：${outcome}（${redactSecrets(detail)}）\n`);
+  process.stdout.write(`${JSON.stringify({
+    job_id: args.job, mode: 'real', outcome, retry: false,
+    ...(reply !== null ? { reply } : {}), ...(requestId ? { request_id: requestId } : {}),
+    detail: redactSecrets(detail),
+  }, null, 2)}\n`);
+  process.exit(outcome === 'ok' ? 0 : 3);
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const args = parseArgs(rest);
@@ -490,6 +665,7 @@ async function main() {
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'status') return cmdUpgradeStatus(args);
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'plan') return cmdUpgradePlan(args);
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'apply') return cmdUpgradeApply(args);
+  if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'verify') return cmdUpgradeVerify(args);
   if (cmd === 'init') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'init', ...raw], raw);
   if (cmd === 'config') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'config', ...raw], raw);
   // 块12 O6 S3：托盘伴侣 CLI（tray=独立托盘/open=打开控制台）——python 侧

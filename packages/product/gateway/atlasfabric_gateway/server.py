@@ -737,6 +737,34 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         self._json(404, {"error": "job_not_found"})
                     else:
                         self._json(200, snap, headers={"Cache-Control": "no-store"})
+            elif path.startswith("/admin/upgrade/verify/"):
+                # U3 · T-09（D3）：真实验证授权账本状态读面
+                if self._guard_local():
+                    from . import upgrade_verify
+                    job_id = path.removeprefix("/admin/upgrade/verify/")
+                    rec = upgrade_verify.verify_status(root, job_id)
+                    if rec is None:
+                        self._json(404, {"error": "verify_not_found"})
+                    else:
+                        self._json(200, rec, headers={"Cache-Control": "no-store"})
+            elif path == "/admin/instance/proof":
+                # U3 · T-09 安全复审：对端身份证明——CLI 发送凭据前以本机
+                # 锁 token 的 HMAC 挑战核验对端确为受管实例（防陈旧锁/端口
+                # 复用冒充截凭据）。nonce 客户端一次性提供，服务器只签不存。
+                if self._guard_local():
+                    q = parse_qs(urlsplit(self.path).query)
+                    nonce = (q.get("nonce") or [""])[0]
+                    if not re.fullmatch(r"[0-9a-f]{16,128}", nonce):
+                        self._json(400, {"error": "bad_nonce"})
+                        return
+                    import hashlib
+                    import hmac as _hmac
+                    proof = _hmac.new(token.encode("utf-8"), nonce.encode("utf-8"),
+                                      hashlib.sha256).hexdigest()
+                    self._json(200, {"proof": proof,
+                                     "token_fp": hashlib.sha256(
+                                         token.encode("utf-8")).hexdigest()[:12]},
+                               headers={"Cache-Control": "no-store"})
             elif path == "/api/status":
                 view = config.read_effective_upstreams(root)
                 engines = config.read_engines(root)["engines"]
@@ -1193,6 +1221,28 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     self._json(400, {"error": "invalid_json"})
                     return
                 code, body = upgrade_submit.submit_job(root, payload)
+                self._json(code, body, headers={"Cache-Control": "no-store"})
+            elif path == "/admin/upgrade/verify":
+                # U3 · T-09（D3）：真实验证授权授予面——real 即消费位
+                # （O_EXCL 先落盘后请求；二次 409；结果未知明示待复核）。
+                from . import upgrade_verify
+                try:
+                    payload = json.loads(self._read_body())
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid_json"})
+                    return
+                code, body = upgrade_verify.grant_verify(root, payload)
+                self._json(code, body, headers={"Cache-Control": "no-store"})
+            elif path == "/admin/upgrade/verify/outcome":
+                # U3 · T-09（D3）：验证结果回写（一经写入不可覆盖——迟到
+                # 结果不改写待复核判定）。
+                from . import upgrade_verify
+                try:
+                    payload = json.loads(self._read_body())
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid_json"})
+                    return
+                code, body = upgrade_verify.record_outcome(root, payload)
                 self._json(code, body, headers={"Cache-Control": "no-store"})
             elif path in INFERENCE_PATHS:
                 self._handle_inference(path)

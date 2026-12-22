@@ -61,6 +61,18 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 
 - **安全复审追加强化**（提交后自动复审 5 项全数收口）：①备份改受管成员镜像（与 `upgrade.py backup_data_root` 同形：成员表+WAL 成对+secrets 动态成员（oauth 不入）+manifest+原子改名+fsync；跨语言成员表机械比对测试托底；消除 jobsDir 在 root 内时的自包含递归面）②请求库三态 absent/unreadable/版本——不可读 fail-closed 阻断（schema_unreadable）③目录量测超深抛错 fail-closed（磁盘按 unknown 阻断）④createJob 注册表 O_EXCL 互斥锁（同计划不同键并发恰一份在册任务；死主锁接管；并发双进程测试）⑤实例归属双源核验（launcher.json × gateway.lock 逐项相符+活进程）
 
+## 2026-12-22 U3 · T-09 客户端复核 D3（0.1.53 实现，vince-pc）
+
+分支 `feat/upgrade-verify`（基点 7566ce4）。FR-09/AC-09 全链落地：
+
+- **网关授权面**（`upgrade_verify.py`，与任务目录同源账本 verify-<jobId>.json）：POST /admin/upgrade/verify（real 即消费位——O_EXCL 先落盘后请求，二次 409 verify_already_consumed 且结果未知时明示「待复核，禁止自动补发」；synthetic 不占授权位可重复）+ POST /admin/upgrade/verify/outcome（一经写入不可覆盖——迟到结果不改写待复核判定）+ GET /admin/upgrade/verify/<id> 状态读面；授权绑定在册任务（job 缺失 404）；提交面 real 拒绝语同步更新（验证改在成功后单次授权发起）
+- **CLI**：`atlasfabric upgrade verify --job <id> [--real --model --key --timeout-ms]`——默认合成验证三检（healthz + /api/status 版本对 + pools dry-run 零副作用选择），构造性零外部模型调用；--real 经授权面后对本实例（base URL 恒取 gateway.lock 回环）发无工具、max_tokens=1、单条用户消息短请求；429→rate_limited、超时→timeout（结果未知）、形态不符→failed，全部单列待复核 exit 3，不回退不补发；stdout 只输出结果 JSON（诊断全走 stderr）
+- **控制台**：升级成功态内嵌 VerifyPanel——合成验证自动运行并展示「零外部模型调用」；real 面板显式勾选（费用提示）+ 密钥仅内存会话；已授权未定结果展示待复核禁补发提示且不再出授权入口
+- **测试**：bin **93/93**（verify CLI 5：默认三检/单次授权回写/二次拒绝/429/超时）；gateway 新增 verify HTTP **6**（单次消费/合成不占位/形状校验/幂等不覆盖/无授权 409/404 形）+ 契约测试全绿（/admin/upgrade/verify 三行登载）；console vitest **399**（VerifyPanel 4：合成零外部断言、real 短请求单次断言、待复核禁补发、409 冲突零 /v1）；tsc/lint/build、e2e **128**
+- **排期**：本包=0.1.53（T-08/T-09 拆包后的顺延落位）；R1 建议号相应为 0.1.54（排期表已随 #197 移位登记）
+- **安全复审第二轮 6 项全数收口**：①CLI 发送凭据前对端身份核验 fail-closed（launcher.json × gateway.lock 双源相符+活进程+/api/status.root realpath 归属——陈旧锁/端口复用冒充面收口，冒充者零 Authorization 头测试）②密钥通道改 env `ATLASFABRIC_VERIFY_KEY` 或 `--key-stdin`（--key 兼容保留+stderr 迁移提示；argv 枚举面收口）③凭据形态串（sk-* / Bearer / 长 hex）在 stderr/stdout/账本边界统一 [REDACTED]（回显凭据测试）④控制台证据核验收紧（/api/status 须 ok 且版本精确对 target、dry-run 已定义形、real 2xx 形态不符 fail-closed）⑤outcome 回写读/判/写全程每任务 O_EXCL 锁串行化+唯一临时名（并发恰好一份先落、迟到不改写测试）⑥real 授权生命周期门（快照须 state=succeeded+terminal，非成功态 409 job_not_verifiable）
+- **安全复审第三轮 2 项收口**：①对端认证升级为密码学挑战——新增 GET /admin/instance/proof（nonce 的 HMAC-SHA256，密钥=锁 token；服务器只签不存），CLI 发送凭据前核验签名（自报 root 的端口复用冒充者持不了 token → 挑战失败 fail-closed 凭据零出站；GET /admin/instance 前缀纳入契约钉）②outcome 锁改 fcntl.flock 持久锁文件（内核代持、进程死亡自动释放；unlink 型接管的 compare-then-delete 竞态弃用—— 曾致 flock 落在新 inode 序列化失效的 finally-unlink 一并修正）；Node 侧 acquireRegistryLock/acquireLocks 死主接管同步改 rename 原子接管（并发接管者恰一成功）
+
 ## 评审与基线
 
 - Mac fabric-main 已审 b16e4a6，总体同意进入实施，指出监督状态目录隔离和 Linux 脱离发起端两项放行前置。修订内容已落阶段一方案，待复核。

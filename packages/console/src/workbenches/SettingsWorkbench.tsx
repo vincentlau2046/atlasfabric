@@ -765,7 +765,12 @@ function UpgradeFlow({ target }: { target: string }) {
             任务 {job.job_id} · {upgradeStateLabels[job.state] ?? job.state}
             {job.terminal ? "（终态）" : "……"}
           </p>
-          {job.state === "succeeded" && <p>升级完成——新网关已接管。请刷新页面核对新版本。</p>}
+          {job.state === "succeeded" && (
+            <>
+              <p>升级完成——新网关已接管。请刷新页面核对新版本。</p>
+              <VerifyPanel jobId={job.job_id} targetVersion={job.target?.version ?? null} />
+            </>
+          )}
           {job.state === "rolled_back" && <p role="alert">已自动回退到 {job.source?.version ?? "旧版"}：旧包恢复服务，可稍后重试升级。</p>}
           {job.state === "failed_precheck" && <p role="alert">准入未通过（安装未发生）：{job.steps.at(-1)?.detail ?? "详见任务台账"}</p>}
           {job.state === "recovery_required" && (
@@ -793,7 +798,7 @@ function UpgradeFlow({ target }: { target: string }) {
         <p className="af-product__muted">{sheet.maintenance_impact}</p>
         <label style={{ display: "block", margin: "6px 0" }}>
           <input type="checkbox" disabled data-testid="upgrade-real-call-opt" />
-          {" "}真实 Claude 验证（随 D3 后续版本开放；本版默认本地合成验证，零外部调用）
+          {" "}真实 Claude 验证（升级成功后于下方客户端复核面板单次授权发起；本版默认本地合成验证，零外部调用）
         </label>
         {planError && <p role="alert" data-testid="upgrade-error">{planError}</p>}
         <Button disabled={submitting} onClick={() => void confirm()} data-testid="upgrade-confirm-go">
@@ -807,6 +812,149 @@ function UpgradeFlow({ target }: { target: string }) {
     <div style={{ marginTop: 8 }}>
       {planError && <p role="alert" data-testid="upgrade-error">{planError}</p>}
       <Button onClick={() => void openPlan()} data-testid="upgrade-plan-open">查看升级计划</Button>
+    </div>
+  );
+}
+
+/* ---- U3 · T-09（D3）客户端复核面板 ----
+ * 升级成功后对「新网关」的复核：默认合成验证（healthz + /api/status 版本对
+ * + pools dry-run 零副作用选择）——零外部模型调用；真实 Claude 验证仅在
+ * 显式勾选后经网关单次授权账本发起（无工具、max_tokens=1 短请求；结果
+ * 未知=待复核，禁止自动补发）。密钥只入内存会话，不落任何存储。 */
+type VerifyRec = { job_id: string; mode: string; outcome: string | null; detail?: string };
+const verifyOutcomeLabels: Record<string, string> = {
+  ok: "复核通过", rate_limited: "外部限流（待复核）", timeout: "超时（待复核，结果未知）",
+  failed: "失败（待复核）",
+};
+function VerifyPanel({ jobId, targetVersion }: { jobId: string; targetVersion: string | null }) {
+  const [synthetic, setSynthetic] = useState<{ ok: boolean; checks: Record<string, unknown> } | null>(null);
+  const [rec, setRec] = useState<VerifyRec | null>(null);
+  const [recLoaded, setRecLoaded] = useState(false);
+  const [consent, setConsent] = useState(false);
+  const [key, setKey] = useState("");
+  const [model, setModel] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      // 合成验证：同源三检——构造上即零外部模型流量
+      const checks: Record<string, unknown> = { external_calls: 0 };
+      let ok = true;
+      try {
+        const h = await fetch("/healthz");
+        checks.healthz = h.ok; ok = ok && h.ok;
+      } catch { checks.healthz = false; ok = false; }
+      try {
+        const r = await fetch("/api/status");
+        const s = await r.json() as { version?: string };
+        checks.status_version = r.ok ? s.version ?? null : null;
+        // 证据核验（安全复审）：版本必须与升级目标精确一致，缺目标即不通过
+        checks.version_match = r.ok && targetVersion != null && s.version === targetVersion;
+        ok = ok && checks.version_match === true;
+      } catch { checks.version_match = false; ok = false; }
+      try {
+        const r = await fetch("/admin/pools/dry-run", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+        });
+        const d = await r.json() as { chosen?: unknown; reason?: unknown };
+        // 已定义成功形：{chosen, reason} 双键在场且 HTTP ok
+        checks.pools_dryrun = r.ok && typeof d === "object" && d !== null
+          && "chosen" in d && "reason" in d;
+        ok = ok && checks.pools_dryrun === true;
+      } catch { checks.pools_dryrun = false; ok = false; }
+      if (alive) setSynthetic({ ok, checks });
+      try {
+        const r = await fetch(`/admin/upgrade/verify/${jobId}`);
+        if (alive) {
+          if (r.ok) setRec(await r.json() as VerifyRec);
+          setRecLoaded(true);
+        }
+      } catch { if (alive) setRecLoaded(true); }
+    })();
+    return () => { alive = false; };
+  }, [jobId, targetVersion]);
+
+  async function runReal() {
+    setError(null);
+    setBusy(true);
+    try {
+      const g = await fetch("/admin/upgrade/verify", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ job_id: jobId, mode: "real" }),
+      });
+      const gBody = await g.json().catch(() => ({})) as { detail?: string; error?: string };
+      if (g.status === 409) { setError(gBody.detail ?? "授权已消费"); return; }
+      if (!g.ok) { setError(gBody.detail ?? gBody.error ?? `HTTP ${g.status}`); return; }
+      // 短请求：无工具、无会话持久化、max_tokens=1
+      let outcome: string, detail = "";
+      try {
+        const res = await fetch("/v1/chat/completions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${key.trim()}` },
+          body: JSON.stringify({ model: model.trim(), max_tokens: 1, messages: [{ role: "user", content: "ping" }] }),
+        });
+        const body = await res.json().catch(() => ({})) as { id?: string; error?: { message?: string } };
+        const replyText = (body as { choices?: [{ message?: { content?: unknown } }] })
+          ?.choices?.[0]?.message?.content;
+        if (res.status === 429) { outcome = "rate_limited"; detail = body?.error?.message ?? "外部限流"; } else if (!res.ok) {
+          outcome = "failed"; detail = body?.error?.message ?? `HTTP ${res.status}`;
+        } else if (typeof replyText !== "string") {
+          // 2xx 但形态不符/带内错误体——fail-closed，不判通过
+          outcome = "failed"; detail = "回复形态不符（choices[0].message.content 非字符串）";
+        } else { outcome = "ok"; detail = body?.id ? `请求 ${body.id}` : ""; }
+      } catch (e) {
+        outcome = "timeout"; detail = "结果未知（待复核）";
+        void e;
+      }
+      const o = await fetch("/admin/upgrade/verify/outcome", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ job_id: jobId, outcome, detail }),
+      });
+      setRec(await o.json() as VerifyRec);
+    } catch (e) {
+      setError(String((e as Error).message));
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <div data-testid="verify-panel" style={{ marginTop: 8, borderTop: "1px solid rgba(128,128,128,.25)", paddingTop: 8 }}>
+      <p className="af-product__muted">客户端复核（D3）</p>
+      <p data-testid="verify-synthetic-state" role="status">
+        {synthetic === null
+          ? "合成验证运行中……（零外部模型调用）"
+          : synthetic.ok
+            ? `合成验证通过（零外部模型调用）——status ${String(synthetic.checks.status_version ?? "?")}`
+            : "合成验证未通过——见下方诊断"}
+      </p>
+      {recLoaded && rec && (
+        <p data-testid="verify-state" role={rec.outcome === "ok" ? "status" : "alert"}>
+          真实验证：{verifyOutcomeLabels[rec.outcome ?? ""] ?? "已授权，结果未知（待复核）——按 D3 禁止自动补发"}
+          {rec.detail ? `（${rec.detail}）` : ""}
+        </p>
+      )}
+      {error && <p role="alert" data-testid="verify-error">{error}</p>}
+      {!rec ? (
+        <div>
+          <label style={{ display: "block", margin: "4px 0" }}>
+            <input type="checkbox" checked={consent} disabled={busy}
+              onChange={(e) => setConsent(e.target.checked)} data-testid="verify-real-consent" />
+            {" "}发起真实 Claude 验证（将产生少量费用；单次授权，结果未知时不会自动补发）
+          </label>
+          {consent && (
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "4px 0" }}>
+              <input type="password" placeholder="访问密钥（仅内存会话）" value={key}
+                onChange={(e) => setKey(e.target.value)} data-testid="verify-real-key"
+                style={{ minWidth: 200 }} />
+              <input type="text" placeholder="模型名" value={model}
+                onChange={(e) => setModel(e.target.value)} data-testid="verify-real-model" />
+              <button type="button" className="af-btn" disabled={busy || !key.trim() || !model.trim()}
+                onClick={() => void runReal()} data-testid="verify-real-go">发起验证（1 token）</button>
+            </div>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }
