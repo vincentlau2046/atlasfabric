@@ -110,29 +110,23 @@ def record_outcome(root, body: dict) -> tuple[int, dict]:
     if outcome not in _ALLOWED_OUTCOMES:
         return 400, {"error": "bad_request", "detail": f"outcome 非法：{outcome}"}
     # 读/判/写全程串行（安全复审：TOCTOU 会让并发结果互相覆盖）——每任务
-    # O_EXCL 锁（死主锁接管）；迟到结果在锁内幂等回读，不改写先到判定。
+    # 持久锁文件 + fcntl.flock 排它锁：内核代持、进程死亡自动释放、永不开锁
+    # 文件本身（unlink 型接管有 compare-then-delete 竞态，弃用）。
+    import fcntl
     lock_path = os.path.join(root, "upgrade-jobs", f"verify-{job_id}.lock")
+    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     deadline = _time.time() + 10.0
     while True:
         try:
-            fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            try:
-                with open(lock_path, encoding="utf-8") as f:
-                    owner_pid = int(json.load(f).get("pid", 0))
-                if not _pid_alive(owner_pid):
-                    os.unlink(lock_path)
-                    continue
-            except (OSError, ValueError):
-                pass
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
             if _time.time() >= deadline:
+                os.close(lock_fd)
                 return 409, {"error": "verify_busy", "detail": "结果回写进行中，稍后重试"}
             _time.sleep(0.05)
-            continue
-        break
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"pid": os.getpid()}, f)
         rec = _load(root, job_id)
         if rec is None:
             return 409, {"error": "verify_grant_missing",
@@ -150,10 +144,10 @@ def record_outcome(root, body: dict) -> tuple[int, dict]:
         os.replace(tmp, path)
         return 200, rec
     finally:
-        try:
-            os.unlink(lock_path)
-        except OSError:
-            pass
+        # 只释 flock、绝不开锁文件（unlink 会让后续等待者 flock 到新 inode，
+        # 序列化失效——安全复审要求的持久锁文件语义）
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
 
 
 def verify_status(root, job_id: str):

@@ -154,6 +154,24 @@ class UpgradeVerifyHttpTest(unittest.TestCase):
         self.assertIn("[REDACTED]", body["detail"])
         self.assertNotIn("abcdef0123456789", body["detail"])
 
+    def test_instance_proof_hmac_challenge(self):
+        # 对端身份证明（安全复审）：HMAC(nonce, token)——只有持有锁 token 的
+        # 实例能给出正确签名；CLI 发送凭据前核验此签名。
+        import hashlib
+        import hmac
+        nonce = "ab" * 16
+        code, body = call(f"{self.gw.base_url}/admin/instance/proof?nonce={nonce}")
+        self.assertEqual(code, 200)
+        expected = hmac.new(b"test-token", nonce.encode(), hashlib.sha256).hexdigest()
+        self.assertEqual(body["proof"], expected)
+        self.assertEqual(len(body["token_fp"]), 12)
+        # 非法 nonce 形 → 400；错误 nonce → 签名不匹配（客户端核验拒绝）
+        code2, _ = call(f"{self.gw.base_url}/admin/instance/proof?nonce=zz")
+        self.assertEqual(code2, 400)
+        code3, body3 = call(f"{self.gw.base_url}/admin/instance/proof?nonce={'cd' * 16}")
+        self.assertEqual(code3, 200)
+        self.assertNotEqual(body3["proof"], expected)
+
 
 if __name__ == "__main__":
     unittest.main()

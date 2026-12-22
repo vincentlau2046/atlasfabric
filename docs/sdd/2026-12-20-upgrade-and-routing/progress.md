@@ -71,6 +71,7 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 - **测试**：bin **93/93**（verify CLI 5：默认三检/单次授权回写/二次拒绝/429/超时）；gateway 新增 verify HTTP **6**（单次消费/合成不占位/形状校验/幂等不覆盖/无授权 409/404 形）+ 契约测试全绿（/admin/upgrade/verify 三行登载）；console vitest **399**（VerifyPanel 4：合成零外部断言、real 短请求单次断言、待复核禁补发、409 冲突零 /v1）；tsc/lint/build、e2e **128**
 - **排期**：本包=0.1.53（T-08/T-09 拆包后的顺延落位）；R1 建议号相应为 0.1.54（排期表已随 #197 移位登记）
 - **安全复审第二轮 6 项全数收口**：①CLI 发送凭据前对端身份核验 fail-closed（launcher.json × gateway.lock 双源相符+活进程+/api/status.root realpath 归属——陈旧锁/端口复用冒充面收口，冒充者零 Authorization 头测试）②密钥通道改 env `ATLASFABRIC_VERIFY_KEY` 或 `--key-stdin`（--key 兼容保留+stderr 迁移提示；argv 枚举面收口）③凭据形态串（sk-* / Bearer / 长 hex）在 stderr/stdout/账本边界统一 [REDACTED]（回显凭据测试）④控制台证据核验收紧（/api/status 须 ok 且版本精确对 target、dry-run 已定义形、real 2xx 形态不符 fail-closed）⑤outcome 回写读/判/写全程每任务 O_EXCL 锁串行化+唯一临时名（并发恰好一份先落、迟到不改写测试）⑥real 授权生命周期门（快照须 state=succeeded+terminal，非成功态 409 job_not_verifiable）
+- **安全复审第三轮 2 项收口**：①对端认证升级为密码学挑战——新增 GET /admin/instance/proof（nonce 的 HMAC-SHA256，密钥=锁 token；服务器只签不存），CLI 发送凭据前核验签名（自报 root 的端口复用冒充者持不了 token → 挑战失败 fail-closed 凭据零出站；GET /admin/instance 前缀纳入契约钉）②outcome 锁改 fcntl.flock 持久锁文件（内核代持、进程死亡自动释放；unlink 型接管的 compare-then-delete 竞态弃用—— 曾致 flock 落在新 inode 序列化失效的 finally-unlink 一并修正）；Node 侧 acquireRegistryLock/acquireLocks 死主接管同步改 rename 原子接管（并发接管者恰一成功）
 
 ## 评审与基线
 

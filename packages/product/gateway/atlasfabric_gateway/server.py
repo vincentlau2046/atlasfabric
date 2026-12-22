@@ -747,6 +747,24 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         self._json(404, {"error": "verify_not_found"})
                     else:
                         self._json(200, rec, headers={"Cache-Control": "no-store"})
+            elif path == "/admin/instance/proof":
+                # U3 · T-09 安全复审：对端身份证明——CLI 发送凭据前以本机
+                # 锁 token 的 HMAC 挑战核验对端确为受管实例（防陈旧锁/端口
+                # 复用冒充截凭据）。nonce 客户端一次性提供，服务器只签不存。
+                if self._guard_local():
+                    q = parse_qs(urlsplit(self.path).query)
+                    nonce = (q.get("nonce") or [""])[0]
+                    if not re.fullmatch(r"[0-9a-f]{16,128}", nonce):
+                        self._json(400, {"error": "bad_nonce"})
+                        return
+                    import hashlib
+                    import hmac as _hmac
+                    proof = _hmac.new(token.encode("utf-8"), nonce.encode("utf-8"),
+                                      hashlib.sha256).hexdigest()
+                    self._json(200, {"proof": proof,
+                                     "token_fp": hashlib.sha256(
+                                         token.encode("utf-8")).hexdigest()[:12]},
+                               headers={"Cache-Control": "no-store"})
             elif path == "/api/status":
                 view = config.read_effective_upstreams(root)
                 engines = config.read_engines(root)["engines"]

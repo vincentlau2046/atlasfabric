@@ -521,6 +521,26 @@ async function cmdUpgradeVerify(args) {
     const r = await fetch(`${base}${p}`, { signal: AbortSignal.timeout(timeoutMs), ...opts });
     return r;
   };
+  // 密码学面：HMAC 挑战（/admin/instance/proof）——只有持有锁 token 的
+  // 受管实例能给出正确签名；自报 root 的冒充者（陈旧锁/端口复用）在此
+  // fail-closed，凭据零出站。
+  {
+    const nonce = require('node:crypto').randomBytes(16).toString('hex');
+    let proof = null;
+    try {
+      const pr = await jget(`/admin/instance/proof?nonce=${nonce}`);
+      proof = (await pr.json()).proof ?? null;
+    } catch (e) {
+      fail(1, `实例身份挑战不可达：${e && e.message ? e.message : e}`);
+    }
+    const { createHmac, timingSafeEqual } = require('node:crypto');
+    const expected = createHmac('sha256', lock.token).update(nonce).digest('hex');
+    const a = Buffer.from(String(proof ?? ''), 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      fail(1, '实例身份挑战失败（对端非受管实例）——拒绝发送凭据');
+    }
+  }
   let live = null;
   try {
     live = await (await jget('/api/status')).json();

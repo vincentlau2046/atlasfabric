@@ -37,6 +37,7 @@
 | `/admin/upgrade/status` | GET | 回环守卫，no-store | 读取本机版本及已缓存的官方发布信息 | `upgrade_discovery.local_report` |
 | `/admin/upgrade/check` | POST | 回环守卫，no-store | 刷新有界官方发布查询并返回同形响应。零安装和停机动作 | `upgrade_discovery.ReleaseCache` |
 | `/admin/upgrade/jobs/<id>` | GET | 回环守卫，no-store | 单任务脱敏快照（白名单字段；16 位 hex ID 验形防穿越）；未知 404 | `upgrade_jobs_view.job_snapshot` |
+| `/admin/instance/proof` | GET | 回环守卫，no-store | 实例身份证明：nonce 的 HMAC-SHA256 签名（密钥=锁 token）——CLI 发送凭据前的对端核验挑战（防端口复用冒充）；服务器只签不存 | do_GET 内联（server.py） |
 | `/admin/upgrade/verify/<job_id>` | GET | 回环守卫，no-store | 真实验证授权账本状态读面（单次授权消费位+outcome；缺失 404） | `upgrade_verify.verify_status` |
 | `/admin/upgrade/jobs` | GET+POST | 回环守卫，no-store | GET=任务快照清单（最新在前）；POST=计划+确认+幂等键在册申请（同键复用，计划冲突/失效 409，材料路径服务端派生），handoff 交接 worker | `upgrade_submit.submit_job` |
 | `/admin/upgrade/verify` | POST | 回环守卫，no-store | 真实验证授权授予面（D3，0.1.53）：real 即消费位（O_EXCL 先落盘后请求，二次 409 verify_already_consumed 且结果未知时明示待复核）；synthetic 不占授权位 | `upgrade_verify.grant_verify` |

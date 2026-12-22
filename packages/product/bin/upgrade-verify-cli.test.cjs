@@ -41,6 +41,12 @@ function stubGateway({ infer }) {
         res.statusCode = code;
         res.end(JSON.stringify(obj));
       };
+      if (req.url.startsWith('/admin/instance/proof')) {
+        // 受管实例挑战应答：HMAC(nonce, token)——token='tok'
+        const nonce = new URL(req.url, 'http://x').searchParams.get('nonce');
+        const { createHmac } = require('node:crypto');
+        return reply(200, { proof: createHmac('sha256', 'tok').update(String(nonce)).digest('hex') });
+      }
       if (req.url === '/healthz') return reply(200, { ok: true });
       if (req.url === '/api/status') return reply(200, { version: '0.1.53', root: stubGateway.root });
       if (req.url === '/admin/pools/dry-run') return reply(200, { chosen: null, reason: 'no_route' });
@@ -184,7 +190,7 @@ test('陈旧锁/端口复用冒充：归属核验 fail-closed，密钥零出站'
     const r = await runCli(['upgrade', 'verify', '--job', JOB, '--real', '--model', 'm1',
       '--root', root], { ATLASFABRIC_VERIFY_KEY: 'sk-af-secret-value' });
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /归属不明|归属核验失败/u);
+    assert.match(r.stderr, /身份挑战失败|归属不明|归属核验失败/u);
     assert.equal(sawAuth, null, '冒充者不得收到 Authorization 头');
   } finally { impostor.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });

@@ -47,8 +47,19 @@ function acquireRegistryLock(jobsDir, ttlMs = 60000) {
       let stole = false;
       try {
         const stale = JSON.parse(fs.readFileSync(file, 'utf8'));
-        if (!pidAlive(stale.pid)) { fs.unlinkSync(file); stole = true; }
-      } catch { /* 读不走=活锁竞争，走等待路径 */ }
+        if (!pidAlive(stale.pid)) {
+          // rename 原子接管：并发接管者恰一成功（rename 对源文件原子独占），
+          // 不存在按陈旧读 unlink 掉新一代活主锁的窗口
+          try {
+            fs.renameSync(file, `${file}.taken-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+            stole = true;
+          } catch (e2) {
+            if (e2.code !== 'ENOENT') throw e2; // ENOENT=他人已接管，继续等待
+          }
+        }
+      } catch (e2) {
+        if (e2.code !== 'ENOENT') throw e2;
+      }
       if (stole) continue;
       if (Date.now() >= deadline) {
         throw new Error('注册表忙（registry busy）：其他升级登记进行中，稍后重试');
@@ -111,15 +122,21 @@ function acquireLocks(prefix, root, owner, opts = {}) {
       fd = fs.openSync(file, 'wx'); // O_EXCL：原子独占
     } catch (e) {
       if (e.code === 'EEXIST' && opts.stealDead) {
-        // U3 worker 重入：死主锁（持锁进程已不存在）接管——崩溃续办不被
-        // 陈旧锁卡死；活主锁一律拒绝（互斥面不变）。
+        // U3 worker 重入：死主锁（持锁进程已不存在）接管——rename 原子接管
+        // （并发接管者恰一成功）；活主锁一律拒绝（互斥面不变）。
         try {
           const stale = JSON.parse(fs.readFileSync(file, 'utf8'));
           if (!pidAlive(stale.pid)) {
-            fs.unlinkSync(file);
-            fd = fs.openSync(file, 'wx');
+            try {
+              fs.renameSync(file, `${file}.taken-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+              fd = fs.openSync(file, 'wx');
+            } catch (e2) {
+              if (e2.code !== 'ENOENT') throw e2;
+            }
           }
-        } catch { /* 读不走/竞争 → 走原错误路径 */ }
+        } catch (e2) {
+          if (e2.code !== 'ENOENT') throw e2;
+        }
         if (fd === undefined) {
           throw new Error(`锁冲突（lock held）：${name} 正在被其他升级任务持有`);
         }
