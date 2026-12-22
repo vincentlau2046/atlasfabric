@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.52] - 2026-12-22
+
+- 产品包 0.1.52（U3 断线续查 T-08，#196；SDD 2026-12-20-upgrade-and-routing）：CLI upgrade plan|apply|status（D1 确认串重放+live 漂移即拒+--handoff 交接）+网关 GET jobs(/id) 白名单快照与 POST plan|jobs 提交面（材料服务端派生、幂等复用/冲突 409）+控制台确认/结果/断线三视图（断线仅退避重读绝不重发、旧版降级 CLI 指引）+监督循环 runOnce 接线+安全复审五项收口（备份有界化/请求库三态/量测 fail-closed/注册表互斥/实例双源核验）。bin 88/88；gateway 1774+111 subtests；e2e 128。
+
 ## [0.1.51] - 2026-12-22
 
 - 产品包 0.1.51（U2 升级执行器，#190；SDD 2026-12-20-upgrade-and-routing）：任务持久化+双锁+幂等+确认绑定（D1）+状态机全序迁移（committed 不可逆）+drive 监督内核（断点续办零重放）+切换/备份 handler+systemd 薄壳+救援命令+D2 准入 precheck 五例。bin 58/58；全量门禁随链。
