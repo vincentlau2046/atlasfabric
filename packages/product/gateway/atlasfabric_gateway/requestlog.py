@@ -38,36 +38,60 @@ POOL_ROWS_MAX = 20000
 # record() 不过滤（json.dumps 透传 writer 给定形态），手改 DB / writer 版本
 # 漂移的遗留键不得经 /api/requests 响应外泄。三层：顶层 / 目标身份 / 逐
 # attempt 记录（build_pool_summary v1 全字段）。
+# R3 · T-15（0.1.56 FR-15）附加键：request_id（关联号=行 id，落账回戳）、
+# candidate_order（选择代候选全序）、retry_wait_ms/total_elapsed_ms（等待与
+# 总耗时）、truncated/attempts_total（轨迹截断）——旧摘要行缺键如实缺省。
 _POOL_SUMMARY_V1_KEYS = frozenset({
     "v", "pool", "protocol", "config_revision", "requested_model",
     "first_attempted", "final_target", "attempt_count", "retry_count",
-    "fallback_count", "outcome", "attempts"})
+    "fallback_count", "outcome", "attempts",
+    "request_id", "candidate_order", "retry_wait_ms", "total_elapsed_ms",
+    "truncated", "attempts_total"})
 _POOL_SUMMARY_TARGET_KEYS = frozenset({
     "candidate_id", "provider", "requested_model_id", "actual_model_id"})
 _POOL_SUMMARY_ATTEMPT_KEYS = frozenset({
     "ordinal", "candidate_id", "route", "status", "error", "committed",
     "ok", "admitted", "duration_ms", "stream", "ttft_ms", "tokens_in",
-    "tokens_out", "usage_known"})
+    "tokens_out", "usage_known", "wait_ms", "switch"})
+_POOL_SUMMARY_ORDER_KEYS = frozenset({
+    "candidate_id", "disposition", "reason"})
+
+# R3 · T-17 读取沿长度钳制（与写面同规纵深）：配置面字符串（candidate_id /
+# provider / 模型名 / route）越形存储不外泄。
+_SUMMARY_STR_CAP = 120
+
+
+def _cap_str(value):
+    if not isinstance(value, str):
+        return value
+    return value if len(value) <= _SUMMARY_STR_CAP else value[:_SUMMARY_STR_CAP]
 
 
 def _pool_summary_read_shape(summary):
     """读取沿 v1 形白名单（S3f 类型化投影）：输入必须是 v1 dict——非 dict
     或 v != 1 返回 None（fail-closed，recent 摘要位置置空，不透传原始存储
     值）；已知键逐层保留、未知键剥离（遗留 caller-supplied 字段不外泄）；
-    嵌套 attempts 非 dict 条目置 None（不透传原始标量）。"""
+    嵌套 attempts/candidate_order 非 dict 条目置 None（不透传原始标量）。"""
     if not isinstance(summary, dict) or summary.get("v") != 1:
         return None
     out = {k: v for k, v in summary.items() if k in _POOL_SUMMARY_V1_KEYS}
     for key in ("first_attempted", "final_target"):
         target = out.get(key)
         if isinstance(target, dict):
-            out[key] = {k: v for k, v in target.items()
+            out[key] = {k: _cap_str(v) for k, v in target.items()
                         if k in _POOL_SUMMARY_TARGET_KEYS}
     attempts = out.get("attempts")
     if isinstance(attempts, list):
         out["attempts"] = [
-            {k: v for k, v in a.items() if k in _POOL_SUMMARY_ATTEMPT_KEYS}
+            {k: _cap_str(v) for k, v in a.items()
+             if k in _POOL_SUMMARY_ATTEMPT_KEYS}
             if isinstance(a, dict) else None for a in attempts]
+    order = out.get("candidate_order")
+    if isinstance(order, list):
+        out["candidate_order"] = [
+            {k: _cap_str(v) for k, v in o.items()
+             if k in _POOL_SUMMARY_ORDER_KEYS}
+            if isinstance(o, dict) else None for o in order]
     return out
 
 _SCHEMA = """
@@ -179,7 +203,7 @@ class RequestLog:
                provider: str | None = None,
                direction: str | None = None) -> None:
         with self._write_lock:
-            self._conn.execute(
+            cur = self._conn.execute(
                 "INSERT INTO requests (ts, route, model, upstream, status, duration_ms, request_bytes, response_bytes, error,"
                 " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary, provider, direction) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -192,6 +216,14 @@ class RequestLog:
                  if pool_summary is not None else None,
                  provider, direction),
             )
+            if pool_summary is not None:
+                # R3 · T-15：请求关联号回戳——摘要内 request_id = 行 id（同源
+                # 跳转主键；同事务回写，落账原子）。
+                stamped = dict(pool_summary)
+                stamped["request_id"] = cur.lastrowid
+                self._conn.execute(
+                    "UPDATE requests SET pool_summary = ? WHERE rowid = ?",
+                    (json.dumps(stamped, ensure_ascii=False), cur.lastrowid))
             self._conn.commit()
 
     def total(self) -> int:
@@ -199,38 +231,57 @@ class RequestLog:
             cur = self._conn.execute("SELECT COUNT(*) FROM requests")
             return int(cur.fetchone()[0])
 
+    _ROW_COLS = ("ts", "route", "model", "upstream", "status", "duration_ms",
+                 "request_bytes", "response_bytes", "error", "ttft_ms",
+                 "tokens_in", "tokens_in_cached", "tokens_out", "key_name",
+                 "pool_summary", "provider", "direction")
+
+    @staticmethod
+    def _row_to_dict(row) -> dict:
+        """行 → 响应字典（recent/get 共用投影）：rowid 首列映射为 id（R3 ·
+        T-15 关联号——摘要 request_id 与行主键同源）；pool_summary 走读取沿
+        白名单投影（损坏置空 + 无内容日志计数，S3f 纪律不变）。"""
+        d = dict(zip(("id",) + RequestLog._ROW_COLS, row))
+        if d.get("pool_summary"):
+            try:
+                # S3e-3（安全评审六批 #4）+ S3f（七批 #1 类型化投影
+                # fail-closed）：读取沿 v1 形白名单——遗留/漂移键在
+                # 响应沿剥离；解析失败/形态越界（非 dict / v != 1 /
+                # attempts 非法条目）→ 摘要位置置 None，不透传原始
+                # 存储值（落盘迁移延窗记账）
+                d["pool_summary"] = _pool_summary_read_shape(
+                    json.loads(d["pool_summary"]))
+            except ValueError:
+                # S3f：损坏摘要不再原样透出——置空 + 无内容日志计数
+                d["pool_summary"] = None
+                _log.warning("pool_summary 损坏已置空（读取沿 fail-closed）")
+        return d
+
     def recent(self, limit: int = 50) -> list[dict]:
         # ORDER BY rowid（非 id）：v0 夹具库经启动迁移无显式 id 列（迁移仅
         # ALTER 补列），rowid 对两种表形语义一致（T8 e2e 步 30 暴露的 0.1.8
         # 起潜伏缺陷——首列 PRIMARY KEY 库形 id≡rowid 别名，无 id 库形用隐式 rowid）。
         with self._write_lock:
             cur = self._conn.execute(
-                "SELECT ts, route, model, upstream, status, duration_ms, request_bytes, response_bytes, error,"
-                " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary, provider, direction "
-                "FROM requests ORDER BY rowid DESC LIMIT ?",
+                "SELECT rowid, " + ", ".join(self._ROW_COLS) +
+                " FROM requests ORDER BY rowid DESC LIMIT ?",
                 (int(limit),),
             )
-            cols = ["ts", "route", "model", "upstream", "status", "duration_ms", "request_bytes", "response_bytes", "error",
-                    "ttft_ms", "tokens_in", "tokens_in_cached", "tokens_out", "key_name", "pool_summary", "provider", "direction"]
-            rows = []
-            for row in cur.fetchall():
-                d = dict(zip(cols, row))
-                if d.get("pool_summary"):
-                    try:
-                        # S3e-3（安全评审六批 #4）+ S3f（七批 #1 类型化投影
-                        # fail-closed）：读取沿 v1 形白名单——遗留/漂移键在
-                        # 响应沿剥离；解析失败/形态越界（非 dict / v != 1 /
-                        # attempts 非法条目）→ 摘要位置置 None，不透传原始
-                        # 存储值（落盘迁移延窗记账）
-                        d["pool_summary"] = _pool_summary_read_shape(
-                            json.loads(d["pool_summary"]))
-                    except ValueError:
-                        # S3f：损坏摘要不再原样透出——置空 + 无内容日志计数
-                        d["pool_summary"] = None
-                        _log.warning(
-                            "pool_summary 损坏已置空（读取沿 fail-closed）")
-                rows.append(d)
-            return rows
+            return [self._row_to_dict(row) for row in cur.fetchall()]
+
+    def get(self, request_id: int) -> dict | None:
+        """R3 · T-15：单行详情（关联号=行 id）——/api/requests/<id> 数据源。
+        同 recent 投影（白名单 + 损坏置空）；不存在返回 None。"""
+        try:
+            rid = int(request_id)
+        except (TypeError, ValueError):
+            return None
+        with self._write_lock:
+            cur = self._conn.execute(
+                "SELECT rowid, " + ", ".join(self._ROW_COLS) +
+                " FROM requests WHERE rowid = ?", (rid,))
+            row = cur.fetchone()
+        return self._row_to_dict(row) if row is not None else None
 
     def window_rows(self, from_ts: str | None) -> list[dict]:
         """按窗口起点取行（from_ts=None → 全历史），供 /api/metrics 聚合。"""

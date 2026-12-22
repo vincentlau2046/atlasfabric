@@ -28,6 +28,17 @@ export interface PoolSummaryAttempt {
   tokens_in?: number | null;
   tokens_out?: number | null;
   usage_known?: boolean;
+  /** R3（0.1.56）：同目标重试前实际等待 ms（旧行缺省=历史未记录）。 */
+  wait_ms?: number | null;
+  /** R3（0.1.56）：切换原因固定码（首记录 null；旧行缺省=历史未记录）。 */
+  switch?: string | null;
+}
+
+/** R3（0.1.56）：选择代候选全序（跳过/受阻/尝试 + 固定码原因）。 */
+export interface PoolSummaryOrderEntry {
+  candidate_id?: string;
+  disposition?: "attempted" | "blocked" | "skipped" | string;
+  reason?: string | null;
 }
 
 /** pool_summary v1 形（S3f 类型化投影后：损坏/越形摘要读面为 null）。 */
@@ -43,9 +54,20 @@ export interface PoolSummary {
   fallback_count?: number;
   outcome?: string;
   attempts?: (PoolSummaryAttempt | null)[];
+  /** 摘要落账时的池配置代次（S5b #2；旧行缺省=历史未记录）。 */
+  config_revision?: number;
+  /** R3（0.1.56）附加键——旧网关/旧行缺省（console 显「历史未记录」）。 */
+  request_id?: number;
+  candidate_order?: (PoolSummaryOrderEntry | null)[];
+  retry_wait_ms?: number | null;
+  total_elapsed_ms?: number | null;
+  truncated?: boolean;
+  attempts_total?: number;
 }
 
 export interface RequestRow {
+  /** R3（0.1.56）：行 id（关联号）——受限面同样可见的跳转主键。 */
+  id?: number;
   ts: string;
   route: string;
   model?: string | null;

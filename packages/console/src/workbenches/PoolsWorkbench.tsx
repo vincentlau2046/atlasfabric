@@ -704,6 +704,9 @@ function OrchestrateDrawer(props: {
             <p>openai: {describeRun(openaiRun)}</p>
             <p>anthropic: {describeRun(anthropicRun)}</p>
             <p>responses: {openaiRun ? `同 openai 形选择（openai 形桥语义）——${describeRun(openaiRun)}` : "待运行"}</p>
+            {/* R3（0.1.56，FR-15 预览面）：当下候选排序/排除理由 + 预览时间 +
+                当时代次（零副作用标注）。 */}
+            <DryRunPreview r={openaiRun} />
           </div>
         )}
       </div>
@@ -715,4 +718,41 @@ function describeRun(r: DryRunResult | null): string {
   if (!r) return "运行失败（dry-run 不可达）";
   if (r.error) return `error=${r.error}`;
   return `chosen=${r.chosen?.id ?? "无"}${r.decisions.length ? `（${r.decisions.map((d) => `${d.candidate_id}:${d.reason}`).join("；")}）` : ""}`;
+}
+
+/** R3（0.1.56）dry-run 预览面：候选排序/排除理由人话 + 预览时间/当时代次。
+ * 旧网关缺 previewed_at/config_revision（可选字段兼容，显示 —）。 */
+const DRYRUN_REASON_LABELS: Record<string, string> = {
+  ok: "就绪",
+  cooldown: "冷却中",
+  local_not_ready: "本地未就绪",
+  cloud_model_missing: "云模型缺失",
+  profile_model_missing: "档案模型缺失",
+  location_not_allowed: "位置不允许",
+  cross_location_disabled: "跨位置回退关闭",
+  candidate_disabled: "候选停用",
+  vision_unsupported: "不支持视觉请求",
+  no_evidence: "协议不可服务",
+};
+
+function DryRunPreview({ r }: { r: DryRunResult | null }) {
+  if (!r) return null;
+  return (
+    <div data-testid="dryrun-preview">
+      <p data-testid="dryrun-preview-meta" className="af-sb__hint af-product__muted">
+        预览于 {r.previewed_at ?? "—"} · 代次 {r.config_revision ?? "—"}
+        （零副作用：不消费试探、不发上游请求）
+      </p>
+      {(r.decisions.length > 0 || r.error) && (
+        <ol data-testid="dryrun-preview-order" className="pool-list">
+          {r.decisions.map((d) => (
+            <li key={d.candidate_id} data-testid={`dryrun-cand-${d.candidate_id}`}>
+              {d.candidate_id}：{d.included ? "入选" : "排除"}
+              （{DRYRUN_REASON_LABELS[d.reason] ?? d.reason}）
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
 }
