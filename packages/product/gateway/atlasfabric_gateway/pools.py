@@ -571,6 +571,39 @@ class AttemptRecord:
     tokens_in: int | None = None
     tokens_out: int | None = None
     usage_known: bool = False
+    # R3 · T-15 历史轨迹（FR-15）：本记录**之前**发生的等待与切换归因——
+    # wait_ms = 同目标重试前实际等待（Retry-After 兑现值，非上游宣称值）；
+    # switch = 上一尝试为何让位（固定码枚举，见 _SWITCH_CODES；首记录 None）。
+    wait_ms: float = 0.0
+    switch: str | None = None
+
+
+# R3 · T-15：切换原因固定码枚举（C1 纪律——解释按当时动作表分支落码，
+# 不落上游原文；console 按码渲染人话）。None = 首记录。
+_SWITCH_CODES = frozenset({
+    "retry_same_target",      # 429 Retry-After 等待后同目标重试
+    "retry_5xx",              # 5xx 未提交同目标重试 1 次
+    "prev_cooldown_skip",     # 上一候选冷却/半开准入拒绝（未发上游）
+    "prev_not_admitted",      # 上一候选传输回调判定准入失败
+    "prev_connect_failure",   # 上一候选连接失败/传输异常
+    "prev_rate_limited",      # 上一候选 429：等待超上限/超预算/已重试 → 切
+    "prev_upstream_5xx",      # 上一候选 5xx：同目标重试已用尽 → 切
+    "prev_auth_rejected",     # 上一候选 401/403（端点冷却 + 切）
+    "prev_incompatible",      # 上一候选 400 能力不匹配 → 切下一候选
+    "prev_unclassified",      # 未归类未提交失败 → 保守切换
+})
+
+# R3 · T-15/T-17：摘要轨迹长度上限 + 配置面字符串钳制（candidate_id 等
+# 用户可控值——写面钳制，读面白名单同规纵深）。
+SUMMARY_ATTEMPTS_CAP = 64
+_SUMMARY_STR_CAP = 120
+
+
+def _cap_str(value, cap: int = _SUMMARY_STR_CAP) -> str | None:
+    if value is None:
+        return None
+    s = str(value)
+    return s if len(s) <= cap else s[:cap]
 
 
 @dataclass(frozen=True)
@@ -814,6 +847,16 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
     cd_events: list[dict] = []
     last = AttemptResult()
     last_cand = None
+    # R3 · T-15：待记切换归因/等待——在「让位」分支落码，随下一条记录入账
+    #（解释按当时的动作表分支，不事后补算）。
+    pending = {"switch": None, "wait_ms": 0.0}
+
+    def add_record(**kw) -> None:
+        records.append(AttemptRecord(
+            ordinal=len(records) + 1,
+            switch=pending["switch"], wait_ms=pending["wait_ms"], **kw))
+        pending["switch"] = None
+        pending["wait_ms"] = 0.0
 
     while queue:
         remaining = deadline - mono()
@@ -841,10 +884,10 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
             if blocked:
                 for key in claimed:
                     cooldowns.release_probe(key, now=mono())
-                records.append(AttemptRecord(
-                    ordinal=len(records) + 1, candidate_id=cand.id,
-                    error="cooldown_admission", admitted=False))
+                add_record(candidate_id=cand.id,
+                           error="cooldown_admission", admitted=False)
                 queue.pop(0)
+                pending["switch"] = "prev_cooldown_skip"
                 continue
 
         t0 = mono()
@@ -855,12 +898,12 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
                 for key in _cooldown_keys(cand):
                     cooldowns.release_probe(key, now=mono())
             tried.add(cand.id)   # 保守计入首试（连接失败与发送后超时不可区分）
-            records.append(AttemptRecord(
-                ordinal=len(records) + 1, candidate_id=cand.id,
-                error=f"transport error: {e}", admitted=True,
-                duration_ms=(mono() - t0) * 1000.0))
+            add_record(candidate_id=cand.id,
+                       error=f"transport error: {e}", admitted=True,
+                       duration_ms=(mono() - t0) * 1000.0)
             # S3：异常 phase 不可辨 → 不计熔断 streak（保守不误触发）
             queue.pop(0)
+            pending["switch"] = "prev_connect_failure"
             continue
 
         # 传输耗时已消耗预算：重算剩余（429 等待/后续决策不用 stale remaining）
@@ -871,23 +914,22 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
             if cooldowns is not None:
                 for key in _cooldown_keys(cand):
                     cooldowns.release_probe(key, now=mono())
-            records.append(AttemptRecord(
-                ordinal=len(records) + 1, candidate_id=cand.id,
-                route=res.route, error=res.error or "not_admitted",
-                admitted=False, duration_ms=(mono() - t0) * 1000.0))
+            add_record(candidate_id=cand.id,
+                       route=res.route, error=res.error or "not_admitted",
+                       admitted=False, duration_ms=(mono() - t0) * 1000.0)
             queue.pop(0)
+            pending["switch"] = "prev_not_admitted"
             continue
 
         tried.add(cand.id)   # 首试消耗槽位（重试到达此处时 set 幂等）
         last = res
-        records.append(AttemptRecord(
-            ordinal=len(records) + 1, candidate_id=cand.id, route=res.route,
-            status=res.status, error=res.error, committed=res.committed,
-            ok=res.ok, retry_after=res.retry_after,
-            incompatible=res.incompatible,
-            duration_ms=(mono() - t0) * 1000.0,
-            stream_state=None, ttft_ms=res.ttft_ms,
-            usage_known=bool(res.usage)))
+        add_record(candidate_id=cand.id, route=res.route,
+                   status=res.status, error=res.error, committed=res.committed,
+                   ok=res.ok, retry_after=res.retry_after,
+                   incompatible=res.incompatible,
+                   duration_ms=(mono() - t0) * 1000.0,
+                   stream_state=None, ttft_ms=res.ttft_ms,
+                   usage_known=bool(res.usage))
 
         # 半开探测回写（健康端点未注册 → no-op）；incompatible 视作探测通过
         #（端点有应答、只是拒绝该请求形状——不得把健康端点续冷一整个 TTL）
@@ -929,11 +971,13 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
             # 429/5xx/401 继续走下方动作表，绝不允许绕过 Retry-After/重试。
             # S3：不计熔断 streak 亦不清零（A-B5 语义「不动」）。
             queue.pop(0)
+            pending["switch"] = "prev_incompatible"
         elif res.status in (401, 403):
             if cooldowns is not None:
                 # S3：冷却键 = endpoint_fingerprint（端点级，语义保持）
                 cooldowns.add(cand.endpoint_fingerprint, now=mono())
             queue.pop(0)
+            pending["switch"] = "prev_auth_rejected"
         elif res.status == 429:
             want = (res.retry_after if res.retry_after is not None
                     else DEFAULT_RETRY_WAIT_S)
@@ -941,9 +985,14 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
             if (want > MAX_RETRY_WAIT_S or want > remaining
                     or cand.id in retried):
                 queue.pop(0)
+                pending["switch"] = "prev_rate_limited"
             else:
                 retried.add(cand.id)
+                # R3 · T-15：同目标重试——实际等待入账（兑现值，非宣称值）
+                w0 = mono()
                 do_sleep(want)   # 同目标重试（不计槽位）
+                pending["switch"] = "retry_same_target"
+                pending["wait_ms"] = (mono() - w0) * 1000.0
         elif _is_non_fallback(res.status):
             # 确定性错误（4xx/501）→ 终止不回退（先于 5xx 分支；404 另加
             # 目标键隔离——S3 仅封 <endpoint_fp>/<模型>，不连坐端点）
@@ -967,6 +1016,7 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
                 if ev:
                     cd_events.append(ev)
             queue.pop(0)
+            pending["switch"] = "prev_connect_failure"
         elif 500 <= res.status < 600:
             # S3：502/503/504 计入熔断 streak（含同目标重试的每一次）
             if cooldowns is not None and res.status in BREAKER_HTTP5_CODES:
@@ -976,10 +1026,13 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
                     cd_events.append(ev)
             if cand.id in retried:
                 queue.pop(0)     # 5xx 已重试原目标 1 次 → 切换
+                pending["switch"] = "prev_upstream_5xx"
             else:
                 retried.add(cand.id)
+                pending["switch"] = "retry_5xx"
         else:
             queue.pop(0)         # 未归类的未提交失败 → 保守切下一候选
+            pending["switch"] = "prev_unclassified"
 
     return AttemptOutcome(ok=False, committed=False, status=None,
                           error=last.error or "all candidates failed",
@@ -1009,13 +1062,22 @@ def _safe_attempt_error(r: AttemptRecord) -> str | None:
 
 def build_pool_summary(outcome: AttemptOutcome, *, pool_name: str,
                        protocol: str, config_revision: int,
-                       requested_model: str, candidates=()) -> dict:
+                       requested_model: str, candidates=(),
+                       decisions=(), total_elapsed_ms: float | None = None) -> dict:
     """AttemptOutcome → metadata.pool_summary v1（N7，IF build_pool_summary 同构）。
 
     attempt_count 只数真实上游调用（admitted=True）；retry_count=同目标连续
     再调用；fallback_count=切换目标后再调用；first/final 取首/末 admitted 的
     候选身份（无 admitted → 明确 null 不冒认）；逐 attempt 精简记录，错误
     固定码（C1），stream/tokens 未贯通前明确 null 不伪造 0。
+
+    R3 · T-15 历史轨迹（FR-15，附加键不破坏 v1 读取）：
+      candidate_order = 选择代候选全序快照（decisions 序——含未尝试候选，
+        disposition=attempted|blocked|skipped + 固定码原因；无 decisions 入参
+        时从尝试记录派生，不冒认 skipped）；
+      retry_wait_ms = 逐跳实际等待合计；total_elapsed_ms = 尝试链端到端耗时
+        （调用方注入——本层无钟）；truncated/attempts_total = 轨迹截断标志。
+    R3 · T-17（FR-17）：配置面字符串（candidate_id 等）写面长度钳制。
     """
     admitted = [r for r in outcome.attempts if r.admitted]
     retry_count = fallback_count = 0
@@ -1035,12 +1097,12 @@ def build_pool_summary(outcome: AttemptOutcome, *, pool_name: str,
             return None
         c = cands.get(cid)
         if c is None:
-            return {"candidate_id": cid}
+            return {"candidate_id": _cap_str(cid)}
         # v1 身份：candidate_id/provider/requested_model_id/actual_model_id
         #（本层未区分请求别名，二者同值；T5 结构化传输接续细化）
-        return {"candidate_id": cid, "provider": c.cloud_provider,
-                "requested_model_id": c.physical_model,
-                "actual_model_id": c.physical_model}
+        return {"candidate_id": _cap_str(cid), "provider": _cap_str(c.cloud_provider),
+                "requested_model_id": _cap_str(c.physical_model),
+                "actual_model_id": _cap_str(c.physical_model)}
 
     if not outcome.ok:
         if outcome.committed:
@@ -1051,6 +1113,59 @@ def build_pool_summary(outcome: AttemptOutcome, *, pool_name: str,
             outcome_name = "pool_unavailable"
     else:
         outcome_name = "ok"
+
+    # R3 · T-15：候选顺序（选择代快照）。decisions 序为权威全序；尝试记录
+    # 提供 attempted/blocked 归位（admitted 任一记录=attempted；仅准入拒绝
+    # 记录=blocked）；decisions 缺席（旧调用面）从记录派生，不冒认 skipped。
+    admitted_ids = {r.candidate_id for r in admitted}
+    blocked_reason = {r.candidate_id: _safe_attempt_error(r)
+                      for r in outcome.attempts if not r.admitted}
+    candidate_order: list[dict] = []
+    seen: set[str] = set()
+
+    def _order_entry(cid: str, disposition: str, reason: str | None) -> dict:
+        return {"candidate_id": _cap_str(cid), "disposition": disposition,
+                "reason": reason}
+
+    if decisions:
+        for d in decisions:
+            cid = d.candidate_id
+            seen.add(cid)
+            if cid in admitted_ids:
+                candidate_order.append(_order_entry(cid, "attempted", None))
+            elif cid in blocked_reason:
+                candidate_order.append(_order_entry(cid, "blocked",
+                                                    blocked_reason[cid]))
+            else:
+                candidate_order.append(_order_entry(cid, "skipped",
+                                                    d.reason))
+    else:
+        for r in outcome.attempts:
+            if r.candidate_id in seen:
+                continue
+            seen.add(r.candidate_id)
+            if r.admitted:
+                candidate_order.append(_order_entry(r.candidate_id,
+                                                    "attempted", None))
+            else:
+                candidate_order.append(_order_entry(r.candidate_id, "blocked",
+                                                    blocked_reason.get(
+                                                        r.candidate_id)))
+
+    # R3 · T-15：轨迹长度上限 + 截断标志（保首序，final 身份另在
+    # final_target 字段——截断不丢落点事实）。
+    attempts_all = [{
+        "ordinal": r.ordinal, "candidate_id": _cap_str(r.candidate_id),
+        "route": _cap_str(r.route), "status": r.status,
+        "error": _safe_attempt_error(r),
+        "committed": r.committed, "ok": r.ok, "admitted": r.admitted,
+        "duration_ms": r.duration_ms,
+        "stream": r.stream_state, "ttft_ms": r.ttft_ms,
+        "tokens_in": r.tokens_in, "tokens_out": r.tokens_out,
+        "usage_known": r.usage_known,
+        "wait_ms": r.wait_ms, "switch": r.switch,
+    } for r in outcome.attempts]
+    truncated = len(attempts_all) > SUMMARY_ATTEMPTS_CAP
 
     return {
         "v": 1,
@@ -1064,14 +1179,11 @@ def build_pool_summary(outcome: AttemptOutcome, *, pool_name: str,
         "retry_count": retry_count,
         "fallback_count": fallback_count,
         "outcome": outcome_name,
-        "attempts": [{
-            "ordinal": r.ordinal, "candidate_id": r.candidate_id,
-            "route": r.route, "status": r.status,
-            "error": _safe_attempt_error(r),
-            "committed": r.committed, "ok": r.ok, "admitted": r.admitted,
-            "duration_ms": r.duration_ms,
-            "stream": r.stream_state, "ttft_ms": r.ttft_ms,
-            "tokens_in": r.tokens_in, "tokens_out": r.tokens_out,
-            "usage_known": r.usage_known,
-        } for r in outcome.attempts],
+        # R3 · T-15 附加键（旧摘要行缺键 = 历史未记录，读面不补算）
+        "candidate_order": candidate_order,
+        "retry_wait_ms": sum(r.wait_ms for r in outcome.attempts),
+        "total_elapsed_ms": total_elapsed_ms,
+        "truncated": truncated,
+        "attempts_total": len(attempts_all),
+        "attempts": attempts_all[:SUMMARY_ATTEMPTS_CAP],
     }

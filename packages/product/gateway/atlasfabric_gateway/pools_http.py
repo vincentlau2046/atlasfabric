@@ -26,6 +26,7 @@ from .cloud_handlers import (
 )
 from . import anthropic_reverse as anthropic_reverse
 from .anthropic_sanitize import native_messages_bytes
+from .config import now_iso
 from . import cloud as cloud_mod
 from . import config
 from . import packs as packs_mod
@@ -681,7 +682,8 @@ class PoolsHandlersMixin:
             self._json(400, {"error": "invalid_config",
                              "issues": ["vision must be boolean"]})
             return
-        pools_map = config.read_pools(self.deps.root)["pools"]
+        pools_now = config.read_pools(self.deps.root)
+        pools_map = pools_now["pools"]
         pool_body = pools_map.get(pool_name)
         if not isinstance(pool_body, dict):
             self._json(404, {"error": "unknown_pool", "pool": pool_name})
@@ -708,6 +710,11 @@ class PoolsHandlersMixin:
         # 事实化——limitations #2 处置升级）
         _annotate_responses_transport(out.get("decisions") or [], pool_body,
                                       runtime)
+        # R3 · T-15（0.1.56，FR-15 预览面）：预览时间 + 当时代次——零副作用
+        # 语义不变（不消费试探、不发上游）；标注本次快照的观察时点与池配置
+        # revision（console 标「预览于 <ts> · 代次 <n>」）。
+        out["previewed_at"] = now_iso()
+        out["config_revision"] = pools_now.get("revision")
         self._json(200, out)
 
     def _handle_pools_status(self) -> None:
@@ -1505,6 +1512,15 @@ class PoolsHandlersMixin:
                 "first_attempted": None, "final_target": None,
                 "attempt_count": 0, "retry_count": 0, "fallback_count": 0,
                 "outcome": "pool_unavailable", "attempts": [],
+                # R3 · T-15（0.1.56）：选择失败轨迹同形——候选顺序=选择代
+                # 全 skipped 快照（当时事实，不冒认尝试）；等待/总耗时如实。
+                "candidate_order": [
+                    {"candidate_id": d.candidate_id,
+                     "disposition": "skipped", "reason": d.reason}
+                    for d in sel.decisions],
+                "retry_wait_ms": 0,
+                "total_elapsed_ms": self.deps._ms(t0),
+                "truncated": False, "attempts_total": 0,
             }
             self._record(acct_route, _acct_model(model), f"pool:{model}",
                          status, self.deps._ms(t0), len(body), 0, sel.error,
@@ -1572,10 +1588,12 @@ class PoolsHandlersMixin:
                         error="pool_transport_error")
                 raise
 
+        t_run0 = time.monotonic()
         out = pools_mod.run_attempts(
             {**pool_body, "name": model}, candidates, transport,
             cooldowns=self.deps._POOL_COOLDOWNS, monotonic=time.monotonic,
             deadline_start=t0)
+        total_elapsed_ms = round((time.monotonic() - t_run0) * 1000.0, 1)
         # S3 熔断诊断事件（pools 域 routing 既有风格；固定码入 message，
         # 人话归因入 possible_cause，池名入 detail——C1 元数据纪律）
         for ev in out.cooldown_events:
@@ -1596,7 +1614,9 @@ class PoolsHandlersMixin:
             requested_model=(acct_requested_display
                              if acct_original_model
                              else self.deps._sanitize_acct_text(model)),
-            candidates=candidates)
+            candidates=candidates,
+            decisions=sel.decisions,          # R3 · T-15：选择代候选全序
+            total_elapsed_ms=total_elapsed_ms)
         usage = out.usage or {}
         upstream = f"pool:{out.candidate_id}" if out.candidate_id else f"pool:{model}"
         # A-PS3（R-T9-2，IF 终审 #15 同构）：请求账 model 列记物理目标——

@@ -57,15 +57,29 @@
 ## GET /api/requests
 
 - 参数：`limit` 1..500（缺省 50）；ORDER BY rowid DESC。
-- **受限行白名单**（无钥匙）：ts/route/status/duration_ms/request_bytes/
+- `id`：行 id（0.1.56 R3 起）——请求关联号，与 `pool_summary.request_id` 同源
+  （落账回戳）；跳转主键，非身份字段，受限面同样可见。
+- **受限行白名单**（无钥匙）：id/ts/route/status/duration_ms/request_bytes/
   response_bytes/error（C1 固定码面）/ttft_ms/tokens_in/tokens_in_cached/
   tokens_out/direction；响应带 `restricted_sections:["requests.detail"]`。
 - **detail 门**（有钥匙）增身份列：model（物理落点）/upstream/provider/key_name/
   pool_summary。
 - `pool_summary`（v1 形白名单投影）：逐跳轨迹（attempts[]：ordinal/candidate_id/
-  route/status/ok/committed/duration_ms）+ pool/outcome/attempt_count/retry_count/
-  fallback_count/requested_model（净化展示字段）。
+  route/status/ok/committed/duration_ms/**wait_ms/switch**（0.1.56 R3：重试等待与
+  切换原因固定码））+ pool/outcome/attempt_count/retry_count/fallback_count/
+  requested_model（净化展示字段）+ **candidate_order**（选择代候选全序：
+  disposition=attempted|blocked|skipped + 固定码 reason）/ **retry_wait_ms** /
+  **total_elapsed_ms** / **truncated**+**attempts_total**（轨迹截断） /
+  **request_id**（关联号）。旧摘要行缺新键 = 历史未记录（读面不补算）。
+- 配置面字符串（candidate_id/provider/model 等）写面与读面双层长度钳制
+  （120 字符）；凭据与上游原文不入账（C1）。
 - 控制台消费：UsageWorkbench 请求表「物理模型（落点）/方向」列 + 展开轨迹。
+
+## GET /api/requests/{id}
+
+- **单行详情**（0.1.56 R3）：按关联号取行——UsageWorkbench「按关联号跳转」
+  数据源。投影与列表同构（受限态行骨架 + `restricted_sections`，明细态全行）；
+  两态 `Cache-Control: no-store`。`id` 非数字或行不存在 → 404（不区分缺失形态）。
 
 ## GET /metrics（Prometheus 抓取）
 

@@ -3333,6 +3333,10 @@ export interface components {
             pool: string;
             /** @enum {string} */
             protocol: "openai" | "anthropic";
+            /** @description 预览快照时刻（ISO 8601，网关本地钟） */
+            previewed_at?: string;
+            /** @description 预览所用的池配置 revision */
+            config_revision?: number;
         };
         ModelPoolsToggleRequest: {
             pool: string;

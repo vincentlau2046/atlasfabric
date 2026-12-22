@@ -134,7 +134,10 @@ _REQUESTS_ROW_SAFE_FIELDS = frozenset({
     "tokens_in_cached", "tokens_out",
     # 0.1.41 T3/Q38-7：direction 记账枚举（chat/anthropic/responses_native/
     # responses_bridge）——固定枚举非身份字段，受限面同样可见。
-    "direction"})
+    "direction",
+    # R3 · T-15（0.1.56）：行 id（关联号）——跳转主键，非身份字段；受限面
+    # 保留使骨架行仍可被定位/引用。
+    "id"})
 
 # A-B1（块6 T9，bridge-packs D3-6）：云出站显式 User-Agent（IF
 # forwarder.py:33-36 同构——缺 UA 被云入口边缘 CDN 判客户端签名封禁
@@ -1033,6 +1036,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(200, view)
             elif path == "/api/requests":
                 self._handle_requests_list()
+            elif path.startswith("/api/requests/"):
+                # R3 · T-15：单行详情（关联号=行 id）——同一 detail 门
+                #（受限态行骨架降级，与列表两态同构 no-store）。
+                self._handle_request_detail(path[len("/api/requests/"):])
             elif path == "/api/anomalies":
                 q = parse_qs(urlsplit(self.path).query)
                 since = float((q.get("since") or ["0"])[0])
@@ -1512,6 +1519,28 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # no-store（privileged 响应可缓存即旁路面）。
             self._json(200, {"requests": rows},
                        headers={"Cache-Control": "no-store"})
+
+        def _handle_request_detail(self, raw_id: str) -> None:
+            """R3 · T-15：/api/requests/<id> 单行详情（FR-15 按关联号跳转的
+            数据源）。门禁/投影与列表同构：受限态行骨架（_REQUESTS_ROW_SAFE_
+            FIELDS——id/ts/route/status/计数面）+ restricted_sections；明细态
+            全行（含 pool_summary 轨迹，读取沿白名单投影已内建）；不存在或
+            非数字 id → 404（不区分两种缺失，不探账面存在性）。"""
+            if not raw_id.isdigit():
+                self._json(404, {"error": "not_found"})
+                return
+            row = log.get(int(raw_id))
+            if row is None:
+                self._json(404, {"error": "not_found"})
+                return
+            if not self._telemetry_detail_allowed():
+                safe = {k: v for k, v in row.items()
+                        if k in _REQUESTS_ROW_SAFE_FIELDS}
+                self._json(200, {**safe,
+                                 "restricted_sections": ["requests.detail"]},
+                           headers={"Cache-Control": "no-store"})
+                return
+            self._json(200, row, headers={"Cache-Control": "no-store"})
 
         # ---------- 云端块（0.1.5 P1）：/admin/cloud IF 契约原样 ----------
 

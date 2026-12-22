@@ -94,7 +94,24 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 
 实现 PR #199（T-09 D3 + 三轮安全收口 13 项）→ 发版 PR #200（`0c41998`，四位版本位+双 CHANGELOG）。tag `v0.1.53`@`0c41998`；GitHub Release 公开（isDraft=false；原件下载件与本地构建 sha256 双向一致 `2a0d6f9c…0bdc`）；publish.yml run `51064413741` success；RELEASE-PROBE 四态 PASS（②=CDN 直链传播窗 D6 旁路核验；④ start-then-check marker=0.1.53 净停 ok）。vince-pc 生产随升 0.1.52→0.1.53 全验：healthz ok、console 200、installed=running=latest、restart_required=false。本地门禁：bin 95/95（版本动态派生）、gateway pytest 1784+111 subtests、vitest 399、e2e 128。U3（T-08/T-09）全包收束；下一包 R1（0.1.54 · 健康证据 T-10）。
 
-## 评审与基线
+## 2026-12-23 R3 · T-15/16/17 路由解释与协议兼容（0.1.56 实现，vince-pc）
+
+分支 `feat/r3-route-explain`（基点 ad70bed）。**迁前审视**：本包为 SDD 规划内路由收束包，无新增 IF 迁移面（复用既有 select_pool/pool_summary/requestlog 面）；**D2 免库评审声明**——无 schema 变更（pool_summary JSON 附加键 + rowid 读出，读沿对旧行兼容、缺键如实缺省不补算）。
+
+- **T-15 历史轨迹（FR-15）**：
+  - `pool_summary` v1 附加键（`build_pool_summary`）：`candidate_order`（选择代候选全序快照——decisions 序为权威，disposition=attempted|blocked|skipped+固定码 reason；无 decisions 入参时从尝试记录派生，不冒认 skipped）、`retry_wait_ms`（逐跳实际等待合计）、`total_elapsed_ms`（尝试链端到端，调用方注入）、`truncated`+`attempts_total`（轨迹上限 `SUMMARY_ATTEMPTS_CAP=64` 保首序截断）、逐 attempt 增 `wait_ms`（同目标重试前实际等待——兑现值非宣称值）与 `switch`（切换原因固定码枚举 `_SWITCH_CODES` 十值：retry_same_target/retry_5xx/prev_cooldown_skip/prev_not_admitted/prev_connect_failure/prev_rate_limited/prev_upstream_5xx/prev_auth_rejected/prev_incompatible/prev_unclassified——按当时动作表分支落码，不事后补算）
+  - `run_attempts`：让位分支落 pending 归因随下一记录入账；429 同目标重试实测 sleep 时长
+  - `RequestLog`：`request_id` 落账回戳（摘要内关联号=行 id，同事务回写）；`recent()` 行含 `id`；新增 `get(row_id)`；读取沿白名单扩展 + candidate_order 类型化投影 + 双层长度钳制（120 字符）
+  - `GET /api/requests/<id>` 单行详情（关联号跳转数据源；受限态行骨架降级与列表同构，两态 no-store）；`_REQUESTS_ROW_SAFE_FIELDS` 增 `id`；契约文档 metrics-dictionary.md 登载两行
+  - **dry-run 预览标注**：响应增 `previewed_at`+`config_revision`（零副作用语义不变；openapi schemas.yaml 同步 + schema.ts 再生成）
+  - **控制台**：UsageWorkbench 轨迹展开全量新键渲染（关联号/当时代次/候选顺序/等待/切换人话映射/总耗时/截断）+ 当前池代次对照（/admin/pools revision，差异显「配置已变化」）+ 旧记录缺键显「历史未记录」禁补算；PoolsWorkbench `DryRunPreview`（预览于/代次/候选排序排除理由人话，旧网关缺省显示 —）
+  - **合成案例验证**（spec §3）：A 冷却跳过、B 限流切换（Retry-After 超上限）、C 成功——候选数 3、尝试目标数 2、重试单列 0，单测逐键断言
+- **T-16 协议与鉴权（FR-16，Issue #21 复核）**：`test_r3_auth_matrix.py` 18 例——本地双面模拟上游（强制 scheme，mode 外头→401 #21 实验形）枚举 **直发/池 × x-api-key/Bearer × 原生/桥接 × 流式/普通** 全格：anthropic 原生面按 anthropic_auth（缺省 x-api-key/bearer）+anthropic-version 恒发；**正向桥/反向桥按目标协议**（openai 面恒 Bearer——anthropic_auth=x-api-key 不泄漏进桥面）；401 错误映射按入站协议信封+凭据零回显（直发/池两面）；未支持组合明确拒绝（无 base→404 no_route；anthropic_auth 枚举外值写面 fail-closed）。**复现结论：Q03 契约①实现完整，修复范围=0**
+- **T-17 隐私与兼容（FR-17）**：路由摘要配置面字符串写/读双层钳制；轨迹截断上限+标志；`/api/requests/<id>` 受限门与列表同构；升级记录沿既有 outcome 枚举白名单+_redact+300 上限（0.1.53 已收口，本包复核）；控制台全字段可选兼容旧网关（6 例 vitest）
+- **测试**：gateway 新增 trajectory **25**（切换码 5/候选顺序 3/钳制 1/截断 3/RequestLog 7/HTTP 面 4/选择失败摘要 1/预览标注 1）+ auth matrix **18**；console vitest **410**（RouteExplain 6）；e2e **144**（route-explain 2×8 project：预览面+轨迹展开）；tsc/lint/build 绿
+- **放行项对照（spec 阶段放行）**：读面零副作用（dry-run 不消费试探/不发上游——既有 R2 特征钉保留）；空闲零新增模型流量（仅读面新增，无探测路径）；同键受控试探/提交后零重放（S3/§6.4 语义不动，演练钉保留）；历史可追溯（代次快照+当时事实入账）；失败撤回路径=新增投影均为附加键，回退 0.1.55 读旧库零迁移负担
+
+
 
 - Mac fabric-main 已审 b16e4a6，总体同意进入实施，指出监督状态目录隔离和 Linux 脱离发起端两项放行前置。修订内容已落阶段一方案，待复核。
 

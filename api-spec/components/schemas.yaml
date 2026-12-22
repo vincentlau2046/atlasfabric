@@ -2546,6 +2546,14 @@ ModelPoolsDryRunResult:
       properties:
         pool: { type: string }
         protocol: { type: string, enum: [openai, anthropic] }
+        # R3 · T-15（0.1.56）：预览标注——零副作用语义不变，标注快照时点
+        # 与池配置 revision（console「预览于 <ts> · 代次 <n>」）。
+        previewed_at:
+          type: string
+          description: 预览快照时刻（ISO 8601，网关本地钟）
+        config_revision:
+          type: integer
+          description: 预览所用的池配置 revision
 
 ModelPoolsToggleRequest:
   type: object

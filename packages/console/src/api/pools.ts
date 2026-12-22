@@ -120,6 +120,9 @@ export interface DryRunResult {
   error: string | null;
   ordered: unknown[];
   compatible_count: number;
+  /** R3（0.1.56）：预览标注——旧网关缺省（可选字段兼容）。 */
+  previewed_at?: string;
+  config_revision?: number;
 }
 
 export type PoolProtocol = "openai" | "anthropic";

@@ -57,7 +57,8 @@ class RequestLogTest(unittest.TestCase):
                    "key_name",  # v4（P2 D5）：审计列——标识名/ID，绝非 key 明文
                    "pool_summary",  # v5（块4 T5/N7）：池摘要（C1 固定码，无上游原文）
                    "provider",  # v6（块10 O4 S6）：provider 归属列（云端转发记账）
-                   "direction"}  # v7（0.1.41 T3/Q38-7）：记账 direction 枚举列
+                   "direction",  # v7（0.1.41 T3/Q38-7）：记账 direction 枚举列
+                   "id"}  # v8 面（0.1.56 R3）：行 id（关联号）——跳转主键，非身份字段
         for row in rows:
             self.assertTrue(set(row) <= allowed)
             self.assertNotIn("body", row)
