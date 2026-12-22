@@ -408,15 +408,15 @@ describe("Q09 配置备份与恢复", () => {
 it("separates the installed, running and page builds and checks without installing", async () => {
   const calls: { path: string; method: string }[] = [];
   stubAll({ calls, upgrade: {
-    installed: "0.1.54", running: "0.1.48", runtime: null,
-    latest: "0.1.55", update_available: true, restart_required: true, stale: false,
+    installed: "0.1.55", running: "0.1.48", runtime: null,
+    latest: "0.1.56", update_available: true, restart_required: true, stale: false,
   } });
   renderBench();
   // bump 后页面版本与 npm 最新桩值同值——以「运行网关」行等待报告载入（防竞态），
   // 页面/安装包同值断言改 getAllByText（合法共存，分离语义不变）
   expect(await screen.findByText("0.1.48")).toBeInTheDocument();
-  expect(screen.getAllByText("0.1.54").length).toBeGreaterThanOrEqual(1);
-  expect(screen.getByText("0.1.55")).toBeInTheDocument();
+  expect(screen.getAllByText("0.1.55").length).toBeGreaterThanOrEqual(1);
+  expect(screen.getByText("0.1.56")).toBeInTheDocument();
   // 页面/安装包/运行网关三行结构在场（bump 后页面与安装包同值，逐值断言已上移）
   expect(screen.getByText("当前页面")).toBeInTheDocument();
   expect(screen.getByText("安装包")).toBeInTheDocument();
