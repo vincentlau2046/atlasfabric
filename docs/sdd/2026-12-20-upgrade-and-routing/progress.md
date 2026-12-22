@@ -82,6 +82,10 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 - **新增（全排除可知最早机会）**：health.summary[proto].earliest_recovery_ms = 冷却候选最小剩余（无冷却→null 不虚构恢复时间）；零漂移断言排除按秒递减字段并单独断言单调不增
 - **测试**：并发演练 10 + health 18（含新增断言）；全量随 CI
 
+### 0.1.55 发布回执（vince-pc，2026-12-23）
+
+实现 PR #205（R2 T-12/13/14 并发演练与特征钉）→ 发版 PR #206（`cb3d576`，四位版本位+双 CHANGELOG）。tag `v0.1.55`@`cb3d576`；GitHub Release 公开（isDraft=false）；publish.yml run `51124987394` success；RELEASE-PROBE 四态 PASS（③ 散列 `f91d0522…10b` registry API 面核验一致；④ marker=0.1.55 净停 ok）。vince-pc 生产随升 0.1.54→0.1.55 全验：healthz ok、console 200、installed=running=latest、restart_required=false。R1+R2 收束——路由域仅余 R3（0.1.56 · T-15/16/17 历史轨迹/协议鉴权/隐私兼容）。
+
 ### 0.1.54 发布回执（vince-pc，2026-12-23）
 
 实现 PR #202（R1 T-10/T-11）→ 发版 PR #203（`f112b1d`，四位版本位+双 CHANGELOG）。tag `v0.1.54`@`f112b1d`；GitHub Release 公开（isDraft=false）；publish.yml run `51100542984` success（服务器侧 expected_sha256 校验通过）；RELEASE-PROBE 四态 PASS（首跑 ④ 起服失败 31 试——诊断为 **/tmp inode 耗尽**（1M tmpfs 100%，tar 解包 exit 2 假失败，非制品缺陷；清理本自动化残留 327k inode 后复跑即过，教训已录 memory/tmp-inode-exhaustion-probe-fail）；复跑 ①②③④ 全齐，③ 散列 `3191e84c…81a1` 经 registry API 面核验一致）。vince-pc 生产随升 0.1.53→0.1.54 全验：healthz ok、console 200、installed=running=latest、restart_required=false、`/admin/pools/status` 新形状（pools+observed_at）在产线应答。直链 gh release download 双试 PROTOCOL_ERROR（网络抖动）——散列完整性以 publish 服务器校验+探针③ 双路径为准。
