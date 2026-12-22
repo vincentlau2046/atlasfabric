@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.55] - 2026-12-23
+
+- 产品包 0.1.55（R2 故障恢复与并发验证 T-12/13/14，#205；SDD 2026-12-20-upgrade-and-routing）：并发演练 10 例特征钉（同键越点恰一胜者/双键部分占用释放/迟到成功不清新冷却/恢复后重叠准入/空闲零探测——零生产语义改动）+ 故障矩阵与流式提交边界审计确认既有 30+ 特征钉覆盖全表 + health.summary.earliest_recovery_ms（全排除时可知最早机会，不虚构恢复时间）。
+
 ## [0.1.54] - 2026-12-22
 
 - 产品包 0.1.54（R1 统一健康证据 T-10/T-11，#202；SDD 2026-12-20-upgrade-and-routing）：CooldownStore 证据记账（零新写口）+ evidence_snapshot 只读快照（半开过期条目如实保留）+ pool_health 统一投影（状态优先级表/scope 隔离域/多重冷却全解除/试探中/OAuth 账号域证据附注）+ GET /admin/pools/status 附加 health（同锁同代同观察时点，旧客户端兼容）+ 控制台池行健康条与 StatusWorkbench 异常入口。health 单测 15+HTTP 5；池族回归 116；e2e 128。
