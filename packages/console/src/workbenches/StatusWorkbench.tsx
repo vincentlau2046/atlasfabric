@@ -23,6 +23,7 @@ import {
   fetchPoolsCatalog,
   fetchPoolsView,
   type PoolCandidate,
+  fetchPoolsStatus,
 } from "../api/pools";
 import { fetchMetricsDaily } from "../api/af/metrics";
 import { fetchMetricsWithKey } from "../api/af/metrics";
@@ -79,6 +80,19 @@ export function StatusWorkbench() {
     refetchInterval: 5000,
   });
   const poolsQ = useQuery({ queryKey: ["af-pools"], queryFn: fetchPoolsView });
+  // R1 · T-11：健康投影异常入口（与 PoolsWorkbench 同 key 共享缓存，5s 轮询）
+  const healthQ = useQuery({
+    queryKey: ["af-pools-status"],
+    queryFn: fetchPoolsStatus,
+    refetchInterval: 5000,
+  });
+  const unhealthyPools = Object.entries(healthQ.data?.pools ?? {})
+    .map(([name, entry]) => ({
+      name,
+      abnormal: Object.entries(entry.health?.candidates ?? {})
+        .filter(([, c]) => c.state === "unhealthy" || c.state === "cooling"),
+    }))
+    .filter((p) => p.abnormal.length > 0);
   // Q05（0.1.42 T1b）：首次接入引导——已配置模型目录（云端/本地/导入三源并集）
   const catalogQ = useQuery({ queryKey: ["af-pools-catalog"], queryFn: fetchPoolsCatalog });
   const runtimeQ = useQuery({
@@ -225,6 +239,31 @@ export function StatusWorkbench() {
           </div>
         </Card>
         </div>
+      )}
+      {healthQ.isError && (
+        <Card title="候选健康">
+          <p className="af-product__muted" role="status" data-testid="status-health-readfail">
+            健康数据读取失败——池决策表暂不可用。
+          </p>
+        </Card>
+      )}
+      {!healthQ.isError && unhealthyPools.length > 0 && (
+        <Card title="候选异常（健康证据）">
+          <div data-testid="status-health-entry">
+          <p className="af-product__muted">
+            以下池存在冷却/异常候选（只读证据；准入仍由路由决定）：
+          </p>
+          <ul className="af-sb__hint">
+            {unhealthyPools.map((p) => (
+              <li key={p.name}>
+                <a href="#/pools" data-testid={`status-health-go-${p.name}`}>{p.name}</a>
+                {" — "}{p.abnormal.map(([cid, c]) =>
+                  `${cid} ${c.state === "cooling" ? "冷却" : "异常"}${c.scope === "endpoint" ? "（端点级）" : c.scope === "target" ? "（仅该模型）" : ""}`).join("；")}
+              </li>
+            ))}
+          </ul>
+          </div>
+        </Card>
       )}
       <Card title="宿主硬件" actions={<Badge tone="neutral">{gpuQ.data?.source ?? "—"}</Badge>}>
         <HardwareStrip host={host} mode={modeLabel}
