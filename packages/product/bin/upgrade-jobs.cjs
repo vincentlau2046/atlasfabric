@@ -60,8 +60,11 @@ function createJob(jobsDir, plan, confirmation, idempotencyKey, observed, now = 
   return job;
 }
 
-function acquireLocks(prefix, root, owner) {
+function acquireLocks(prefix, root, owner, opts = {}) {
   const locks = [];
+  const pidAlive = (pid) => {
+    try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+  };
   const make = (dir, name) => {
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, `.${name}.lock`);
@@ -69,10 +72,24 @@ function acquireLocks(prefix, root, owner) {
     try {
       fd = fs.openSync(file, 'wx'); // O_EXCL：原子独占
     } catch (e) {
-      if (e.code === 'EEXIST') {
+      if (e.code === 'EEXIST' && opts.stealDead) {
+        // U3 worker 重入：死主锁（持锁进程已不存在）接管——崩溃续办不被
+        // 陈旧锁卡死；活主锁一律拒绝（互斥面不变）。
+        try {
+          const stale = JSON.parse(fs.readFileSync(file, 'utf8'));
+          if (!pidAlive(stale.pid)) {
+            fs.unlinkSync(file);
+            fd = fs.openSync(file, 'wx');
+          }
+        } catch { /* 读不走/竞争 → 走原错误路径 */ }
+        if (fd === undefined) {
+          throw new Error(`锁冲突（lock held）：${name} 正在被其他升级任务持有`);
+        }
+      } else if (e.code === 'EEXIST') {
         throw new Error(`锁冲突（lock held）：${name} 正在被其他升级任务持有`);
+      } else {
+        throw e;
       }
-      throw e;
     }
     fs.writeFileSync(fd, JSON.stringify({ owner, pid: process.pid, at: Date.now() }));
     fs.closeSync(fd);

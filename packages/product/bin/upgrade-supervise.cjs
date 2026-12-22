@@ -66,9 +66,35 @@ function rescueReport(jobsDir) {
     active: active.map((j) => j.jobId), text: lines.join('\n') };
 }
 
-module.exports = { unitFile, rescueReport, defaultJobsDir };
+// U3 · T-08：监督循环内核——扫描在飞任务并接管续办（脱离发起端；评审
+// 放行前置）。锁冲突=他人驱动中→跳过不抢；死主锁由 runJob 的 stealDead
+// 接管（崩溃续办）；终态任务不重入。真实 handler 经 runJob（T-06 接线）。
+function scanActiveJobs(jobsDir) {
+  const { listJobs, TERMINAL } = require('./upgrade-registry.cjs');
+  return listJobs(jobsDir).filter((j) => !TERMINAL.has(j.state)).map((j) => j.jobId);
+}
 
-// CLI 薄壳：rescue 子命令直接可用（run 子命令由 T-05 监督循环接入）
+function runOnce({ jobsDir, npmRunner, markerReader, cacheDir }) {
+  const { runJob } = require('./upgrade-worker.cjs');
+  const adopted = [];
+  const skipped = [];
+  const results = [];
+  for (const jobId of scanActiveJobs(jobsDir)) {
+    try {
+      const { job, exit } = runJob({ jobsDir, jobId, npmRunner, markerReader, cacheDir });
+      adopted.push(jobId);
+      results.push({ jobId, state: job.state, exit });
+    } catch (e) {
+      if (/锁冲突（lock held）/.test(String(e.message))) skipped.push(jobId);
+      else results.push({ jobId, error: String(e.message) }); // fatal 不杀循环——下一轮续办
+    }
+  }
+  return { adopted, skipped, results };
+}
+
+module.exports = { unitFile, rescueReport, defaultJobsDir, runOnce, scanActiveJobs };
+
+// CLI 薄壳：rescue 子命令直接可用
 if (require.main === module) {
   const argv = process.argv.slice(2);
   if (argv[0] === 'rescue') {
@@ -78,11 +104,22 @@ if (require.main === module) {
     process.stdout.write(report.text + '\n');
     process.exitCode = report.rescue.length > 0 ? 2 : 0;
   } else if (argv[0] === 'run') {
-    // T-05 监督循环：扫描在飞任务并 drive（真实 handler 由 T-06 接入）
-    process.stderr.write('supervise run：监督循环随 T-06 handler 接入后启用\n');
-    process.exitCode = 1;
+    // U3 接线：监督循环（Type=simple 常驻；--once 单轮扫描退出供测试/巡检）
+    const jobsDir = argv.includes('--jobs-dir')
+      ? argv[argv.indexOf('--jobs-dir') + 1] : defaultJobsDir();
+    const once = argv.includes('--once');
+    const intervalS = argv.includes('--interval')
+      ? Number(argv[argv.indexOf('--interval') + 1]) || 30 : 30;
+    for (;;) {
+      const out = runOnce({ jobsDir });
+      if (out.adopted.length > 0 || out.skipped.length > 0) {
+        process.stdout.write(`${JSON.stringify(out)}\n`);
+      }
+      if (once) break;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, intervalS * 1000);
+    }
   } else {
-    process.stderr.write('用法：upgrade-supervise.cjs <run|rescue> [--jobs-dir DIR]\n');
+    process.stderr.write('用法：upgrade-supervise.cjs <run|rescue> [--jobs-dir DIR] [--once] [--interval S]\n');
     process.exitCode = 1;
   }
 }

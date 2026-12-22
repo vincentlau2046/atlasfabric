@@ -30,12 +30,15 @@
 | `/admin/pools/servable-models` | POST | _guard_local | 管理面池可服务清单投影（与数据面发现同视图；0.1.29 F05） | `_handle_pools_servable_models` |
 | `/admin/pools/real-test` | POST | _guard_local | 管理面实发测试——显式触发、1-token 强制、走池路径全链（0.1.30 MP08，#133 契约已批） | `_handle_pools_real_test` |
 
-## /admin/upgrade（U1）
+## /admin/upgrade（U1；U3 T-08 扩任务面）
 
 | 路径 | 方法 | 防护 | 契约 | 实现 |
 |---|---|---|---|---|
 | `/admin/upgrade/status` | GET | 回环守卫，no-store | 读取本机版本及已缓存的官方发布信息 | `upgrade_discovery.local_report` |
 | `/admin/upgrade/check` | POST | 回环守卫，no-store | 刷新有界官方发布查询并返回同形响应。零安装和停机动作 | `upgrade_discovery.ReleaseCache` |
+| `/admin/upgrade/jobs/<id>` | GET | 回环守卫，no-store | 单任务脱敏快照（白名单字段；16 位 hex ID 验形防穿越）；未知 404 | `upgrade_jobs_view.job_snapshot` |
+| `/admin/upgrade/jobs` | GET+POST | 回环守卫，no-store | GET=任务快照清单（最新在前）；POST=计划+确认+幂等键在册申请（同键复用，计划冲突/失效 409，real 验证模式 400——D3 后续包开放），handoff 交接 worker | `upgrade_submit.submit_job` |
+| `/admin/upgrade/plan` | POST | 回环守卫，no-store | 计划绑定提交：body 仅 target_version，材料路径服务端从私有缓存派生（拒绝任意包/URL/命令/路径）；返回计划面（确认串=计划标识，D1） | `upgrade_submit.submit_plan` |
 
 ## /admin/diagnostics（Q07 自助诊断，0.1.42）
 

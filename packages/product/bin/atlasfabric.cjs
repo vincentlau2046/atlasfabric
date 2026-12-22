@@ -9,6 +9,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { pickRuntime, buildStartArgs, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion, resolveRoot } = require('./lib.cjs');
+const { listJobs, jobSnapshot } = require('./upgrade-registry.cjs');
 
 const HOST = '127.0.0.1';
 const PACKAGE_MANIFEST = path.resolve(__dirname, '../package.json');
@@ -21,11 +22,21 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--port') out.port = Number(argv[++i]);
     else if (argv[i] === '--root') out.root = argv[++i];
+    // U3 断线续查：--job <id> 精确任务 / --latest 最近任务（同源查询）。
+    else if (argv[i] === '--job') out.job = argv[++i];
+    else if (argv[i] === '--latest') out.latest = true;
     // 托盘缺省开启：--tray 仍接受（旧脚本兼容，等同缺省）；--no-tray 显式关闭。
     // 两者同给时以靠后的一个为准。
     else if (argv[i] === '--tray') out.tray = true;
     else if (argv[i] === '--no-tray') out.tray = false;
-    else out._.push(argv[i]);
+    else if (argv[i] === '--handoff') out.handoff = true;
+    else if (argv[i].startsWith('--')) {
+      // 升级族带值旗标（--plan/--confirm/--idempotency-key/--target-version/
+      // --source-tgz/--target-tgz/--prefix）：泛式解析，后随非旗标 token 即其值。
+      const key = argv[i].slice(2);
+      if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) out[key] = argv[++i];
+      else out[key] = true;
+    } else out._.push(argv[i]);
   }
   return out;
 }
@@ -332,6 +343,135 @@ async function cmdUpgradeCheck(args) {
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
 }
 
+// U3 · T-08 断线续查：CLI 同源查询——直接读任务目录（<root>/upgrade-jobs），
+// 不经网关（网关切换/离线期间仍可查，旧版回退后的本地查询指引同源）。
+function cmdUpgradeStatus(args) {
+  const root = resolveRoot(args, process.env);
+  const jobsDir = path.join(root, 'upgrade-jobs');
+  let job = null;
+  if (args.job) {
+    job = listJobs(jobsDir).find((j) => j.jobId === args.job) ?? null;
+    if (!job) {
+      fail(1, `任务未知或不在册：${args.job}（任务目录 ${jobsDir}）\n`
+        + '指引：atlasfabric upgrade check 核对候选；atlasfabric upgrade status --latest 查最近任务');
+    }
+  } else {
+    // 缺省与 --latest 同形：最近一个任务（断线续查找回同一任务的主路径）。
+    job = listJobs(jobsDir)[0] ?? null;
+    if (!job) {
+      fail(1, `尚无在册升级任务（任务目录 ${jobsDir}）\n`
+        + '指引：atlasfabric upgrade check 核对候选与前置条件');
+    }
+  }
+  process.stdout.write(`${JSON.stringify(jobSnapshot(job), null, 2)}\n`);
+}
+
+// U3 · T-08：计划绑定入口——事实收集→evidence 校验→计划持久化→缓存材料
+// 就位。材料路径只来自本地 CLI 参数（HTTP 写口拒绝任意路径）；确认串=计划
+// 标识（D1：绑定精确目标版本与摘要）；实例凭据仅进 digest，零明文。
+function observedFacts(args, plan = null) {
+  const { createHash } = require('node:crypto');
+  const { packagedVersion } = require('./lib.cjs');
+  const sha = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const root = resolveRoot(args, process.env);
+  const launcher = readJson(path.join(root, 'launcher.json'));
+  if (!launcher || !Number.isInteger(launcher.pid) || !Number.isInteger(launcher.port) || !launcher.token) {
+    fail(4, `缺少可验证的运行实例归属：${root}/launcher.json 缺失或不完整（网关须在运行）`);
+  }
+  const prefix = args.prefix ?? (() => {
+    // --workspaces=false：monorepo 检出内运行时 npm 拒答 workspace 语境的
+    // prefix 查询；cwd 带回主目录双保险。
+    const r = spawnSync('npm', ['config', 'get', 'prefix', '--workspaces=false'],
+      { encoding: 'utf8', cwd: os.homedir() });
+    if (r.status !== 0 || !r.stdout || !r.stdout.trim()) fail(4, '无法取得 npm 全局前缀（npm config get prefix）');
+    return r.stdout.trim();
+  })();
+  return {
+    // apply 时绑定事实取自计划（sha 不重复取证——缓存材料完整性
+    // 由 rehearse 摘要核验兜底）；live 漂移（版本/前缀/实例）即时校验拒绝。
+    sourceVersion: packagedVersion(__dirname),
+    targetVersion: plan ? plan.facts.targetVersion : args['target-version'],
+    sourceSha256: plan ? plan.facts.sourceSha256 : sha(args['source-tgz']),
+    targetSha256: plan ? plan.facts.targetSha256 : sha(args['target-tgz']),
+    platform: `${process.platform}-${process.arch}`, // evidence 白名单校验（linux-x64/darwin-arm64）
+    prefix: path.resolve(prefix),
+    root: fs.realpathSync(root),
+    instance: { pid: launcher.pid, port: launcher.port, token: launcher.token },
+  };
+}
+
+function cmdUpgradePlan(args) {
+  for (const key of ['target-version', 'source-tgz', 'target-tgz']) {
+    if (!args[key]) fail(2, `upgrade plan 需要 --${key}`);
+  }
+  const { createPlan } = require('./upgrade-plan.cjs');
+  const { savePlan } = require('./upgrade-registry.cjs');
+  const root = resolveRoot(args, process.env);
+  const jobsDir = path.join(root, 'upgrade-jobs');
+  let plan;
+  try {
+    plan = createPlan(observedFacts(args));
+  } catch (e) {
+    fail(4, String(e.message));
+  }
+  savePlan(jobsDir, plan);
+  // 缓存材料就位：rehearse 按版本+摘要切片命名取材（复制不移动——原件留给操作者）
+  const cache = path.join(jobsDir, 'cache');
+  fs.mkdirSync(cache, { recursive: true });
+  for (const [ver, dig, file] of [
+    [plan.facts.sourceVersion, plan.facts.sourceSha256, args['source-tgz']],
+    [plan.facts.targetVersion, plan.facts.targetSha256, args['target-tgz']]]) {
+    fs.copyFileSync(file, path.join(cache, `atlaswork-atlasfabric-${ver}-${dig.slice(0, 12)}.tgz`));
+  }
+  process.stdout.write(`${JSON.stringify({
+    plan_id: plan.id,
+    confirmation: plan.id, // D1：确认串=计划标识重放
+    expires_at: plan.expiresAt,
+    source: { version: plan.facts.sourceVersion, sha256: plan.facts.sourceSha256 },
+    target: { version: plan.facts.targetVersion, sha256: plan.facts.targetSha256 },
+    platform: plan.facts.platform, prefix: plan.facts.prefix, root: plan.facts.root,
+    maintenance_impact: '升级期间网关排空停服，控制台断开；终态后新网关自动接管，数据整代备份于任务目录',
+    real_call_default: false,
+  }, null, 2)}\n`);
+}
+
+function cmdUpgradeApply(args) {
+  for (const key of ['plan', 'confirm', 'idempotency-key']) {
+    if (!args[key]) fail(2, `upgrade apply 需要 --${key}`);
+  }
+  const { loadPlan } = require('./upgrade-registry.cjs');
+  const { createJob } = require('./upgrade-jobs.cjs');
+  const { runJob } = require('./upgrade-worker.cjs');
+  const { jobSnapshot } = require('./upgrade-registry.cjs');
+  const root = resolveRoot(args, process.env);
+  const jobsDir = path.join(root, 'upgrade-jobs');
+  const plan = loadPlan(jobsDir, args.plan);
+  if (!plan) fail(4, `计划未知或已过期：${args.plan}（任务目录 ${jobsDir}）`);
+  let job;
+  try {
+    job = createJob(jobsDir, plan, args.confirm, args['idempotency-key'], observedFacts(args, plan));
+  } catch (e) {
+    fail(4, String(e.message));
+  }
+  if (args.handoff) {
+    // 交接模式：同步在册（含校验）后 detached 交接 worker（监督服务/网关受理面共用）
+    process.stdout.write(`${JSON.stringify({ job_id: job.jobId })}\n`);
+    const child = spawn(process.execPath,
+      [path.join(__dirname, 'upgrade-worker.cjs'), '--job', job.jobId, '--jobs-dir', jobsDir],
+      { detached: true, stdio: 'ignore' });
+    child.unref();
+    return;
+  }
+  let out;
+  try {
+    out = runJob({ jobsDir, jobId: job.jobId });
+  } catch (e) {
+    fail(1, `升级执行失败：${e && e.message ? e.message : e}`);
+  }
+  process.stdout.write(`${JSON.stringify(jobSnapshot(out.job), null, 2)}\n`);
+  process.exit(out.exit);
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const args = parseArgs(rest);
@@ -341,14 +481,18 @@ async function main() {
   if (cmd === 'stop') return cmdStop(args);
   if (cmd === 'doctor') return cmdDoctor(args);
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'check') return cmdUpgradeCheck(args);
+  if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'status') return cmdUpgradeStatus(args);
+  if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'plan') return cmdUpgradePlan(args);
+  if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'apply') return cmdUpgradeApply(args);
   if (cmd === 'init') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'init', ...raw], raw);
   if (cmd === 'config') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'config', ...raw], raw);
   // 块12 O6 S3：托盘伴侣 CLI（tray=独立托盘/open=打开控制台）——python 侧
   // 同名子命令直通（stdio 继承、退出码透传，与 init/config 同形）。
   if (cmd === 'tray') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'tray', ...raw], raw);
   if (cmd === 'open') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'open', ...raw], raw);
-  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|tray|open|upgrade check> [--port N] [--root R] [--no-tray]'
-    + '\n（start 缺省随启托盘伴侣；不需要时用 --no-tray 退出）');
+  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|tray|open|upgrade check|upgrade status> [--port N] [--root R] [--no-tray]'
+    + '\n（start 缺省随启托盘伴侣；不需要时用 --no-tray 退出）'
+    + '\n（upgrade status [--job <id>|--latest]：离线读取升级任务目录，断线续查同源）');
 }
 
 main().catch((e) => fail(1, `启动器内部错误：${e && e.stack ? e.stack : e}`));
