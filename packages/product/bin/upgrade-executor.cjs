@@ -65,4 +65,29 @@ function resumeJob(jobsDir, jobId) {
   return { job, nextLegal: nextLegal(job.state), terminal: TERMINAL.has(job.state) };
 }
 
-module.exports = { transition, resumeJob, nextLegal, TRANSITIONS };
+
+// AC-03（D2 准入）：切换前逐项预检——每例具体原因，零状态变更（旧 PID 继续服务）。
+// ctx 注入真实观测（管理器探活/磁盘/缓存/兼容证据），纯逻辑可测。
+function precheck(job, ctx) {
+  const blockers = [];
+  if (!ctx || ctx.managerAlive !== true) {
+    blockers.push('管理器不可达或归属不明：旧实例必须继续服务，先核对手工归属');
+  }
+  if (!ctx || !Number.isFinite(ctx.diskFreeBytes) || !Number.isFinite(ctx.requiredBytes)
+      || ctx.diskFreeBytes < ctx.requiredBytes) {
+    blockers.push(`磁盘空间不足：可用 ${ctx?.diskFreeBytes ?? '?'} B < 需要 ${ctx?.requiredBytes ?? '?'} B`);
+  }
+  if (!ctx || ctx.oldPackageCached !== true) {
+    blockers.push('旧包未在私有缓存：回退材料缺失（D2 准入禁止无回退切换）');
+  }
+  if (!ctx || ctx.compatEvidence !== true) {
+    blockers.push('双包兼容证据缺失：schema/数据格式未双向演练证明（版本号不单独证明兼容）');
+  }
+  if (ctx && ctx.crossStoreMigration === true) {
+    blockers.push('跨库迁移未支持自动切换：按 D2 阻止并记录人工恢复路径');
+  }
+  return blockers;
+}
+
+module.exports = { transition, resumeJob, nextLegal, TRANSITIONS, precheck };
+

@@ -12,6 +12,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 
 function atomicWrite(file, data) {
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
@@ -39,6 +40,21 @@ function makeHandlers({ jobsDir, job, runner, markerReader, cacheDir }) {
     cacheDir ?? path.join(jobsDir, 'cache'), `atlaswork-atlasfabric-${version}-${sha256.slice(0, 12)}.tgz`);
 
   return {
+    // 离线试跑（rehearse）：新旧包在缓存中存在且 sha256 与计划摘要逐一相符——
+    // 版本号/registry 元数据不单独证明兼容，材料完整性是切换前第一道硬检查。
+    rehearse() {
+      for (const [version, sha256] of [
+        [job.source.version, job.source.sha256],
+        [job.target.version, job.target.sha256]]) {
+        const tgz = tgzFor(version, sha256);
+        if (!fs.existsSync(tgz)) throw new Error(`离线材料缺失：${tgz}`);
+        const actual = createHash('sha256').update(fs.readFileSync(tgz)).digest('hex');
+        if (actual !== sha256) {
+          throw new Error(`离线材料摘要不符：${tgz}`);
+        }
+      }
+      return 'rehearsed-ok';
+    },
     drain() {
       atomicWrite(maintFile(), JSON.stringify({ jobId: job.jobId, at: Date.now() }));
       return 'maintenance-on';

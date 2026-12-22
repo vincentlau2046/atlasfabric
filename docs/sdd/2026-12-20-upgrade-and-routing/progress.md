@@ -33,6 +33,14 @@ Mac 的 T-04 初稿已推至 `codex/upgrade-executor`，提交 `2414f6f6473f0e6d
 
 基点 #188 合入提交 `89a1551` 复核一致，交接台账与远端 SHA 无漂移。0.1.50 发布收尾回执：tag `v0.1.50`@`89a1551`、Release 原件 digest 一致（730cc726…f4a0f）、publish.yml run `50817556500` success、RELEASE-PROBE 四态 PASS（②=CDN 直链传播窗旁路，registry API 面散列一致）、vince-pc 生产随升 0.1.50 全验（healthz/console 200、marker 0.1.50）。用户**整体发布预授权**：五阶段全部规划版本（U2/U3、R1–R3 及阶段三至五 C/W/S 各包，0.1.x patch 按合入序分配）——每包完成即走 PR→全门禁→bump→发布→生产随升整链，不再逐版请示。主写转移登记：U2（AC-03 复核完成，T-04 起自 `codex/upgrade-executor` 2414f6f 接手）自本回执起主写=vince-pc，发布主责与三验同步转移；阶段三至五规格（T-18–26、D5–D7）接手待审，随各包开工复核。
 
+## 2026-12-22 U2（0.1.51）实现回执（vince-pc）
+
+T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/06/07 全片落地：
+
+- 模块：upgrade-plan.cjs（计划绑定，Mac 初稿）→ upgrade-jobs.cjs（任务持久化+前缀/根目录双锁+幂等键+意图落盘，零凭据明文）→ upgrade-executor.cjs（状态机全序迁移/committed 不可逆/续办只读/precheck）→ upgrade-drive.cjs（监督内核：断点续办零重放+失败四态分派+fatal 冒泡）→ upgrade-handlers.cjs（维护标志/整代备份含 WAL 边文件/受控 npm 写口/marker 核验/离线材料摘要试跑）→ upgrade-supervise.cjs（systemd unit 生成/独立状态目录/只读救援命令）
+- 测试：bin 全套 **58/58**（integration 6 例：AC-07 三注入全走真实 handler 链、AC-05 fatal 续办零重放、AC-03 五例+零副作用、双锁贯穿）
+- 待办：AC-05 真机 systemd 实跑（Linger 预检在案）随发版验收执行；后续 handler 真实 npm/systemtcl 注入接线已预留单写口
+
 ## 评审与基线
 
 - Mac fabric-main 已审 b16e4a6，总体同意进入实施，指出监督状态目录隔离和 Linux 脱离发起端两项放行前置。修订内容已落阶段一方案，待复核。

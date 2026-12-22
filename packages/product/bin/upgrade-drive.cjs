@@ -37,14 +37,15 @@ function drive(jobsDir, jobId, handlers, now = Date.now()) {
           transition(jobsDir, jobId, 'backed_up', '排空与备份通过', now);
           break;
         case 'backed_up':
-          step('switching', handlers.switch);
+          // 进入切换=边界先持久化（switch handler 在 switching 态运行，
+          // 失败→rolling_back 合法迁移）
+          transition(jobsDir, jobId, 'switching', '进入切换', now);
           break;
         case 'switching':
-          step('verifying', handlers.verify);
+          step('verifying', handlers.switch);
           break;
         case 'verifying':
-          // 本地硬检查已过（verify 成功到达此态）——决定落盘=不可逆点，无外部动作
-          transition(jobsDir, jobId, 'committed', '本地硬检查通过且决定已落盘', now);
+          step('committed', handlers.verify);
           break;
         case 'committed':
           step('succeeded', handlers.finalize);
@@ -66,7 +67,7 @@ function drive(jobsDir, jobId, handlers, now = Date.now()) {
         transition(jobsDir, jobId, 'failed_precheck', `precheck 失败：${e.message}`, now);
       } else if (s === 'rehearsed' || s === 'draining') {
         transition(jobsDir, jobId, 'cancelled', `排空/备份失败：${e.message}`, now);
-      } else if (s === 'backed_up' || s === 'switching') {
+      } else if (s === 'backed_up' || s === 'switching' || s === 'verifying') {
         transition(jobsDir, jobId, 'rolling_back', `切换/验证失败：${e.message}`, now);
       } else {
         throw e; // committed/verifying/rolling_back 等态的失败如实浮出

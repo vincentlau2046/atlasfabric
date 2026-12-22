@@ -63,7 +63,7 @@ test('test_drive_resumes_after_crash_without_reexecution', () => {
   // 第一次 drive：switch 首次 fatal → 冒泡，状态停在 backed_up（switch 未完成）
   assert.throws(() => drive(f.jobsDir, f.job.jobId, h), /进程死亡/);
   const after1 = require('./upgrade-jobs.cjs').loadJob(f.jobsDir, f.job.jobId);
-  assert.equal(after1.state, 'backed_up');
+  assert.equal(after1.state, 'switching'); // 进入切换已持久化，handler 中断即停在此态
   // 重新 drive（监督服务拉起）：从 backed_up 续办——已完成步不再调用
   const job = drive(f.jobsDir, f.job.jobId, h);
   assert.equal(job.state, 'succeeded');
