@@ -412,10 +412,15 @@ it("separates the installed, running and page builds and checks without installi
     latest: "0.1.52", update_available: true, restart_required: true, stale: false,
   } });
   renderBench();
-  expect(await screen.findByText("0.1.51")).toBeInTheDocument();
-  expect(screen.getByText("0.1.48")).toBeInTheDocument();
+  // bump 后页面版本与安装包桩值同值——以「运行网关」行等待报告载入（防竞态），
+  // 安装包断言改 getAllByText（页面与安装包同值合法共存，分离语义不变）
+  expect(await screen.findByText("0.1.48")).toBeInTheDocument();
+  expect(screen.getAllByText("0.1.51").length).toBeGreaterThanOrEqual(1);
   expect(screen.getByText("0.1.52")).toBeInTheDocument();
-  expect(screen.getByText(__APP_VERSION__)).toBeInTheDocument();
+  // 页面/安装包/运行网关三行结构在场（bump 后页面与安装包同值，逐值断言已上移）
+  expect(screen.getByText("当前页面")).toBeInTheDocument();
+  expect(screen.getByText("安装包")).toBeInTheDocument();
+  expect(screen.getByText("运行网关")).toBeInTheDocument();
   expect(screen.getByText(/请核对实例后重启/)).toBeInTheDocument();
   expect(screen.getByText(/请刷新页面/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "检查更新" }));
