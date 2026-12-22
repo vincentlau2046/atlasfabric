@@ -13,23 +13,15 @@ const { acquireLocks, releaseLocks } = require('./upgrade-jobs.cjs');
 const { drive } = require('./upgrade-drive.cjs');
 const { transition, precheck } = require('./upgrade-executor.cjs');
 const { runtimeMarkerVersion, pickRuntime } = require('./lib.cjs');
+const { dbUserVersion, REQUESTLOG_SCHEMA_VERSION } = require('./upgrade-registry.cjs');
 
-const REQUESTLOG_SCHEMA_VERSION = 7; // 与 gateway requestlog.py SCHEMA_VERSION 同步
-
-// 只读 SQLite user_version（文件头 offset 60，大端——与 PRAGMA user_version 一致；
-// 生产库实测校准）。文件缺失=无库（不阻断）；<7=跨库迁移未完（阻断）。
-function dbUserVersion(dbPath) {
-  try {
-    const fd = fs.openSync(dbPath, 'r');
-    const buf = Buffer.alloc(4);
-    fs.readSync(fd, buf, 0, 4, 60);
-    fs.closeSync(fd);
-    return buf.readUInt32BE(0);
-  } catch { return null; }
-}
+// 只读 SQLite user_version 与受管成员表已上收 upgrade-registry（与 gateway
+// 同源共享）；此处仅保留目录规模量测与 precheck 取证。
 
 function dirSize(dir, depth = 0) {
-  if (depth > 8) return 0; // 深度护栏
+  // 深度护栏超限=量测不完整——抛出而非静默少计（安全复审：量测失败必须
+  // fail-closed，磁盘预检按 unknown 阻断）。
+  if (depth > 8) throw new Error(`目录量测超深：${dir}`);
   let total = 0;
   let entries = [];
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return 0; }
@@ -66,7 +58,13 @@ function gatherPrecheckCtx({ job, jobsDir }) {
       && ev.targetSha256 === job.target.sha256 && ev.platform === job.platform;
   } catch { /* 缺失/损坏=无证据 */ }
   const uv = dbUserVersion(path.join(job.root, 'data', 'requests.db'));
-  ctx.crossStoreMigration = uv !== null && uv < REQUESTLOG_SCHEMA_VERSION;
+  if (uv === 'unreadable') {
+    ctx.schemaUnreadable = true; // 存在但读不得——fail-closed（安全复审）
+    ctx.crossStoreMigration = false;
+  } else {
+    ctx.schemaUnreadable = false;
+    ctx.crossStoreMigration = uv !== 'absent' && uv < REQUESTLOG_SCHEMA_VERSION;
+  }
   return ctx;
 }
 

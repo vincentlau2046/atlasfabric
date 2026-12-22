@@ -10,6 +10,54 @@ const { TRANSITIONS } = require('./upgrade-executor.cjs');
 const TERMINAL = new Set(Object.keys(TRANSITIONS).filter((k) => TRANSITIONS[k].length === 0));
 const SNAPSHOT_STEP_TAIL = 5;
 
+// 受管存储成员表——与 gateway/atlasfabric_gateway/upgrade.py 的 MANAGED_STORES
+// 同表（跨语言同步由 upgrade-managed-stores.test.cjs 机械比对托底：任一侧
+// 改动必须同步另一侧）。
+const MANAGED_STORES = [
+  'config/upstreams.json',
+  'config/upstreams.json.bak',
+  'config/profiles.json',
+  'config/bindings.json',
+  'config/keys.json',
+  'config/keys.json.bak',
+  'config/engines.json',
+  'config/cloud.json',
+  'config/pools.json',
+  'config/security.json',
+  'data/requests.db',
+  'data/packs-state.json',
+  'data/import_state.json',
+  'data/import_observability.json',
+  'data/import_packs.json',
+];
+
+const REQUESTLOG_SCHEMA_VERSION = 7; // 与 gateway requestlog.py SCHEMA_VERSION 同步
+
+// 只读 SQLite user_version（文件头 offset 60，大端——与 PRAGMA user_version
+// 一致，生产库实测校准）。三态：'absent'=文件不存在（无库，不阻断）；
+// 'unreadable'=存在但打不开/头部不完整（fail-closed，调用方必须阻断）；
+// 数字=已知版本。绝不把「读不到」混同「没有」。
+function dbUserVersion(dbPath) {
+  let fd;
+  try {
+    fd = fs.openSync(dbPath, 'r');
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return 'absent';
+    return 'unreadable'; // EACCES/EISDIR/... 一律不可读
+  }
+  try {
+    const buf = Buffer.alloc(64);
+    const n = fs.readSync(fd, buf, 0, 64, 0);
+    if (n < 64) return 'unreadable'; // 头部不完整（截断/非 SQLite 文件）
+    if (buf.readUInt32BE(0) !== 0x53514c69) return 'unreadable'; // 魔数 b"SQLi"
+    return buf.readUInt32BE(60);
+  } catch {
+    return 'unreadable';
+  } finally {
+    try { fs.closeSync(fd); } catch { /* 已关容忍 */ }
+  }
+}
+
 // 原子小文件写：临时文件同目录落盘后 rename（与 upgrade-jobs 同形，崩溃不留半截 JSON）。
 function atomicWrite(file, data) {
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
@@ -70,4 +118,7 @@ function listJobs(jobsDir) {
   return jobs.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
 }
 
-module.exports = { savePlan, loadPlan, listJobs, jobSnapshot, jobPath, TERMINAL };
+module.exports = {
+  savePlan, loadPlan, listJobs, jobSnapshot, jobPath, TERMINAL,
+  MANAGED_STORES, REQUESTLOG_SCHEMA_VERSION, dbUserVersion,
+};

@@ -33,8 +33,10 @@ function makeFixture() {
   const dstTgz = path.join(root, 'dst.tgz');
   fs.writeFileSync(srcTgz, 'source-payload');
   fs.writeFileSync(dstTgz, 'target-payload');
-  // launcher.json：运行实例归属（evidence 要求 pid/port/token）
+  // launcher.json + gateway.lock：运行实例归属双源核验（evidence 要求）
   fs.writeFileSync(path.join(root, 'launcher.json'),
+    JSON.stringify({ pid: process.pid, port: 9200, token: 'synthetic-token' }));
+  fs.writeFileSync(path.join(root, 'gateway.lock'),
     JSON.stringify({ pid: process.pid, port: 9200, token: 'synthetic-token' }));
   return { root, srcTgz, dstTgz };
 }

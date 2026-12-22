@@ -144,6 +144,7 @@ def submit_job(root: Path, body: dict) -> tuple[int, dict]:
         ("确认串与计划不匹配（confirmation）", "confirmation_mismatch"),
         ("冲突（conflict）", "plan_conflict"),
         ("锁冲突（lock held）", "upgrade_lock_held"),
+        ("注册表忙（registry busy）", "registry_busy"),
     ):
         if marker in detail:
             return 409, {"error": code, "detail": detail}

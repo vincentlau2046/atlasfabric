@@ -28,6 +28,40 @@ function loadJob(jobsDir, jobId) {
   return JSON.parse(fs.readFileSync(jobPath(jobsDir, jobId), 'utf8'));
 }
 
+// 注册表互斥锁（安全复审：check-then-act 竞态收口）——同计划不同键的
+// 并发申请必须恰产出一份在册任务。O_EXCL 独占 + 死主锁接管（与任务锁
+// 同语义：持锁进程死亡后续办不被陈旧锁卡死）。
+function acquireRegistryLock(jobsDir, ttlMs = 60000) {
+  fs.mkdirSync(jobsDir, { recursive: true });
+  const file = path.join(jobsDir, '.upgrade-registry.lock');
+  const pidAlive = (pid) => {
+    try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+  };
+  const deadline = Date.now() + ttlMs;
+  for (;;) {
+    let fd;
+    try {
+      fd = fs.openSync(file, 'wx');
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      let stole = false;
+      try {
+        const stale = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (!pidAlive(stale.pid)) { fs.unlinkSync(file); stole = true; }
+      } catch { /* 读不走=活锁竞争，走等待路径 */ }
+      if (stole) continue;
+      if (Date.now() >= deadline) {
+        throw new Error('注册表忙（registry busy）：其他升级登记进行中，稍后重试');
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      continue;
+    }
+    fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+    fs.closeSync(fd);
+    return file;
+  }
+}
+
 function createJob(jobsDir, plan, confirmation, idempotencyKey, observed, now = Date.now()) {
   if (!verifyConfirmation(plan, confirmation, observed, now)) {
     if (plan && Number.isFinite(plan.expiresAt) && now >= plan.expiresAt) {
@@ -35,29 +69,33 @@ function createJob(jobsDir, plan, confirmation, idempotencyKey, observed, now = 
     }
     throw new Error('确认串与计划不匹配（confirmation）：D1 要求确认绑定精确目标版本与摘要');
   }
-  fs.mkdirSync(jobsDir, { recursive: true });
-  for (const f of fs.readdirSync(jobsDir)) {
-    if (!f.startsWith('job-') || !f.endsWith('.json')) continue;
-    const j = JSON.parse(fs.readFileSync(path.join(jobsDir, f), 'utf8'));
-    if (j.idempotencyKey === idempotencyKey) return j; // 同键幂等复用原任务
-    if (j.planId === plan.id) {
-      throw new Error('冲突（conflict）：该升级计划已有其他幂等键的在册任务');
+  const lockFile = acquireRegistryLock(jobsDir);
+  try {
+    for (const f of fs.readdirSync(jobsDir)) {
+      if (!f.startsWith('job-') || !f.endsWith('.json')) continue;
+      const j = JSON.parse(fs.readFileSync(path.join(jobsDir, f), 'utf8'));
+      if (j.idempotencyKey === idempotencyKey) return j; // 同键幂等复用原任务
+      if (j.planId === plan.id) {
+        throw new Error('冲突（conflict）：该升级计划已有其他幂等键的在册任务');
+      }
     }
+    const jobId = digest(`${plan.id}:${idempotencyKey}`).slice(0, 16);
+    const job = {
+      jobId, idempotencyKey, planId: plan.id,
+      // planDigest=计划引用指纹（≠plan.id；用于备份/审计面脱敏关联）
+      planDigest: digest(JSON.stringify({ planId: plan.id, nonce: plan.nonce, expiresAt: plan.expiresAt })),
+      state: 'prepared', steps: [], rollbackCount: 0, createdAt: now,
+      source: { version: plan.facts.sourceVersion, sha256: plan.facts.sourceSha256 },
+      target: { version: plan.facts.targetVersion, sha256: plan.facts.targetSha256 },
+      platform: plan.facts.platform,
+      prefix: plan.facts.prefix, root: plan.facts.root,
+      instance: plan.facts.instance,
+    };
+    atomicWrite(jobPath(jobsDir, jobId), JSON.stringify(job, null, 2));
+    return job;
+  } finally {
+    try { fs.unlinkSync(lockFile); } catch { /* 尽力释放 */ }
   }
-  const jobId = digest(`${plan.id}:${idempotencyKey}`).slice(0, 16);
-  const job = {
-    jobId, idempotencyKey, planId: plan.id,
-    // planDigest=计划引用指纹（≠plan.id；用于备份/审计面脱敏关联）
-    planDigest: digest(JSON.stringify({ planId: plan.id, nonce: plan.nonce, expiresAt: plan.expiresAt })),
-    state: 'prepared', steps: [], rollbackCount: 0, createdAt: now,
-    source: { version: plan.facts.sourceVersion, sha256: plan.facts.sourceSha256 },
-    target: { version: plan.facts.targetVersion, sha256: plan.facts.targetSha256 },
-    platform: plan.facts.platform,
-    prefix: plan.facts.prefix, root: plan.facts.root,
-    instance: plan.facts.instance,
-  };
-  atomicWrite(jobPath(jobsDir, jobId), JSON.stringify(job, null, 2));
-  return job;
 }
 
 function acquireLocks(prefix, root, owner, opts = {}) {

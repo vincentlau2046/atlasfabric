@@ -41,8 +41,10 @@ def _sha256(path: Path) -> str:
 class UpgradeSubmitHttpTest(unittest.TestCase):
     def setUp(self):
         self.gw = GatewayFixture()
-        # 运行实例归属（evidence 要求）
+        # 运行实例归属双源核验（evidence 要求：launcher.json × gateway.lock × 活进程）
         (self.gw.root / "launcher.json").write_text(json.dumps({
+            "pid": os.getpid(), "port": self.gw.port, "token": "test-token"}))
+        (self.gw.root / "gateway.lock").write_text(json.dumps({
             "pid": os.getpid(), "port": self.gw.port, "token": "test-token"}))
         # 私有缓存：回退包（当前版本）+ 候选包（下一 patch）
         import re

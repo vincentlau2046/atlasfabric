@@ -375,8 +375,14 @@ function observedFacts(args, plan = null) {
   const sha = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
   const root = resolveRoot(args, process.env);
   const launcher = readJson(path.join(root, 'launcher.json'));
-  if (!launcher || !Number.isInteger(launcher.pid) || !Number.isInteger(launcher.port) || !launcher.token) {
-    fail(4, `缺少可验证的运行实例归属：${root}/launcher.json 缺失或不完整（网关须在运行）`);
+  const lock = readJson(path.join(root, 'gateway.lock'));
+  // 实例归属双源核验（安全复审）：launcher.json 与 gateway.lock 必须同源
+  // （pid/port/token 逐一相符）且记录进程仍在——单文件伪造不足以冒充实例。
+  const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  if (!launcher || !Number.isInteger(launcher.pid) || !Number.isInteger(launcher.port) || !launcher.token
+      || !lock || launcher.pid !== lock.pid || launcher.port !== lock.port
+      || launcher.token !== lock.token || !pidAlive(launcher.pid)) {
+    fail(4, `缺少可验证的运行实例归属：${root}/launcher.json 与 gateway.lock 不一致或进程不在（网关须在运行）`);
   }
   const prefix = args.prefix ?? (() => {
     // --workspaces=false：monorepo 检出内运行时 npm 拒答 workspace 语境的
