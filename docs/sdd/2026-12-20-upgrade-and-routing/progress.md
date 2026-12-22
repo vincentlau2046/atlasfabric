@@ -98,6 +98,10 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 
 分支 `feat/r3-route-explain`（基点 ad70bed）。**迁前审视**：本包为 SDD 规划内路由收束包，无新增 IF 迁移面（复用既有 select_pool/pool_summary/requestlog 面）；**D2 免库评审声明**——无 schema 变更（pool_summary JSON 附加键 + rowid 读出，读沿对旧行兼容、缺键如实缺省不补算）。
 
+### 0.1.56 发布回执（vince-pc，2026-12-23）
+
+实现 PR #208（R3 T-15/16/17；CI product-e2e 首跑 oauth 35e+tray 36h 两格红——均不在改动域，本地 product-e2e 全绿旁证环境事件，failed-job 重跑 PASS 后合入）→ 发版 PR #209（`56f5f80`，四位版本位+双 CHANGELOG+三行分离用例桩值随 0.1.56 上移；合入 `56f5f80` 构建唯一最终 tgz，预构建与合入后重建 sha256 逐字一致=确定性验证）。tag `v0.1.56`@`56f5f80`；GitHub Release 公开（isDraft=false；asset digest `sha256:4ed85e14…61cb3`=本地构建值）；publish.yml run `51154393250` success；registry 面 integrity 一致。RELEASE-PROBE 四态 PASS（①元数据在册 ②CDN 直链传播窗→D6 旁路 registry API 面核验 ③散列一致 `4ed85e14…61cb3` ④start-then-check marker=0.1.56 净停 ok）。vince-pc 生产随升 0.1.55→0.1.56 全验：healthz ok、console 200、installed=running=latest、restart_required=false；生产空池/空请求实态下新增读面（/api/requests 行 id、dry-run 预览标注）应答正常。**排障注**：生产随升 `npm install -g` 双试 EACCES（mkdir /usr/lib）——`--userconfig ~/.ssh/npmrc-atlas` 覆盖用户 rc 后 prefix 缺失回落 /usr，补 `--prefix /home/vince/.npm-global` 显式指定即解（教训：token npmrc 与 prefix 分离，升级命令须显式带 prefix）。顺带清理 0.1.54 诊断期残留网关（pid 3711014，/tmp/diag0154）。R3 收束=路由域（R1/R2/R3）全包完成；下一包 C1（0.1.57）门槛=R3 双端验收（Mac 复跑同一组合成样本比对决策/触发次数/终态）+ D5 用户裁决，待发起。
+
 - **T-15 历史轨迹（FR-15）**：
   - `pool_summary` v1 附加键（`build_pool_summary`）：`candidate_order`（选择代候选全序快照——decisions 序为权威，disposition=attempted|blocked|skipped+固定码 reason；无 decisions 入参时从尝试记录派生，不冒认 skipped）、`retry_wait_ms`（逐跳实际等待合计）、`total_elapsed_ms`（尝试链端到端，调用方注入）、`truncated`+`attempts_total`（轨迹上限 `SUMMARY_ATTEMPTS_CAP=64` 保首序截断）、逐 attempt 增 `wait_ms`（同目标重试前实际等待——兑现值非宣称值）与 `switch`（切换原因固定码枚举 `_SWITCH_CODES` 十值：retry_same_target/retry_5xx/prev_cooldown_skip/prev_not_admitted/prev_connect_failure/prev_rate_limited/prev_upstream_5xx/prev_auth_rejected/prev_incompatible/prev_unclassified——按当时动作表分支落码，不事后补算）
   - `run_attempts`：让位分支落 pending 归因随下一记录入账；429 同目标重试实测 sleep 时长
