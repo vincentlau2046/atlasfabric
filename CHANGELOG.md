@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.54] - 2026-12-22
+
+- 产品包 0.1.54（R1 统一健康证据 T-10/T-11，#202；SDD 2026-12-20-upgrade-and-routing）：CooldownStore 证据记账（零新写口）+ evidence_snapshot 只读快照（半开过期条目如实保留）+ pool_health 统一投影（状态优先级表/scope 隔离域/多重冷却全解除/试探中/OAuth 账号域证据附注）+ GET /admin/pools/status 附加 health（同锁同代同观察时点，旧客户端兼容）+ 控制台池行健康条与 StatusWorkbench 异常入口。health 单测 15+HTTP 5；池族回归 116；e2e 128。
+
 ## [0.1.53] - 2026-12-22
 
 - 产品包 0.1.53（U3 客户端复核 D3 · T-09，#199；SDD 2026-12-20-upgrade-and-routing）：网关单次授权账本（real 授权即消费位 O_EXCL 先落盘后请求、结果未知禁止自动补发、outcome 一经写入不可覆盖）+ CLI upgrade verify（默认合成三检零外部调用；--real 经 HMAC 实例挑战后对本实例发无工具 max_tokens=1 短请求；429/超时单列待复核）+ 控制台 VerifyPanel（成功态合成验证自动运行、real 显式勾选、待复核隐藏授权入口）+ 安全复审三轮收口（身份双源核验/HMAC 挑战、密钥 env·stdin 通道、边界脱敏、TOCTOU 串行化 flock、rename 原子接管、生命周期门）。bin 95/95；gateway 1784+111 subtests；e2e 128。
