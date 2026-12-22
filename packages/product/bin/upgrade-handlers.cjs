@@ -13,6 +13,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const { MANAGED_STORES, dbUserVersion } = require('./upgrade-registry.cjs');
 
 function atomicWrite(file, data) {
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
@@ -20,14 +21,69 @@ function atomicWrite(file, data) {
   fs.renameSync(tmp, file);
 }
 
-function copyDir(src, dest) {
-  fs.mkdirSync(dest, { recursive: true });
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const s = path.join(src, entry.name);
-    const d = path.join(dest, entry.name);
-    if (entry.isDirectory()) copyDir(s, d);
-    else fs.copyFileSync(s, d); // 含 requests.db/-wal/-shm 边文件（WAL 完整性）
+function fsyncPath(p, isDir = false) {
+  const fd = fs.openSync(p, isDir ? 'r' : 'r+');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+// 整代备份（安全复审修正）：受管成员镜像——与 gateway upgrade.py
+// backup_data_root 同形（成员表 MANAGED_STORES + WAL 成对 + secrets 动态
+// 成员（oauth 域不入）+ manifest 对账 + 私有 tmpdir 原子改名 + fsync）。
+// 目标 data/backups 不在受管集合内、成员逐文件点名拷贝——不存在把任务
+// 目录/备份拷进自身的递归面；布局可被 restore_data_root 消费（D2 回退）。
+function backupManagedStores(job) {
+  const backupsDir = path.join(job.root, 'data', 'backups');
+  fs.mkdirSync(backupsDir, { recursive: true });
+  const schema = dbUserVersion(path.join(job.root, 'data', 'requests.db'));
+  const schemaLabel = typeof schema === 'number' ? schema : 0;
+  const label = `pre-upgrade-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, 'Z')}-schema${schemaLabel}`;
+  let final = path.join(backupsDir, label);
+  for (let n = 2; fs.existsSync(final); n++) final = path.join(backupsDir, `${label}-${n}`);
+  const tmp = `${final}.tmp-${process.pid}`;
+  fs.mkdirSync(tmp, { recursive: true });
+  try {
+    const members = {};
+    const copyMember = (rel) => {
+      const src = path.join(job.root, rel);
+      const dst = path.join(tmp, rel);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(src, dst);
+      fsyncPath(dst);
+      members[rel] = true;
+    };
+    for (const rel of MANAGED_STORES) {
+      const src = path.join(job.root, rel);
+      if (!fs.existsSync(src)) { members[rel] = false; continue; }
+      copyMember(rel);
+      const wal = `${src}-wal`; // SQLite 未 checkpoint 的已提交帧随快照保留
+      if (fs.existsSync(wal)) copyMember(`${rel}-wal`);
+    }
+    const sec = path.join(job.root, 'secrets');
+    if (fs.existsSync(sec)) {
+      const walk = (dir) => {
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+          const p = path.join(dir, e.name);
+          if (e.isDirectory()) { walk(p); continue; }
+          const rel = path.relative(job.root, p).split(path.sep).join('/');
+          if (rel.startsWith('secrets/oauth/')) continue; // 回退丢号可重授权（F-O4-4）
+          copyMember(rel);
+        }
+      };
+      walk(sec);
+    }
+    const manifest = path.join(tmp, 'manifest.json');
+    fs.writeFileSync(manifest, JSON.stringify({
+      members, created_at: new Date().toISOString(),
+    }, null, 1));
+    fsyncPath(manifest);
+    fsyncPath(tmp, true);
+    fs.renameSync(tmp, final); // 原子改名：中途崩溃不留半截备份代
+    fsyncPath(backupsDir, true);
+  } catch (e) {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    throw e;
   }
+  return final;
 }
 
 function makeHandlers({ jobsDir, job, runner, markerReader, cacheDir }) {
@@ -60,9 +116,9 @@ function makeHandlers({ jobsDir, job, runner, markerReader, cacheDir }) {
       return 'maintenance-on';
     },
     backup() {
-      const dir = path.join(jobsDir, `backup-${job.jobId}`);
-      copyDir(job.root, dir);
+      const dir = backupManagedStores(job);
       const ref = { jobId: job.jobId, dir, createdAt: Date.now() };
+      fs.mkdirSync(jobsDir, { recursive: true });
       atomicWrite(path.join(jobsDir, `backup-${job.jobId}.ref.json`), JSON.stringify(ref, null, 2));
       return ref; // 引用对象返回（dir/createdAt）——驱动器记为 handler 结果
     },

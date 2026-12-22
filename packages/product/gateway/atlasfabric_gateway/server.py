@@ -118,6 +118,10 @@ INFERENCE_PATHS = (CHAT_COMPLETIONS, ANTHROPIC_MESSAGES, RESPONSES)
 _POOL_ENTRY_RE = re.compile(
     r"^/pool/([^/]+)/v1/(chat/completions|messages|models)$")
 
+# U3 · T-08：升级任务 ID 形（bin 执行器侧 16 位 hex 摘要切片）——读面拼
+# 路径前先验形，杜绝目录穿越。
+_JOB_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+
 
 
 # S3e-2（安全评审六批 #2）：/api/requests 受限行显式白名单——身份字段
@@ -713,6 +717,26 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path == "/admin/upgrade/status":
                 if self._guard_local():
                     self._json(200, update_report(), headers={"Cache-Control": "no-store"})
+            elif path == "/admin/upgrade/jobs":
+                # U3 · T-08 断线续查读面：任务目录白名单快照清单（最新在前）。
+                if self._guard_local():
+                    from . import upgrade_jobs_view
+                    self._json(200, {"jobs": upgrade_jobs_view.list_job_snapshots(
+                        os.path.join(root, "upgrade-jobs"))},
+                        headers={"Cache-Control": "no-store"})
+            elif path.startswith("/admin/upgrade/jobs/"):
+                # U3 · T-08：单任务查询（重连找回同一任务）。ID 是执行器侧
+                # 16 位 hex 摘要切片——先验形再拼路径，杜绝目录穿越。
+                if self._guard_local():
+                    from . import upgrade_jobs_view
+                    job_id = path.removeprefix("/admin/upgrade/jobs/")
+                    snap = (upgrade_jobs_view.job_snapshot(os.path.join(
+                        root, "upgrade-jobs", f"job-{job_id}.json"))
+                        if _JOB_ID_RE.fullmatch(job_id) else None)
+                    if snap is None:
+                        self._json(404, {"error": "job_not_found"})
+                    else:
+                        self._json(200, snap, headers={"Cache-Control": "no-store"})
             elif path == "/api/status":
                 view = config.read_effective_upstreams(root)
                 engines = config.read_engines(root)["engines"]
@@ -1148,6 +1172,28 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             m_pool_entry = _POOL_ENTRY_RE.match(path)
             if path == "/admin/upgrade/check":
                 self._json(200, update_report(refresh=True), headers={"Cache-Control": "no-store"})
+            elif path == "/admin/upgrade/plan":
+                # U3 · T-08 计划提交面：材料服务端派生（缓存命名），body 仅
+                # target_version——任意路径/URL/命令一律拒绝（design U3 写口纪律）。
+                from . import upgrade_submit
+                try:
+                    payload = json.loads(self._read_body())
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid_json"})
+                    return
+                code, body = upgrade_submit.submit_plan(root, payload)
+                self._json(code, body, headers={"Cache-Control": "no-store"})
+            elif path == "/admin/upgrade/jobs":
+                # U3 · T-08 申请提交面：同步在册（D1 确认重放+幂等键复用，
+                # 计划冲突/失效 409）后 handoff 交接 worker → 202 任务快照。
+                from . import upgrade_submit
+                try:
+                    payload = json.loads(self._read_body())
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid_json"})
+                    return
+                code, body = upgrade_submit.submit_job(root, payload)
+                self._json(code, body, headers={"Cache-Control": "no-store"})
             elif path in INFERENCE_PATHS:
                 self._handle_inference(path)
             elif m_pool_entry is not None and m_pool_entry.group(2) != "models":
