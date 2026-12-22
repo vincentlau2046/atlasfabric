@@ -72,6 +72,9 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 - **排期**：本包=0.1.53（T-08/T-09 拆包后的顺延落位）；R1 建议号相应为 0.1.54（排期表已随 #197 移位登记）
 - **安全复审第二轮 6 项全数收口**：①CLI 发送凭据前对端身份核验 fail-closed（launcher.json × gateway.lock 双源相符+活进程+/api/status.root realpath 归属——陈旧锁/端口复用冒充面收口，冒充者零 Authorization 头测试）②密钥通道改 env `ATLASFABRIC_VERIFY_KEY` 或 `--key-stdin`（--key 兼容保留+stderr 迁移提示；argv 枚举面收口）③凭据形态串（sk-* / Bearer / 长 hex）在 stderr/stdout/账本边界统一 [REDACTED]（回显凭据测试）④控制台证据核验收紧（/api/status 须 ok 且版本精确对 target、dry-run 已定义形、real 2xx 形态不符 fail-closed）⑤outcome 回写读/判/写全程每任务 O_EXCL 锁串行化+唯一临时名（并发恰好一份先落、迟到不改写测试）⑥real 授权生命周期门（快照须 state=succeeded+terminal，非成功态 409 job_not_verifiable）
 - **安全复审第三轮 2 项收口**：①对端认证升级为密码学挑战——新增 GET /admin/instance/proof（nonce 的 HMAC-SHA256，密钥=锁 token；服务器只签不存），CLI 发送凭据前核验签名（自报 root 的端口复用冒充者持不了 token → 挑战失败 fail-closed 凭据零出站；GET /admin/instance 前缀纳入契约钉）②outcome 锁改 fcntl.flock 持久锁文件（内核代持、进程死亡自动释放；unlink 型接管的 compare-then-delete 竞态弃用—— 曾致 flock 落在新 inode 序列化失效的 finally-unlink 一并修正）；Node 侧 acquireRegistryLock/acquireLocks 死主接管同步改 rename 原子接管（并发接管者恰一成功）
+### 0.1.53 发布回执（vince-pc，2026-12-22）
+
+实现 PR #199（T-09 D3 + 三轮安全收口 13 项）→ 发版 PR #200（`0c41998`，四位版本位+双 CHANGELOG）。tag `v0.1.53`@`0c41998`；GitHub Release 公开（isDraft=false；原件下载件与本地构建 sha256 双向一致 `2a0d6f9c…0bdc`）；publish.yml run `51064413741` success；RELEASE-PROBE 四态 PASS（②=CDN 直链传播窗 D6 旁路核验；④ start-then-check marker=0.1.53 净停 ok）。vince-pc 生产随升 0.1.52→0.1.53 全验：healthz ok、console 200、installed=running=latest、restart_required=false。本地门禁：bin 95/95（版本动态派生）、gateway pytest 1784+111 subtests、vitest 399、e2e 128。U3（T-08/T-09）全包收束；下一包 R1（0.1.54 · 健康证据 T-10）。
 
 ## 评审与基线
 
