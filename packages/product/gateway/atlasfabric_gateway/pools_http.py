@@ -781,8 +781,15 @@ class PoolsHandlersMixin:
                     if not d.get("included"):
                         exclusions[d.get("reason") or "?"] = (
                             exclusions.get(d.get("reason") or "?", 0) + 1)
+                # R2：全部被排除时的「可知的最早机会」= 冷却候选的最小剩余
+                # （无冷却候选 → null——不虚构恢复时间）
+                cooling_left = [c["remaining_ms"] for c in cand_health.values()
+                                if c.get("state") == "cooling"
+                                and c.get("remaining_ms")]
                 summary[proto] = {"available": available, "total": len(decisions),
-                                  "exclusions": exclusions}
+                                  "exclusions": exclusions,
+                                  "earliest_recovery_ms": (min(cooling_left)
+                                                           if cooling_left else None)}
             entry["health"] = {"observed_at": wall_now,
                                "candidates": cand_health, "summary": summary}
             out[pname] = entry
