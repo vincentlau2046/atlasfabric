@@ -44,21 +44,21 @@ function makeFixture() {
 test('upgrade plan——输出计划面并落缓存材料（命名按版本+摘要切片）', async () => {
   const f = makeFixture();
   try {
-    const r = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', '0.1.52',
+    const r = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', '0.1.53',
       '--source-tgz', f.srcTgz, '--target-tgz', f.dstTgz, '--prefix', '/tmp/af-plan-prefix']);
     assert.equal(r.status, 0, `stderr=${r.stderr}`);
     const plan = JSON.parse(r.stdout);
     assert.match(plan.plan_id, /^[0-9a-f]{64}$/);
     assert.equal(plan.confirmation, plan.plan_id, '确认串=计划标识（D1 重放绑定）');
-    assert.equal(plan.target.version, '0.1.52');
+    assert.equal(plan.target.version, '0.1.53');
     assert.equal(plan.target.sha256, sha256(Buffer.from('target-payload')));
     assert.equal(plan.source.sha256, sha256(Buffer.from('source-payload')));
     assert.ok(plan.expires_at > Date.now());
     assert.equal(JSON.stringify(plan).includes('synthetic-token'), false, '凭据明文不入计划面输出');
-    // 缓存材料就位（rehearse 依赖的命名约定）
+    // 缓存材料就位（rehearse 依赖的命名约定——目标版本随 checkout 派生）
     const cache = path.join(f.root, 'upgrade-jobs', 'cache');
     assert.ok(fs.existsSync(path.join(cache,
-      `atlaswork-atlasfabric-0.1.52-${plan.target.sha256.slice(0, 12)}.tgz`)));
+      `atlaswork-atlasfabric-${plan.target.version}-${plan.target.sha256.slice(0, 12)}.tgz`)));
     // 计划持久化在任务目录
     assert.ok(fs.existsSync(path.join(f.root, 'upgrade-jobs', `plan-${plan.plan_id}.json`)));
   } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
@@ -67,7 +67,7 @@ test('upgrade plan——输出计划面并落缓存材料（命名按版本+摘�
 test('upgrade apply——确认通过即任务在册并推进到 failed_precheck（缺 manager 证据）', async () => {
   const f = makeFixture();
   try {
-    const p = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', '0.1.52',
+    const p = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', '0.1.53',
       '--source-tgz', f.srcTgz, '--target-tgz', f.dstTgz, '--prefix', '/tmp/af-plan-prefix']);
     const plan = JSON.parse(p.stdout);
     const r = await runCli(['upgrade', 'apply', '--root', f.root, '--plan', plan.plan_id,
@@ -85,7 +85,7 @@ test('upgrade apply——确认通过即任务在册并推进到 failed_precheck
 test('upgrade apply——确认串错即拒（D1），任务不在册', async () => {
   const f = makeFixture();
   try {
-    const p = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', '0.1.52',
+    const p = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', '0.1.53',
       '--source-tgz', f.srcTgz, '--target-tgz', f.dstTgz, '--prefix', '/tmp/af-plan-prefix']);
     const plan = JSON.parse(p.stdout);
     const r = await runCli(['upgrade', 'apply', '--root', f.root, '--plan', plan.plan_id,
@@ -110,7 +110,7 @@ test('upgrade apply——未知计划即拒', async () => {
 test('upgrade apply --handoff——同步在册并输出 job_id，worker 交接退出', async () => {
   const f = makeFixture();
   try {
-    const p = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', '0.1.52',
+    const p = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', '0.1.53',
       '--source-tgz', f.srcTgz, '--target-tgz', f.dstTgz, '--prefix', '/tmp/af-plan-prefix']);
     const plan = JSON.parse(p.stdout);
     const r = await runCli(['upgrade', 'apply', '--root', f.root, '--plan', plan.plan_id,

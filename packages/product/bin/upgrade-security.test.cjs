@@ -24,7 +24,7 @@ function sha256(buf) { return createHash('sha256').update(buf).digest('hex'); }
 
 function observed(dir) {
   return {
-    sourceVersion: '0.1.51', targetVersion: '0.1.52',
+    sourceVersion: '0.1.52', targetVersion: '0.1.53',
     sourceSha256: sha256(Buffer.from('s')), targetSha256: sha256(Buffer.from('d')),
     platform: 'linux-x64', prefix: path.join(dir, 'prefix'), root: dir,
     instance: { pid: process.pid, port: 9200, token: 'tok' },
@@ -197,7 +197,7 @@ test('⑤实例归属双源核验：锁不一致或进程不在即拒', async ()
     const run = (extra = []) => new Promise((resolve) => {
       const { spawn } = require('node:child_process');
       const p = spawn(process.execPath, [CLI, 'upgrade', 'plan', '--root', dir,
-        '--target-version', '0.1.52', '--source-tgz', tgz, '--target-tgz', tgz, ...extra],
+        '--target-version', '0.1.53', '--source-tgz', tgz, '--target-tgz', tgz, ...extra],
         { stdio: ['ignore', 'pipe', 'pipe'] });
       let out = '', err = '';
       p.stdout.on('data', (d) => { out += d; });

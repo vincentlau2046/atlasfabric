@@ -2,6 +2,28 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.52（2026-12-22）（U3 断线续查）
+
+### 新增
+- **U3 升级事务面与控制台闭环（#196，SDD docs/sdd/2026-12-20-upgrade-and-routing T-08）**：
+  CLI `upgrade plan`（材料摘要计算+私有缓存就位+计划面输出）/`apply`
+  （D1 确认串=计划标识重放+live 漂移即时拒绝+前台驱动｜--handoff detached
+  交接）/`status`（离线同源查询+可执行指引）；网关 GET /admin/upgrade/jobs(/id)
+  白名单快照（16 位 hex 验形防穿越）+POST plan|jobs 提交面（材料路径一律
+  服务端从私有缓存派生，body 仅 target_version；同键幂等复用、计划冲突/
+  失效/确认不符 409 明确原因；real 验证模式显式拒绝——D3 顺延 0.1.53）；
+  控制台升级流程确认/结果/断线三视图（sessionStorage 仅存任务 ID，断线仅
+  退避重读绝不重发，旧版网关 404 降级 CLI 同源查询指引）；监督循环 runOnce
+  接线（脱离发起端；锁冲突跳过不抢、fatal 不杀循环）；执行器占位 blocker
+  摘除。
+- **安全复审五项收口**：①备份改受管成员镜像（与网关 backup_data_root 同形：
+  成员表+WAL 成对+secrets 动态成员（oauth 域不入）+manifest 对账+私有
+  tmpdir 原子改名+fsync；跨语言成员表机械比对测试托底）②请求库三态
+  absent/unreadable/版本——不可读 fail-closed 阻断（schema_unreadable）
+  ③目录量测超深抛错（磁盘按 unknown 阻断）④createJob 注册表 O_EXCL 互斥
+  （同计划不同键并发恰一份在册；死主锁接管）⑤实例归属双源核验
+  （launcher.json × gateway.lock 逐项相符+活进程）。
+
 ## 0.1.51（2026-12-22）（U2 升级执行器）
 
 ### 新增
