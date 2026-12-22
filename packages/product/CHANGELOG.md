@@ -2,6 +2,24 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.51（2026-12-22）（U2 升级执行器）
+
+### 新增
+- **U2 独立升级执行器（#190，SDD docs/sdd/2026-12-20-upgrade-and-routing）**：
+  任务持久化（jobId/幂等键/计划摘要/备份引用/回退次数，零凭据明文）+前缀/根
+  目录 O_EXCL 双锁+确认绑定精确计划（D1：过期/伪造拒绝）+状态机全序迁移
+  （prepared→rehearsed→draining→backed_up→switching→verifying→committed→
+  succeeded；回退支线 rolling_back→rolled_back/recovery_required；committed
+  持久化后只允许向前）+drive 监督内核（断点续办零重放+失败四态分派）+
+  切换/备份真实 handler（维护标志/整代备份含 WAL 边文件/受控 npm 写口/
+  runtime marker 核验/离线材料摘要试跑）+systemd 用户级薄壳生成器+独立状态
+  目录+只读救援命令。D2 准入 precheck 单写口（管理器/磁盘/旧包缓存/兼容证据/
+  跨库迁移五例阻断）。
+
+### 契约
+- 升级器只消费已发布产品；外部动作前意图先持久化；回退单一持久化身份、
+  仅一次自动回退，失败转救援（recovery_required）不重复尝试。
+
 ## 0.1.50（2026-12-21）
 
 - 控制台和 CLI 提供只读版本检查，区分安装包、进程、运行时与页面版本。官方发布检查支持缓存和离线状态，升级前置条件未满足时列出阻断原因。
