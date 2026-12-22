@@ -55,6 +55,10 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 - **测试**：bin **81/81**（新增 registry 7、status CLI 4、worker+锁接管 4、plan/apply CLI 5、supervise runOnce 3）；gateway 全套 **1774 passed+1 skipped+111 subtests**（新增 jobs view 6、jobs HTTP 5、submit HTTP 9）；console vitest **395**（新增断线续查 6）、tsc/lint/build、Playwright e2e **128** 全绿；`af-native-api-contract.md` /admin/upgrade 扩任务面 3 行登载（漏登即红门禁绿）
 - **排期**：T-09（客户端复核 D3）顺延 **0.1.53**，R1–R3 与 C1–C3/W1–W3/S1–S3 等量顺延——待 #195（实施契约补充）合入后在本表落实改排
 - **前置登记**：兼容证据 registry（`<jobsDir>/compat/<src>-<dst>.json`，绑定双包摘要+平台）为 precheck 硬阻断，证据由阶段放行双端演练产出；AC-05 真机 systemd 实跑保持放行项
+### 0.1.52 发布回执（vince-pc，2026-12-22）
+
+实现 PR #196（U3 T-08 + 安全复审五项收口）→ 发版 PR #197（`7566ce4`，四位版本位+双 CHANGELOG+排期移位 T-09→0.1.53/C/W/S→0.1.57–65/N/WIN→0.1.66–74）。tag `v0.1.52`@`7566ce4`；GitHub Release 公开（isDraft=false；原件下载件与本地构建 sha256 双向一致 `65fdcbc9…5cc8`，60,543,080 bytes）；publish.yml run `51031338066` success；RELEASE-PROBE 四态 PASS（②=CDN 直链传播窗 D6 旁路 registry API 面核验；④ start-then-check marker=0.1.52 净停 ok）。vince-pc 生产随升 0.1.51→0.1.52 全验：healthz ok、console 200、installed=running=latest、restart_required=false、新 `/admin/upgrade/jobs` 读面已在产线应答。本地门禁全量：bin 88/88、gateway pytest 1774+1 skipped+111 subtests、vitest 395、tsc/lint/build、e2e 128。
+
 - **安全复审追加强化**（提交后自动复审 5 项全数收口）：①备份改受管成员镜像（与 `upgrade.py backup_data_root` 同形：成员表+WAL 成对+secrets 动态成员（oauth 不入）+manifest+原子改名+fsync；跨语言成员表机械比对测试托底；消除 jobsDir 在 root 内时的自包含递归面）②请求库三态 absent/unreadable/版本——不可读 fail-closed 阻断（schema_unreadable）③目录量测超深抛错 fail-closed（磁盘按 unknown 阻断）④createJob 注册表 O_EXCL 互斥锁（同计划不同键并发恰一份在册任务；死主锁接管；并发双进程测试）⑤实例归属双源核验（launcher.json × gateway.lock 逐项相符+活进程）
 
 ## 评审与基线
