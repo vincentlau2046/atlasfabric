@@ -17,9 +17,11 @@ const path = require('node:path');
 const CLI = path.join(__dirname, 'atlasfabric.cjs');
 const JOB = '1234567890abcdef';
 
-function runCli(args) {
+function runCli(args, env = {}) {
   return new Promise((resolve) => {
-    const p = spawn(process.execPath, [CLI, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(process.execPath, [CLI, ...args], {
+      stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env },
+    });
     let out = '', err = '';
     p.stdout.on('data', (d) => { out += d; });
     p.stderr.on('data', (d) => { err += d; });
@@ -40,7 +42,7 @@ function stubGateway({ infer }) {
         res.end(JSON.stringify(obj));
       };
       if (req.url === '/healthz') return reply(200, { ok: true });
-      if (req.url === '/api/status') return reply(200, { version: '0.1.53' });
+      if (req.url === '/api/status') return reply(200, { version: '0.1.53', root: stubGateway.root });
       if (req.url === '/admin/pools/dry-run') return reply(200, { chosen: null, reason: 'no_route' });
       if (req.url === '/admin/upgrade/verify' && req.method === 'POST') {
         const parsed = JSON.parse(body || '{}');
@@ -69,6 +71,8 @@ function withStub(opts, fn) {
       const port = srv.address().port;
       const root = stubGateway.root;
       fs.writeFileSync(path.join(root, 'gateway.lock'),
+        JSON.stringify({ pid: process.pid, port, token: 'tok' }));
+      fs.writeFileSync(path.join(root, 'launcher.json'),
         JSON.stringify({ pid: process.pid, port, token: 'tok' }));
       fs.mkdirSync(path.join(root, 'upgrade-jobs'), { recursive: true });
       fs.writeFileSync(path.join(root, 'upgrade-jobs', `job-${JOB}.json`),
@@ -105,7 +109,7 @@ test('real 显式验证：授权消费 → 精确短请求 → 结果回写 ok',
     },
   }, async ({ root }) => {
     const r = await runCli(['upgrade', 'verify', '--job', JOB, '--real', '--model', 'm1',
-      '--key', 'sk-af-verify', '--root', root]);
+      '--root', root], { ATLASFABRIC_VERIFY_KEY: 'sk-af-verify' });
     assert.equal(r.status, 0, `stderr=${r.stderr}`);
     const parsed = JSON.parse(r.stdout);
     assert.equal(parsed.mode, 'real');
@@ -120,10 +124,10 @@ test('real 二次授权拒绝：exit 4 + 待复核指引在 stderr', async () =>
     infer: (res, reply) => reply(200, { id: 'chatcmpl-y', choices: [{ message: { content: 'pong' } }] }),
   }, async ({ root }) => {
     const first = await runCli(['upgrade', 'verify', '--job', JOB, '--real', '--model', 'm1',
-      '--key', 'k', '--root', root]);
+      '--root', root], { ATLASFABRIC_VERIFY_KEY: 'k' });
     assert.equal(first.status, 0);
     const second = await runCli(['upgrade', 'verify', '--job', JOB, '--real', '--model', 'm1',
-      '--key', 'k', '--root', root]);
+      '--root', root], { ATLASFABRIC_VERIFY_KEY: 'k' });
     assert.equal(second.status, 4);
     assert.match(second.stderr, /授权已消费|待复核/u);
   });
@@ -133,7 +137,7 @@ test('real 429：outcome=rate_limited 待复核 exit 3，不回退不补发', as
   await withStub({ infer: (res, reply) => reply(429, { error: { message: 'rate limited' } }) },
     async ({ root }) => {
       const r = await runCli(['upgrade', 'verify', '--job', JOB, '--real', '--model', 'm1',
-        '--key', 'k', '--root', root]);
+        '--root', root], { ATLASFABRIC_VERIFY_KEY: 'k' });
       assert.equal(r.status, 3, `stderr=${r.stderr}`);
       const parsed = JSON.parse(r.stdout);
       assert.equal(parsed.outcome, 'rate_limited');
@@ -146,9 +150,58 @@ test('real 超时：outcome=timeout 待复核 exit 3', async () => {
     infer: (res) => { /* 不应答——触发客户端超时（verify CLI 超时 2s 可注入） */ },
   }, async ({ root }) => {
     const r = await runCli(['upgrade', 'verify', '--job', JOB, '--real', '--model', 'm1',
-      '--key', 'k', '--root', root, '--timeout-ms', '800']);
+      '--root', root, '--timeout-ms', '800'], { ATLASFABRIC_VERIFY_KEY: 'k' });
     assert.equal(r.status, 3, `stderr=${r.stderr}`);
     const parsed = JSON.parse(r.stdout);
     assert.equal(parsed.outcome, 'timeout');
+  });
+});
+
+test('陈旧锁/端口复用冒充：归属核验 fail-closed，密钥零出站', async () => {
+  // 冒充者占据 gateway.lock 记录的端口，但 /api/status.root 指向别处
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'af-vstale-'));
+  let sawAuth = null;
+  const impostor = http.createServer((req, res) => {
+    if (req.url === '/api/status') {
+      sawAuth = req.headers.authorization ?? null; // 冒充者不应收到任何凭据
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ version: '0.1.53', root: '/somewhere/else' }));
+      return;
+    }
+    res.statusCode = 200; res.setHeader('content-type', 'application/json'); res.end('{}');
+  });
+  try {
+    await new Promise((r) => impostor.listen(0, '127.0.0.1', r));
+    const port = impostor.address().port;
+    fs.writeFileSync(path.join(root, 'gateway.lock'),
+      JSON.stringify({ pid: process.pid, port, token: 'tok' }));
+    fs.writeFileSync(path.join(root, 'launcher.json'),
+      JSON.stringify({ pid: process.pid, port, token: 'tok' }));
+    fs.mkdirSync(path.join(root, 'upgrade-jobs'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'upgrade-jobs', `job-${JOB}.json`),
+      JSON.stringify({ jobId: JOB, state: 'succeeded', steps: [], createdAt: 1,
+        source: { version: '0.1.52' }, target: { version: '0.1.53' } }));
+    const r = await runCli(['upgrade', 'verify', '--job', JOB, '--real', '--model', 'm1',
+      '--root', root], { ATLASFABRIC_VERIFY_KEY: 'sk-af-secret-value' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /归属不明|归属核验失败/u);
+    assert.equal(sawAuth, null, '冒充者不得收到 Authorization 头');
+  } finally { impostor.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('上游错误回显凭据形态串：stdout/stderr/账本全 [REDACTED]', async () => {
+  const secretEcho = 'oops your key sk-af-verify-secret-9x was rejected';
+  await withStub({
+    infer: (res, reply) => reply(500, { error: { message: secretEcho } }),
+  }, async ({ root }) => {
+    const r = await runCli(['upgrade', 'verify', '--job', JOB, '--real', '--model', 'm1',
+      '--root', root], { ATLASFABRIC_VERIFY_KEY: 'sk-af-verify-secret-9x' });
+    assert.equal(r.status, 3);
+    assert.equal(r.stdout.includes('sk-af-verify-secret'), false, 'stdout 无凭据');
+    assert.equal(r.stderr.includes('sk-af-verify-secret'), false, 'stderr 无凭据');
+    assert.equal(r.stdout.includes('[REDACTED]'), true, '脱敏标记在场');
+    const parsed = JSON.parse(r.stdout);
+    assert.equal(parsed.outcome, 'failed');
+    assert.equal(parsed.detail.includes('[REDACTED]'), true);
   });
 });

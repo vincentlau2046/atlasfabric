@@ -768,7 +768,7 @@ function UpgradeFlow({ target }: { target: string }) {
           {job.state === "succeeded" && (
             <>
               <p>升级完成——新网关已接管。请刷新页面核对新版本。</p>
-              <VerifyPanel jobId={job.job_id} />
+              <VerifyPanel jobId={job.job_id} targetVersion={job.target?.version ?? null} />
             </>
           )}
           {job.state === "rolled_back" && <p role="alert">已自动回退到 {job.source?.version ?? "旧版"}：旧包恢复服务，可稍后重试升级。</p>}
@@ -826,7 +826,7 @@ const verifyOutcomeLabels: Record<string, string> = {
   ok: "复核通过", rate_limited: "外部限流（待复核）", timeout: "超时（待复核，结果未知）",
   failed: "失败（待复核）",
 };
-function VerifyPanel({ jobId }: { jobId: string }) {
+function VerifyPanel({ jobId, targetVersion }: { jobId: string; targetVersion: string | null }) {
   const [synthetic, setSynthetic] = useState<{ ok: boolean; checks: Record<string, unknown> } | null>(null);
   const [rec, setRec] = useState<VerifyRec | null>(null);
   const [recLoaded, setRecLoaded] = useState(false);
@@ -843,17 +843,26 @@ function VerifyPanel({ jobId }: { jobId: string }) {
       const checks: Record<string, unknown> = { external_calls: 0 };
       let ok = true;
       try {
-        ok = ok && (await fetch("/healthz")).ok; checks.healthz = true;
+        const h = await fetch("/healthz");
+        checks.healthz = h.ok; ok = ok && h.ok;
       } catch { checks.healthz = false; ok = false; }
       try {
-        const s = await (await fetch("/api/status")).json() as { version?: string };
-        checks.status_version = s.version ?? null;
-      } catch { ok = false; }
+        const r = await fetch("/api/status");
+        const s = await r.json() as { version?: string };
+        checks.status_version = r.ok ? s.version ?? null : null;
+        // 证据核验（安全复审）：版本必须与升级目标精确一致，缺目标即不通过
+        checks.version_match = r.ok && targetVersion != null && s.version === targetVersion;
+        ok = ok && checks.version_match === true;
+      } catch { checks.version_match = false; ok = false; }
       try {
-        const d = await (await fetch("/admin/pools/dry-run", {
+        const r = await fetch("/admin/pools/dry-run", {
           method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
-        })).json();
-        checks.pools_dryrun = typeof d === "object" && d !== null;
+        });
+        const d = await r.json() as { chosen?: unknown; reason?: unknown };
+        // 已定义成功形：{chosen, reason} 双键在场且 HTTP ok
+        checks.pools_dryrun = r.ok && typeof d === "object" && d !== null
+          && "chosen" in d && "reason" in d;
+        ok = ok && checks.pools_dryrun === true;
       } catch { checks.pools_dryrun = false; ok = false; }
       if (alive) setSynthetic({ ok, checks });
       try {
@@ -865,7 +874,7 @@ function VerifyPanel({ jobId }: { jobId: string }) {
       } catch { if (alive) setRecLoaded(true); }
     })();
     return () => { alive = false; };
-  }, [jobId]);
+  }, [jobId, targetVersion]);
 
   async function runReal() {
     setError(null);
@@ -887,8 +896,13 @@ function VerifyPanel({ jobId }: { jobId: string }) {
           body: JSON.stringify({ model: model.trim(), max_tokens: 1, messages: [{ role: "user", content: "ping" }] }),
         });
         const body = await res.json().catch(() => ({})) as { id?: string; error?: { message?: string } };
+        const replyText = (body as { choices?: [{ message?: { content?: unknown } }] })
+          ?.choices?.[0]?.message?.content;
         if (res.status === 429) { outcome = "rate_limited"; detail = body?.error?.message ?? "外部限流"; } else if (!res.ok) {
           outcome = "failed"; detail = body?.error?.message ?? `HTTP ${res.status}`;
+        } else if (typeof replyText !== "string") {
+          // 2xx 但形态不符/带内错误体——fail-closed，不判通过
+          outcome = "failed"; detail = "回复形态不符（choices[0].message.content 非字符串）";
         } else { outcome = "ok"; detail = body?.id ? `请求 ${body.id}` : ""; }
       } catch (e) {
         outcome = "timeout"; detail = "结果未知（待复核）";

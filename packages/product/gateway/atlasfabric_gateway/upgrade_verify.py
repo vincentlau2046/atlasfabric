@@ -12,11 +12,35 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import time as _time
+import uuid as _uuid
 
 from . import upgrade_jobs_view
 
 _ALLOWED_OUTCOMES = ("ok", "rate_limited", "timeout", "failed")
-_JOB_ID_SHAPE = __import__("re").compile(r"^[0-9a-f]{16}$")
+_JOB_ID_SHAPE = re.compile(r"^[0-9a-f]{16}$")
+
+# 账本边界脱敏（安全复审）：上游错误文本可能回显凭据形态串——入账本前
+# 统一抹除（sk-af-* 访问密钥、Bearer 头、长十六进制 token 形）。
+_SECRET_SHAPES = re.compile(
+    r"(sk-[A-Za-z0-9._-]{6,}|Bearer\s+\S+|[A-Fa-f0-9]{32,})")
+
+
+def _redact(text: str) -> str:
+    return _SECRET_SHAPES.sub("[REDACTED]", text)
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 def _verify_path(root, job_id: str):
@@ -40,10 +64,15 @@ def grant_verify(root, body: dict) -> tuple[int, dict]:
         return 400, {"error": "bad_request", "detail": "job_id 形不符"}
     if mode not in ("synthetic", "real"):
         return 400, {"error": "bad_request", "detail": "verify mode 非法：仅 synthetic|real"}
-    # 授权绑定在册任务（FR：单次授权和任务绑定）
-    if upgrade_jobs_view.job_snapshot(
-        os.path.join(root, "upgrade-jobs", f"job-{job_id}.json")) is None:
+    # 授权绑定在册任务且升级已成功（生命周期门：终态 succeeded 才可复核；
+    # 安全复审：非成功态一律拒绝——快照是权威事实源）
+    snap = upgrade_jobs_view.job_snapshot(
+        os.path.join(root, "upgrade-jobs", f"job-{job_id}.json"))
+    if snap is None:
         return 404, {"error": "job_not_found"}
+    if mode == "real" and (not snap.get("terminal") or snap.get("state") != "succeeded"):
+        return 409, {"error": "job_not_verifiable",
+                     "detail": f"任务 {job_id} 状态 {snap.get('state')}——真实验证仅在升级成功后可发起"}
     if mode == "synthetic":
         return 200, {"job_id": job_id, "mode": mode,
                      "grant": f"syn-{job_id[:8]}"}
@@ -80,21 +109,51 @@ def record_outcome(root, body: dict) -> tuple[int, dict]:
         return 400, {"error": "bad_request", "detail": "job_id 形不符"}
     if outcome not in _ALLOWED_OUTCOMES:
         return 400, {"error": "bad_request", "detail": f"outcome 非法：{outcome}"}
-    rec = _load(root, job_id)
-    if rec is None:
-        return 409, {"error": "verify_grant_missing",
-                     "detail": f"授权记录缺失：{job_id}（真实验证须先经授权面）"}
-    if rec.get("outcome") is not None:
-        return 200, rec  # 幂等回读：已定结果不覆盖
-    rec["outcome"] = outcome
-    rec["detail"] = str(detail or "")[:300]
-    rec["resolved_at"] = __import__("time").time()
-    path = _verify_path(root, job_id)
-    tmp = f"{path}.tmp-{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(rec, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
-    return 200, rec
+    # 读/判/写全程串行（安全复审：TOCTOU 会让并发结果互相覆盖）——每任务
+    # O_EXCL 锁（死主锁接管）；迟到结果在锁内幂等回读，不改写先到判定。
+    lock_path = os.path.join(root, "upgrade-jobs", f"verify-{job_id}.lock")
+    deadline = _time.time() + 10.0
+    while True:
+        try:
+            fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            try:
+                with open(lock_path, encoding="utf-8") as f:
+                    owner_pid = int(json.load(f).get("pid", 0))
+                if not _pid_alive(owner_pid):
+                    os.unlink(lock_path)
+                    continue
+            except (OSError, ValueError):
+                pass
+            if _time.time() >= deadline:
+                return 409, {"error": "verify_busy", "detail": "结果回写进行中，稍后重试"}
+            _time.sleep(0.05)
+            continue
+        break
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid()}, f)
+        rec = _load(root, job_id)
+        if rec is None:
+            return 409, {"error": "verify_grant_missing",
+                         "detail": f"授权记录缺失：{job_id}（真实验证须先经授权面）"}
+        if rec.get("outcome") is not None:
+            return 200, rec  # 幂等回读：已定结果不覆盖
+        rec["outcome"] = outcome
+        rec["detail"] = _redact(str(detail or ""))[:300]
+        rec["resolved_at"] = _time.time()
+        path = _verify_path(root, job_id)
+        # 唯一临时名（pid+随机）+ 同目录原子替换
+        tmp = f"{path}.tmp-{os.getpid()}-{_uuid.uuid4().hex[:12]}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+        return 200, rec
+    finally:
+        try:
+            os.unlink(lock_path)
+        except OSError:
+            pass
 
 
 def verify_status(root, job_id: str):

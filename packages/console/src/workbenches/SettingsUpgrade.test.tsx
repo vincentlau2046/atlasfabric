@@ -68,7 +68,7 @@ function stubAll(opts: {
     if (path === "/admin/upgrade/jobs" && method === "POST") {
       return jsonResponse(opts.jobs ?? jobSnap(), opts.jobsStatus ?? 202);
     }
-    if (path === "/api/status") return jsonResponse({ name: "af", version: "0", started_at: "", upstreams: 0, requests_total: 0, version_note: "ok" });
+    if (path === "/api/status") return jsonResponse({ name: "af", version: "0.1.53", root: "/af-root", started_at: "", upstreams: 0, requests_total: 0 });
     if (path === "/healthz") return jsonResponse({ ok: true });
     if (path === "/admin/pools/dry-run" && method === "POST") return jsonResponse({ chosen: null, reason: "no_route" });
     if (path === "/v1/chat/completions" && method === "POST") {
