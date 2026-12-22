@@ -155,9 +155,11 @@ class PoolHealthHttpTest(unittest.TestCase):
         self.assertGreater(c1["remaining_ms"], 40_000)
         self.assertEqual(c2["state"], "healthy")
         self.assertIsNotNone(c2["last_success_at"])
-        # 池级摘要
+        # 池级摘要（R2：全排除时的可知最早机会 = 冷却候选最小剩余）
         self.assertEqual(h["summary"]["openai"]["available"], 1)
         self.assertEqual(h["summary"]["openai"]["total"], 2)
+        self.assertIsNotNone(h["summary"]["openai"]["earliest_recovery_ms"])
+        self.assertGreater(h["summary"]["openai"]["earliest_recovery_ms"], 40_000)
 
     def test_zero_drift_on_repeat_reads(self):
         self._provider("prov-401", 401)
@@ -173,7 +175,13 @@ class PoolHealthHttpTest(unittest.TestCase):
         self.assertEqual(list(ha["candidates"]), list(hb["candidates"]), "候选序稳定")
         self.assertEqual([c["state"] for c in ha["candidates"].values()],
                          [c["state"] for c in hb["candidates"].values()])
-        self.assertEqual(ha["summary"], hb["summary"], "计数无漂移")
+        # 计数无漂移（最早机会按秒递减属设计——单独断言单调不增）
+        for proto in ("openai", "anthropic"):
+            sa = dict(ha["summary"][proto]); sb = dict(hb["summary"][proto])
+            ea, eb = sa.pop("earliest_recovery_ms"), sb.pop("earliest_recovery_ms")
+            self.assertEqual(sa, sb, f"{proto} 计数无漂移")
+            if ea is not None and eb is not None:
+                self.assertLessEqual(eb, ea, f"{proto} 最早机会单调不增")
         c1a = ha["candidates"]["c1"]
         c1b = hb["candidates"]["c1"]
         self.assertLessEqual(c1b["remaining_ms"], c1a["remaining_ms"],

@@ -72,6 +72,16 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 - **排期**：本包=0.1.53（T-08/T-09 拆包后的顺延落位）；R1 建议号相应为 0.1.54（排期表已随 #197 移位登记）
 - **安全复审第二轮 6 项全数收口**：①CLI 发送凭据前对端身份核验 fail-closed（launcher.json × gateway.lock 双源相符+活进程+/api/status.root realpath 归属——陈旧锁/端口复用冒充面收口，冒充者零 Authorization 头测试）②密钥通道改 env `ATLASFABRIC_VERIFY_KEY` 或 `--key-stdin`（--key 兼容保留+stderr 迁移提示；argv 枚举面收口）③凭据形态串（sk-* / Bearer / 长 hex）在 stderr/stdout/账本边界统一 [REDACTED]（回显凭据测试）④控制台证据核验收紧（/api/status 须 ok 且版本精确对 target、dry-run 已定义形、real 2xx 形态不符 fail-closed）⑤outcome 回写读/判/写全程每任务 O_EXCL 锁串行化+唯一临时名（并发恰好一份先落、迟到不改写测试）⑥real 授权生命周期门（快照须 state=succeeded+terminal，非成功态 409 job_not_verifiable）
 - **安全复审第三轮 2 项收口**：①对端认证升级为密码学挑战——新增 GET /admin/instance/proof（nonce 的 HMAC-SHA256，密钥=锁 token；服务器只签不存），CLI 发送凭据前核验签名（自报 root 的端口复用冒充者持不了 token → 挑战失败 fail-closed 凭据零出站；GET /admin/instance 前缀纳入契约钉）②outcome 锁改 fcntl.flock 持久锁文件（内核代持、进程死亡自动释放；unlink 型接管的 compare-then-delete 竞态弃用—— 曾致 flock 落在新 inode 序列化失效的 finally-unlink 一并修正）；Node 侧 acquireRegistryLock/acquireLocks 死主接管同步改 rename 原子接管（并发接管者恰一成功）
+## 2026-12-23 R2 · T-12/13/14 故障恢复与并发验证（0.1.55 实现，vince-pc）
+
+分支 `feat/r2-concurrency-drills`（基点 6501cc2）。特征测试路线（发现违表路径先 RED——本包结论：S3 既有保护经全矩阵演练无违例，零生产语义改动）：
+
+- **T-12 并发演练**（`test_probe_concurrency_drills.py` 10 例，屏障含主线程同时放行）：同键到期越点并发 claim 恰一胜者（8 线程）；不同键独立准入；双键部分占用失败释放先前名额（第二键受阻/成功/失败/超时/抛错逐项——finish 只在双双取得后）；迟到成功不清除新冷却（代次保护，remaining>50s 断言）；恢复后重叠请求同时准入（放行不注册）；失败回写重新冷却；空闲推进多周期零探测调用
+- **T-13 故障矩阵审计**：test_pools_forward 30+ 例已全表钉（429 Retry-After 秒/HTTP-date/非法头/超上限/超预算/二次切换、5xx 同目标一次重试+耗时扣减、401 端点冷却、404 当场终止+目标键隔离、400/422/501 终止、committed 永不重放、熔断阶梯+半开；OAuth 账号联动在 server 面既有钉）；可控时钟注入既有（monotonic/sleep 参数）
+- **T-14 流式提交审计**：传输边界 committed=sent>0 + 中断原因族（client_write_failed/upstream_disconnected/premature_eof/inband_error/sse_line_overflow）已由 test_stream_accounting 等特征钉；committed 后 §6.4 不写错误信封
+- **新增（全排除可知最早机会）**：health.summary[proto].earliest_recovery_ms = 冷却候选最小剩余（无冷却→null 不虚构恢复时间）；零漂移断言排除按秒递减字段并单独断言单调不增
+- **测试**：并发演练 10 + health 18（含新增断言）；全量随 CI
+
 ### 0.1.54 发布回执（vince-pc，2026-12-23）
 
 实现 PR #202（R1 T-10/T-11）→ 发版 PR #203（`f112b1d`，四位版本位+双 CHANGELOG）。tag `v0.1.54`@`f112b1d`；GitHub Release 公开（isDraft=false）；publish.yml run `51100542984` success（服务器侧 expected_sha256 校验通过）；RELEASE-PROBE 四态 PASS（首跑 ④ 起服失败 31 试——诊断为 **/tmp inode 耗尽**（1M tmpfs 100%，tar 解包 exit 2 假失败，非制品缺陷；清理本自动化残留 327k inode 后复跑即过，教训已录 memory/tmp-inode-exhaustion-probe-fail）；复跑 ①②③④ 全齐，③ 散列 `3191e84c…81a1` 经 registry API 面核验一致）。vince-pc 生产随升 0.1.53→0.1.54 全验：healthz ok、console 200、installed=running=latest、restart_required=false、`/admin/pools/status` 新形状（pools+observed_at）在产线应答。直链 gh release download 双试 PROTOCOL_ERROR（网络抖动）——散列完整性以 publish 服务器校验+探针③ 双路径为准。
