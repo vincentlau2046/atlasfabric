@@ -19,12 +19,17 @@ const { createPlan } = require('./upgrade-plan.cjs');
 const { dbUserVersion, MANAGED_STORES } = require('./upgrade-registry.cjs');
 const { gatherPrecheckCtx } = require('./upgrade-worker.cjs');
 
+const PKG = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+const CHECKOUT_VERSION = PKG.version; // 随 checkout 派生（bump 免疫）
+const TARGET_VERSION = `0.1.${Number(PKG.version.split('.')[2]) + 1}`;
+
+
 function tmp() { return fs.mkdtempSync(path.join(os.tmpdir(), 'af-sec-')); }
 function sha256(buf) { return createHash('sha256').update(buf).digest('hex'); }
 
 function observed(dir) {
   return {
-    sourceVersion: '0.1.52', targetVersion: '0.1.53',
+    sourceVersion: CHECKOUT_VERSION, targetVersion: TARGET_VERSION,
     sourceSha256: sha256(Buffer.from('s')), targetSha256: sha256(Buffer.from('d')),
     platform: 'linux-x64', prefix: path.join(dir, 'prefix'), root: dir,
     instance: { pid: process.pid, port: 9200, token: 'tok' },
@@ -197,7 +202,7 @@ test('⑤实例归属双源核验：锁不一致或进程不在即拒', async ()
     const run = (extra = []) => new Promise((resolve) => {
       const { spawn } = require('node:child_process');
       const p = spawn(process.execPath, [CLI, 'upgrade', 'plan', '--root', dir,
-        '--target-version', '0.1.53', '--source-tgz', tgz, '--target-tgz', tgz, ...extra],
+        '--target-version', TARGET_VERSION, '--source-tgz', tgz, '--target-tgz', tgz, ...extra],
         { stdio: ['ignore', 'pipe', 'pipe'] });
       let out = '', err = '';
       p.stdout.on('data', (d) => { out += d; });

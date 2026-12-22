@@ -14,6 +14,10 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 
 const CLI = path.join(__dirname, 'atlasfabric.cjs');
+const PKG = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+const CHECKOUT_VERSION = PKG.version; // 随 checkout 派生（bump 免疫）
+const TARGET_VERSION = `0.1.${Number(PKG.version.split('.')[2]) + 1}`;
+
 
 function runCli(args) {
   return new Promise((resolve) => {
@@ -44,13 +48,13 @@ function makeFixture() {
 test('upgrade plan——输出计划面并落缓存材料（命名按版本+摘要切片）', async () => {
   const f = makeFixture();
   try {
-    const r = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', '0.1.53',
+    const r = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', TARGET_VERSION,
       '--source-tgz', f.srcTgz, '--target-tgz', f.dstTgz, '--prefix', '/tmp/af-plan-prefix']);
     assert.equal(r.status, 0, `stderr=${r.stderr}`);
     const plan = JSON.parse(r.stdout);
     assert.match(plan.plan_id, /^[0-9a-f]{64}$/);
     assert.equal(plan.confirmation, plan.plan_id, '确认串=计划标识（D1 重放绑定）');
-    assert.equal(plan.target.version, '0.1.53');
+    assert.equal(plan.target.version, TARGET_VERSION);
     assert.equal(plan.target.sha256, sha256(Buffer.from('target-payload')));
     assert.equal(plan.source.sha256, sha256(Buffer.from('source-payload')));
     assert.ok(plan.expires_at > Date.now());
@@ -67,7 +71,7 @@ test('upgrade plan——输出计划面并落缓存材料（命名按版本+摘�
 test('upgrade apply——确认通过即任务在册并推进到 failed_precheck（缺 manager 证据）', async () => {
   const f = makeFixture();
   try {
-    const p = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', '0.1.53',
+    const p = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', TARGET_VERSION,
       '--source-tgz', f.srcTgz, '--target-tgz', f.dstTgz, '--prefix', '/tmp/af-plan-prefix']);
     const plan = JSON.parse(p.stdout);
     const r = await runCli(['upgrade', 'apply', '--root', f.root, '--plan', plan.plan_id,
@@ -85,7 +89,7 @@ test('upgrade apply——确认通过即任务在册并推进到 failed_precheck
 test('upgrade apply——确认串错即拒（D1），任务不在册', async () => {
   const f = makeFixture();
   try {
-    const p = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', '0.1.53',
+    const p = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', TARGET_VERSION,
       '--source-tgz', f.srcTgz, '--target-tgz', f.dstTgz, '--prefix', '/tmp/af-plan-prefix']);
     const plan = JSON.parse(p.stdout);
     const r = await runCli(['upgrade', 'apply', '--root', f.root, '--plan', plan.plan_id,
@@ -110,7 +114,7 @@ test('upgrade apply——未知计划即拒', async () => {
 test('upgrade apply --handoff——同步在册并输出 job_id，worker 交接退出', async () => {
   const f = makeFixture();
   try {
-    const p = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', '0.1.53',
+    const p = await runCli(['upgrade', 'plan', '--root', f.root, '--target-version', TARGET_VERSION,
       '--source-tgz', f.srcTgz, '--target-tgz', f.dstTgz, '--prefix', '/tmp/af-plan-prefix']);
     const plan = JSON.parse(p.stdout);
     const r = await runCli(['upgrade', 'apply', '--root', f.root, '--plan', plan.plan_id,
