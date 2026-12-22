@@ -19,14 +19,14 @@ function jsonResponse(body: unknown, status = 200) {
 const JOBID = "1234567890abcdef";
 
 const REPORT = {
-  installed: "0.1.52", running: "0.1.52", runtime: "0.1.52", latest: "0.1.53",
+  installed: "0.1.53", running: "0.1.48", runtime: null, latest: "0.1.54",
   checked_at: 1766300000, stale: false, update_available: true, restart_required: false,
   blockers: ["compatibility_unverified", "service_manager_unverified"],
 };
 const SHEET = {
   plan_id: "a".repeat(64), confirmation: "a".repeat(64), expires_at: Date.now() + 900_000,
   source: { version: "0.1.52", sha256: "b".repeat(64) },
-  target: { version: "0.1.53", sha256: "c".repeat(64) },
+  target: { version: "0.1.54", sha256: "c".repeat(64) },
   platform: "linux-x64", prefix: "/usr/local", root: "/home/x/.atlasfabric",
   maintenance_impact: "升级期间网关排空停服", real_call_default: false,
 };
@@ -114,10 +114,10 @@ function renderSettings() {
 }
 
 async function openConfirm() {
-  await screen.findByText("0.1.53"); // npm 最新版（VersionCard 数据就位）
+  await screen.findByText("0.1.48"); // 运行网关行（报告载入防竞态标记）
   fireEvent.click(screen.getByTestId("upgrade-plan-open"));
   const confirmGo = await screen.findByTestId("upgrade-confirm-go");
-  expect(screen.getByTestId("upgrade-confirm-target").textContent).toContain("0.1.53");
+  expect(screen.getByTestId("upgrade-confirm-target").textContent).toContain("0.1.54");
   expect(screen.getByTestId("upgrade-confirm").textContent).toContain("b".repeat(12));
   expect(screen.getByTestId("upgrade-confirm").textContent).toContain("整代备份");
   expect(screen.getByTestId("upgrade-confirm").textContent).toContain("排空停服");
