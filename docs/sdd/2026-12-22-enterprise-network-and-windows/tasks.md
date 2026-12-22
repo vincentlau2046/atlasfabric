@@ -2,19 +2,19 @@
 
 [追踪矩阵](requirements.md) · [验收样本](acceptance.md) · [交付顺序](release-plan.md) · [回执](progress.md)
 
-每次只领取一节。以下路径中 G 为 packages/product/gateway/atlasfabric_gateway，测试目录为 packages/product/gateway/tests，B 为 packages/product/bin，C 为 packages/console/src。新增文件与命令均为实施目标。开工先在当前 main 定位等价入口，已有逻辑优先复用。
+每次只领取一节。每节须同时执行[补充回归](acceptance.md#补充回归)，核对阶段设计末尾的实施补充。以下路径中 G 为 packages/product/gateway/atlasfabric_gateway，测试目录为 packages/product/gateway/tests，B 为 packages/product/bin，C 为 packages/console/src。新增文件与命令均为实施目标。开工先在当前 main 定位等价入口，已有逻辑优先复用。
 
 ## T-27
 
 - [ ] RED 新建 test_egress_policy.py，固定进程环境但移除配置，断言直连。再显式 environment 要求解析 HTTPS_PROXY。用拒绝网络的桩保证纯决策。
 - [ ] GREEN 落 G/network_config.py 与 G/egress_policy.py，分开 schema、环境快照、目标规范化与选择。先按 [N1](phase-6.md#n1) 实现逐行真值表，再接只读诊断内部接口。
-- [ ] 检查损坏配置、未知模式和环境冲突不能变成隐式直连。对照 [AC-27](acceptance.md#ac-27)。本版禁止展示“代理已启用”。
+- [ ] 检查损坏配置、未知模式和环境冲突不能变成隐式直连。对照 [AC-27](acceptance.md#ac-27)。接通未支持策略的外发保护并执行 AC-27i。本版禁止展示“代理已启用”。
 
 ## T-28
 
 - [ ] RED 扩展 test_proxy_httpx.py、test_proxy_first_frame.py，使用两个外观相同、路径可区分的测试出口。先证明仅改 trust_env 无代理流量。
 - [ ] GREEN 改 G/proxy.py 的传输工厂、租约及关闭逻辑，再接 G/server.py、G/pools_http.py 全局决策和默认客户端。先普通请求，再 CONNECT 和 SSE，最后故障取消与并发切代。
-- [ ] 对照 [AC-28](acceptance.md#ac-28)。复核超时总预算、未发送证明、认证隔离与连接释放。缺 N3 归因时代理错误按保守终态处理，禁止写模型冷却。
+- [ ] 对照 [AC-28](acceptance.md#ac-28)。复核超时总预算、未发送证明、认证隔离与连接释放。按 N2 最低保护拦截尚未迁移的受影响辅助请求。缺 N3 归因时代理错误按保守终态处理，禁止写模型冷却。
 
 ## T-29
 
