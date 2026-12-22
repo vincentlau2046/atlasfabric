@@ -39,7 +39,11 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 
 - 模块：upgrade-plan.cjs（计划绑定，Mac 初稿）→ upgrade-jobs.cjs（任务持久化+前缀/根目录双锁+幂等键+意图落盘，零凭据明文）→ upgrade-executor.cjs（状态机全序迁移/committed 不可逆/续办只读/precheck）→ upgrade-drive.cjs（监督内核：断点续办零重放+失败四态分派+fatal 冒泡）→ upgrade-handlers.cjs（维护标志/整代备份含 WAL 边文件/受控 npm 写口/marker 核验/离线材料摘要试跑）→ upgrade-supervise.cjs（systemd unit 生成/独立状态目录/只读救援命令）
 - 测试：bin 全套 **58/58**（integration 6 例：AC-07 三注入全走真实 handler 链、AC-05 fatal 续办零重放、AC-03 五例+零副作用、双锁贯穿）
-- 待办：AC-05 真机 systemd 实跑（Linger 预检在案）随发版验收执行；后续 handler 真实 npm/systemtcl 注入接线已预留单写口
+- 待办：AC-05 真机 systemd 实跑（Linger 预检在案）随阶段放行双端演练执行；后续 handler 真实 npm/systemtcl 注入接线已预留单写口
+
+### 0.1.51 发布回执（vince-pc，2026-12-22）
+
+实现 PR #190（合入 `9b31dab`）→ 发版 PR #193（合入 `b851dd4`，四位版本位+双 CHANGELOG+排期行）。tag `v0.1.51`@`b851dd4`；GitHub Release 公开（isDraft=false，原件 sha256 `15b24868…9743d1` 与本地构建一致）；publish.yml run `51006148815` success；RELEASE-PROBE 四态 PASS（②=CDN 直链传播窗，D6 旁路经 registry API 面 npm pack 散列核验一致；④ start-then-check marker=0.1.51 净停 ok）。vince-pc 生产随升 0.1.50→0.1.51（官方 registry；stop→install→start）全验：healthz ok、console 200、marker 0.1.51、installed=running=latest、restart_required=false。AC-05 真机 systemd 实跑保持随阶段放行双端演练执行（本版不含）。
 
 ## 评审与基线
 
