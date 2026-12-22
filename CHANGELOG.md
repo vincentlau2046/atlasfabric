@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.56] - 2026-12-23
+
+- 产品包 0.1.56（R3 路由解释与协议兼容 T-15/16/17，#208；SDD 2026-12-20-upgrade-and-routing）：pool_summary v1 附加键（候选顺序选择代快照 attempted/blocked/skipped、逐跳 wait_ms 与切换原因固定码、retry_wait_ms/total_elapsed_ms、truncated/attempts_total 上限 64）+ 请求关联号（行 id 入列并回戳摘要 request_id）+ GET /api/requests/<id> 单行详情（受限态行骨架降级，两态 no-store）+ dry-run 预览标注 previewed_at/config_revision + 控制台轨迹展开与 dry-run 预览面（旧记录「历史未记录」兼容、当前代次对照）；协议×鉴权×流式 18 格矩阵复现 Issue #21（Q03 契约①实现完整，修复范围=0）；配置面字符串写/读双层长度钳制（120）。gateway +43 测试、vitest 410、e2e 144、product-e2e PASS。
+
 ## [0.1.55] - 2026-12-23
 
 - 产品包 0.1.55（R2 故障恢复与并发验证 T-12/13/14，#205；SDD 2026-12-20-upgrade-and-routing）：并发演练 10 例特征钉（同键越点恰一胜者/双键部分占用释放/迟到成功不清新冷却/恢复后重叠准入/空闲零探测——零生产语义改动）+ 故障矩阵与流式提交边界审计确认既有 30+ 特征钉覆盖全表 + health.summary.earliest_recovery_ms（全排除时可知最早机会，不虚构恢复时间）。

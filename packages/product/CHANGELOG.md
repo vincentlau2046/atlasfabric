@@ -2,6 +2,34 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.56（2026-12-23）（R3 路由解释与协议兼容）
+
+### 新增
+- **R3 历史轨迹（#208，SDD docs/sdd/2026-12-20-upgrade-and-routing T-15）**：
+  - pool_summary v1 附加键（无库 schema 变更，旧行缺键=历史未记录，读面不
+    补算）：candidate_order（选择代候选全序 attempted/blocked/skipped+固定码
+    reason）、retry_wait_ms、total_elapsed_ms、truncated/attempts_total（轨迹
+    上限 64 保首序）、逐跳 wait_ms（同目标重试前实际等待）与 switch（切换
+    原因固定码十值，按当时动作表分支落码）。
+  - 请求关联号：行 id 入列并回戳摘要 request_id（同事务）；新增
+    GET /api/requests/<id> 单行详情（受限态行骨架降级与列表同构，两态
+    no-store）；metrics-dictionary.md 契约登载。
+  - dry-run 预览标注 previewed_at + config_revision（零副作用语义不变）。
+  - 控制台：UsageWorkbench 轨迹展开全量渲染（当前池代次对照、差异显「配置
+    已变化」、旧记录「历史未记录」禁补算）+ PoolsWorkbench DryRunPreview
+    （预览于/代次/候选排序排除理由人话）。
+- **R3 协议与鉴权（Issue #21 复核）**：本地双面模拟上游 18 格矩阵（直发/池 ×
+  x-api-key/Bearer × 原生/桥接 × 流式/普通）——原生面按 anthropic_auth
+  （缺省 x-api-key/bearer）+ anthropic-version 恒发；桥按目标协议恒 Bearer
+  （anthropic_auth 不泄漏进桥面）；401 错误映射按入站协议+凭据零回显；未支
+  持组合明确拒绝。复现结论：Q03 契约①实现完整，修复范围=0。
+- **R3 隐私与兼容**：配置面字符串写/读双层长度钳制（120）；受限门覆盖新详情
+  端点；控制台全字段可选兼容旧网关。
+
+### 兼容
+- 无库 schema 变更（pool_summary JSON 附加键 + rowid 读出）；旧记录缺新键 =
+  历史未记录，不补算；/api/requests 行新增 id 字段（关联号，受限面同样可见）。
+
 ## 0.1.55（2026-12-23）（R2 并发验证）
 
 ### 新增
