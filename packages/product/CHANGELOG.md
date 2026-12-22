@@ -2,6 +2,28 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.53（2026-12-22）（U3 客户端复核 D3）
+
+### 新增
+- **U3 客户端复核（#199，SDD docs/sdd/2026-12-20-upgrade-and-routing T-09）**：
+  网关授权账本（POST /admin/upgrade/verify——real 即消费位：O_EXCL 先落盘
+  后请求，二次 409 且结果未知明示「待复核，禁止自动补发」；synthetic 不占
+  授权位；outcome 回写一经写入不可覆盖——迟到结果不改写待复核判定；
+  GET /admin/upgrade/verify/<id> 状态读面）；CLI `upgrade verify`——默认
+  合成三检（healthz + /api/status 版本对 + pools dry-run 零副作用选择）
+  构造性零外部模型调用，--real 经授权面后对本实例发无工具、max_tokens=1
+  短请求，429/超时/形态不符单列待复核 exit 3 不回退不补发，stdout 纯 JSON
+  诊断走 stderr；控制台 VerifyPanel——升级成功态合成验证自动运行（零外部
+  调用展示）、real 显式勾选+费用提示+密钥仅内存会话、待复核态隐藏授权入口。
+- **安全复审三轮收口**：①对端认证——launcher.json × gateway.lock 双源核验
+  + HMAC 实例挑战（GET /admin/instance/proof：nonce 签名=锁 token，端口
+  复用冒充者凭据零出站）②密钥通道 env ATLASFABRIC_VERIFY_KEY / --key-stdin
+  优先（--key 兼容+迁移提示）③凭据形态串 stderr/stdout/账本边界统一
+  [REDACTED] ④outcome 锁 fcntl.flock 持久锁文件（内核代持自动释放）+
+  Node 锁 rename 原子接管（unlink 型 compare-delete 竞态弃用）⑤real 授权
+  生命周期门（任务须 succeeded+terminal）⑥控制台证据核验（版本精确对
+  target、dry-run 已定义形、2xx 形态不符 fail-closed）。
+
 ## 0.1.52（2026-12-22）（U3 断线续查）
 
 ### 新增

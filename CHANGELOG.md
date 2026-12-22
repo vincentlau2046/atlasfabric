@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.53] - 2026-12-22
+
+- 产品包 0.1.53（U3 客户端复核 D3 · T-09，#199；SDD 2026-12-20-upgrade-and-routing）：网关单次授权账本（real 授权即消费位 O_EXCL 先落盘后请求、结果未知禁止自动补发、outcome 一经写入不可覆盖）+ CLI upgrade verify（默认合成三检零外部调用；--real 经 HMAC 实例挑战后对本实例发无工具 max_tokens=1 短请求；429/超时单列待复核）+ 控制台 VerifyPanel（成功态合成验证自动运行、real 显式勾选、待复核隐藏授权入口）+ 安全复审三轮收口（身份双源核验/HMAC 挑战、密钥 env·stdin 通道、边界脱敏、TOCTOU 串行化 flock、rename 原子接管、生命周期门）。bin 95/95；gateway 1784+111 subtests；e2e 128。
+
 ## [0.1.52] - 2026-12-22
 
 - 产品包 0.1.52（U3 断线续查 T-08，#196；SDD 2026-12-20-upgrade-and-routing）：CLI upgrade plan|apply|status（D1 确认串重放+live 漂移即拒+--handoff 交接）+网关 GET jobs(/id) 白名单快照与 POST plan|jobs 提交面（材料服务端派生、幂等复用/冲突 409）+控制台确认/结果/断线三视图（断线仅退避重读绝不重发、旧版降级 CLI 指引）+监督循环 runOnce 接线+安全复审五项收口（备份有界化/请求库三态/量测 fail-closed/注册表互斥/实例双源核验）。bin 88/88；gateway 1774+111 subtests；e2e 128。
