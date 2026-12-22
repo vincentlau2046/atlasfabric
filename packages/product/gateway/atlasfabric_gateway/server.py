@@ -737,6 +737,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         self._json(404, {"error": "job_not_found"})
                     else:
                         self._json(200, snap, headers={"Cache-Control": "no-store"})
+            elif path.startswith("/admin/upgrade/verify/"):
+                # U3 · T-09（D3）：真实验证授权账本状态读面
+                if self._guard_local():
+                    from . import upgrade_verify
+                    job_id = path.removeprefix("/admin/upgrade/verify/")
+                    rec = upgrade_verify.verify_status(root, job_id)
+                    if rec is None:
+                        self._json(404, {"error": "verify_not_found"})
+                    else:
+                        self._json(200, rec, headers={"Cache-Control": "no-store"})
             elif path == "/api/status":
                 view = config.read_effective_upstreams(root)
                 engines = config.read_engines(root)["engines"]
@@ -1193,6 +1203,28 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     self._json(400, {"error": "invalid_json"})
                     return
                 code, body = upgrade_submit.submit_job(root, payload)
+                self._json(code, body, headers={"Cache-Control": "no-store"})
+            elif path == "/admin/upgrade/verify":
+                # U3 · T-09（D3）：真实验证授权授予面——real 即消费位
+                # （O_EXCL 先落盘后请求；二次 409；结果未知明示待复核）。
+                from . import upgrade_verify
+                try:
+                    payload = json.loads(self._read_body())
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid_json"})
+                    return
+                code, body = upgrade_verify.grant_verify(root, payload)
+                self._json(code, body, headers={"Cache-Control": "no-store"})
+            elif path == "/admin/upgrade/verify/outcome":
+                # U3 · T-09（D3）：验证结果回写（一经写入不可覆盖——迟到
+                # 结果不改写待复核判定）。
+                from . import upgrade_verify
+                try:
+                    payload = json.loads(self._read_body())
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid_json"})
+                    return
+                code, body = upgrade_verify.record_outcome(root, payload)
                 self._json(code, body, headers={"Cache-Control": "no-store"})
             elif path in INFERENCE_PATHS:
                 self._handle_inference(path)

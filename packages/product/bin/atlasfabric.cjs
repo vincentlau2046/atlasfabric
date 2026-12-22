@@ -478,6 +478,112 @@ function cmdUpgradeApply(args) {
   process.exit(out.exit);
 }
 
+// U3 · T-09（D3）客户端复核：默认合成验证（零外部模型调用——healthz +
+// /api/status 版本对 + pools dry-run 零副作用选择）；--real 走授权面
+// （网关单次消费账本）后对本实例发无工具、max_tokens=1 的短请求并回写
+// 结果。stdout 只输出结果 JSON，人类诊断全部走 stderr（不污染 JSON）。
+async function cmdUpgradeVerify(args) {
+  if (!args.job) fail(2, 'upgrade verify 需要 --job <id>');
+  const root = resolveRoot(args, process.env);
+  const lock = readJson(path.join(root, 'gateway.lock'));
+  if (!Number.isInteger(lock?.port) || lock.port < 1 || lock.port > 65535) {
+    fail(1, '复核需要本数据根的网关运行中（gateway.lock 缺失或不完整）');
+  }
+  const base = `http://127.0.0.1:${lock.port}`; // D3：确认实际 base URL 指向本实例
+  const timeoutMs = Number(args['timeout-ms']) || 30000;
+  const job = readJson(path.join(root, 'upgrade-jobs', `job-${args.job}.json`));
+  if (!job) fail(1, `任务未知或不在册：${args.job}`);
+  const jget = async (p, opts = {}) => {
+    const r = await fetch(`${base}${p}`, { signal: AbortSignal.timeout(timeoutMs), ...opts });
+    return r;
+  };
+  if (!args.real) {
+    // 合成验证：零外部模型流量（检查面本身不含任何 /v1 出口请求）
+    const checks = { external_calls: 0 };
+    let ok = true;
+    try {
+      const h = await jget('/healthz');
+      checks.healthz = h.ok;
+      ok = ok && h.ok;
+    } catch (e) { checks.healthz = false; ok = false; checks.healthz_err = String(e.message ?? e); }
+    try {
+      const s = await (await jget('/api/status')).json();
+      checks.status_version = s.version ?? null;
+      checks.version_match = s.version === job.target?.version;
+      ok = ok && checks.version_match === true;
+    } catch (e) { checks.version_match = false; ok = false; checks.status_err = String(e.message ?? e); }
+    try {
+      const d = await (await jget('/admin/pools/dry-run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
+      checks.pools_dryrun = typeof d === 'object' && d !== null;
+      ok = ok && checks.pools_dryrun;
+    } catch (e) { checks.pools_dryrun = false; ok = false; checks.dryrun_err = String(e.message ?? e); }
+    const outcome = ok ? 'ok' : 'failed';
+    process.stderr.write(`合成验证（零外部调用）：${outcome}\n`);
+    process.stdout.write(`${JSON.stringify({ job_id: args.job, mode: 'synthetic', outcome, checks, retry: false }, null, 2)}\n`);
+    process.exit(ok ? 0 : 3);
+  }
+  // 真实验证：授权面（单次消费，网关账本）
+  const grantRes = await jget('/admin/upgrade/verify', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ job_id: args.job, mode: 'real' }),
+  });
+  if (grantRes.status === 409) {
+    const body = await grantRes.json().catch(() => ({}));
+    fail(4, `授权拒绝：${body.detail ?? body.error ?? 'verify_already_consumed'}`);
+  }
+  if (!grantRes.ok) fail(1, `授权面不可用：HTTP ${grantRes.status}`);
+  const grant = await grantRes.json();
+  process.stderr.write(`授权已消费（单次）：${grant.grant}\n`);
+  // 短请求：无工具、无会话持久化、max_tokens=1、单条用户消息
+  const inferStart = Date.now();
+  let outcome = 'failed', reply = null, requestId = null, detail = '';
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${args.key ?? ''}` },
+      body: JSON.stringify({ model: args.model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 429) {
+      outcome = 'rate_limited';
+      detail = `外部限流（429）${body?.error?.message ? `：${body.error.message}` : ''}`;
+    } else if (!res.ok) {
+      outcome = 'failed';
+      detail = `HTTP ${res.status}${body?.error?.message ? `：${body.error.message}` : ''}`;
+    } else {
+      reply = body?.choices?.[0]?.message?.content ?? null;
+      requestId = body?.id ?? null;
+      if (typeof reply !== 'string') {
+        outcome = 'failed';
+        detail = '回复形态不符（choices[0].message.content 非字符串）';
+      } else {
+        outcome = 'ok';
+        detail = `耗时 ${Date.now() - inferStart}ms`;
+      }
+    }
+  } catch (e) {
+    if (e?.name === 'TimeoutError' || /timeout|abort/i.test(String(e.message ?? e))) {
+      outcome = 'timeout'; // 结果未知态：禁止自动补发，单列待复核
+      detail = `上游 ${timeoutMs}ms 无响应`;
+    } else {
+      outcome = 'failed';
+      detail = String(e.message ?? e);
+    }
+  }
+  await jget('/admin/upgrade/verify/outcome', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ job_id: args.job, outcome, detail }),
+  }).catch(() => {});
+  process.stderr.write(`真实验证结果：${outcome}（${detail}）\n`);
+  process.stdout.write(`${JSON.stringify({
+    job_id: args.job, mode: 'real', outcome, retry: false,
+    ...(reply !== null ? { reply } : {}), ...(requestId ? { request_id: requestId } : {}),
+    detail,
+  }, null, 2)}\n`);
+  process.exit(outcome === 'ok' ? 0 : 3);
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const args = parseArgs(rest);
@@ -490,6 +596,7 @@ async function main() {
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'status') return cmdUpgradeStatus(args);
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'plan') return cmdUpgradePlan(args);
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'apply') return cmdUpgradeApply(args);
+  if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'verify') return cmdUpgradeVerify(args);
   if (cmd === 'init') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'init', ...raw], raw);
   if (cmd === 'config') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'config', ...raw], raw);
   // 块12 O6 S3：托盘伴侣 CLI（tray=独立托盘/open=打开控制台）——python 侧

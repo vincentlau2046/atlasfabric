@@ -61,6 +61,16 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 
 - **安全复审追加强化**（提交后自动复审 5 项全数收口）：①备份改受管成员镜像（与 `upgrade.py backup_data_root` 同形：成员表+WAL 成对+secrets 动态成员（oauth 不入）+manifest+原子改名+fsync；跨语言成员表机械比对测试托底；消除 jobsDir 在 root 内时的自包含递归面）②请求库三态 absent/unreadable/版本——不可读 fail-closed 阻断（schema_unreadable）③目录量测超深抛错 fail-closed（磁盘按 unknown 阻断）④createJob 注册表 O_EXCL 互斥锁（同计划不同键并发恰一份在册任务；死主锁接管；并发双进程测试）⑤实例归属双源核验（launcher.json × gateway.lock 逐项相符+活进程）
 
+## 2026-12-22 U3 · T-09 客户端复核 D3（0.1.53 实现，vince-pc）
+
+分支 `feat/upgrade-verify`（基点 7566ce4）。FR-09/AC-09 全链落地：
+
+- **网关授权面**（`upgrade_verify.py`，与任务目录同源账本 verify-<jobId>.json）：POST /admin/upgrade/verify（real 即消费位——O_EXCL 先落盘后请求，二次 409 verify_already_consumed 且结果未知时明示「待复核，禁止自动补发」；synthetic 不占授权位可重复）+ POST /admin/upgrade/verify/outcome（一经写入不可覆盖——迟到结果不改写待复核判定）+ GET /admin/upgrade/verify/<id> 状态读面；授权绑定在册任务（job 缺失 404）；提交面 real 拒绝语同步更新（验证改在成功后单次授权发起）
+- **CLI**：`atlasfabric upgrade verify --job <id> [--real --model --key --timeout-ms]`——默认合成验证三检（healthz + /api/status 版本对 + pools dry-run 零副作用选择），构造性零外部模型调用；--real 经授权面后对本实例（base URL 恒取 gateway.lock 回环）发无工具、max_tokens=1、单条用户消息短请求；429→rate_limited、超时→timeout（结果未知）、形态不符→failed，全部单列待复核 exit 3，不回退不补发；stdout 只输出结果 JSON（诊断全走 stderr）
+- **控制台**：升级成功态内嵌 VerifyPanel——合成验证自动运行并展示「零外部模型调用」；real 面板显式勾选（费用提示）+ 密钥仅内存会话；已授权未定结果展示待复核禁补发提示且不再出授权入口
+- **测试**：bin **93/93**（verify CLI 5：默认三检/单次授权回写/二次拒绝/429/超时）；gateway 新增 verify HTTP **6**（单次消费/合成不占位/形状校验/幂等不覆盖/无授权 409/404 形）+ 契约测试全绿（/admin/upgrade/verify 三行登载）；console vitest **399**（VerifyPanel 4：合成零外部断言、real 短请求单次断言、待复核禁补发、409 冲突零 /v1）；tsc/lint/build、e2e **128**
+- **排期**：本包=0.1.53（T-08/T-09 拆包后的顺延落位）；R1 建议号相应为 0.1.54（排期表已随 #197 移位登记）
+
 ## 评审与基线
 
 - Mac fabric-main 已审 b16e4a6，总体同意进入实施，指出监督状态目录隔离和 Linux 脱离发起端两项放行前置。修订内容已落阶段一方案，待复核。
