@@ -52,7 +52,10 @@ _POOL_SUMMARY_TARGET_KEYS = frozenset({
 _POOL_SUMMARY_ATTEMPT_KEYS = frozenset({
     "ordinal", "candidate_id", "route", "status", "error", "committed",
     "ok", "admitted", "duration_ms", "stream", "ttft_ms", "tokens_in",
-    "tokens_out", "usage_known", "wait_ms", "switch"})
+    "tokens_out", "usage_known", "wait_ms", "switch",
+    # C1 · T-18（0.1.57）：计量随行字段——缓存分列（评审 C1-1）+ 供应方/
+    # 实际模型身份（计量投影数据源）。
+    "cache_read", "cache_creation", "provider", "physical_model"})
 _POOL_SUMMARY_ORDER_KEYS = frozenset({
     "candidate_id", "disposition", "reason"})
 
@@ -113,6 +116,31 @@ CREATE TABLE IF NOT EXISTS requests (
 )
 """
 
+# C1 · T-18 计量明细（FR-18，0.1.57）：每次真实发送一条（候选跳过不计费）。
+# 去重=UNIQUE(request_id, ordinal)+INSERT OR IGNORE（幂等=同投影重放——迁移
+# 回填/写重试不叠加；跨行不合并：两次 record() 即两个真实请求两个 rowid）。
+# tokens_in 跨协议恒为总输入（含 cache_read+cache_creation）；缓存分列不压扁
+# （评审 C1-1：Anthropic cache_creation 写价 ≠ cache_read 读价，压扁则 C2
+# 定价永久错估）。usage 未知行 tokens 置 NULL（区分已知零；旧行缺证据=未知，
+# 列缺省 0 非证据——评审 C1-2）。清理与 requests 行同事务（forget）。
+_REQUEST_ATTEMPTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS request_attempts (
+  request_id INTEGER NOT NULL,
+  ordinal INTEGER NOT NULL,
+  ts TEXT,
+  provider TEXT,
+  actual_model TEXT,
+  tokens_in INTEGER,
+  cache_read INTEGER,
+  cache_creation INTEGER,
+  tokens_out INTEGER,
+  usage_known INTEGER NOT NULL DEFAULT 0,
+  unknown_reason TEXT,
+  truncated INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(request_id, ordinal)
+)
+"""
+
 # 有序迁移表：(目标 user_version, 待加列, 列类型)。ALTER 非幂等 → 执行前按 table_info 判列存在。
 _MIGRATION_COLUMNS: list[tuple[int, str, str]] = [
     (2, "ttft_ms", "INTEGER"),
@@ -141,10 +169,78 @@ _MIGRATION_INDEXES: list[tuple[int, str]] = [
 ]
 
 
+# C1 · T-18 计量行读沿白名单（S3f 同纪律：越形键不外泄）。
+_METERING_ROW_KEYS = frozenset({
+    "request_id", "ordinal", "ts", "provider", "actual_model",
+    "tokens_in", "cache_read", "cache_creation", "tokens_out",
+    "usage_known", "unknown_reason", "truncated"})
+
+# C1：流中断族错误码（尝试已真实发送但响应未完整——用量证据缺失归此因）。
+_STREAM_INTERRUPT_ERRORS = frozenset({
+    "premature_eof", "upstream_disconnected", "client_write_failed",
+    "inband_error"})
+
+_METERING_STR_CAP = 120
+
+
+def _meter_cap(value):
+    if not isinstance(value, str):
+        return value
+    return value if len(value) <= _METERING_STR_CAP else value[:_METERING_STR_CAP]
+
+
+def _metering_rows_for(rid: int, ts: str, summary, *, truncated=None) -> list[dict]:
+    """C1 · T-18（FR-18）写时投影：pool_summary → 计量行列表。
+
+    - 只有 admitted=True 的尝试入账（候选跳过不计费）；
+    - 序号**原样用不重编号**（Mac 交接面钉 B：摘要 ordinal 含未准入占位
+      序号——去重键语义=摘要尝试序，缺序/畸形行不可靠识别 → 丢弃该行，
+      聚合面按未知缺省，不得重编号伪造键）；
+    - usage_known=True → tokens 照抄（全零=已知零）；False/缺席 → tokens
+      全 NULL + unknown_reason（流中断族=stream_no_tail，其余=no_usage_
+      evidence）——列缺省 0 非证据（评审 C1-2）；
+    - summary.truncated → 全部计量行 truncated=1（覆盖不全标注，评审 C1-7）。
+    """
+    rows: list[dict] = []
+    if not isinstance(summary, dict):
+        return rows
+    if truncated is None:
+        truncated = bool(summary.get("truncated"))
+    trunc_flag = 1 if truncated else 0
+    for a in summary.get("attempts") or []:
+        if not isinstance(a, dict) or not a.get("admitted"):
+            continue   # 候选跳过不计费（FR-18）
+        ordinal = a.get("ordinal")
+        if not isinstance(ordinal, int) or isinstance(ordinal, bool) or ordinal <= 0:
+            continue   # 序号不可靠 → 不入账不重编号（钉 B；聚合面未知缺省）
+        known = bool(a.get("usage_known"))
+        if known:
+            unknown_reason = None
+            tokens = (a.get("tokens_in"), a.get("cache_read"),
+                      a.get("cache_creation"), a.get("tokens_out"))
+        else:
+            err = a.get("error")
+            unknown_reason = ("stream_no_tail" if err in _STREAM_INTERRUPT_ERRORS
+                              else "no_usage_evidence")
+            tokens = (None, None, None, None)
+        rows.append({
+            "request_id": rid, "ordinal": ordinal, "ts": ts,
+            "provider": _meter_cap(a.get("provider")),
+            "actual_model": _meter_cap(a.get("physical_model")),
+            "tokens_in": tokens[0], "cache_read": tokens[1],
+            "cache_creation": tokens[2], "tokens_out": tokens[3],
+            "usage_known": 1 if known else 0,
+            "unknown_reason": unknown_reason, "truncated": trunc_flag,
+        })
+    return rows
+
+
 class RequestLog:
-    SCHEMA_VERSION = 7
+    SCHEMA_VERSION = 8
 
     def __init__(self, db_path: Path):
+        # C1 · T-18：计量明细写失败计数（fail-visible 旗标，评审 C1-4）
+        self._metering_failures = 0
         # mode 0700：RequestLog 早于根布局初始化构造时父目录仍受控（正常流 data/ 已由
         # 布局层 0700 建好，此处只兜底）。
         db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -152,6 +248,7 @@ class RequestLog:
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         with self._write_lock:
             self._conn.execute(_SCHEMA)
+            self._conn.execute(_REQUEST_ATTEMPTS_SCHEMA)
             self._migrate()
             self._conn.commit()
         # 加固（0.1.10 ③）：请求元数据账与 data/ 同隐私类——文件本体 0600
@@ -175,6 +272,10 @@ class RequestLog:
                     self._conn.execute(f"ALTER TABLE requests ADD COLUMN {column} {decltype}")
             for target, stmt in _MIGRATION_INDEXES:
                 self._conn.execute(stmt)
+            # C1（0.1.57 v8）：计量明细表——CREATE IF NOT EXISTS 幂等；存量库
+            # 旧行不回填（读面按无明细=未知分支，与 AC-18 旧行语义一致——评审
+            # C1-5：避免迁移期全量解析 JSON）。
+            self._conn.execute(_REQUEST_ATTEMPTS_SCHEMA)
             self._conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
         except BaseException:
             self._conn.rollback()
@@ -203,11 +304,12 @@ class RequestLog:
                provider: str | None = None,
                direction: str | None = None) -> None:
         with self._write_lock:
+            ts = now_iso()
             cur = self._conn.execute(
                 "INSERT INTO requests (ts, route, model, upstream, status, duration_ms, request_bytes, response_bytes, error,"
                 " ttft_ms, tokens_in, tokens_in_cached, tokens_out, key_name, pool_summary, provider, direction) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (now_iso(), route, model, upstream, int(status), int(duration_ms),
+                (ts, route, model, upstream, int(status), int(duration_ms),
                  int(request_bytes), int(response_bytes), error,
                  None if ttft_ms is None else self._clamp_token(ttft_ms),
                  self._clamp_token(tokens_in), self._clamp_token(tokens_in_cached),
@@ -216,6 +318,7 @@ class RequestLog:
                  if pool_summary is not None else None,
                  provider, direction),
             )
+            meter_rows: list[dict] = []
             if pool_summary is not None:
                 # R3 · T-15：请求关联号回戳——摘要内 request_id = 行 id（同源
                 # 跳转主键；同事务回写，落账原子）。
@@ -224,6 +327,44 @@ class RequestLog:
                 self._conn.execute(
                     "UPDATE requests SET pool_summary = ? WHERE rowid = ?",
                     (json.dumps(stamped, ensure_ascii=False), cur.lastrowid))
+                # C1 · T-18：计量明细同事务投影（评审 C1-4：与行同生共死，
+                # 失败面一致；写入失败仅影响统计完整性，不扰推理）。
+                meter_rows = _metering_rows_for(cur.lastrowid, ts, stamped)
+            elif (tokens_in or 0) > 0 or (tokens_out or 0) > 0:
+                # C1 · T-18：直连行按一次尝试（评审 C1-8：ordinal 钉 1）——
+                # 仅 token 证据在场的行投影（未实发的 401/no_route 不冒认
+                # 计量事件；无证据行聚合面 coverage=None=未知，诚实缺省）。
+                meter_rows = [{
+                    "request_id": cur.lastrowid, "ordinal": 1, "ts": ts,
+                    "provider": _meter_cap(provider),
+                    "actual_model": _meter_cap(model),
+                    "tokens_in": self._clamp_token(tokens_in),
+                    "cache_read": None, "cache_creation": None,
+                    "tokens_out": self._clamp_token(tokens_out),
+                    "usage_known": 1, "unknown_reason": None, "truncated": 0,
+                }]
+            for m in meter_rows:
+                # C1-4 定稿（Mac 交接面）：计量写入=主记录后独立 try——明细
+                # 失败不回丢 requests 行（只影响统计完整性），fail-visible
+                # 计数器+告警（评审 C1-4「失败必须可见」）；去重=UNIQUE+
+                # OR IGNORE（幂等重放不叠加）。
+                try:
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO request_attempts "
+                        "(request_id, ordinal, ts, provider, actual_model, tokens_in,"
+                        " cache_read, cache_creation, tokens_out, usage_known,"
+                        " unknown_reason, truncated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (m["request_id"], m["ordinal"], m["ts"], m["provider"],
+                         m["actual_model"],
+                         None if m["tokens_in"] is None else self._clamp_token(m["tokens_in"]),
+                         None if m["cache_read"] is None else self._clamp_token(m["cache_read"]),
+                         None if m["cache_creation"] is None else self._clamp_token(m["cache_creation"]),
+                         None if m["tokens_out"] is None else self._clamp_token(m["tokens_out"]),
+                         m["usage_known"], m["unknown_reason"], m["truncated"]))
+                except sqlite3.Error:
+                    self._metering_failures += 1
+                    _log.warning("计量明细写入失败（仅影响统计完整性；累计 %d）",
+                                 self._metering_failures)
             self._conn.commit()
 
     def total(self) -> int:
@@ -282,6 +423,88 @@ class RequestLog:
                 " FROM requests WHERE rowid = ?", (rid,))
             row = cur.fetchone()
         return self._row_to_dict(row) if row is not None else None
+
+    # ---- C1 · T-18 计量面（FR-18）----
+
+    _METER_COLS = ("request_id", "ordinal", "ts", "provider", "actual_model",
+                   "tokens_in", "cache_read", "cache_creation", "tokens_out",
+                   "usage_known", "unknown_reason", "truncated")
+
+    def attempts_of(self, request_id: int) -> list[dict]:
+        """单请求计量行（读沿白名单投影；ordinal 升序；无明细=空表）。"""
+        try:
+            rid = int(request_id)
+        except (TypeError, ValueError):
+            return []
+        with self._write_lock:
+            cur = self._conn.execute(
+                "SELECT " + ", ".join(self._METER_COLS) +
+                " FROM request_attempts WHERE request_id = ? ORDER BY ordinal ASC",
+                (rid,))
+            rows = [dict(zip(self._METER_COLS, r)) for r in cur.fetchall()]
+        out = []
+        for m in rows:
+            clean = {k: v for k, v in m.items() if k in _METERING_ROW_KEYS}
+            for k in ("provider", "actual_model", "unknown_reason"):
+                clean[k] = _meter_cap(clean.get(k))
+            out.append(clean)
+        return out
+
+    def metering_coverage(self, request_id: int) -> dict:
+        """计量覆盖判定：known=None（无明细=证据缺失面，旧行/未实发行）；
+        True（全部已知）；False（任一未知）。附 known/unknown/total 计数。"""
+        rows = self.attempts_of(request_id)
+        if not rows:
+            return {"known": None, "known_rows": 0, "unknown_rows": 0,
+                    "total": 0}
+        known_n = sum(1 for r in rows if r.get("usage_known") == 1)
+        return {"known": known_n == len(rows), "known_rows": known_n,
+                "unknown_rows": len(rows) - known_n, "total": len(rows)}
+
+    def reproject_attempts(self, request_id: int, summary) -> int:
+        """同投影重放（幂等）：迁移回填/写重试形——OR IGNORE 不叠加金额
+        （AC-18「重复提交同一记录两次」的操作定义）。返回现存行数。
+        （计数用同锁内直查——attempts_of 会再取非重入锁，锁内禁互调。）"""
+        try:
+            rid = int(request_id)
+        except (TypeError, ValueError):
+            return 0
+        with self._write_lock:
+            row = self._conn.execute(
+                "SELECT ts FROM requests WHERE rowid = ?", (rid,)).fetchone()
+            if row is None:
+                return 0
+            for m in _metering_rows_for(rid, row[0], summary):
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO request_attempts "
+                    "(request_id, ordinal, ts, provider, actual_model, tokens_in,"
+                    " cache_read, cache_creation, tokens_out, usage_known,"
+                    " unknown_reason, truncated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (m["request_id"], m["ordinal"], m["ts"], m["provider"],
+                     m["actual_model"],
+                     None if m["tokens_in"] is None else self._clamp_token(m["tokens_in"]),
+                     None if m["cache_read"] is None else self._clamp_token(m["cache_read"]),
+                     None if m["cache_creation"] is None else self._clamp_token(m["cache_creation"]),
+                     None if m["tokens_out"] is None else self._clamp_token(m["tokens_out"]),
+                     m["usage_known"], m["unknown_reason"], m["truncated"]))
+            self._conn.commit()
+            cur = self._conn.execute(
+                "SELECT COUNT(*) FROM request_attempts WHERE request_id = ?",
+                (rid,))
+            return int(cur.fetchone()[0])
+
+    def forget(self, request_id: int) -> None:
+        """C1 清理联动原语：requests 行与计量明细同事务删除（删行后明细
+        零残留；不启用 FK——仓内手工删惯例，评审 C1-6）。"""
+        try:
+            rid = int(request_id)
+        except (TypeError, ValueError):
+            return
+        with self._write_lock:
+            self._conn.execute("DELETE FROM requests WHERE rowid = ?", (rid,))
+            self._conn.execute(
+                "DELETE FROM request_attempts WHERE request_id = ?", (rid,))
+            self._conn.commit()
 
     def window_rows(self, from_ts: str | None) -> list[dict]:
         """按窗口起点取行（from_ts=None → 全历史），供 /api/metrics 聚合。"""
