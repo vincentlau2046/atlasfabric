@@ -2,6 +2,43 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.59（2026-12-23）（C3 预算）
+
+### 新增
+- **C3 预算与核对（#218，SDD docs/sdd/2026-12-20-upgrade-and-routing
+  T-20/FR-20/AC-20）**：
+  - `config/budgets.json` 金额阈值域：CAS 全量替换（可变现行配置——阈值
+    变更即时生效下次聚合）；条目 (provider,currency,window) 唯一，
+    threshold 字符串形 Decimal 有限非负（=0 恒 reached）、窗口白名单
+    {24h,7d,30d}、币种 ISO 大写三字母、"*" 通配显式拒；
+    `display_enabled` 默认 false（仅控制台金额展示开关，token 预警不受
+    影响）；**提示不参与选路**（D5 裁决）。
+  - GET/PUT /admin/costs/budgets（PUT=_guard_local CAS；400 invalid_config
+    / 409 返回当前代；threshold 唯一管理读门）。
+  - GET /api/metrics/costs 窗口成本聚合（读时直和，金额不落库）：四态
+    status（reached≥阈值/incomplete<阈值且有未知项/unset 无阈值/ok<阈值
+    且证据完整）；分原因计数两级口径（组级=币种平行视图；顶层=尝试级
+    唯一分类禁叠加）；供应方级证据缺口传播（未定价笔归属币种不可知，
+    附着供应方全部币种组）；legacy_unattributed_requests（旧行不归属不
+    推算）；coverage_incomplete（日志覆盖语义）+ metering_failures_total；
+    窗口独立枚举未知值 400（显式预算语义不静默回退）；as_of 显式可选
+    （分页/汇总共用同一截止时点）；受限态=providers 面先例（窗口级骨架
+    +restricted_sections:["by_currency"]，组身份/金额/status/threshold
+    整组进凭据门）；聚合不携带账号/密钥/原始请求/错误文本。
+  - UsageWorkbench「成本核对」卡（独立滚动窗 {24h,7d,30d} 与顶部自然窗
+    段分离）：display_enabled=false 只显未开启提示；受限态钥匙引导；
+    分币种表（金额字符串直显/四态徽章/分原因计数）+ 覆盖注脚。预算
+    编辑面仍 CLI/API（W 块前限制同 C2-1）。
+- 两端评审：整体层通过（2 Minor 本 PR 收：顶层计数尝试级唯一分类 C3-F +
+  coverage 语义收窄 C3-G）；Mac 交接面同意合入（Important T20-X2 路线 a
+  收口，双席对齐注记 2→1 断言口径）。
+
+### 兼容
+- **零 schema 变更**（D2 判定）：预算在配置面、聚合读时派生不落库——
+  旧版忽略 budgets.json，budget_warning token 口径原样（AC-20）；回退
+  保留 budgets.json 与聚合面语义。T19-X1「按原因统计笔数」随本版聚合面
+  交付（顶层尝试级唯一口径）。
+
 ## 0.1.58（2026-12-23）（C2 价目）
 
 ### 新增

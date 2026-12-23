@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.59] - 2026-12-23
+
+- 产品包 0.1.59（C3 预算 T-20，#218；SDD 2026-12-20-upgrade-and-routing 阶段三）：`config/budgets.json` 金额阈值域（(provider,currency,window) 独立 CAS，threshold 字符串形 Decimal，display_enabled 仅展示开关，提示不参与选路——D5 裁决）+ GET/PUT /admin/costs/budgets（400/409 语义）+ GET /api/metrics/costs（读时直和聚合：四态 reached/incomplete/unset/ok、分原因计数两级口径（组级币种视图/顶层尝试级唯一分类）、供应方级证据缺口传播、legacy 旧行不归属、coverage_incomplete 日志覆盖语义；窗口 {24h,7d,30d} 独立枚举未知值 400、as_of 显式共用截止时点；受限态=providers 面先例骨架）+ UsageWorkbench 成本核对卡（独立滚动窗三段，编辑面仍 CLI/API）。零 schema 变更。两端评审（整体层通过 2 Minor 收口；Mac 交接面同意合入 Important T20-X2 路线 a 收口）；gateway +27 测试全量 1908、console vitest +4 全量 414。
+
 ## [0.1.58] - 2026-12-23
 
 - 产品包 0.1.58（C2 价目 T-19，#215；SDD 2026-12-20-upgrade-and-routing 阶段三）：`config/prices.json` 版本化价目（CAS 全量替换；区间键=provider/model/币种×起点左闭右开——显式穿插重叠拒绝、相邻与开放末端接续允许、已写入区间（键+起点）值不可变=修正以新增更正区间表达，D5 裁决）+ `pricing.value_event` 读时估值（三价公式写价≠读价 /1e6；缺价只阻断非零分量、非零缺价=整笔空+指名列；usage_unknown 直通 C1 原因；已知零估 0；Decimal 字符串形全程）+ GET/PUT /admin/prices（PUT=_guard_local CAS）+ /api/requests/<id> 明细态 cost.attempts[]（逐计量行×价目在册币种，按币种独立核对）。零 schema 变更（D2：价目在配置面不入库）。两端评审（整体层同意无 Important、Mac 交接面同意合入三钉全落实）；gateway +21 测试。
