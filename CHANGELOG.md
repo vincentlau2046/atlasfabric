@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.57] - 2026-12-23
+
+- 产品包 0.1.57（C1 计量 T-18，#212；SDD 2026-12-20-upgrade-and-routing 阶段三）：`request_attempts` 计量明细表（schema v8——每次真实发送一条，UNIQUE(request_id, ordinal) 幂等去重；跳过不计费、失败尝试保留上游用量、流中断/缺证据=unknown 区分已知零、摘要截断标注覆盖不全）+ 缓存分列不压扁（Anthropic cache_creation 写价与 cache_read 读价分列，obs.parse_usage_detail/scanner result_detail，tokens_in 恒总输入）+ 直连行 token 证据在场才投影 ordinal=1 + 计量写入主记录后独立 try+失败计数器（fail-visible）+ forget 行明细同事务清理。两端评审（整体层有保留同意 8 项全采纳；Mac 交接面同意实施两钉全吸收）；R3 双端验收 31/31 PASS；D5=版本化价目+预算提示（#211）。
+
 ## [0.1.56] - 2026-12-23
 
 - 产品包 0.1.56（R3 路由解释与协议兼容 T-15/16/17，#208；SDD 2026-12-20-upgrade-and-routing）：pool_summary v1 附加键（候选顺序选择代快照 attempted/blocked/skipped、逐跳 wait_ms 与切换原因固定码、retry_wait_ms/total_elapsed_ms、truncated/attempts_total 上限 64）+ 请求关联号（行 id 入列并回戳摘要 request_id）+ GET /api/requests/<id> 单行详情（受限态行骨架降级，两态 no-store）+ dry-run 预览标注 previewed_at/config_revision + 控制台轨迹展开与 dry-run 预览面（旧记录「历史未记录」兼容、当前代次对照）；协议×鉴权×流式 18 格矩阵复现 Issue #21（Q03 契约①实现完整，修复范围=0）；配置面字符串写/读双层长度钳制（120）。gateway +43 测试、vitest 410、e2e 144、product-e2e PASS。
