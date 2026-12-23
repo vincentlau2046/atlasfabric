@@ -59,9 +59,13 @@ def value_event(*, provider: str, model: str, currency: str,
                 usage_known: bool | None, unknown_reason: str | None,
                 ts: str, prices: dict[str, Any] | None) -> dict[str, Any]:
     """对单条请求用量做读时估值。返回 {amount, currency, price_version,
-    missing}；amount 为精确十进制字符串或 None（missing 指名原因）。"""
+    missing, clamped}；amount 为精确十进制字符串或 None（missing 指名原因）；
+    price_version=估值所用**价目文件 revision**（区间命中时点价的载体文件
+    版本，非条目级序号——区间不可变，条目无独立版本号）；clamped=普通输入
+    分量被钳 0（tokens_in < read+creation 的上游报数异常，显式可见不静默）。"""
     out: dict[str, Any] = {"amount": None, "currency": currency,
-                           "price_version": None, "missing": None}
+                           "price_version": None, "missing": None,
+                           "clamped": False}
     if usage_known is not True:
         # 已知零≠未知（C1 纪律同构）：未知直通 C1 原因，不装懂不重推导
         out["missing"] = f"usage_unknown:{unknown_reason or 'no_usage_evidence'}"
@@ -75,12 +79,13 @@ def value_event(*, provider: str, model: str, currency: str,
         out["missing"] = "input"
         return out
     out["price_version"] = revision
-    # 普通输入分量钳非负：C1 语义 tokens_in ≥ read+creation 应恒成立，防御
-    # 上游报数异常时公式出负额（文档化行为，不静默改数）
-    normal = max(int(tokens_in or 0) - int(cache_read or 0)
-                 - int(cache_creation or 0), 0)
+    # 普通输入分量钳非负：C1 语义 tokens_in ≥ read+creation 应恒成立；违反
+    # 即上游报数异常——钳 0 防负额且 clamped=True 显式可见（评审 nit，不静默）
+    raw_normal = int(tokens_in or 0) - int(cache_read or 0) \
+        - int(cache_creation or 0)
+    out["clamped"] = raw_normal < 0
     counts = {
-        "tokens_in_minus_cache": normal,
+        "tokens_in_minus_cache": max(raw_normal, 0),
         "cache_read": int(cache_read or 0),
         "cache_creation": int(cache_creation or 0),
         "tokens_out": int(tokens_out or 0),

@@ -196,6 +196,13 @@ class ValueEventTest(unittest.TestCase):
         self.assertIsNone(v["amount"])
         self.assertEqual(v["missing"], "usage_unknown:stream_no_tail")
 
+    def test_clamped_normal_visible_on_anomalous_usage(self):
+        """评审 nit：tokens_in < read+creation 的报数异常 → 普通分量钳 0 且
+        clamped=True 显式可见（不静默改数）：(0×2 + 400×1 + 100×4)/1e6。"""
+        v = self.value(tin=100, read=400)
+        self.assertEqual(v["amount"], "0.0008")
+        self.assertIs(v["clamped"], True)
+
     def test_known_zero_valued_zero(self):
         """已知零（usage_known=1 全零）→ 估 0（已知零≠未知，C1 纪律同构）。"""
         v = self.value(tin=0, read=0, creation=0, out=0)

@@ -93,7 +93,9 @@
 - **读时估值 `cost.attempts[]`**（0.1.58 C2 · T-19，仅明细态）：逐计量行按其
   自身时点匹配 `config/prices.json` 价目区间（键=provider/actual_model/币种，
   UTC ISO 左闭右开，命中取 from 最晚），返回 `amount`（精确十进制字符串，
-  展示层才舍入）/`currency`/`price_version`（价目文件 revision）/`missing`。
+  展示层才舍入）/`currency`/`price_version`（估值所用**价目文件 revision**
+  ——区间命中时点价的载体文件版本，非条目级序号）/`missing`/`clamped`
+  （普通分量被钳 0=tokens_in < read+creation 的上游报数异常，显式可见）。
   公式 (输入−cache_read−cache_creation)×普通价 + read×读价 + creation×写价
   + 输出×输出价，/1e6。缺价只阻断非零分量，非零分量缺价 → amount=null +
   missing=<价列名>（不做部分估算）；无区间匹配 → missing="input"；用量未知 →
