@@ -24,6 +24,7 @@ import {
 } from "../api/af/requests";
 import { fetchPoolsView } from "../api/pools";
 import { fetchAnomalies } from "../api/af/anomalies";
+import { useHashQuery } from "../shell/HashRouter";
 import {
   fetchCostsWithKey,
   type CostGroup,
@@ -76,9 +77,21 @@ interface QuotaView {
 export function UsageWorkbench() {
   const qc = useQueryClient();
   const key = useSyncExternalStore(subscribeTelemetryKey, getTelemetryKey);
-  const [win, setWin] = useState<UsageWindow>("24h");
   const [keyInput, setKeyInput] = useState("");
   const [expanded, setExpanded] = useState<number | null>(null);
+  // W1-1（整体层必钉）：URL 筛选按维度分名——`window`=主用量窗维
+  // （24h|day|month；day/month=本地自然窗，深链只编码窗名、自然窗边界渲染
+  // 时算）；`cost_window`=C3 成本滚动窗维（24h|7d|30d，两族独立不混名）。
+  // 非法枚举=客户端静默回退默认（URL 用户可手改不报错）；密码/查询原文/
+  // 草稿不入 URL（FR-21）。
+  const [hashQuery, patchHashQuery] = useHashQuery();
+  const rawWin = hashQuery.get("window");
+  const win: UsageWindow = rawWin === "day" || rawWin === "month" ? rawWin : "24h";
+  const rawCost = hashQuery.get("cost_window");
+  const costWin: CostWindowName =
+    rawCost === "7d" || rawCost === "30d" ? rawCost : "24h";
+  const setWin = (w: UsageWindow) => patchHashQuery({ window: w });
+  const setCostWin = (w: CostWindowName) => patchHashQuery({ cost_window: w });
 
   const metricsQ = useQuery({
     queryKey: ["af-metrics", win, key ?? ""],
@@ -106,7 +119,7 @@ export function UsageWorkbench() {
   // C3（0.1.59）：窗口成本聚合——窗口独立 {24h,7d,30d} 滚动枚举（FR-20，
   // 与顶部三窗段独立：day/month 是本地自然窗语义，不混入滚动金额窗）；
   // display_enabled=false 仅隐藏金额展示（C3-B），token 预警不受影响。
-  const [costWin, setCostWin] = useState<CostWindowName>("24h");
+  // W1：costWin 经 `?cost_window=` 深链（W1-1 维度分名，见上）。
   const costsQ = useQuery({
     queryKey: ["af-costs", costWin, key ?? ""],
     queryFn: () => fetchCostsWithKey(costWin, key),

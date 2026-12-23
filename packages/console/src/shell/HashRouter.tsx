@@ -2,12 +2,69 @@ import { useCallback, useEffect, useState } from "react";
 
 /** 手写 hash 路由（③-1 零新依赖）：`#/models` → "models"；无 hash →
  * "status"（六区缺省）。深链 + 刷新保态由 location.hash 天然承载；
- * hashchange 覆盖浏览器前进/后退与手动改址。 */
+ * hashchange 覆盖浏览器前进/后退与手动改址。
+ *
+ * W1 · T-21（FR-21，0.1.60）参数化：hash 形 `#/route?key=value`——path 与
+ * params 拆分解析（旧实现整段 slice(2) 作 route，问号即炸 Shell 查找）；
+ * 保留 useHashRoute 二元返回与既有调用方式；新增独立筛选读写入口
+ * useHashQuery（读=URLSearchParams；写=patch 合并进当前 hash，route 保持，
+ * undefined 删键）。同路径仅参数变化也刷新筛选（hashchange 派生，不只观察
+ * route）。**URL 筛选契约**：仅非敏感枚举筛选入 URL；密码、查询原文和草稿
+ * 禁止写入 URL（FR-21，写入侧由各筛选 hook 自律，路由层不做白名单）。 */
 export const DEFAULT_ROUTE = "status";
 
-function currentRoute(): string {
+export interface HashLocation {
+  route: string;
+  query: URLSearchParams;
+}
+
+function splitHash(): HashLocation {
   const h = window.location.hash;
-  return h.startsWith("#/") ? h.slice(2) : DEFAULT_ROUTE;
+  const raw = h.startsWith("#/") ? h.slice(2) : "";
+  const qIdx = raw.indexOf("?");
+  const path = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+  return {
+    route: path || DEFAULT_ROUTE,
+    query: new URLSearchParams(qIdx >= 0 ? raw.slice(qIdx + 1) : ""),
+  };
+}
+
+function currentRoute(): string {
+  return splitHash().route;
+}
+
+/** 当前 hash 的筛选查询串（route 后 `?` 段）；hashchange 驱动刷新——同路径
+ * 仅参数变化也产出新 URLSearchParams（引用不变性由调用方按需比较）。 */
+export function useHashQuery(): [URLSearchParams,
+                                 (patch: Record<string, string | undefined>) => void] {
+  const [query, setQuery] = useState(() => splitHash().query);
+
+  useEffect(() => {
+    const onChange = () => setQuery(splitHash().query);
+    window.addEventListener("hashchange", onChange);
+    return () => window.removeEventListener("hashchange", onChange);
+  }, []);
+
+  const patch = useCallback((changes: Record<string, string | undefined>) => {
+    const { route, query: cur } = splitHash();
+    const next = new URLSearchParams(cur);
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === undefined) {
+        next.delete(key);
+      } else {
+        next.set(key, value);
+      }
+    }
+    const qs = next.toString();
+    const url = qs ? `#/${route}?${qs}` : `#/${route}`;
+    // W1-2（整体层补全）：仅参数变化走 replaceState——筛选操作不刷爆后退
+    // 栈（路由变化仍是 navigate 的 push 语义不动）；replaceState 不触发
+    // hashchange，故同步 setState 刷新（外部变更仍走 hashchange 监听）。
+    history.replaceState(null, "", url);
+    setQuery(splitHash().query);
+  }, []);
+
+  return [query, patch];
 }
 
 export function useHashRoute(): [string, (route: string) => void] {
@@ -20,7 +77,14 @@ export function useHashRoute(): [string, (route: string) => void] {
   }, []);
 
   const navigate = useCallback((next: string) => {
-    window.location.hash = `#/${next}`;
+    const { route: cur, query } = splitHash();
+    if (next === cur && query.toString()) {
+      // 同路由 navigate 保留既有筛选（防误清用户状态）；跨路由写裸 hash
+      //（query 属于来源工作台，语义不跨路由携带）
+      window.location.hash = `#/${next}?${query.toString()}`;
+    } else {
+      window.location.hash = `#/${next}`;
+    }
   }, []);
 
   return [route, navigate];
