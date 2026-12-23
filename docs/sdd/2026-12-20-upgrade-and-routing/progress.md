@@ -175,6 +175,10 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 - **测试**：test_cost_budgets.py **18**（存储 5：往返/负数非有限/窗口币种白名单/重复键/CAS 零写；聚合 8：半开边界/AC-20a 全键含供应方缺口传播/金额精确与币种分列/unknown vs 已知零分列/缺价指名计数/旧行不归属/四态含 ok+unset/as_of 回显+组序；HTTP 5：CAS 全链/403/未知窗 400/受限骨架/detail 形状）+ AC-19a 补钉 2（写价缺失指名/读写价异价判别样本，对 0.1.58 发布码验证通过）+ console vitest **+4**（detail 渲染/display 关隐藏/受限钥匙引导/独立窗口段）；全量 vitest 414、tsc/lint 绿、契约钉绿（前缀 +"/admin/costs"+"/api/metrics/costs"，af-native-api-contract.md 两行 + metrics-dictionary.md 成本节登载）。
 - **双席票收口（PR#218 复核）**：整体层=通过（2 Minor 本 PR 收+2 nit）；交接面=同意合入（前置 Important T20-X2 二选一）。C3-F/X2 同发现同修法（路线 a）已收：**顶层分原因计数改尝试级唯一分类**（unknown→1；无任何币种区间命中→unpriced；否则命中但任何视图估不出→missing_price；组级=币种视图口径不动，metrics-dictionary 写明两级差；补多币种键顶层 unknown=1 钉 + 单币种缺价顶层=1 钉 + 一币种可估顶层 missing=0 钉）。C3-G 已收：coverage_incomplete 收窄**日志覆盖语义**（legacy or metering_failures；证据缺口留组内计数+status，console 注脚拆分对齐）。nit：T20-n1 算术勘误（1800→0.0018）落 docstring；T20-n2 注释笔误修正；"*" 字面量显式拒（测试钉）。
 
+### 0.1.59 发布回执（vince-pc，2026-12-23）
+
+实现 PR #218（C3 T-20；CI 四项全绿，全量网关 1908 passed/1 skipped，console vitest 414）→ 发版 PR #219（`89eb95e`→合并 `143a3a9`；四位版本位+双 CHANGELOG）。tag `v0.1.59`@`143a3a9`；GitHub Release 公开（isDraft=false；asset 60670559B）；**合并点重建三值逐字一致**（full `bb22b32c…a4ff84` / tar 层 `fb17dca0…a2dd3c` / 60670559B）。publish.yml run `51301002582` success——**0.1.58 SOP 补钉即用即验：显式 `gh workflow run` dispatch（tag+expected_sha256）并钉死 run id 等终态**（SHA256 门+原件直发+registry 复核步全过）。RELEASE-PROBE：①②③实质过（元数据在册+integrity ok / provenance 由 publish.yml 复核步确认 / 制品 HTTP 200 且 sha256 与验收原件逐字一致——probe 自身 404 再现=本机代理抖动噪声，`env -u http_proxy` 手动复核即通，同 0.1.58 处置）；④ 隔离装机 doctor `installed_version: 0.1.59`。vince-pc 生产随升 0.1.58→0.1.59 全验（`--prefix` 显式指定）：stop/start、healthz ok、console 200、**双新端点在线**（`/api/metrics/costs` 完整聚合形状含 as_of/from/to/display_enabled、`/admin/costs/budgets` 默认空配置）、installed=running=0.1.59。**C 包（成本治理三件）收束**——阶段三出口待两端核对（C1 明细/C2 估值/C3 小计同组合成事件对账）；下一步 W1（0.1.60 · 六工作台 shell，前置=C3 阶段验收+D6 确认）。
+
 ## 交接记录要求
 
 每次更新记录日期、主写与验收端、基点和提交、PR、RED 与 GREEN 证据、测试退出码、阻塞项、下一动作。阶段放行记录双端原件校验、功能结果、发布回执和回退路径。平台跳过项单列。
