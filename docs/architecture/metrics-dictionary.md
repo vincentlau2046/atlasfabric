@@ -129,7 +129,9 @@
   缺口不归属不推算）+ `coverage_incomplete`（**日志覆盖语义**，C3-G 收窄：
   legacy 或 metering_failures>0——证据缺口不入此字段，留组内计数+status）
   + `metering_failures_total`（C1 fail-visible 计数
-  回显，进程生命周期）。受限态=providers 面先例：窗口级总量骨架 +
+  回显，进程生命周期）。**秒粒度半开窗注记（出口评审 F1）**：as_of=now 时
+  同秒写入行被 `to=as_of` 的 `<` 排除——「刚发完就查」少算最后一秒，下一秒
+  自愈（attempts/requests 两查同轴一致）；已知语义，不改代码。受限态=providers 面先例：窗口级总量骨架 +
   `restricted_sections:["by_currency"]`。聚合不携带账号/密钥/原始请求/错误
   文本；display_enabled 仅控制台金额展示开关（C3-B），API 按门独立返回；
   提示不参与选路（D5 裁决）。
