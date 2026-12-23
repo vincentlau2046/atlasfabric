@@ -967,9 +967,10 @@ def write_prices(root: Path, prices: list[dict[str, Any]], expected_revision: in
 
 # ---------- 预算域（C3/T-20 FR-20：金额阈值仅提示，D5 裁决；禁按金额改写选路） ----------
 # 条目按 (provider, currency, window) 独立阈值；threshold 字符串形 Decimal 有限
-# 非负（pin ④ 同则）；window 白名单 24h|7d|7d30d 见 _BUDGET_WINDOWS；币种 ISO
+# 非负（pin ④ 同则）；window 白名单 24h|7d|30d 见 _BUDGET_WINDOWS；币种 ISO
 # 大写三字母（C2-2 同则）；display_enabled 默认 false（「默认关闭金额提醒」）。
-# 无 provider 通配（YAGNI——无阈值组=unset 状态，聚合面语义承担）。
+# 无 provider 通配（YAGNI——无阈值组=unset 状态，聚合面语义承担；"*" 字面量
+# 显式拒防存储死键，评审 T20-n2）。
 
 _BUDGET_WINDOWS = ("24h", "7d", "30d")
 
@@ -998,6 +999,9 @@ def _validate_budget_entry(entry: Any) -> None:
     provider = entry.get("provider")
     if not isinstance(provider, str) or not provider:
         raise BudgetsValidationError("预算条目缺 provider")
+    if provider == "*":
+        raise BudgetsValidationError(
+            "provider 不支持通配（评审 T20-n2：无通配语义，死键显式拒）")
     if not _CURRENCY_RE.fullmatch(entry.get("currency") or ""):
         raise BudgetsValidationError(
             f"币种须 ISO 大写三字母: {entry.get('currency')!r}")

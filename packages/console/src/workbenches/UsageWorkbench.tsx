@@ -258,7 +258,9 @@ export function UsageWorkbench() {
               </table>
               <p className="af-sb__hint af-product__muted" data-testid="usage-costs-note">
                 窗口 [{costs.from}, {costs.to})；as_of {costs.as_of}。未归属旧行 {costs.legacy_unattributed_requests} 笔（无计量明细，不补算）；
-                {costs.coverage_incomplete ? "存在证据缺口（未知/缺价/未定价或计量写失败）。" : "证据完整。"}
+                {costs.coverage_incomplete ? "窗口日志覆盖不完整（旧行无明细或计量写失败）。" : "日志覆盖完整。"}
+                {costs.unknown_count + costs.missing_price_count + costs.unpriced_count > 0
+                  ? `存在证据缺口（未知 ${costs.unknown_count}/缺价 ${costs.missing_price_count}/未定价 ${costs.unpriced_count}，见各组分项）。` : ""}
               </p>
             </>
           )}

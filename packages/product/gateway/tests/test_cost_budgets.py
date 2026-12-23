@@ -97,6 +97,12 @@ class BudgetStoreTest(unittest.TestCase):
             config.write_budgets(self.root, {"display_enabled": False,
                                              "thresholds": [self.entry, dict(self.entry)]}, 0)
 
+    def test_wildcard_provider_rejected(self):
+        """评审 T20-n2："*" 字面量显式拒（无通配语义，防存储死键）。"""
+        with self.assertRaises(config.BudgetsValidationError):
+            config.write_budgets(self.root, {"display_enabled": False,
+                                             "thresholds": [dict(self.entry, provider="*")]}, 0)
+
     def test_cas_conflict_zero_write(self):
         config.write_budgets(self.root, {"display_enabled": False,
                                          "thresholds": [self.entry]}, 0)
@@ -163,7 +169,8 @@ class AggregateCostsTest(unittest.TestCase):
 
     def test_unknown_and_known_zero_separated(self):
         """usage_unknown 计入 unknown_count 不入金额；已知零估 0 入金额
-        （C1 纪律同构）。"""
+        （C1 纪律同构）。顶层计数=尝试级唯一分类（C3-F/X2：多币种键下一
+        笔 unknown 顶层=1 不随币种视图膨胀；组级=币种视图口径各计 1）。"""
         out = self._agg([
             _attempt(rid=1, ts="2026-12-23T01:00:00Z", known=False,
                      reason="stream_no_tail"),
@@ -174,10 +181,30 @@ class AggregateCostsTest(unittest.TestCase):
         self.assertEqual(usd["unknown_count"], 1)
         self.assertEqual(usd["estimated_count"], 1)
         self.assertEqual(Decimal(usd["estimated_amount"]), Decimal("0"))
+        self.assertEqual(out["unknown_count"], 1)   # 顶层尝试级唯一（票钉 2→1）
+
+    def test_top_level_missing_price_only_when_unestimable(self):
+        """顶层 missing_price=「命中区间但任何币种视图都估不出」；一币种
+        可估即整笔可估（组级缺口照记）。"""
+        prices = {"revision": 2, "prices": [
+            {"provider": "prov-s", "model": "model-a", "currency": "USD",
+             "input": "2", "cache_read": None, "cache_creation": None,
+             "output": "4",
+             "effective_from": "2026-01-01T00:00:00Z", "effective_to": None},
+            *_PRICES["prices"][1:],   # EUR 完整列
+        ]}
+        out = self._agg([_attempt(ts="2026-12-23T01:00:00Z")], prices=prices)
+        groups = {(g["provider"], g["currency"]): g for g in out["by_currency"]}
+        self.assertEqual(groups[("prov-s", "USD")]["missing_price_count"], 1)
+        self.assertEqual(groups[("prov-s", "EUR")]["estimated_count"], 1)
+        self.assertEqual(out["missing_price_count"], 0)   # EUR 视图可估
+        # coverage_incomplete=C3-G 日志覆盖语义（证据缺口不入此字段）
+        self.assertIs(out["coverage_incomplete"], False)
 
     def test_missing_price_named_per_reason(self):
         """T19-X1：缺价（区间命中但列缺）按 missing_price_count 计，原因
-        列名不进聚合（聚合不带原文，仅计数）。"""
+        列名不进聚合（聚合不带原文，仅计数）；单币种键顶层同步=1（整笔
+        不可估）。"""
         prices = {"revision": 1, "prices": [{
             "provider": "prov-s", "model": "model-a", "currency": "USD",
             "input": "2", "cache_read": None, "cache_creation": None,
@@ -188,6 +215,7 @@ class AggregateCostsTest(unittest.TestCase):
         self.assertEqual(usd["missing_price_count"], 1)
         self.assertIsNone(usd["estimated_amount"])
         self.assertEqual(usd["status"], "unset")
+        self.assertEqual(out["missing_price_count"], 1)
 
     def test_legacy_rows_not_attributed(self):
         """requests_total > 有明细数 → 差值入 legacy_unattributed_requests，

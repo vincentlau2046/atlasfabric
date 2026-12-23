@@ -117,14 +117,18 @@
   `status`（reached≥阈值｜incomplete<阈值且有未知项｜unset 无阈值｜
   ok<阈值且证据完整）/`threshold`（仅管理门 `/admin/costs/budgets` 可读，
   聚合面 detail 态随组返回）。
-- **分原因计数（T19-X1）**：unknown_count（usage_unknown:* 直通）/
-  missing_price_count（区间命中但价列缺）/unpriced_count（无价目键或时点
-  无区间命中；null 币种组=无价目键，其笔数作为**供应方级证据缺口**传播进
-  该供应方所有币种组的 status 判定——AC-20a 语义，不改各组计数）/
-  unsupported_unit_count（C2 原因码尚无生产者，契约位恒 0）。
+- **分原因计数（T19-X1）两级口径**（C3-F/X2 收口）：**组级=币种平行视图**
+  （同键多币种下一笔可入多组）；**顶层=尝试级唯一分类**（unknown→1；
+  无任何币种区间命中→unpriced 1；否则命中区间但任何视图都估不出→
+  missing_price 1——禁叠加各组笔数，#195 契约）。missing_price（区间命中
+  但价列缺）与 unpriced（无价目键或时点无区间命中）分列；
+  unsupported_unit_count（C2 原因码尚无生产者，契约位恒 0）；
+  null 币种组（无价目键）笔数作为**供应方级证据缺口**传播进该供应方所有
+  币种组的 status 判定——AC-20a 语义，不改各组计数。
 - `legacy_unattributed_requests`（窗内父行数−计量行覆盖去重父行数；旧行/
-  缺口不归属不推算）+ `coverage_incomplete`（legacy 或任何未知/缺价/未定价
-  或 metering_failures>0）+ `metering_failures_total`（C1 fail-visible 计数
+  缺口不归属不推算）+ `coverage_incomplete`（**日志覆盖语义**，C3-G 收窄：
+  legacy 或 metering_failures>0——证据缺口不入此字段，留组内计数+status）
+  + `metering_failures_total`（C1 fail-visible 计数
   回显，进程生命周期）。受限态=providers 面先例：窗口级总量骨架 +
   `restricted_sections:["by_currency"]`。聚合不携带账号/密钥/原始请求/错误
   文本；display_enabled 仅控制台金额展示开关（C3-B），API 按门独立返回；

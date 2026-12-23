@@ -82,7 +82,7 @@
 |---|---|---|---|---|
 | `/api/metrics/daily` | GET | 回环绑定；no-store | 逐日趋势序列（Q08 #1 收口）：本地自然日桶连续 days 天（空日补 0）；days 1..30 非法回退 7；无身份标签 | `requestlog.daily_series` |
 | `/api/metrics/providers` | GET | 回环绑定；no-store | provider 归属聚合（v6 记账列）：窗口 24h\|7d\|30d 非法回退 24h + cloud.json `budget_warning` 越线标注（仅标注不熔断）；口径 = 窗口 tokens_in+tokens_out（无价格数据，fixture 脱敏红线） | do_GET 内联（server.py） |
-| `/api/metrics/costs` | GET | 回环绑定；no-store | 窗口成本聚合（C3/T-20，读时派生直和）：窗口 {24h,7d,30d} **独立枚举未知值 400**（显式预算语义不静默回退——与 providers 面不同则）；as_of 显式可选（缺省 now，分页/汇总共用同一截止时点）；by_currency[] 四态 reached/incomplete/unset/ok + 分原因计数（unknown/missing_price/unpriced/unsupported_unit）；legacy_unattributed_requests（旧行不归属不推算）+ coverage_incomplete + metering_failures_total；受限态=providers 面先例（窗口级总量骨架 + restricted_sections:["by_currency"]，组身份/金额/status/threshold 整组进 detail 门）；聚合不携带账号/密钥/原始请求/错误文本；提示不参与选路 | `pricing.aggregate_costs` / do_GET 内联（server.py） |
+| `/api/metrics/costs` | GET | 回环绑定；no-store | 窗口成本聚合（C3/T-20，读时派生直和）：窗口 {24h,7d,30d} **独立枚举未知值 400**（显式预算语义不静默回退——与 providers 面不同则）；as_of 显式可选（缺省 now，分页/汇总共用同一截止时点）；by_currency[] 四态 reached/incomplete/unset/ok + 分原因计数（**两级口径**：组级=币种平行视图；顶层=尝试级唯一分类禁叠加——C3-F/X2）；legacy_unattributed_requests（旧行不归属不推算）+ coverage_incomplete（**日志覆盖语义**：legacy 或计量写失败——C3-G）+ metering_failures_total；受限态=providers 面先例（窗口级总量骨架 + restricted_sections:["by_currency"]，组身份/金额/status/threshold 整组进 detail 门）；聚合不携带账号/密钥/原始请求/错误文本；提示不参与选路 | `pricing.aggregate_costs` / do_GET 内联（server.py） |
 
 ## /admin/prices（C2/T-19 价目域，0.1.58；D5 裁决：本机版本化价目+预算仅提示）
 

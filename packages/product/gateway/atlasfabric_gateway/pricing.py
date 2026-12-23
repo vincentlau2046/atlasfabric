@@ -140,6 +140,7 @@ def aggregate_costs(*, as_of: str, window: str, window_from: str,
     """窗口成本聚合（纯函数）。金额 Decimal 字符串形精确直和（展示层才
     舍入）；聚合不携带账号/密钥/原始请求/错误文本。"""
     totals: dict[tuple[str, str | None], dict[str, Any]] = {}
+    _top = {"unknown_count": 0, "missing_price_count": 0, "unpriced_count": 0}
 
     def _group(provider: str, currency: str | None) -> dict[str, Any]:
         return totals.setdefault((provider, currency), {
@@ -160,10 +161,19 @@ def aggregate_costs(*, as_of: str, window: str, window_from: str,
         provider = a.get("provider") or ""
         model = a.get("actual_model") or ""
         currencies = _currencies_for(prices, provider, model)
+        # 顶层分原因计数=**尝试级唯一分类**（双席票 C3-F/T20-X2 同发现同
+        # 修法，路线 a：#195「禁叠加各组笔数作为全局笔数」——usage_unknown
+        # 本就是行级属性；多币种键下组级计数是「按币种平行视图」语义自洽，
+        # 顶层回归唯一键计：unknown→1；无任何币种区间命中→unpriced 1；
+        # 否则命中区间但列缺（任何币种视图都估不出）→missing_price 1。
+        # 组级计数不动（币种视图口径，metrics-dictionary 写明两级差）。
+        known = a.get("usage_known") == 1
+        matched_any = False
+        estimated_any = False
         for cur in (currencies or [None]):
             entry = _match_interval((prices or {}).get("prices") or [],
                                     provider=provider, model=model,
-                                    currency=cur, ts=a.get("ts") or "")
+                                    currency=cur, ts=ts)
             v = value_event(
                 provider=provider, model=model, currency=cur,
                 tokens_in=a.get("tokens_in"), cache_read=a.get("cache_read"),
@@ -171,10 +181,11 @@ def aggregate_costs(*, as_of: str, window: str, window_from: str,
                 tokens_out=a.get("tokens_out"),
                 usage_known=(a.get("usage_known") == 1),
                 unknown_reason=a.get("unknown_reason"),
-                ts=a.get("ts") or "", prices=prices)
+                ts=ts, prices=prices)
             g = _group(provider, cur)
             missing = v.get("missing")
             if missing is None:
+                estimated_any = True
                 g["estimated_count"] += 1
                 amount = Decimal(v["amount"])
                 g["estimated_amount"] = (
@@ -187,6 +198,16 @@ def aggregate_costs(*, as_of: str, window: str, window_from: str,
             else:
                 g["missing_price_count"] += 1  # 区间命中但列缺（T19-X1）
             # unsupported_unit：C2 原因码尚无生产者，恒 0（契约位保留）
+            if entry is not None:
+                matched_any = True
+        if not known:
+            _top["unknown_count"] += 1
+        elif estimated_any:
+            pass                                # 可估：顶层无原因计数
+        elif matched_any:
+            _top["missing_price_count"] += 1
+        else:
+            _top["unpriced_count"] += 1
 
     threshold_by = {}
     for t in (budgets or {}).get("thresholds") or []:
@@ -231,21 +252,20 @@ def aggregate_costs(*, as_of: str, window: str, window_from: str,
 
     with_attempts = len({a.get("request_id") for a in attempts or []
                          if isinstance(a, dict)})
-    unknown_total = sum(g["unknown_count"] for g in totals.values())
-    missing_total = sum(g["missing_price_count"] for g in totals.values())
-    unpriced_total = sum(g["unpriced_count"] for g in totals.values())
     legacy = max(int(requests_total or 0) - with_attempts, 0)
     return {
         "as_of": as_of, "window": window,
         "from": window_from, "to": window_to,
         "display_enabled": bool((budgets or {}).get("display_enabled")),
         "by_currency": by_currency,
-        "unpriced_count": unpriced_total,
-        "unknown_count": unknown_total,
-        "missing_price_count": missing_total,
+        "unpriced_count": _top["unpriced_count"],
+        "unknown_count": _top["unknown_count"],
+        "missing_price_count": _top["missing_price_count"],
         "unsupported_unit_count": 0,
         "legacy_unattributed_requests": legacy,
-        "coverage_incomplete": bool(legacy or unknown_total or missing_total
-                                    or unpriced_total or metering_failures),
+        # C3-G（双席附议）：coverage_incomplete=**日志覆盖语义**收窄——
+        # 旧行无明细或计量写失败=窗口日志不完整；证据缺口留在组内计数
+        # +status（不混装，任一缺价恒 True 使字段失去区分度）
+        "coverage_incomplete": bool(legacy or metering_failures),
         "metering_failures_total": int(metering_failures or 0),
     }

@@ -217,7 +217,8 @@ class ValueEventTest(unittest.TestCase):
 
     def test_ac19a_read_and_creation_prices_independent(self):
         """AC-19a：读写价异价独立样本——(800×2 + 100×读价1 + 100×写价3)
-        = 2000 → 0.002；若写价误用读价则 1900 → 0.0019（判别性钉）。"""
+        = 2000 → 0.002；若写价误用读价则 1800 → 0.0018（判别性钉，
+        T20-n1 算术勘误：1600+100+100）。"""
         prices = {"revision": 1, "prices": [{
             "provider": "prov-s", "model": "model-a", "currency": "USD",
             "input": "2", "cache_read": "1", "cache_creation": "3",
