@@ -27,3 +27,30 @@
 **设计。** 建议新增只读 GET /api/metrics/costs，返回窗口起止、币种、已估小计、已估及未知笔数、阈值和状态。聚合结果不携带账号、密钥、原始请求及错误文本。达到阈值显示已达，未达到但存在未知项显示证据不足，无阈值显示未设置。明细只从已有授权日志入口查看。复用同一截止时间做分页和汇总。提示不参与选路。
 
 **AC-20。** 固定时钟验证窗口起点包含、终点排除。阈值等于小计时显示已达，低于阈值且有缺价时显示证据不足。前后对照同一请求的候选顺序、重试数和响应。关闭成本展示后原 token 预警仍可用。
+
+## 实施补充 · C1–C3 交接契约
+
+D5 已在 #211 落账。C1、C2 分别以 #212、#215 的实现为基线。以下 C3 提议按交接面复核，旧 token 指标独立保留。
+
+### C1 存储和事件边界
+
+- 复用 requestlog.py 的 requests 和 request_attempts。按已有 (request_id, ordinal) 唯一键计数，同一父行重投影只算一次。旧库可能无显式 id，沿用现有 rowid 关联。直路有用量证据时 ordinal=1。禁止给每次读操作生成新键或从截断摘要重复推算。
+- 通过 attempts_of、metering_coverage 和持久化明细对账。父行无明细不得推定为已知零；区分旧库无证据、truncated、unknown_reason 和计量失败。缺口不得补发模型请求。计量失败保留父记录，核对告警计数，清理验证 forget 后明细同步消失。
+- 已明确未发送的代理失败按 N3 的出口诊断记录。若旧行无法证明是否送达，标为证据不足。C3 不修改上游协议解析和首次记账口径。
+
+### C2 与 C3 数据契约
+
+1. 复用 GET/PUT /admin/prices 与 pricing.value_event。按计量行 ts 匹配 provider、actual_model、currency 的左闭右开区间，币种沿用明细入口从价目在册键枚举。每币种单独估值；缺币种时沿用明细的空币种语义。金额使用 Decimal 字符串，price_version 是价目版本。输入、缓存读、缓存创建和输出分别计价。保留 missing 和 clamped。禁止将读时派生结果再写回计量表。
+2. C3 拟新增受保护的 GET/PUT /admin/costs/budgets，写入带 expected_revision。400 字段错误，409 返回当前代，成功回读新代。按 T19-X1 在 /api/metrics/costs 按原因统计 usage_unknown、缺价和单位不支持。仅凭 missing=input 无法区分区间缺失和输入价缺失，缺乏进一步证据时统一归缺价。全局尝试数按唯一键计，币种分组允许同一尝试出现多次，禁止叠加各组笔数作为全局笔数。
+3. GET /api/metrics/costs?window=24h 返回自己的 as_of、from、to、by_currency、unpriced_count、legacy_unattributed_requests、coverage_incomplete。每组含 provider、currency、estimated_amount、estimated_count、threshold、state。以服务端 UTC 固定 [from,to)，同一快照下钻。缺价且币种未知只归入供应方缺口一次，禁止在多币种总数重复计数。阈值须大于零。未配置返回 unset，达到返回 reached，否则存在相关缺口返回 incomplete，覆盖完整才返回 below。已达且证据不全同时显示覆盖警示。读取失败显示不可用。
+4. 明细走已有授权入口。游标绑定查询条件、截止时间与稳定事件键；窗口内迟到记录不得导致跨页重复。若无法保持相同快照，明确提示刷新重查。T-17 的投影白名单与脱敏负例随每版更新。
+
+### 追加验收
+
+| 编号 | 注入 | 断言 |
+| --- | --- | --- |
+| AC-18a | 无 id 旧库、两次迁移、父记录有零值但无 usage | 启动可重入，旧请求只计一次未归属，token 旧口径一致 |
+| AC-18b | 同一父请求重复投影、计量写失败、旧库无证据 | 原尝试数不重复增加，告警可见，未知与已知零分开 |
+| AC-19a | 计量行 ts 恰在新价起点、缓存创建非零且缺写价 | 命中新段，缺写价时返回对应 missing；补充独立样本验证读写价不同与 clamped |
+| AC-20a | 同供应方两币种、缺价一笔、一笔恰好等于阈值 | 仅达标组 reached，另一已配置组 incomplete，供应方未定价笔数为 1 |
+| AC-20b | 明细插入失败、清理后翻页、价目并发保存 | 父请求正常、缺口可查、过期游标显式失效，只有一份配置写成功 |
