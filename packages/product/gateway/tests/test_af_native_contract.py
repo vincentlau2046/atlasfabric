@@ -19,6 +19,7 @@ _DOC = (_REPO_ROOT / "docs" / "architecture"
 # metrics-dictionary.md，daily/providers 两端点钉在此。
 _AF_NATIVE_PREFIXES = ("/admin/pools", "/admin/diagnostics", "/admin/upgrade", "/admin/oauth",
                        "/admin/quota", "/admin/config", "/admin/instance",
+                       "/admin/prices",
                        "/api/metrics/daily", "/api/metrics/providers")
 
 

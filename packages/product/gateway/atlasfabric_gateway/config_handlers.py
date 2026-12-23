@@ -214,6 +214,42 @@ class ConfigHandlersMixin:
         self._json(200, {"revision": revision})
 
 
+    def _handle_put_prices(self, body: bytes) -> None:
+        """C2 · T-19（FR-19，0.1.58）：价目 CAS 全量替换（config/prices.json）。
+
+        校验 fail-closed 在 config.write_prices 内（重叠/已写入区间不可变/
+        负数/非有限/币种 ISO 大写三字母/时间戳 UTC 规范形/价列字符串形
+        Decimal）；PricesValidationError → 400 invalid_config（issue 原文
+        用户可读）；CAS 冲突 → 409（零写入）。全量替换语义：整键缺席 = 删除
+        （该键历史估值退化为缺价，规格明示）；单文件 CAS 与 bindings 同则，
+        不占 _ADMIN_WRITE_LOCK。"""
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            self._json(400, {"error": "invalid_json"})
+            return
+        expected = payload.get("expected_revision")
+        if not isinstance(expected, int) or isinstance(expected, bool):
+            self._json(400, {"error": "invalid_config",
+                             "issues": ["expected_revision must be an integer"]})
+            return
+        entries = payload.get("prices")
+        if not isinstance(entries, list):
+            self._json(400, {"error": "invalid_config",
+                             "issues": ["prices must be a list"]})
+            return
+        try:
+            revision = config.write_prices(self.deps.root, entries, expected)
+        except config.PricesValidationError as exc:
+            self._json(400, {"error": "invalid_config", "issues": [str(exc)]})
+            return
+        except config.RevisionConflict as exc:
+            self._json(409, {"error": "revision_conflict",
+                             "current_revision": exc.current_revision})
+            return
+        self._snapshot_hook()
+        self._json(200, {"revision": revision})
+
     def _handle_put_config(self, body: bytes) -> None:
         """组合提交：一次用户操作涉及的多域改动 = 一个受校验的提交。
 

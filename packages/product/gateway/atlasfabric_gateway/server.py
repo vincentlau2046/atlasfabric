@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, config, proxy
+from . import __version__, config, pricing, proxy
 from .config import _fabric_namespace_conflicts
 from .pools_http import (  # P0-3 T4：池域搬移（mixin+符号回流）
     CHAT_COMPLETIONS,
@@ -973,6 +973,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                      _affected_pools_for_models(root, models)})
             elif path == "/admin/engines":
                 self._json(200, config.read_engines(root))
+            elif path == "/admin/prices":
+                # C2 · T-19（FR-19）：价目管理读（revision + 区间全量；
+                # 写面 PUT /admin/prices CAS 全量替换，校验 fail-closed）。
+                # 本 PR 仅 CLI/API 维护价目，控制台编辑面在 W 块（评审 C2-1）。
+                self._json(200, pricing.load_prices(root),
+                           headers={"Cache-Control": "no-store"})
             elif path == "/admin/pools/status":
                 # 块4 T3：全池双协议决策表（同一选择函数，R2；零副作用）
                 self._handle_pools_status()
@@ -1197,6 +1203,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._handle_put_pools(body)
             elif path == "/admin/engines":
                 self._handle_put_engines(body)
+            elif path == "/admin/prices":
+                # C2 · T-19（FR-19）：价目 CAS 全量替换（单文件 CAS，与
+                # bindings 同则不占 _ADMIN_WRITE_LOCK；校验 fail-closed）
+                self._handle_put_prices(body)
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
@@ -1540,7 +1550,34 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                  "restricted_sections": ["requests.detail"]},
                            headers={"Cache-Control": "no-store"})
                 return
-            self._json(200, row, headers={"Cache-Control": "no-store"})
+            # C2 · T-19（FR-19）：明细态附带**读时估值**——计量行逐笔按其
+            # 自身时点匹配价目区间（键=provider/actual_model/币种）；同键
+            # 多币种各自成行（按币种独立核对）；无计量行（C1 前旧行）→
+            # 空表，不虚构金额。金额为精确十进制字符串（展示层舍入），
+            # missing 指名缺价列或 usage_unknown:<C1 原因> 直通。
+            prices = pricing.load_prices(root)
+            cost = []
+            for a in log.attempts_of(int(raw_id)):
+                currencies = sorted({e.get("currency")
+                                     for e in prices.get("prices") or []
+                                     if isinstance(e, dict)
+                                     and e.get("provider") == a.get("provider")
+                                     and e.get("model") == a.get("actual_model")
+                                     and isinstance(e.get("currency"), str)})
+                for cur in (currencies or [None]):
+                    cost.append(pricing.value_event(
+                        provider=a.get("provider") or "",
+                        model=a.get("actual_model") or "",
+                        currency=cur,
+                        tokens_in=a.get("tokens_in"),
+                        cache_read=a.get("cache_read"),
+                        cache_creation=a.get("cache_creation"),
+                        tokens_out=a.get("tokens_out"),
+                        usage_known=(a.get("usage_known") == 1),
+                        unknown_reason=a.get("unknown_reason"),
+                        ts=a.get("ts") or "", prices=prices))
+            self._json(200, {**row, "cost": {"attempts": cost}},
+                       headers={"Cache-Control": "no-store"})
 
         # ---------- 云端块（0.1.5 P1）：/admin/cloud IF 契约原样 ----------
 

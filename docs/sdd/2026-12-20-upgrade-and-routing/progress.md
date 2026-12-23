@@ -149,6 +149,17 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 - Linux 平台预检确认用户 manager 正常且 Linger=yes。临时 unit 在发起 SSH 退出后写入终态，随后自动回收。该证据覆盖监督生命周期预检，完整 AC-05 随 U2 实现验证。
 - 启动器测试平台差异修复见 PR #187，Mac 和 Linux 各 28/28 通过。
 
+## 2026-12-23 C2 · T-19 价目版本化（0.1.58 实现，vince-pc）
+
+分支 `feat/cost-prices`（基点 300cc2d=#214 合入点）。**迁前审视**：SDD 规划内成本包第二件；**D2 判定**——零 schema 变更（价目在 `config/prices.json` 配置面，不入库不迁移；估值读时派生不落金额列）→ 前一版对本次改动读/写零交叉 → 不关自动切换；回退即旧版忽略 prices.json（记账面 tokens 照旧）。
+
+- **两端评审结论**：整体层（altasfabric-review）=**同意**（无 Important）——先决两项已落规格文字（估值读时派生的措辞强化 + 区间不可变契约与 AC 改写被拒示例）；采纳 pins：②缺价只阻断非零分量（0×任何价=0）+ 三价公式、③价目 CAS 独立域（不占三域组合提交令牌）、④数值字段一律字符串形 Decimal(str)、⑤原因码枚举（usage_unknown 直通/missing_price 指名/无匹配报 input）+ 三条 AC 补充（零分量缺价/整笔缺价指名/已知零估 0）+ 边界测试固定 UTC；minor：C2-1 价目维护面本 PR 仅 CLI/API（控制台编辑面 W 块）、C2-2 币种 fail-closed、C2-3 provider/model 键与计量行同源对齐（attempts 的 provider/actual_model 即匹配键）。交接面（Mac fabric-main）=**同意实施**（PR#214 结论票）：三钉全吸收——①价目字符串定点（实现即形）②区间校验原子（校验先于 CAS 原子替换，冲突 409 零半写）③**事件 currency 取价目权威**（明细估值币种从价目在册键枚举，事件不自造币种）+回退三判据（旧版忽略 prices.json 记账照旧/计量行不受扰/事件与版本引用保留）与台账 D2 判定一致。
+- **D2 落地形态**：`config/prices.json`（CAS revision，与 bindings 同则单文件锁，不占 `_ADMIN_WRITE_LOCK`）；区间（键=provider/model/币种 × `effective_from`）**左闭右开**，显式闭合区间穿插重叠拒绝（to=from 相邻允许）、开放末端（to=null）允许更晚起点接续（估值按 from 最晚命中消解——「修正=新增更正区间」的落地形态）；**已写入区间（键+起点）值不可变**（幂等携带一致值允许，改值 400；整键删除=该键历史估值退化缺价，规格明示）；价列限字符串形 Decimal 有限非负（NaN/Infinity/负数/JSON 数值全拒）；币种 ISO 大写三字母 fail-closed；时间戳 UTC 规范形 `…Z`（同形字符串字典序=时间序，匹配零解析）。
+- **估值读时派生**：`pricing.value_event` 纯函数——计量行按其自身时点匹配区间，公式 (输入−read−creation)×普通价 + read×读价 + creation×写价 + 输出×输出价 /1e6（写价≠读价，C1-1 衔接；普通分量钳非负防御上游报数异常）；缺价只阻断非零分量，非零分量缺价 → `amount=null`+`missing=<价列名>`（不做部分估算）；无匹配 → missing="input"；`usage_unknown:<C1 unknown_reason>` 直通不重推导；已知零估 "0"；金额 `Decimal` 全程字符串形（`format(x.normalize(),"f")` 防科学计数形），展示层才舍入。
+- **读出端**：`GET /api/requests/<id>` 明细态附 `cost.attempts[]`（逐计量行×该键在场币种各自成行——按币种独立核对；受限态不带 cost 段；C1 前旧行=空表不虚构）；`GET/PUT /admin/prices`（PUT=_guard_local CAS 全量替换，400 invalid_config issue 用户可读 / 409 revision_conflict）；af-native-api-contract.md 新族表登载 + metrics-dictionary.md 估值语义行。
+- **测试**：test_cost_prices.py **20**——存储 8（往返/显式穿插重叠拒/相邻允许/开放末端接续+幂等携带/负数非有限非法形/币种白名单/批内 (键,起点) 重复拒/不可变）、估值 8（AC-19 精确 0.002/边界前原值+边界时新价/零分量缺价不阻断/非零缺价指名列/无匹配报 input/usage_unknown 直通/已知零估 0/异币种不混加）、HTTP 面 4（PUT-GET-CAS-400-409-不可变全链/跨源 Origin 403 未授权写入失败证明/明细估值 0.002 全链/usage_unknown 直通全链）；test_af_native_contract 前缀+文档双向绿。
+- **复核收口**：整体层 PR#215 结论票**通过**（2 nit：clamped 显式可见 + price_version 语义澄清——449016b 吸收，估值增 `clamped` 布尔、异常用例 100/400→0.0008 钉住）；交接面 fabric-main **通过（同意合入）**（三钉逐项对码全落实；修复抽查 449016b 通过）。**交接项 T19-X1（Mac，随 C3）**：FR-19「用量未知/缺价/单位不支持分别统计笔数」的聚合面归属落 C3——`/api/metrics/costs` 逐原因计数交付；0.1.58 明细态逐行 `missing` 已可对账，聚合计数随 C3。
+
 ## 交接记录要求
 
 每次更新记录日期、主写与验收端、基点和提交、PR、RED 与 GREEN 证据、测试退出码、阻塞项、下一动作。阶段放行记录双端原件校验、功能结果、发布回执和回退路径。平台跳过项单列。
