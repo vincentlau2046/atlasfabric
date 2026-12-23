@@ -89,18 +89,44 @@ const ANOMALIES_FULL = {
   count: 1,
 };
 
-function stubAll(opts: { metrics?: unknown; requests?: unknown; anomalies?: unknown } = {}) {
+function stubAll(opts: { metrics?: unknown; requests?: unknown; anomalies?: unknown; costs?: unknown } = {}) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
     const path = url.pathname;
     if (path === "/api/metrics") return jsonResponse(opts.metrics ?? METRICS(url.searchParams.get("window") ?? "24h"));
     if (path === "/api/requests") return jsonResponse(opts.requests ?? REQUEST_ROWS);
     if (path === "/api/anomalies") return jsonResponse(opts.anomalies ?? ANOMALIES_FULL);
+    if (path === "/api/metrics/costs") return jsonResponse(opts.costs ?? COSTS_DISABLED);
     if (path === "/admin/quota") return jsonResponse(QUOTA);
     if (path === "/admin/quota/refresh") return jsonResponse(QUOTA);
     return jsonResponse({}, 404);
   }));
 }
+
+// C3（0.1.59）成本聚合桩：synth-* 合成币种/金额（fixture 脱敏红线）。
+const COSTS_DISABLED = {
+  as_of: "2026-12-12T00:05:00Z", window: "24h",
+  from: "2026-12-11T00:05:00Z", to: "2026-12-12T00:05:00Z",
+  display_enabled: false,
+  unpriced_count: 0, unknown_count: 0, missing_price_count: 0,
+  unsupported_unit_count: 0, legacy_unattributed_requests: 2,
+  coverage_incomplete: true, metering_failures_total: 0,
+};
+
+const COSTS_FULL = {
+  ...COSTS_DISABLED,
+  display_enabled: true,
+  by_currency: [
+    { provider: "prov-a", currency: "USD", estimated_amount: "0.002",
+      estimated_count: 1, unknown_count: 0, missing_price_count: 0,
+      unpriced_count: 0, unsupported_unit_count: 0,
+      threshold: "0.002", status: "reached" },
+    { provider: "prov-a", currency: "EUR", estimated_amount: "0.001",
+      estimated_count: 1, unknown_count: 1, missing_price_count: 1,
+      unpriced_count: 1, unsupported_unit_count: 0,
+      threshold: "9", status: "incomplete" },
+  ],
+};
 
 function renderBench() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -286,5 +312,58 @@ describe("Q08 UsageWorkbench 四态", () => {
     // 脚注在 phase 行（quota-cards 外）——无单价依据不折算实付金额
     expect(screen.getByTestId("usage-phase").parentElement?.textContent ?? "")
       .toContain("不折算实付金额");
+  });
+});
+
+describe("C3 成本核对（FR-20，0.1.59）", () => {
+  it("display_enabled=true 渲染分币种金额/四态/分原因计数（合成数据）", async () => {
+    stubAll({ costs: COSTS_FULL });
+    renderBench();
+    await screen.findByTestId("usage-cost-table");
+    const row0 = screen.getByTestId("usage-cost-row-0").textContent ?? "";
+    expect(row0).toContain("prov-a");
+    expect(row0).toContain("0.002");           // 金额字符串形直显
+    expect(row0).toContain("已达阈值");          // reached
+    const row1 = screen.getByTestId("usage-cost-row-1").textContent ?? "";
+    expect(row1).toContain("证据不足");          // incomplete
+    expect(row1).toContain("1/1/1");           // 未知/缺价/未定价 分原因计数
+    const note = screen.getByTestId("usage-costs-note").textContent ?? "";
+    expect(note).toContain("未归属旧行 2 笔");
+  });
+
+  it("display_enabled=false 隐藏金额组（C3-B：仅展示开关，不影响 API/token 预警）", async () => {
+    stubAll({});   // 默认 COSTS_DISABLED
+    renderBench();
+    await screen.findByTestId("usage-costs-note");
+    expect(screen.queryByTestId("usage-cost-table")).toBeNull();
+    expect(screen.getByTestId("usage-costs-note").textContent).toContain("成本展示未开启");
+  });
+
+  it("受限态（by_currency 门内段）→ 钥匙引导，不渲染组表（裁决 ③）", async () => {
+    stubAll({ costs: { ...COSTS_FULL, display_enabled: true,
+      by_currency: undefined, restricted_sections: ["by_currency"] } });
+    renderBench();
+    // note 三分支同 testid（加载态即渲染 display-off 分支）——等数据到达
+    await waitFor(() =>
+      expect(screen.getByTestId("usage-costs-note").textContent).toContain("需钥匙"));
+    expect(screen.queryByTestId("usage-cost-table")).toBeNull();
+  });
+
+  it("成本窗口独立三段 {24h,7d,30d}（FR-20 滚动窗，与顶部自然窗段分离）", async () => {
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      if (url.pathname === "/api/metrics/costs") seen.push(url.searchParams.get("window") ?? "");
+      if (url.pathname === "/api/metrics") return jsonResponse(METRICS("24h"));
+      if (url.pathname === "/api/requests") return jsonResponse(REQUEST_ROWS);
+      if (url.pathname === "/api/anomalies") return jsonResponse(ANOMALIES_FULL);
+      return jsonResponse(QUOTA);
+    }));
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByTestId("usage-cost-window-seg");
+    await user.click(screen.getByTestId("usage-cost-win-7d"));
+    await waitFor(() => expect(seen).toContain("7d"));
+    expect(seen).toContain("24h");
   });
 });

@@ -25,6 +25,11 @@ import {
 import { fetchPoolsView } from "../api/pools";
 import { fetchAnomalies } from "../api/af/anomalies";
 import {
+  fetchCostsWithKey,
+  type CostGroup,
+  type CostWindowName,
+} from "../api/af/costs";
+import {
   getTelemetryKey,
   setTelemetryKey,
   subscribeTelemetryKey,
@@ -32,6 +37,19 @@ import {
 import "./workbenches.css";
 
 type UsageWindow = "24h" | "day" | "month";
+
+const COST_WINDOWS: { id: CostWindowName; label: string }[] = [
+  { id: "24h", label: "近24H" },
+  { id: "7d", label: "近7天" },
+  { id: "30d", label: "近30天" },
+];
+
+const COST_STATUS: Record<CostGroup["status"], { label: string; tone: "ok" | "warn" | "crit" | "neutral" }> = {
+  reached: { label: "已达阈值", tone: "warn" },
+  incomplete: { label: "证据不足", tone: "crit" },
+  unset: { label: "未设置阈值", tone: "neutral" },
+  ok: { label: "低于阈值", tone: "ok" },
+};
 
 const WINDOWS: { id: UsageWindow; label: string }[] = [
   { id: "24h", label: "近 24H" },
@@ -85,6 +103,16 @@ export function UsageWorkbench() {
     queryFn: () => fetchAnomalies(20, { key }),
     refetchInterval: 15000,
   });
+  // C3（0.1.59）：窗口成本聚合——窗口独立 {24h,7d,30d} 滚动枚举（FR-20，
+  // 与顶部三窗段独立：day/month 是本地自然窗语义，不混入滚动金额窗）；
+  // display_enabled=false 仅隐藏金额展示（C3-B），token 预警不受影响。
+  const [costWin, setCostWin] = useState<CostWindowName>("24h");
+  const costsQ = useQuery({
+    queryKey: ["af-costs", costWin, key ?? ""],
+    queryFn: () => fetchCostsWithKey(costWin, key),
+    refetchInterval: 15000,
+    retry: 1,
+  });
   const quotaQ = useQuery({
     queryKey: ["af-quota"],
     queryFn: async () => {
@@ -109,6 +137,8 @@ export function UsageWorkbench() {
     empty: "空数据", ok: "正常有数" } as const;
   const requests: RequestRow[] = requestsQ.data?.requests ?? [];
   const requestRestricted = requestsQ.data?.restricted_sections?.includes("requests.detail") ?? false;
+  const costs = costsQ.data;
+  const costsRestricted = (costs?.restricted_sections ?? []).includes("by_currency");
 
   const applyKey = () => {
     setTelemetryKey(keyInput);
@@ -173,6 +203,67 @@ export function UsageWorkbench() {
             </button>
           )}
           <Badge tone={key ? "ok" : "neutral"}>{key ? "会话钥匙已设置" : "降级态（受限明细不可见）"}</Badge>
+        </div>
+      </Card>
+
+      {/* C3（0.1.59）：成本核对（FR-20）——金额组进凭据门（裁决 ③）；
+          display_enabled 仅控制台金额展示开关（C3-B）；提示不参与选路。 */}
+      <Card
+        title="成本核对（仅提示，不参与选路）"
+        actions={
+          <div className="af-seg" data-testid="usage-cost-window-seg" role="tablist" aria-label="成本窗口">
+            {COST_WINDOWS.map((w) => (
+              <button key={w.id} type="button" role="tab"
+                aria-selected={costWin === w.id}
+                className={`af-seg__btn${costWin === w.id ? " is-active" : ""}`}
+                data-testid={`usage-cost-win-${w.id}`}
+                onClick={() => setCostWin(w.id)}>
+                {w.label}
+              </button>
+            ))}
+          </div>
+        }
+      >
+        <div data-testid="usage-costs">
+          {costsRestricted ? (
+            <p className="af-sb__hint af-product__muted" data-testid="usage-costs-note">
+              成本组明细（金额/阈值/状态）需钥匙——接入会话钥匙后可见；未定价等窗口级计数不受限。
+            </p>
+          ) : !costs?.display_enabled ? (
+            <p className="af-sb__hint af-product__muted" data-testid="usage-costs-note">
+              成本展示未开启（经 /admin/costs/budgets 设 display_enabled 后此处显示分币种金额与阈值状态；token 预警不受影响）。
+            </p>
+          ) : (
+            <>
+              <table className="af-table" data-testid="usage-cost-table">
+                <thead>
+                  <tr>
+                    <th>供应方</th><th>币种</th><th>已估金额</th><th>已估笔数</th>
+                    <th>状态</th><th>未知/缺价/未定价</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(costs.by_currency ?? []).map((g, i) => (
+                    <tr key={`${g.provider}/${g.currency ?? "none"}`}
+                      data-testid={`usage-cost-row-${i}`}>
+                      <td>{g.provider}</td>
+                      <td>{g.currency ?? "（未定价）"}</td>
+                      <td>{g.estimated_amount ?? "—"}</td>
+                      <td>{g.estimated_count}</td>
+                      <td><Badge tone={COST_STATUS[g.status].tone}>{COST_STATUS[g.status].label}</Badge></td>
+                      <td>{g.unknown_count}/{g.missing_price_count}/{g.unpriced_count}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="af-sb__hint af-product__muted" data-testid="usage-costs-note">
+                窗口 [{costs.from}, {costs.to})；as_of {costs.as_of}。未归属旧行 {costs.legacy_unattributed_requests} 笔（无计量明细，不补算）；
+                {costs.coverage_incomplete ? "窗口日志覆盖不完整（旧行无明细或计量写失败）。" : "日志覆盖完整。"}
+                {costs.unknown_count + costs.missing_price_count + costs.unpriced_count > 0
+                  ? `存在证据缺口（未知 ${costs.unknown_count}/缺价 ${costs.missing_price_count}/未定价 ${costs.unpriced_count}，见各组分项）。` : ""}
+              </p>
+            </>
+          )}
         </div>
       </Card>
 

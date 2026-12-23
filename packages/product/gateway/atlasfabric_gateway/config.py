@@ -965,6 +965,82 @@ def write_prices(root: Path, prices: list[dict[str, Any]], expected_revision: in
     return _cas_write(prices_path(root), "prices", "prices", entries, expected_revision)
 
 
+# ---------- 预算域（C3/T-20 FR-20：金额阈值仅提示，D5 裁决；禁按金额改写选路） ----------
+# 条目按 (provider, currency, window) 独立阈值；threshold 字符串形 Decimal 有限
+# 非负（pin ④ 同则）；window 白名单 24h|7d|30d 见 _BUDGET_WINDOWS；币种 ISO
+# 大写三字母（C2-2 同则）；display_enabled 默认 false（「默认关闭金额提醒」）。
+# 无 provider 通配（YAGNI——无阈值组=unset 状态，聚合面语义承担；"*" 字面量
+# 显式拒防存储死键，评审 T20-n2）。
+
+_BUDGET_WINDOWS = ("24h", "7d", "30d")
+
+
+class BudgetsValidationError(ValueError):
+    """预算条目校验失败（负/非有限阈值/窗口白名单外/币种非 ISO/键重复）。"""
+
+
+def budgets_path(root: Path) -> Path:
+    return root / "config" / "budgets.json"
+
+
+def read_budgets(root: Path) -> dict[str, Any]:
+    path = budgets_path(root)
+    if not path.exists():
+        return {"revision": 0, "budgets": {"display_enabled": False,
+                                           "thresholds": []}}
+    data = _read_json(path)
+    body = data.get("budgets", {})
+    return {"revision": int(data.get("revision", 0)), "budgets": body}
+
+
+def _validate_budget_entry(entry: Any) -> None:
+    if not isinstance(entry, dict):
+        raise BudgetsValidationError("预算条目必须是对象")
+    provider = entry.get("provider")
+    if not isinstance(provider, str) or not provider:
+        raise BudgetsValidationError("预算条目缺 provider")
+    if provider == "*":
+        raise BudgetsValidationError(
+            "provider 不支持通配（评审 T20-n2：无通配语义，死键显式拒）")
+    if not _CURRENCY_RE.fullmatch(entry.get("currency") or ""):
+        raise BudgetsValidationError(
+            f"币种须 ISO 大写三字母: {entry.get('currency')!r}")
+    if entry.get("window") not in _BUDGET_WINDOWS:
+        raise BudgetsValidationError(
+            f"window 须 {'|'.join(_BUDGET_WINDOWS)}: {entry.get('window')!r}")
+    raw = entry.get("threshold")
+    if not isinstance(raw, str):
+        raise BudgetsValidationError(
+            f"threshold 须字符串形 Decimal（禁 JSON 数值，pin ④）: {raw!r}")
+    try:
+        value = Decimal(raw)
+    except InvalidOperation as exc:
+        raise BudgetsValidationError(f"threshold 非法 Decimal: {raw!r}") from exc
+    if not value.is_finite() or value < 0:
+        raise BudgetsValidationError(f"threshold 须有限非负: {raw!r}")
+
+
+def write_budgets(root: Path, budgets: dict[str, Any], expected_revision: int) -> int:
+    if not isinstance(budgets, dict):
+        raise BudgetsValidationError("预算体必须是对象")
+    display = budgets.get("display_enabled", False)
+    if not isinstance(display, bool):
+        raise BudgetsValidationError("display_enabled 须布尔")
+    entries = budgets.get("thresholds")
+    if not isinstance(entries, list):
+        raise BudgetsValidationError("thresholds 须列表")
+    seen: set[tuple[str, str, str]] = set()
+    for entry in entries:
+        _validate_budget_entry(entry)
+        key = (entry["provider"], entry["currency"], entry["window"])
+        if key in seen:
+            raise BudgetsValidationError(f"预算条目重复（同键）: {key}")
+        seen.add(key)
+    return _cas_write(budgets_path(root), "budgets",
+                      "budgets", {"display_enabled": display,
+                                  "thresholds": entries}, expected_revision)
+
+
 def _cross_profile_model_conflicts(profiles) -> list[str]:
     """块4 D6 跨 profile 同名拒绝分支已删除——D4 裁决（#92，ledger
     docs/sdd/2026-12-10-block7-o1-pool-hardening/progress.md S5）：跨源同名

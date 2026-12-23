@@ -82,12 +82,19 @@
 |---|---|---|---|---|
 | `/api/metrics/daily` | GET | 回环绑定；no-store | 逐日趋势序列（Q08 #1 收口）：本地自然日桶连续 days 天（空日补 0）；days 1..30 非法回退 7；无身份标签 | `requestlog.daily_series` |
 | `/api/metrics/providers` | GET | 回环绑定；no-store | provider 归属聚合（v6 记账列）：窗口 24h\|7d\|30d 非法回退 24h + cloud.json `budget_warning` 越线标注（仅标注不熔断）；口径 = 窗口 tokens_in+tokens_out（无价格数据，fixture 脱敏红线） | do_GET 内联（server.py） |
+| `/api/metrics/costs` | GET | 回环绑定；no-store | 窗口成本聚合（C3/T-20，读时派生直和）：窗口 {24h,7d,30d} **独立枚举未知值 400**（显式预算语义不静默回退——与 providers 面不同则）；as_of 显式可选（缺省 now，分页/汇总共用同一截止时点）；by_currency[] 四态 reached/incomplete/unset/ok + 分原因计数（**两级口径**：组级=币种平行视图；顶层=尝试级唯一分类禁叠加——C3-F/X2）；legacy_unattributed_requests（旧行不归属不推算）+ coverage_incomplete（**日志覆盖语义**：legacy 或计量写失败——C3-G）+ metering_failures_total；受限态=providers 面先例（窗口级总量骨架 + restricted_sections:["by_currency"]，组身份/金额/status/threshold 整组进 detail 门）；聚合不携带账号/密钥/原始请求/错误文本；提示不参与选路 | `pricing.aggregate_costs` / do_GET 内联（server.py） |
 
 ## /admin/prices（C2/T-19 价目域，0.1.58；D5 裁决：本机版本化价目+预算仅提示）
 
 | 路径 | 方法 | 门 | 语义 | 实现锚点 |
 |---|---|---|---|---|
 | `/admin/prices` | GET+PUT | PUT=_guard_local | GET 价目全量读（revision + 区间列表，no-store）；PUT CAS 全量替换——校验 fail-closed：同键（provider/model/币种）区间左闭右开，显式闭合区间穿插重叠拒绝（to=from 相邻允许），开放末端（to=null）允许更晚起点接续（估值按 from 最晚命中），已写入区间（键+起点）值不可变（修正=新增更正区间，整键删除=历史估值退化缺价），价列限字符串形 Decimal 有限非负，币种 ISO 大写三字母，时间戳 UTC 规范形；400 invalid_config（issue 用户可读）/ 409 revision_conflict。金额不落库，读时派生（`/api/requests/<id>` 明细态附 `cost.attempts`） | `config.write_prices` / `_handle_put_prices`（config_handlers.py） |
+
+## /admin/costs（C3/T-20 预算域，0.1.59；D5 裁决：金额阈值仅提示，禁按金额改写选路）
+
+| 路径 | 方法 | 门 | 语义 | 实现锚点 |
+|---|---|---|---|---|
+| `/admin/costs/budgets` | GET+PUT | PUT=_guard_local | GET 阈值配置全量读（revision + display_enabled + thresholds，no-store；threshold 唯一管理读门——聚合面受限态不带）；PUT CAS 全量替换（**可变现行配置**，评审 C3-C：不复用价目区间不可变机器，阈值变更即时生效下次聚合）——校验 fail-closed：threshold 字符串形 Decimal 有限非负（threshold=0 允许=恒 reached）、窗口白名单 {24h,7d,30d}、币种 ISO 大写三字母、(provider,currency,window) 重复拒；400 invalid_config / 409 revision_conflict（返回当前代） | `config.write_budgets` / `_handle_put_budgets`（config_handlers.py） |
 
 ## 变更规程
 

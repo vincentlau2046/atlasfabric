@@ -203,6 +203,30 @@ class ValueEventTest(unittest.TestCase):
         self.assertEqual(v["amount"], "0.0008")
         self.assertIs(v["clamped"], True)
 
+    def test_ac19a_missing_creation_price_named(self):
+        """AC-19a（#195 交接契约）：缓存创建非零且缺写价 → 指名
+        cache_creation（写价缺失与读价缺失分列，不做部分估算）。"""
+        prices = {"revision": 1, "prices": [{
+            "provider": "prov-s", "model": "model-a", "currency": "USD",
+            "input": "2", "cache_read": "1", "cache_creation": None,
+            "output": "4",
+            "effective_from": "2026-12-01T00:00:00Z", "effective_to": None}]}
+        v = self.value(creation=40, prices=prices)
+        self.assertIsNone(v["amount"])
+        self.assertEqual(v["missing"], "cache_creation")
+
+    def test_ac19a_read_and_creation_prices_independent(self):
+        """AC-19a：读写价异价独立样本——(800×2 + 100×读价1 + 100×写价3)
+        = 2000 → 0.002；若写价误用读价则 1800 → 0.0018（判别性钉，
+        T20-n1 算术勘误：1600+100+100）。"""
+        prices = {"revision": 1, "prices": [{
+            "provider": "prov-s", "model": "model-a", "currency": "USD",
+            "input": "2", "cache_read": "1", "cache_creation": "3",
+            "output": "4",
+            "effective_from": "2026-12-01T00:00:00Z", "effective_to": None}]}
+        v = self.value(read=100, creation=100, out=0, prices=prices)
+        self.assertEqual(v["amount"], "0.002")
+
     def test_known_zero_valued_zero(self):
         """已知零（usage_known=1 全零）→ 估 0（已知零≠未知，C1 纪律同构）。"""
         v = self.value(tin=0, read=0, creation=0, out=0)

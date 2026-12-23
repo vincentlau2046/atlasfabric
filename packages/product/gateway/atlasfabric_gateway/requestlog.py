@@ -450,6 +450,44 @@ class RequestLog:
             out.append(clean)
         return out
 
+    def window_cost_scan(self, from_ts: str, to_ts: str) -> dict:
+        """C3 · T-20 聚合源（FR-20）：窗内计量行 + 覆盖计数。半开
+        [from_ts, to_ts)；入参 Z 形，SQL 比较前经 _sql_cutoff 归一同轴；
+        出参计量行 ts 统一 Z 形（与聚合字典序轴一致——存储为 +00:00 形，
+        '+'<'Z' 跨形字典序错位，故投影即归一）。requests_total=窗内父行数；
+        covered_requests=窗内计量行覆盖的去重父行数（差值=旧行/缺口，
+        聚合面 legacy_unattributed_requests 的源，不推算不补请求）。"""
+        cutoff_from = _sql_cutoff(from_ts)
+        cutoff_to = _sql_cutoff(to_ts)
+        with self._write_lock:
+            cur = self._conn.execute(
+                "SELECT " + ", ".join(self._METER_COLS) +
+                " FROM request_attempts WHERE ts >= ? AND ts < ?"
+                " ORDER BY rowid ASC", (cutoff_from, cutoff_to))
+            raw = [dict(zip(self._METER_COLS, r)) for r in cur.fetchall()]
+            total = self._conn.execute(
+                "SELECT COUNT(*) FROM requests WHERE ts >= ? AND ts < ?",
+                (cutoff_from, cutoff_to)).fetchone()[0]
+            covered = self._conn.execute(
+                "SELECT COUNT(DISTINCT request_id) FROM request_attempts"
+                " WHERE ts >= ? AND ts < ?", (cutoff_from, cutoff_to)
+            ).fetchone()[0]
+        attempts = []
+        for m in raw:
+            clean = {k: v for k, v in m.items() if k in _METERING_ROW_KEYS}
+            for k in ("provider", "actual_model", "unknown_reason"):
+                clean[k] = _meter_cap(clean.get(k))
+            if isinstance(clean.get("ts"), str):
+                clean["ts"] = clean["ts"].replace("+00:00", "Z")
+            attempts.append(clean)
+        return {"attempts": attempts, "requests_total": total,
+                "covered_requests": covered}
+
+    def metering_failures(self) -> int:
+        """C1 计量写失败计数（fail-visible，评审 C1-4）——C3 聚合面
+        coverage_incomplete 判据之一（进程生命周期计数，非窗口 scoped）。"""
+        return self._metering_failures
+
     def metering_coverage(self, request_id: int) -> dict:
         """计量覆盖判定：known=None（无明细=证据缺失面，旧行/未实发行）；
         True（全部已知）；False（任一未知）。附 known/unknown/total 计数。"""
