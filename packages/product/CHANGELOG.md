@@ -2,6 +2,29 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.57（2026-12-23）（C1 计量）
+
+### 新增
+- **C1 用量归属（#212，SDD docs/sdd/2026-12-20-upgrade-and-routing T-18/FR-18/AC-18）**：
+  - `request_attempts` 计量明细表（schema v8）：每次真实发送一条计量事件——以
+    request_id+ordinal 幂等去重（UNIQUE+INSERT OR IGNORE；幂等=同投影重放，
+    迁移回填/写重试不叠加；跨行不合并）；候选跳过不计费；失败尝试保留上游
+    报告用量；流中断/旧行缺证据=unknown（tokens NULL+固定码），明确零=已知零；
+    摘要截断行 truncated=1（覆盖不全标注）。存量行不回填（无明细=未知）。
+  - 缓存分列不压扁（评审 C1-1）：Anthropic cache_creation（写价）与
+    cache_read（读价）分列——obs.parse_usage_detail/usage_cache_split/SSE
+    scanner result_detail；tokens_in 跨协议恒为总输入（含两缓存分量）。
+  - 直连行 token 证据在场才投影 ordinal=1（未实发的 401/no_route 不冒认
+    计量事件）；计量写入=主记录后独立 try+失败计数器（明细失败不回丢
+    requests 行，fail-visible）；forget 行+明细同事务清理。
+- 两端评审：整体层有保留同意（8 项全采纳）+ Mac 交接面同意实施（两钉全吸收）；
+  R3 双端验收 31/31 PASS；D5 成本边界=版本化价目+预算提示（用户裁决 #211）。
+
+### 兼容
+- schema v8：新增 request_attempts 表（CREATE IF NOT EXISTS，存量库迁移推进
+  user_version；requests 表零列变更）——旧版对未知表天然可忽略，不关版本对
+  自动切换；metering 读面经后续 C3 /api/metrics/costs 聚合暴露。
+
 ## 0.1.56（2026-12-23）（R3 路由解释与协议兼容）
 
 ### 新增
