@@ -4,6 +4,34 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.58] - 2026-12-23
+
+- 产品包 0.1.58（C2 价目 T-19，#215；SDD 2026-12-20-upgrade-and-routing 阶段三）：`config/prices.json` 版本化价目（CAS 全量替换；区间键=provider/model/币种×起点左闭右开——显式穿插重叠拒绝、相邻与开放末端接续允许、已写入区间（键+起点）值不可变=修正以新增更正区间表达，D5 裁决）+ `pricing.value_event` 读时估值（三价公式写价≠读价 /1e6；缺价只阻断非零分量、非零缺价=整笔空+指名列；usage_unknown 直通 C1 原因；已知零估 0；Decimal 字符串形全程）+ GET/PUT /admin/prices（PUT=_guard_local CAS）+ /api/requests/<id> 明细态 cost.attempts[]（逐计量行×价目在册币种，按币种独立核对）。零 schema 变更（D2：价目在配置面不入库）。两端评审（整体层同意无 Important、Mac 交接面同意合入三钉全落实）；gateway +21 测试。
+
+## [0.1.57] - 2026-12-23
+
+- 产品包 0.1.57（C1 计量 T-18，#212；SDD 2026-12-20-upgrade-and-routing 阶段三）：`request_attempts` 计量明细表（schema v8——每次真实发送一条，UNIQUE(request_id, ordinal) 幂等去重；跳过不计费、失败尝试保留上游用量、流中断/缺证据=unknown 区分已知零、摘要截断标注覆盖不全）+ 缓存分列不压扁（Anthropic cache_creation 写价与 cache_read 读价分列，obs.parse_usage_detail/scanner result_detail，tokens_in 恒总输入）+ 直连行 token 证据在场才投影 ordinal=1 + 计量写入主记录后独立 try+失败计数器（fail-visible）+ forget 行明细同事务清理。两端评审（整体层有保留同意 8 项全采纳；Mac 交接面同意实施两钉全吸收）；R3 双端验收 31/31 PASS；D5=版本化价目+预算提示（#211）。
+
+## [0.1.56] - 2026-12-23
+
+- 产品包 0.1.56（R3 路由解释与协议兼容 T-15/16/17，#208；SDD 2026-12-20-upgrade-and-routing）：pool_summary v1 附加键（候选顺序选择代快照 attempted/blocked/skipped、逐跳 wait_ms 与切换原因固定码、retry_wait_ms/total_elapsed_ms、truncated/attempts_total 上限 64）+ 请求关联号（行 id 入列并回戳摘要 request_id）+ GET /api/requests/<id> 单行详情（受限态行骨架降级，两态 no-store）+ dry-run 预览标注 previewed_at/config_revision + 控制台轨迹展开与 dry-run 预览面（旧记录「历史未记录」兼容、当前代次对照）；协议×鉴权×流式 18 格矩阵复现 Issue #21（Q03 契约①实现完整，修复范围=0）；配置面字符串写/读双层长度钳制（120）。gateway +43 测试、vitest 410、e2e 144、product-e2e PASS。
+
+## [0.1.55] - 2026-12-23
+
+- 产品包 0.1.55（R2 故障恢复与并发验证 T-12/13/14，#205；SDD 2026-12-20-upgrade-and-routing）：并发演练 10 例特征钉（同键越点恰一胜者/双键部分占用释放/迟到成功不清新冷却/恢复后重叠准入/空闲零探测——零生产语义改动）+ 故障矩阵与流式提交边界审计确认既有 30+ 特征钉覆盖全表 + health.summary.earliest_recovery_ms（全排除时可知最早机会，不虚构恢复时间）。
+
+## [0.1.54] - 2026-12-22
+
+- 产品包 0.1.54（R1 统一健康证据 T-10/T-11，#202；SDD 2026-12-20-upgrade-and-routing）：CooldownStore 证据记账（零新写口）+ evidence_snapshot 只读快照（半开过期条目如实保留）+ pool_health 统一投影（状态优先级表/scope 隔离域/多重冷却全解除/试探中/OAuth 账号域证据附注）+ GET /admin/pools/status 附加 health（同锁同代同观察时点，旧客户端兼容）+ 控制台池行健康条与 StatusWorkbench 异常入口。health 单测 15+HTTP 5；池族回归 116；e2e 128。
+
+## [0.1.53] - 2026-12-22
+
+- 产品包 0.1.53（U3 客户端复核 D3 · T-09，#199；SDD 2026-12-20-upgrade-and-routing）：网关单次授权账本（real 授权即消费位 O_EXCL 先落盘后请求、结果未知禁止自动补发、outcome 一经写入不可覆盖）+ CLI upgrade verify（默认合成三检零外部调用；--real 经 HMAC 实例挑战后对本实例发无工具 max_tokens=1 短请求；429/超时单列待复核）+ 控制台 VerifyPanel（成功态合成验证自动运行、real 显式勾选、待复核隐藏授权入口）+ 安全复审三轮收口（身份双源核验/HMAC 挑战、密钥 env·stdin 通道、边界脱敏、TOCTOU 串行化 flock、rename 原子接管、生命周期门）。bin 95/95；gateway 1784+111 subtests；e2e 128。
+
+## [0.1.52] - 2026-12-22
+
+- 产品包 0.1.52（U3 断线续查 T-08，#196；SDD 2026-12-20-upgrade-and-routing）：CLI upgrade plan|apply|status（D1 确认串重放+live 漂移即拒+--handoff 交接）+网关 GET jobs(/id) 白名单快照与 POST plan|jobs 提交面（材料服务端派生、幂等复用/冲突 409）+控制台确认/结果/断线三视图（断线仅退避重读绝不重发、旧版降级 CLI 指引）+监督循环 runOnce 接线+安全复审五项收口（备份有界化/请求库三态/量测 fail-closed/注册表互斥/实例双源核验）。bin 88/88；gateway 1774+111 subtests；e2e 128。
+
 ## [0.1.51] - 2026-12-22
 
 - 产品包 0.1.51（U2 升级执行器，#190；SDD 2026-12-20-upgrade-and-routing）：任务持久化+双锁+幂等+确认绑定（D1）+状态机全序迁移（committed 不可逆）+drive 监督内核（断点续办零重放）+切换/备份 handler+systemd 薄壳+救援命令+D2 准入 precheck 五例。bin 58/58；全量门禁随链。

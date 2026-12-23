@@ -532,7 +532,6 @@ type VersionReport = {
 };
 
 const upgradeBlockerLabels: Record<string, string> = {
-  upgrade_executor_unavailable: "当前版本仅支持检查更新",
   running_gateway_upgrade_status_unavailable: "运行中的网关尚未提供升级诊断，请用新版 CLI 检查安装包版本",
   compatibility_unverified: "尚未验证数据兼容性",
   rollback_artifact_unverified: "尚未验证回退包",
@@ -624,7 +623,339 @@ function VersionCard() {
           </ul>
         </details>
       )}
+      {report?.update_available && !report.stale && report.latest
+        && <UpgradeFlow target={report.latest} />}
     </Card>
+  );
+}
+
+/* ---- U3 · T-08 断线续查（FR-08）----
+ * 页面只缓存任务 ID（sessionStorage，本页会话）；升级期间网关切换/离线时
+ * 仅退避重试读取（绝不重发申请——D3 单次授权纪律的提交面同源约束）；重连
+ * 后按任务 ID 找回同一任务展示终态；旧版网关缺任务接口时降级为可执行的
+ * CLI 同源查询指引。确认页展示来源/目标/摘要/停服影响/回退资格；真实调用
+ * 选项显式禁用（D3 随后续包开放，默认本地合成验证）。 */
+type PlanSheet = {
+  plan_id: string; confirmation: string; expires_at: number;
+  source: { version: string; sha256: string };
+  target: { version: string; sha256: string };
+  platform: string; prefix: string; root: string;
+  maintenance_impact: string; real_call_default: boolean;
+};
+type JobSnapshot = {
+  job_id: string; state: string; terminal: boolean; next_legal: string[];
+  rollback_count: number; created_at: number | null; updated_at: number | null;
+  steps_total: number; steps: { seq: number; step: string; detail: string; at: number }[];
+  source: { version: string } | null; target: { version: string; sha256?: string } | null;
+  platform: string | null;
+};
+const JOB_KEY = "af-upgrade-job";
+const upgradeStateLabels: Record<string, string> = {
+  prepared: "已受理（准备）", rehearsed: "离线演练通过", draining: "排空中",
+  backed_up: "整代备份完成", switching: "切换中", verifying: "安装事实核验中",
+  committed: "切换已提交（不可逆点已过）", succeeded: "升级成功",
+  failed_precheck: "准入未通过（未动安装）", cancelled: "已取消（旧服务恢复）",
+  rolled_back: "已回退到旧版", recovery_required: "需要救援（见指引）",
+};
+function readStoredJob(): string | null {
+  try { return window.sessionStorage.getItem(JOB_KEY); } catch { return null; }
+}
+function storeJob(id: string): void {
+  try { window.sessionStorage.setItem(JOB_KEY, id); } catch { /* 无存储容忍 */ }
+}
+function clearJob(): void {
+  try { window.sessionStorage.removeItem(JOB_KEY); } catch { /* 无存储容忍 */ }
+}
+async function fetchPlanSheet(target: string): Promise<PlanSheet> {
+  const r = await fetch("/admin/upgrade/plan", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target_version: target }),
+  });
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({})) as { detail?: string; error?: string };
+    throw new Error(body.detail ?? body.error ?? `HTTP ${r.status}`);
+  }
+  return r.json() as Promise<PlanSheet>;
+}
+async function submitJob(plan: PlanSheet): Promise<JobSnapshot> {
+  const r = await fetch("/admin/upgrade/jobs", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      plan_id: plan.plan_id, confirmation: plan.confirmation,
+      idempotency_key: (globalThis.crypto?.randomUUID?.() ?? `k-${Date.now()}-${Math.random().toString(36).slice(2)}`),
+      verify_mode: "synthetic",
+    }),
+  });
+  const body = await r.json().catch(() => ({})) as JobSnapshot & { detail?: string; error?: string };
+  if (!r.ok) throw new Error(body.detail ?? body.error ?? `HTTP ${r.status}`);
+  return body;
+}
+async function fetchJob(id: string): Promise<JobSnapshot> {
+  const r = await fetch(`/admin/upgrade/jobs/${id}`);
+  if (r.status === 404) {
+    const err = new Error("job_missing") as Error & { missing?: boolean };
+    err.missing = true;
+    throw err;
+  }
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json() as Promise<JobSnapshot>;
+}
+
+function UpgradeFlow({ target }: { target: string }) {
+  const [sheet, setSheet] = useState<PlanSheet | null>(null);
+  const [planError, setPlanError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [jobId, setJobId] = useState<string | null>(readStoredJob());
+  const query = useQuery({
+    queryKey: ["af-upgrade-job", jobId],
+    queryFn: () => fetchJob(jobId as string),
+    enabled: jobId != null,
+    // 404（旧版网关缺接口）是确定性结果——不重试，立即降级 CLI 指引；
+    // 其余错误（升级维护窗内网关不可达）退避重试 3 次（2s/4s/8s）。
+    retry: (failureCount, error) => !(error as { missing?: boolean })?.missing && failureCount < 3,
+    retryDelay: (attempt) => Math.min(2000 * 2 ** attempt, 15000),
+    refetchInterval: (q) => (q.state.data?.terminal ? false : 2000),
+  });
+  const job = query.data;
+  const missing = Boolean((query.error as { missing?: boolean } | null)?.missing);
+
+  async function openPlan() {
+    setPlanError(null);
+    try { setSheet(await fetchPlanSheet(target)); } catch (e) { setPlanError(String((e as Error).message)); }
+  }
+  async function confirm() {
+    if (!sheet) return;
+    setSubmitting(true);
+    setPlanError(null);
+    try {
+      const snap = await submitJob(sheet);
+      storeJob(snap.job_id);
+      setJobId(snap.job_id);
+      setSheet(null);
+    } catch (e) { setPlanError(String((e as Error).message)); } finally { setSubmitting(false); }
+  }
+
+  if (jobId != null) {
+    // 任务面：结果/断线/旧版三态（同源查询只读，绝不重发申请）
+    if (missing) {
+      return (
+        <div data-testid="upgrade-result" style={{ marginTop: 8 }}>
+          <p role="status">运行网关暂未提供任务查询接口（旧版或服务未恢复）。</p>
+          <p className="af-product__muted" data-testid="upgrade-cli-guide">
+            本地同源查询：<code>atlasfabric upgrade status --job {jobId}</code>
+            （任务目录 <code>~/.atlasfabric/upgrade-jobs</code>，不经网关可离线查询）
+          </p>
+        </div>
+      );
+    }
+    if (query.isError) {
+      return (
+        <div data-testid="upgrade-disconnect" style={{ marginTop: 8 }}>
+          <p role="status">网关暂时不可达（升级维护窗口）。正在退避重连，仅重试查询——不会重复提交升级。</p>
+          <p className="af-product__muted" data-testid="upgrade-cli-guide">
+            也可本地查询：<code>atlasfabric upgrade status --job {jobId}</code>
+          </p>
+        </div>
+      );
+    }
+    if (job) {
+      return (
+        <div data-testid="upgrade-result" style={{ marginTop: 8 }}>
+          <p role="status" data-testid="upgrade-result-state">
+            任务 {job.job_id} · {upgradeStateLabels[job.state] ?? job.state}
+            {job.terminal ? "（终态）" : "……"}
+          </p>
+          {job.state === "succeeded" && (
+            <>
+              <p>升级完成——新网关已接管。请刷新页面核对新版本。</p>
+              <VerifyPanel jobId={job.job_id} targetVersion={job.target?.version ?? null} />
+            </>
+          )}
+          {job.state === "rolled_back" && <p role="alert">已自动回退到 {job.source?.version ?? "旧版"}：旧包恢复服务，可稍后重试升级。</p>}
+          {job.state === "failed_precheck" && <p role="alert">准入未通过（安装未发生）：{job.steps.at(-1)?.detail ?? "详见任务台账"}</p>}
+          {job.state === "recovery_required" && (
+            <p role="alert">回退未完成，需要救援。指引：<code>node upgrade-supervise.cjs rescue</code> 或查看任务目录台账。</p>
+          )}
+          {job.rollback_count > 0 && <p className="af-product__muted">回退次数：{job.rollback_count}</p>}
+          {job.terminal
+            ? <Button onClick={() => { clearJob(); setJobId(null); }}>关闭</Button>
+            : <p className="af-product__muted">最近步骤：{job.steps.at(-1)?.step ?? "—"}（{job.steps_total} 步）</p>}
+        </div>
+      );
+    }
+    return <p className="af-product__muted" data-testid="upgrade-result">正在读取任务状态……</p>;
+  }
+
+  if (sheet) {
+    const sha12 = (s: string) => s.slice(0, 12);
+    return (
+      <div data-testid="upgrade-confirm" style={{ marginTop: 8 }}>
+        <dl>
+          <dt>来源</dt><dd>{sheet.source.version}（sha256 {sha12(sheet.source.sha256)}…）</dd>
+          <dt>目标</dt><dd data-testid="upgrade-confirm-target">{sheet.target.version}（sha256 {sha12(sheet.target.sha256)}…）</dd>
+          <dt>回退资格</dt><dd>整代备份 + 旧包已缓存，可受控回退（D2）</dd>
+        </dl>
+        <p className="af-product__muted">{sheet.maintenance_impact}</p>
+        <label style={{ display: "block", margin: "6px 0" }}>
+          <input type="checkbox" disabled data-testid="upgrade-real-call-opt" />
+          {" "}真实 Claude 验证（升级成功后于下方客户端复核面板单次授权发起；本版默认本地合成验证，零外部调用）
+        </label>
+        {planError && <p role="alert" data-testid="upgrade-error">{planError}</p>}
+        <Button disabled={submitting} onClick={() => void confirm()} data-testid="upgrade-confirm-go">
+          确认升级到 {sheet.target.version}
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ marginTop: 8 }}>
+      {planError && <p role="alert" data-testid="upgrade-error">{planError}</p>}
+      <Button onClick={() => void openPlan()} data-testid="upgrade-plan-open">查看升级计划</Button>
+    </div>
+  );
+}
+
+/* ---- U3 · T-09（D3）客户端复核面板 ----
+ * 升级成功后对「新网关」的复核：默认合成验证（healthz + /api/status 版本对
+ * + pools dry-run 零副作用选择）——零外部模型调用；真实 Claude 验证仅在
+ * 显式勾选后经网关单次授权账本发起（无工具、max_tokens=1 短请求；结果
+ * 未知=待复核，禁止自动补发）。密钥只入内存会话，不落任何存储。 */
+type VerifyRec = { job_id: string; mode: string; outcome: string | null; detail?: string };
+const verifyOutcomeLabels: Record<string, string> = {
+  ok: "复核通过", rate_limited: "外部限流（待复核）", timeout: "超时（待复核，结果未知）",
+  failed: "失败（待复核）",
+};
+function VerifyPanel({ jobId, targetVersion }: { jobId: string; targetVersion: string | null }) {
+  const [synthetic, setSynthetic] = useState<{ ok: boolean; checks: Record<string, unknown> } | null>(null);
+  const [rec, setRec] = useState<VerifyRec | null>(null);
+  const [recLoaded, setRecLoaded] = useState(false);
+  const [consent, setConsent] = useState(false);
+  const [key, setKey] = useState("");
+  const [model, setModel] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      // 合成验证：同源三检——构造上即零外部模型流量
+      const checks: Record<string, unknown> = { external_calls: 0 };
+      let ok = true;
+      try {
+        const h = await fetch("/healthz");
+        checks.healthz = h.ok; ok = ok && h.ok;
+      } catch { checks.healthz = false; ok = false; }
+      try {
+        const r = await fetch("/api/status");
+        const s = await r.json() as { version?: string };
+        checks.status_version = r.ok ? s.version ?? null : null;
+        // 证据核验（安全复审）：版本必须与升级目标精确一致，缺目标即不通过
+        checks.version_match = r.ok && targetVersion != null && s.version === targetVersion;
+        ok = ok && checks.version_match === true;
+      } catch { checks.version_match = false; ok = false; }
+      try {
+        const r = await fetch("/admin/pools/dry-run", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+        });
+        const d = await r.json() as { chosen?: unknown; reason?: unknown };
+        // 已定义成功形：{chosen, reason} 双键在场且 HTTP ok
+        checks.pools_dryrun = r.ok && typeof d === "object" && d !== null
+          && "chosen" in d && "reason" in d;
+        ok = ok && checks.pools_dryrun === true;
+      } catch { checks.pools_dryrun = false; ok = false; }
+      if (alive) setSynthetic({ ok, checks });
+      try {
+        const r = await fetch(`/admin/upgrade/verify/${jobId}`);
+        if (alive) {
+          if (r.ok) setRec(await r.json() as VerifyRec);
+          setRecLoaded(true);
+        }
+      } catch { if (alive) setRecLoaded(true); }
+    })();
+    return () => { alive = false; };
+  }, [jobId, targetVersion]);
+
+  async function runReal() {
+    setError(null);
+    setBusy(true);
+    try {
+      const g = await fetch("/admin/upgrade/verify", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ job_id: jobId, mode: "real" }),
+      });
+      const gBody = await g.json().catch(() => ({})) as { detail?: string; error?: string };
+      if (g.status === 409) { setError(gBody.detail ?? "授权已消费"); return; }
+      if (!g.ok) { setError(gBody.detail ?? gBody.error ?? `HTTP ${g.status}`); return; }
+      // 短请求：无工具、无会话持久化、max_tokens=1
+      let outcome: string, detail = "";
+      try {
+        const res = await fetch("/v1/chat/completions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${key.trim()}` },
+          body: JSON.stringify({ model: model.trim(), max_tokens: 1, messages: [{ role: "user", content: "ping" }] }),
+        });
+        const body = await res.json().catch(() => ({})) as { id?: string; error?: { message?: string } };
+        const replyText = (body as { choices?: [{ message?: { content?: unknown } }] })
+          ?.choices?.[0]?.message?.content;
+        if (res.status === 429) { outcome = "rate_limited"; detail = body?.error?.message ?? "外部限流"; } else if (!res.ok) {
+          outcome = "failed"; detail = body?.error?.message ?? `HTTP ${res.status}`;
+        } else if (typeof replyText !== "string") {
+          // 2xx 但形态不符/带内错误体——fail-closed，不判通过
+          outcome = "failed"; detail = "回复形态不符（choices[0].message.content 非字符串）";
+        } else { outcome = "ok"; detail = body?.id ? `请求 ${body.id}` : ""; }
+      } catch (e) {
+        outcome = "timeout"; detail = "结果未知（待复核）";
+        void e;
+      }
+      const o = await fetch("/admin/upgrade/verify/outcome", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ job_id: jobId, outcome, detail }),
+      });
+      setRec(await o.json() as VerifyRec);
+    } catch (e) {
+      setError(String((e as Error).message));
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <div data-testid="verify-panel" style={{ marginTop: 8, borderTop: "1px solid rgba(128,128,128,.25)", paddingTop: 8 }}>
+      <p className="af-product__muted">客户端复核（D3）</p>
+      <p data-testid="verify-synthetic-state" role="status">
+        {synthetic === null
+          ? "合成验证运行中……（零外部模型调用）"
+          : synthetic.ok
+            ? `合成验证通过（零外部模型调用）——status ${String(synthetic.checks.status_version ?? "?")}`
+            : "合成验证未通过——见下方诊断"}
+      </p>
+      {recLoaded && rec && (
+        <p data-testid="verify-state" role={rec.outcome === "ok" ? "status" : "alert"}>
+          真实验证：{verifyOutcomeLabels[rec.outcome ?? ""] ?? "已授权，结果未知（待复核）——按 D3 禁止自动补发"}
+          {rec.detail ? `（${rec.detail}）` : ""}
+        </p>
+      )}
+      {error && <p role="alert" data-testid="verify-error">{error}</p>}
+      {!rec ? (
+        <div>
+          <label style={{ display: "block", margin: "4px 0" }}>
+            <input type="checkbox" checked={consent} disabled={busy}
+              onChange={(e) => setConsent(e.target.checked)} data-testid="verify-real-consent" />
+            {" "}发起真实 Claude 验证（将产生少量费用；单次授权，结果未知时不会自动补发）
+          </label>
+          {consent && (
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "4px 0" }}>
+              <input type="password" placeholder="访问密钥（仅内存会话）" value={key}
+                onChange={(e) => setKey(e.target.value)} data-testid="verify-real-key"
+                style={{ minWidth: 200 }} />
+              <input type="text" placeholder="模型名" value={model}
+                onChange={(e) => setModel(e.target.value)} data-testid="verify-real-model" />
+              <button type="button" className="af-btn" disabled={busy || !key.trim() || !model.trim()}
+                onClick={() => void runReal()} data-testid="verify-real-go">发起验证（1 token）</button>
+            </div>
+          )}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

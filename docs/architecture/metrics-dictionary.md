@@ -57,15 +57,53 @@
 ## GET /api/requests
 
 - 参数：`limit` 1..500（缺省 50）；ORDER BY rowid DESC。
-- **受限行白名单**（无钥匙）：ts/route/status/duration_ms/request_bytes/
+- `id`：行 id（0.1.56 R3 起）——请求关联号，与 `pool_summary.request_id` 同源
+  （落账回戳）；跳转主键，非身份字段，受限面同样可见。
+- **受限行白名单**（无钥匙）：id/ts/route/status/duration_ms/request_bytes/
   response_bytes/error（C1 固定码面）/ttft_ms/tokens_in/tokens_in_cached/
   tokens_out/direction；响应带 `restricted_sections:["requests.detail"]`。
 - **detail 门**（有钥匙）增身份列：model（物理落点）/upstream/provider/key_name/
   pool_summary。
 - `pool_summary`（v1 形白名单投影）：逐跳轨迹（attempts[]：ordinal/candidate_id/
-  route/status/ok/committed/duration_ms）+ pool/outcome/attempt_count/retry_count/
-  fallback_count/requested_model（净化展示字段）。
+  route/status/ok/committed/duration_ms/**wait_ms/switch**（0.1.56 R3：重试等待与
+  切换原因固定码）**/tokens_in/tokens_out/cache_read/cache_creation/usage_known/
+  provider/physical_model**（0.1.57 C1：逐尝试计量随行——tokens_in 恒总输入含
+  两缓存分量；cache_creation 写价与 cache_read 读价分列不压扁；usage 未知行
+  tokens 为 null 不冒认零））+ pool/outcome/attempt_count/retry_count/fallback_count/
+  requested_model（净化展示字段）+ **candidate_order**（选择代候选全序：
+  disposition=attempted|blocked|skipped + 固定码 reason）/ **retry_wait_ms** /
+  **total_elapsed_ms** / **truncated**+**attempts_total**（轨迹截断） /
+  **request_id**（关联号）。旧摘要行缺新键 = 历史未记录（读面不补算）。
+- 配置面字符串（candidate_id/provider/model 等）写面与读面双层长度钳制
+  （120 字符）；凭据与上游原文不入账（C1）。
+- **计量明细（0.1.57 C1 · T-18）**：每次真实发送一条，落库 `request_attempts`
+  表（UNIQUE(request_id, ordinal)+INSERT OR IGNORE——幂等=同投影重放，迁移
+  回填/写重试不叠加；跨行不合并）。跳过候选不计费；失败尝试保留上游报告
+  用量（缓存分列）；流中断/旧行缺证据=unknown（tokens NULL + unknown_reason
+  =stream_no_tail|no_usage_evidence），明确零=已知零；摘要截断行 truncated=1。
+  与 requests 行同事务写入、同事务清理（forget）；读面经 C3 /api/metrics/costs
+  聚合暴露（C1 无独立读端点）。
 - 控制台消费：UsageWorkbench 请求表「物理模型（落点）/方向」列 + 展开轨迹。
+
+## GET /api/requests/{id}
+
+- **单行详情**（0.1.56 R3）：按关联号取行——UsageWorkbench「按关联号跳转」
+  数据源。投影与列表同构（受限态行骨架 + `restricted_sections`，明细态全行）；
+  两态 `Cache-Control: no-store`。`id` 非数字或行不存在 → 404（不区分缺失形态）。
+- **读时估值 `cost.attempts[]`**（0.1.58 C2 · T-19，仅明细态）：逐计量行按其
+  自身时点匹配 `config/prices.json` 价目区间（键=provider/actual_model/币种，
+  UTC ISO 左闭右开，命中取 from 最晚），返回 `amount`（精确十进制字符串，
+  展示层才舍入）/`currency`/`price_version`（估值所用**价目文件 revision**
+  ——区间命中时点价的载体文件版本，非条目级序号）/`missing`/`clamped`
+  （普通分量被钳 0=tokens_in < read+creation 的上游报数异常，显式可见）。
+  公式 (输入−cache_read−cache_creation)×普通价 + read×读价 + creation×写价
+  + 输出×输出价，/1e6。缺价只阻断非零分量，非零分量缺价 → amount=null +
+  missing=<价列名>（不做部分估算）；无区间匹配 → missing="input"；用量未知 →
+  missing="usage_unknown:<C1 unknown_reason>" 直通；已知零估 "0"。同键多币种
+  各自成行（按币种独立核对，禁混加）；C1 前旧行无计量明细 → attempts 空表
+  不虚构。金额不落库——改价后历史事件按区间语义自然复查（修正=新增更正区间）。
+  价目维护面 PUT/GET `/admin/prices`（af-native-api-contract.md 登载）；
+  控制台编辑面在 W 块（本版仅 CLI/API）。
 
 ## GET /metrics（Prometheus 抓取）
 

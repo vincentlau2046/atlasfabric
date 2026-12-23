@@ -149,4 +149,4 @@ function resolveRoot(args, env) {
     || path.join(os.homedir(), '.atlasfabric'));
 }
 
-module.exports = { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion, resolveRoot };
+module.exports = { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion, resolveRoot, packagedVersion };

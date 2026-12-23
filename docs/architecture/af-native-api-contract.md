@@ -30,12 +30,19 @@
 | `/admin/pools/servable-models` | POST | _guard_local | 管理面池可服务清单投影（与数据面发现同视图；0.1.29 F05） | `_handle_pools_servable_models` |
 | `/admin/pools/real-test` | POST | _guard_local | 管理面实发测试——显式触发、1-token 强制、走池路径全链（0.1.30 MP08，#133 契约已批） | `_handle_pools_real_test` |
 
-## /admin/upgrade（U1）
+## /admin/upgrade（U1；U3 T-08 扩任务面）
 
 | 路径 | 方法 | 防护 | 契约 | 实现 |
 |---|---|---|---|---|
 | `/admin/upgrade/status` | GET | 回环守卫，no-store | 读取本机版本及已缓存的官方发布信息 | `upgrade_discovery.local_report` |
 | `/admin/upgrade/check` | POST | 回环守卫，no-store | 刷新有界官方发布查询并返回同形响应。零安装和停机动作 | `upgrade_discovery.ReleaseCache` |
+| `/admin/upgrade/jobs/<id>` | GET | 回环守卫，no-store | 单任务脱敏快照（白名单字段；16 位 hex ID 验形防穿越）；未知 404 | `upgrade_jobs_view.job_snapshot` |
+| `/admin/instance/proof` | GET | 回环守卫，no-store | 实例身份证明：nonce 的 HMAC-SHA256 签名（密钥=锁 token）——CLI 发送凭据前的对端核验挑战（防端口复用冒充）；服务器只签不存 | do_GET 内联（server.py） |
+| `/admin/upgrade/verify/<job_id>` | GET | 回环守卫，no-store | 真实验证授权账本状态读面（单次授权消费位+outcome；缺失 404） | `upgrade_verify.verify_status` |
+| `/admin/upgrade/jobs` | GET+POST | 回环守卫，no-store | GET=任务快照清单（最新在前）；POST=计划+确认+幂等键在册申请（同键复用，计划冲突/失效 409，材料路径服务端派生），handoff 交接 worker | `upgrade_submit.submit_job` |
+| `/admin/upgrade/verify` | POST | 回环守卫，no-store | 真实验证授权授予面（D3，0.1.53）：real 即消费位（O_EXCL 先落盘后请求，二次 409 verify_already_consumed 且结果未知时明示待复核）；synthetic 不占授权位 | `upgrade_verify.grant_verify` |
+| `/admin/upgrade/verify/outcome` | POST | 回环守卫，no-store | 真实验证结果回写：一经写入不可覆盖（迟到结果不改写待复核判定）；无授权记录 409 | `upgrade_verify.record_outcome` |
+| `/admin/upgrade/plan` | POST | 回环守卫，no-store | 计划绑定提交：body 仅 target_version，材料路径服务端从私有缓存派生（拒绝任意包/URL/命令/路径）；返回计划面（确认串=计划标识，D1） | `upgrade_submit.submit_plan` |
 
 ## /admin/diagnostics（Q07 自助诊断，0.1.42）
 
@@ -75,6 +82,12 @@
 |---|---|---|---|---|
 | `/api/metrics/daily` | GET | 回环绑定；no-store | 逐日趋势序列（Q08 #1 收口）：本地自然日桶连续 days 天（空日补 0）；days 1..30 非法回退 7；无身份标签 | `requestlog.daily_series` |
 | `/api/metrics/providers` | GET | 回环绑定；no-store | provider 归属聚合（v6 记账列）：窗口 24h\|7d\|30d 非法回退 24h + cloud.json `budget_warning` 越线标注（仅标注不熔断）；口径 = 窗口 tokens_in+tokens_out（无价格数据，fixture 脱敏红线） | do_GET 内联（server.py） |
+
+## /admin/prices（C2/T-19 价目域，0.1.58；D5 裁决：本机版本化价目+预算仅提示）
+
+| 路径 | 方法 | 门 | 语义 | 实现锚点 |
+|---|---|---|---|---|
+| `/admin/prices` | GET+PUT | PUT=_guard_local | GET 价目全量读（revision + 区间列表，no-store）；PUT CAS 全量替换——校验 fail-closed：同键（provider/model/币种）区间左闭右开，显式闭合区间穿插重叠拒绝（to=from 相邻允许），开放末端（to=null）允许更晚起点接续（估值按 from 最晚命中），已写入区间（键+起点）值不可变（修正=新增更正区间，整键删除=历史估值退化缺价），价列限字符串形 Decimal 有限非负，币种 ISO 大写三字母，时间戳 UTC 规范形；400 invalid_config（issue 用户可读）/ 409 revision_conflict。金额不落库，读时派生（`/api/requests/<id>` 明细态附 `cost.attempts`） | `config.write_prices` / `_handle_put_prices`（config_handlers.py） |
 
 ## 变更规程
 

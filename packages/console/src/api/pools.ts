@@ -120,6 +120,9 @@ export interface DryRunResult {
   error: string | null;
   ordered: unknown[];
   compatible_count: number;
+  /** R3（0.1.56）：预览标注——旧网关缺省（可选字段兼容）。 */
+  previewed_at?: string;
+  config_revision?: number;
 }
 
 export type PoolProtocol = "openai" | "anthropic";
@@ -212,8 +215,38 @@ export interface PoolSelection {
   compatible_count: number;
 }
 
+/* ── R1 · T-10/T-11：可选 health 投影（/admin/pools/status 附加字段）── */
+
+export type PoolHealthState = "disabled" | "cooling" | "probe_eligible"
+  | "unhealthy" | "healthy" | "unknown";
+
+/** 单候选健康证据（同一观察时点一次性派生；准入仍由 select_pool 决定）。 */
+export interface PoolCandidateHealth {
+  state: PoolHealthState;
+  scope: "endpoint" | "target" | null;
+  reason_code: string | null;
+  evidence: Record<string, unknown> | null;
+  observed_at: number;
+  last_success_at: number | null;
+  remaining_ms: number;
+  probe_in_flight: boolean;
+}
+
+export interface PoolHealthSummary {
+  available: number;
+  total: number;
+  exclusions: Record<string, number>;
+}
+
+export interface PoolHealthView {
+  observed_at: number;
+  candidates: Record<string, PoolCandidateHealth>;
+  summary: Record<string, PoolHealthSummary>;
+}
+
 export interface PoolsStatusView {
-  pools: Record<string, { openai: PoolSelection; anthropic: PoolSelection }>;
+  pools: Record<string, { openai: PoolSelection; anthropic: PoolSelection;
+                          health?: PoolHealthView }>;
 }
 
 export async function fetchPoolsStatus(): Promise<PoolsStatusView> {

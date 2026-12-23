@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, config, proxy
+from . import __version__, config, pricing, proxy
 from .config import _fabric_namespace_conflicts
 from .pools_http import (  # P0-3 T4：池域搬移（mixin+符号回流）
     CHAT_COMPLETIONS,
@@ -118,6 +118,10 @@ INFERENCE_PATHS = (CHAT_COMPLETIONS, ANTHROPIC_MESSAGES, RESPONSES)
 _POOL_ENTRY_RE = re.compile(
     r"^/pool/([^/]+)/v1/(chat/completions|messages|models)$")
 
+# U3 · T-08：升级任务 ID 形（bin 执行器侧 16 位 hex 摘要切片）——读面拼
+# 路径前先验形，杜绝目录穿越。
+_JOB_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+
 
 
 # S3e-2（安全评审六批 #2）：/api/requests 受限行显式白名单——身份字段
@@ -130,7 +134,10 @@ _REQUESTS_ROW_SAFE_FIELDS = frozenset({
     "tokens_in_cached", "tokens_out",
     # 0.1.41 T3/Q38-7：direction 记账枚举（chat/anthropic/responses_native/
     # responses_bridge）——固定枚举非身份字段，受限面同样可见。
-    "direction"})
+    "direction",
+    # R3 · T-15（0.1.56）：行 id（关联号）——跳转主键，非身份字段；受限面
+    # 保留使骨架行仍可被定位/引用。
+    "id"})
 
 # A-B1（块6 T9，bridge-packs D3-6）：云出站显式 User-Agent（IF
 # forwarder.py:33-36 同构——缺 UA 被云入口边缘 CDN 判客户端签名封禁
@@ -713,6 +720,54 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path == "/admin/upgrade/status":
                 if self._guard_local():
                     self._json(200, update_report(), headers={"Cache-Control": "no-store"})
+            elif path == "/admin/upgrade/jobs":
+                # U3 · T-08 断线续查读面：任务目录白名单快照清单（最新在前）。
+                if self._guard_local():
+                    from . import upgrade_jobs_view
+                    self._json(200, {"jobs": upgrade_jobs_view.list_job_snapshots(
+                        os.path.join(root, "upgrade-jobs"))},
+                        headers={"Cache-Control": "no-store"})
+            elif path.startswith("/admin/upgrade/jobs/"):
+                # U3 · T-08：单任务查询（重连找回同一任务）。ID 是执行器侧
+                # 16 位 hex 摘要切片——先验形再拼路径，杜绝目录穿越。
+                if self._guard_local():
+                    from . import upgrade_jobs_view
+                    job_id = path.removeprefix("/admin/upgrade/jobs/")
+                    snap = (upgrade_jobs_view.job_snapshot(os.path.join(
+                        root, "upgrade-jobs", f"job-{job_id}.json"))
+                        if _JOB_ID_RE.fullmatch(job_id) else None)
+                    if snap is None:
+                        self._json(404, {"error": "job_not_found"})
+                    else:
+                        self._json(200, snap, headers={"Cache-Control": "no-store"})
+            elif path.startswith("/admin/upgrade/verify/"):
+                # U3 · T-09（D3）：真实验证授权账本状态读面
+                if self._guard_local():
+                    from . import upgrade_verify
+                    job_id = path.removeprefix("/admin/upgrade/verify/")
+                    rec = upgrade_verify.verify_status(root, job_id)
+                    if rec is None:
+                        self._json(404, {"error": "verify_not_found"})
+                    else:
+                        self._json(200, rec, headers={"Cache-Control": "no-store"})
+            elif path == "/admin/instance/proof":
+                # U3 · T-09 安全复审：对端身份证明——CLI 发送凭据前以本机
+                # 锁 token 的 HMAC 挑战核验对端确为受管实例（防陈旧锁/端口
+                # 复用冒充截凭据）。nonce 客户端一次性提供，服务器只签不存。
+                if self._guard_local():
+                    q = parse_qs(urlsplit(self.path).query)
+                    nonce = (q.get("nonce") or [""])[0]
+                    if not re.fullmatch(r"[0-9a-f]{16,128}", nonce):
+                        self._json(400, {"error": "bad_nonce"})
+                        return
+                    import hashlib
+                    import hmac as _hmac
+                    proof = _hmac.new(token.encode("utf-8"), nonce.encode("utf-8"),
+                                      hashlib.sha256).hexdigest()
+                    self._json(200, {"proof": proof,
+                                     "token_fp": hashlib.sha256(
+                                         token.encode("utf-8")).hexdigest()[:12]},
+                               headers={"Cache-Control": "no-store"})
             elif path == "/api/status":
                 view = config.read_effective_upstreams(root)
                 engines = config.read_engines(root)["engines"]
@@ -918,6 +973,12 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                      _affected_pools_for_models(root, models)})
             elif path == "/admin/engines":
                 self._json(200, config.read_engines(root))
+            elif path == "/admin/prices":
+                # C2 · T-19（FR-19）：价目管理读（revision + 区间全量；
+                # 写面 PUT /admin/prices CAS 全量替换，校验 fail-closed）。
+                # 本 PR 仅 CLI/API 维护价目，控制台编辑面在 W 块（评审 C2-1）。
+                self._json(200, pricing.load_prices(root),
+                           headers={"Cache-Control": "no-store"})
             elif path == "/admin/pools/status":
                 # 块4 T3：全池双协议决策表（同一选择函数，R2；零副作用）
                 self._handle_pools_status()
@@ -981,6 +1042,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(200, view)
             elif path == "/api/requests":
                 self._handle_requests_list()
+            elif path.startswith("/api/requests/"):
+                # R3 · T-15：单行详情（关联号=行 id）——同一 detail 门
+                #（受限态行骨架降级，与列表两态同构 no-store）。
+                self._handle_request_detail(path[len("/api/requests/"):])
             elif path == "/api/anomalies":
                 q = parse_qs(urlsplit(self.path).query)
                 since = float((q.get("since") or ["0"])[0])
@@ -1138,6 +1203,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._handle_put_pools(body)
             elif path == "/admin/engines":
                 self._handle_put_engines(body)
+            elif path == "/admin/prices":
+                # C2 · T-19（FR-19）：价目 CAS 全量替换（单文件 CAS，与
+                # bindings 同则不占 _ADMIN_WRITE_LOCK；校验 fail-closed）
+                self._handle_put_prices(body)
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
@@ -1148,6 +1217,50 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             m_pool_entry = _POOL_ENTRY_RE.match(path)
             if path == "/admin/upgrade/check":
                 self._json(200, update_report(refresh=True), headers={"Cache-Control": "no-store"})
+            elif path == "/admin/upgrade/plan":
+                # U3 · T-08 计划提交面：材料服务端派生（缓存命名），body 仅
+                # target_version——任意路径/URL/命令一律拒绝（design U3 写口纪律）。
+                from . import upgrade_submit
+                try:
+                    payload = json.loads(self._read_body())
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid_json"})
+                    return
+                code, body = upgrade_submit.submit_plan(root, payload)
+                self._json(code, body, headers={"Cache-Control": "no-store"})
+            elif path == "/admin/upgrade/jobs":
+                # U3 · T-08 申请提交面：同步在册（D1 确认重放+幂等键复用，
+                # 计划冲突/失效 409）后 handoff 交接 worker → 202 任务快照。
+                from . import upgrade_submit
+                try:
+                    payload = json.loads(self._read_body())
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid_json"})
+                    return
+                code, body = upgrade_submit.submit_job(root, payload)
+                self._json(code, body, headers={"Cache-Control": "no-store"})
+            elif path == "/admin/upgrade/verify":
+                # U3 · T-09（D3）：真实验证授权授予面——real 即消费位
+                # （O_EXCL 先落盘后请求；二次 409；结果未知明示待复核）。
+                from . import upgrade_verify
+                try:
+                    payload = json.loads(self._read_body())
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid_json"})
+                    return
+                code, body = upgrade_verify.grant_verify(root, payload)
+                self._json(code, body, headers={"Cache-Control": "no-store"})
+            elif path == "/admin/upgrade/verify/outcome":
+                # U3 · T-09（D3）：验证结果回写（一经写入不可覆盖——迟到
+                # 结果不改写待复核判定）。
+                from . import upgrade_verify
+                try:
+                    payload = json.loads(self._read_body())
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid_json"})
+                    return
+                code, body = upgrade_verify.record_outcome(root, payload)
+                self._json(code, body, headers={"Cache-Control": "no-store"})
             elif path in INFERENCE_PATHS:
                 self._handle_inference(path)
             elif m_pool_entry is not None and m_pool_entry.group(2) != "models":
@@ -1415,6 +1528,55 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             # S3c-1 同理据：本路由自 S3c-3 起为凭据差异化响应——两态同加
             # no-store（privileged 响应可缓存即旁路面）。
             self._json(200, {"requests": rows},
+                       headers={"Cache-Control": "no-store"})
+
+        def _handle_request_detail(self, raw_id: str) -> None:
+            """R3 · T-15：/api/requests/<id> 单行详情（FR-15 按关联号跳转的
+            数据源）。门禁/投影与列表同构：受限态行骨架（_REQUESTS_ROW_SAFE_
+            FIELDS——id/ts/route/status/计数面）+ restricted_sections；明细态
+            全行（含 pool_summary 轨迹，读取沿白名单投影已内建）；不存在或
+            非数字 id → 404（不区分两种缺失，不探账面存在性）。"""
+            if not raw_id.isdigit():
+                self._json(404, {"error": "not_found"})
+                return
+            row = log.get(int(raw_id))
+            if row is None:
+                self._json(404, {"error": "not_found"})
+                return
+            if not self._telemetry_detail_allowed():
+                safe = {k: v for k, v in row.items()
+                        if k in _REQUESTS_ROW_SAFE_FIELDS}
+                self._json(200, {**safe,
+                                 "restricted_sections": ["requests.detail"]},
+                           headers={"Cache-Control": "no-store"})
+                return
+            # C2 · T-19（FR-19）：明细态附带**读时估值**——计量行逐笔按其
+            # 自身时点匹配价目区间（键=provider/actual_model/币种）；同键
+            # 多币种各自成行（按币种独立核对）；无计量行（C1 前旧行）→
+            # 空表，不虚构金额。金额为精确十进制字符串（展示层舍入），
+            # missing 指名缺价列或 usage_unknown:<C1 原因> 直通。
+            prices = pricing.load_prices(root)
+            cost = []
+            for a in log.attempts_of(int(raw_id)):
+                currencies = sorted({e.get("currency")
+                                     for e in prices.get("prices") or []
+                                     if isinstance(e, dict)
+                                     and e.get("provider") == a.get("provider")
+                                     and e.get("model") == a.get("actual_model")
+                                     and isinstance(e.get("currency"), str)})
+                for cur in (currencies or [None]):
+                    cost.append(pricing.value_event(
+                        provider=a.get("provider") or "",
+                        model=a.get("actual_model") or "",
+                        currency=cur,
+                        tokens_in=a.get("tokens_in"),
+                        cache_read=a.get("cache_read"),
+                        cache_creation=a.get("cache_creation"),
+                        tokens_out=a.get("tokens_out"),
+                        usage_known=(a.get("usage_known") == 1),
+                        unknown_reason=a.get("unknown_reason"),
+                        ts=a.get("ts") or "", prices=prices))
+            self._json(200, {**row, "cost": {"attempts": cost}},
                        headers={"Cache-Control": "no-store"})
 
         # ---------- 云端块（0.1.5 P1）：/admin/cloud IF 契约原样 ----------

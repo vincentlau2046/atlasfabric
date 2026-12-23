@@ -86,6 +86,10 @@ function precheck(job, ctx) {
   if (ctx && ctx.crossStoreMigration === true) {
     blockers.push('跨库迁移未支持自动切换：按 D2 阻止并记录人工恢复路径');
   }
+  if (ctx && ctx.schemaUnreadable === true) {
+    // 安全复审：存在但不可读的请求库 ≠ 没有库——旧代状态无法确证前不切换
+    blockers.push('请求库存在但不可读（schema_unreadable）：先恢复读取再升级');
+  }
   return blockers;
 }
 

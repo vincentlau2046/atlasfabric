@@ -22,6 +22,7 @@ import {
   fetchRecentRequestsWithKey,
   type RequestRow,
 } from "../api/af/requests";
+import { fetchPoolsView } from "../api/pools";
 import { fetchAnomalies } from "../api/af/anomalies";
 import {
   getTelemetryKey,
@@ -70,6 +71,14 @@ export function UsageWorkbench() {
     queryKey: ["af-requests", key ?? ""],
     queryFn: () => fetchRecentRequestsWithKey(50, key),
     refetchInterval: 15000,
+  });
+  // R3（0.1.56）：当前池配置代次——与轨迹摘要当时代次对照，标识配置已变化
+  //（历史事实保留，不补算）。
+  const poolsMetaQ = useQuery({
+    queryKey: ["af-pools-meta"],
+    queryFn: () => fetchPoolsView(),
+    refetchInterval: 60000,
+    retry: 1,
   });
   const anomaliesQ = useQuery({
     queryKey: ["af-anomalies", key ?? ""],
@@ -294,6 +303,7 @@ export function UsageWorkbench() {
                 key={`${r.ts}-${i}`}
                 index={i}
                 row={r}
+                currentRevision={poolsMetaQ.data?.revision ?? null}
                 expanded={expanded === i}
                 onToggle={() => setExpanded((e) => (e === i ? null : i))}
               />
@@ -341,14 +351,41 @@ function PoolRow({ row }: { row: PoolUsageRow }) {
   );
 }
 
-/** 请求行 + 轨迹展开（pool_summary 逐跳；detail 门内数据）。 */
-function FragmentRow({ index, row, expanded, onToggle }: {
+/** 请求行 + 轨迹展开（pool_summary 逐跳；detail 门内数据）。
+ * R3（0.1.56，FR-15）：按当时的选择与尝试解释——关联号/当时代次/候选顺序/
+ * 重试等待/切换原因/总耗时/截断标志；旧记录缺字段显「历史未记录」，禁止用
+ * 当前配置补算；配置代次差异如实标注。 */
+const SWITCH_LABELS: Record<string, string> = {
+  retry_same_target: "等待后同目标重试",
+  retry_5xx: "5xx 同目标重试",
+  prev_cooldown_skip: "前候选冷却跳过",
+  prev_not_admitted: "前候选未准入",
+  prev_connect_failure: "前候选连接失败",
+  prev_rate_limited: "前候选限流切换",
+  prev_upstream_5xx: "前候选 5xx 切换",
+  prev_auth_rejected: "前候选鉴权拒绝",
+  prev_incompatible: "前候选能力不匹配",
+  prev_unclassified: "前候选未归类失败",
+};
+const DISPOSITION_LABELS: Record<string, string> = {
+  attempted: "已尝试", blocked: "受阻", skipped: "跳过",
+};
+const HISTORY_NA = "历史未记录";
+
+function fmtOrNa(v: number | null | undefined, unit = "ms"): string {
+  return v == null ? HISTORY_NA : `${Math.round(v)}${unit}`;
+}
+
+function FragmentRow({ index, row, currentRevision, expanded, onToggle }: {
   index: number;
   row: RequestRow;
+  currentRevision: number | null;
   expanded: boolean;
   onToggle: () => void;
 }) {
   const ps = row.pool_summary;
+  const revisionChanged = ps?.config_revision != null
+    && currentRevision != null && ps.config_revision !== currentRevision;
   return useMemo(() => (
     <>
       <tr>
@@ -373,14 +410,31 @@ function FragmentRow({ index, row, expanded, onToggle }: {
         <tr>
           <td colSpan={7}>
             <div className="af-product__output" data-testid={`request-trajectory-${index}`}>
-              {`池 ${ps.pool ?? "—"} · outcome=${ps.outcome ?? "—"} · 尝试 ${ps.attempt_count ?? 0}`
-                + `（重试 ${ps.retry_count ?? 0}/兜底 ${ps.fallback_count ?? 0}）`
-                + (row.direction ? ` · direction=${row.direction}` : "") + "\n"}
+              {`关联号 #${row.id ?? HISTORY_NA} · 池 ${ps.pool ?? "—"} · outcome=${ps.outcome ?? "—"}`
+                + ` · 当时代次 ${ps.config_revision ?? HISTORY_NA}`
+                + (revisionChanged ? `（当前 ${currentRevision}，配置已变化）` : "")
+                + ` · 尝试 ${ps.attempt_count ?? 0}（重试 ${ps.retry_count ?? 0}/兜底 ${ps.fallback_count ?? 0}）`
+                + ` · 总耗时 ${fmtOrNa(ps.total_elapsed_ms)}`
+                + ` · 等待合计 ${fmtOrNa(ps.retry_wait_ms)}`
+                + (ps.truncated
+                  ? ` · 轨迹已截断（记录前 ${ps.attempts_total ?? "?"} 跳，显示前 ${ps.attempts?.length ?? 0} 跳）`
+                  : "") + "\n"}
+              <span>候选顺序（当时）：
+                {(ps.candidate_order ?? []).length
+                  ? (ps.candidate_order ?? []).map((o, i) => o && (
+                    <span key={i} data-testid={`request-cand-${index}-${i}`}>
+                      {`${o.candidate_id ?? "—"}=${DISPOSITION_LABELS[o.disposition ?? ""] ?? o.disposition ?? HISTORY_NA}${o.reason ? `(${o.reason})` : ""} `}
+                    </span>
+                  ))
+                  : HISTORY_NA}
+              </span>
               {(ps.attempts ?? []).map((a, i) => a && (
                 <span key={i}>
                   {`#${a.ordinal ?? i + 1} ${a.candidate_id ?? "—"} route=${a.route ?? "—"}`
                     + ` status=${a.status ?? "—"} ${a.ok ? "ok" : "fail"}`
-                    + `${a.committed ? " [committed]" : ""} ${fmtMs(a.duration_ms ?? null)}\n`}
+                    + `${a.committed ? " [committed]" : ""} ${fmtMs(a.duration_ms ?? null)}`
+                    + ` 等待=${fmtOrNa(a.wait_ms)}`
+                    + ` 切换=${a.switch ? (SWITCH_LABELS[a.switch] ?? a.switch) : HISTORY_NA}\n`}
                 </span>
               ))}
             </div>
@@ -388,7 +442,7 @@ function FragmentRow({ index, row, expanded, onToggle }: {
         </tr>
       )}
     </>
-  ), [index, row, expanded, onToggle, ps]);
+  ), [index, row, currentRevision, expanded, onToggle, ps, revisionChanged]);
 }
 
 async function apiGet<T>(path: string, init?: { method?: string }): Promise<{ data: T }> {

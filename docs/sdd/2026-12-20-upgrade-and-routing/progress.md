@@ -39,9 +39,106 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 
 - 模块：upgrade-plan.cjs（计划绑定，Mac 初稿）→ upgrade-jobs.cjs（任务持久化+前缀/根目录双锁+幂等键+意图落盘，零凭据明文）→ upgrade-executor.cjs（状态机全序迁移/committed 不可逆/续办只读/precheck）→ upgrade-drive.cjs（监督内核：断点续办零重放+失败四态分派+fatal 冒泡）→ upgrade-handlers.cjs（维护标志/整代备份含 WAL 边文件/受控 npm 写口/marker 核验/离线材料摘要试跑）→ upgrade-supervise.cjs（systemd unit 生成/独立状态目录/只读救援命令）
 - 测试：bin 全套 **58/58**（integration 6 例：AC-07 三注入全走真实 handler 链、AC-05 fatal 续办零重放、AC-03 五例+零副作用、双锁贯穿）
-- 待办：AC-05 真机 systemd 实跑（Linger 预检在案）随发版验收执行；后续 handler 真实 npm/systemtcl 注入接线已预留单写口
+- 待办：AC-05 真机 systemd 实跑（Linger 预检在案）随阶段放行双端演练执行；后续 handler 真实 npm/systemtcl 注入接线已预留单写口
 
-## 评审与基线
+### 0.1.51 发布回执（vince-pc，2026-12-22）
+
+实现 PR #190（合入 `9b31dab`）→ 发版 PR #193（合入 `b851dd4`，四位版本位+双 CHANGELOG+排期行）。tag `v0.1.51`@`b851dd4`；GitHub Release 公开（isDraft=false，原件 sha256 `15b24868…9743d1` 与本地构建一致）；publish.yml run `51006148815` success；RELEASE-PROBE 四态 PASS（②=CDN 直链传播窗，D6 旁路经 registry API 面 npm pack 散列核验一致；④ start-then-check marker=0.1.51 净停 ok）。vince-pc 生产随升 0.1.50→0.1.51（官方 registry；stop→install→start）全验：healthz ok、console 200、marker 0.1.51、installed=running=latest、restart_required=false。AC-05 真机 systemd 实跑保持随阶段放行双端演练执行（本版不含）。
+
+## 2026-12-22 U3 · T-08 断线续查（0.1.52 实现，vince-pc）
+
+分支 `codex/upgrade-console-loop`（基点 4b1ceae）。FR-08 全链落地：
+
+- **bin**：`upgrade-registry.cjs`（计划持久化+任务快照白名单投影）→ `upgrade-worker.cjs`（真实 npm runner 单写口 + runtime marker 读取 + AC-03 实时取证 fail-closed + 死主锁接管重入）→ `upgrade-supervise.cjs runOnce` 监督循环接线（评审放行前置「脱离发起端」闭合；锁冲突跳过不抢、fatal 不杀循环）→ CLI `upgrade plan|apply|status`（D1：确认串=计划标识重放，live 漂移即时拒绝；apply 前台驱动与 `--handoff` detached 交接双形态）
+- **gateway**：`upgrade_jobs_view.py`（同源读面，白名单脱敏——幂等键/计划引用/本机路径/实例归属不入 HTTP 面）；`upgrade_submit.py`（POST plan|jobs：材料路径一律服务端从私有缓存派生，body 仅 target_version；同键幂等复用、计划冲突/失效/确认不符 409 明确原因；real 验证模式显式拒绝——D3 顺延 0.1.53）；GET /admin/upgrade/jobs(/<id>)；upgrade_discovery 执行器占位 blocker 摘除
+- **console**：SettingsWorkbench UpgradeFlow 确认/结果/断线三视图——sessionStorage 仅存任务 ID，刷新/重连找回同一任务且绝不重发；断线退避重读（2s/4s/8s）+ CLI 同源查询指引；旧版网关 404 降级可执行本地查询指引（AC-08 三操作覆盖）；real 调用选项显式禁用（随 D3 开放）
+- **测试**：bin **81/81**（新增 registry 7、status CLI 4、worker+锁接管 4、plan/apply CLI 5、supervise runOnce 3）；gateway 全套 **1774 passed+1 skipped+111 subtests**（新增 jobs view 6、jobs HTTP 5、submit HTTP 9）；console vitest **395**（新增断线续查 6）、tsc/lint/build、Playwright e2e **128** 全绿；`af-native-api-contract.md` /admin/upgrade 扩任务面 3 行登载（漏登即红门禁绿）
+- **排期**：T-09（客户端复核 D3）顺延 **0.1.53**，R1–R3 与 C1–C3/W1–W3/S1–S3 等量顺延——待 #195（实施契约补充）合入后在本表落实改排
+- **前置登记**：兼容证据 registry（`<jobsDir>/compat/<src>-<dst>.json`，绑定双包摘要+平台）为 precheck 硬阻断，证据由阶段放行双端演练产出；AC-05 真机 systemd 实跑保持放行项
+### 0.1.52 发布回执（vince-pc，2026-12-22）
+
+实现 PR #196（U3 T-08 + 安全复审五项收口）→ 发版 PR #197（`7566ce4`，四位版本位+双 CHANGELOG+排期移位 T-09→0.1.53/C/W/S→0.1.57–65/N/WIN→0.1.66–74）。tag `v0.1.52`@`7566ce4`；GitHub Release 公开（isDraft=false；原件下载件与本地构建 sha256 双向一致 `65fdcbc9…5cc8`，60,543,080 bytes）；publish.yml run `51031338066` success；RELEASE-PROBE 四态 PASS（②=CDN 直链传播窗 D6 旁路 registry API 面核验；④ start-then-check marker=0.1.52 净停 ok）。vince-pc 生产随升 0.1.51→0.1.52 全验：healthz ok、console 200、installed=running=latest、restart_required=false、新 `/admin/upgrade/jobs` 读面已在产线应答。本地门禁全量：bin 88/88、gateway pytest 1774+1 skipped+111 subtests、vitest 395、tsc/lint/build、e2e 128。
+
+- **安全复审追加强化**（提交后自动复审 5 项全数收口）：①备份改受管成员镜像（与 `upgrade.py backup_data_root` 同形：成员表+WAL 成对+secrets 动态成员（oauth 不入）+manifest+原子改名+fsync；跨语言成员表机械比对测试托底；消除 jobsDir 在 root 内时的自包含递归面）②请求库三态 absent/unreadable/版本——不可读 fail-closed 阻断（schema_unreadable）③目录量测超深抛错 fail-closed（磁盘按 unknown 阻断）④createJob 注册表 O_EXCL 互斥锁（同计划不同键并发恰一份在册任务；死主锁接管；并发双进程测试）⑤实例归属双源核验（launcher.json × gateway.lock 逐项相符+活进程）
+
+## 2026-12-22 U3 · T-09 客户端复核 D3（0.1.53 实现，vince-pc）
+
+分支 `feat/upgrade-verify`（基点 7566ce4）。FR-09/AC-09 全链落地：
+
+- **网关授权面**（`upgrade_verify.py`，与任务目录同源账本 verify-<jobId>.json）：POST /admin/upgrade/verify（real 即消费位——O_EXCL 先落盘后请求，二次 409 verify_already_consumed 且结果未知时明示「待复核，禁止自动补发」；synthetic 不占授权位可重复）+ POST /admin/upgrade/verify/outcome（一经写入不可覆盖——迟到结果不改写待复核判定）+ GET /admin/upgrade/verify/<id> 状态读面；授权绑定在册任务（job 缺失 404）；提交面 real 拒绝语同步更新（验证改在成功后单次授权发起）
+- **CLI**：`atlasfabric upgrade verify --job <id> [--real --model --key --timeout-ms]`——默认合成验证三检（healthz + /api/status 版本对 + pools dry-run 零副作用选择），构造性零外部模型调用；--real 经授权面后对本实例（base URL 恒取 gateway.lock 回环）发无工具、max_tokens=1、单条用户消息短请求；429→rate_limited、超时→timeout（结果未知）、形态不符→failed，全部单列待复核 exit 3，不回退不补发；stdout 只输出结果 JSON（诊断全走 stderr）
+- **控制台**：升级成功态内嵌 VerifyPanel——合成验证自动运行并展示「零外部模型调用」；real 面板显式勾选（费用提示）+ 密钥仅内存会话；已授权未定结果展示待复核禁补发提示且不再出授权入口
+- **测试**：bin **93/93**（verify CLI 5：默认三检/单次授权回写/二次拒绝/429/超时）；gateway 新增 verify HTTP **6**（单次消费/合成不占位/形状校验/幂等不覆盖/无授权 409/404 形）+ 契约测试全绿（/admin/upgrade/verify 三行登载）；console vitest **399**（VerifyPanel 4：合成零外部断言、real 短请求单次断言、待复核禁补发、409 冲突零 /v1）；tsc/lint/build、e2e **128**
+- **排期**：本包=0.1.53（T-08/T-09 拆包后的顺延落位）；R1 建议号相应为 0.1.54（排期表已随 #197 移位登记）
+- **安全复审第二轮 6 项全数收口**：①CLI 发送凭据前对端身份核验 fail-closed（launcher.json × gateway.lock 双源相符+活进程+/api/status.root realpath 归属——陈旧锁/端口复用冒充面收口，冒充者零 Authorization 头测试）②密钥通道改 env `ATLASFABRIC_VERIFY_KEY` 或 `--key-stdin`（--key 兼容保留+stderr 迁移提示；argv 枚举面收口）③凭据形态串（sk-* / Bearer / 长 hex）在 stderr/stdout/账本边界统一 [REDACTED]（回显凭据测试）④控制台证据核验收紧（/api/status 须 ok 且版本精确对 target、dry-run 已定义形、real 2xx 形态不符 fail-closed）⑤outcome 回写读/判/写全程每任务 O_EXCL 锁串行化+唯一临时名（并发恰好一份先落、迟到不改写测试）⑥real 授权生命周期门（快照须 state=succeeded+terminal，非成功态 409 job_not_verifiable）
+- **安全复审第三轮 2 项收口**：①对端认证升级为密码学挑战——新增 GET /admin/instance/proof（nonce 的 HMAC-SHA256，密钥=锁 token；服务器只签不存），CLI 发送凭据前核验签名（自报 root 的端口复用冒充者持不了 token → 挑战失败 fail-closed 凭据零出站；GET /admin/instance 前缀纳入契约钉）②outcome 锁改 fcntl.flock 持久锁文件（内核代持、进程死亡自动释放；unlink 型接管的 compare-then-delete 竞态弃用—— 曾致 flock 落在新 inode 序列化失效的 finally-unlink 一并修正）；Node 侧 acquireRegistryLock/acquireLocks 死主接管同步改 rename 原子接管（并发接管者恰一成功）
+## 2026-12-23 R2 · T-12/13/14 故障恢复与并发验证（0.1.55 实现，vince-pc）
+
+分支 `feat/r2-concurrency-drills`（基点 6501cc2）。特征测试路线（发现违表路径先 RED——本包结论：S3 既有保护经全矩阵演练无违例，零生产语义改动）：
+
+- **T-12 并发演练**（`test_probe_concurrency_drills.py` 10 例，屏障含主线程同时放行）：同键到期越点并发 claim 恰一胜者（8 线程）；不同键独立准入；双键部分占用失败释放先前名额（第二键受阻/成功/失败/超时/抛错逐项——finish 只在双双取得后）；迟到成功不清除新冷却（代次保护，remaining>50s 断言）；恢复后重叠请求同时准入（放行不注册）；失败回写重新冷却；空闲推进多周期零探测调用
+- **T-13 故障矩阵审计**：test_pools_forward 30+ 例已全表钉（429 Retry-After 秒/HTTP-date/非法头/超上限/超预算/二次切换、5xx 同目标一次重试+耗时扣减、401 端点冷却、404 当场终止+目标键隔离、400/422/501 终止、committed 永不重放、熔断阶梯+半开；OAuth 账号联动在 server 面既有钉）；可控时钟注入既有（monotonic/sleep 参数）
+- **T-14 流式提交审计**：传输边界 committed=sent>0 + 中断原因族（client_write_failed/upstream_disconnected/premature_eof/inband_error/sse_line_overflow）已由 test_stream_accounting 等特征钉；committed 后 §6.4 不写错误信封
+- **新增（全排除可知最早机会）**：health.summary[proto].earliest_recovery_ms = 冷却候选最小剩余（无冷却→null 不虚构恢复时间）；零漂移断言排除按秒递减字段并单独断言单调不增
+- **测试**：并发演练 10 + health 18（含新增断言）；全量随 CI
+
+### 0.1.55 发布回执（vince-pc，2026-12-23）
+
+实现 PR #205（R2 T-12/13/14 并发演练与特征钉）→ 发版 PR #206（`cb3d576`，四位版本位+双 CHANGELOG）。tag `v0.1.55`@`cb3d576`；GitHub Release 公开（isDraft=false）；publish.yml run `51124987394` success；RELEASE-PROBE 四态 PASS（③ 散列 `f91d0522…10b` registry API 面核验一致；④ marker=0.1.55 净停 ok）。vince-pc 生产随升 0.1.54→0.1.55 全验：healthz ok、console 200、installed=running=latest、restart_required=false。R1+R2 收束——路由域仅余 R3（0.1.56 · T-15/16/17 历史轨迹/协议鉴权/隐私兼容）。
+
+### 0.1.54 发布回执（vince-pc，2026-12-23）
+
+实现 PR #202（R1 T-10/T-11）→ 发版 PR #203（`f112b1d`，四位版本位+双 CHANGELOG）。tag `v0.1.54`@`f112b1d`；GitHub Release 公开（isDraft=false）；publish.yml run `51100542984` success（服务器侧 expected_sha256 校验通过）；RELEASE-PROBE 四态 PASS（首跑 ④ 起服失败 31 试——诊断为 **/tmp inode 耗尽**（1M tmpfs 100%，tar 解包 exit 2 假失败，非制品缺陷；清理本自动化残留 327k inode 后复跑即过，教训已录 memory/tmp-inode-exhaustion-probe-fail）；复跑 ①②③④ 全齐，③ 散列 `3191e84c…81a1` 经 registry API 面核验一致）。vince-pc 生产随升 0.1.53→0.1.54 全验：healthz ok、console 200、installed=running=latest、restart_required=false、`/admin/pools/status` 新形状（pools+observed_at）在产线应答。直链 gh release download 双试 PROTOCOL_ERROR（网络抖动）——散列完整性以 publish 服务器校验+探针③ 双路径为准。
+
+### 0.1.53 发布回执（vince-pc，2026-12-22）
+
+实现 PR #199（T-09 D3 + 三轮安全收口 13 项）→ 发版 PR #200（`0c41998`，四位版本位+双 CHANGELOG）。tag `v0.1.53`@`0c41998`；GitHub Release 公开（isDraft=false；原件下载件与本地构建 sha256 双向一致 `2a0d6f9c…0bdc`）；publish.yml run `51064413741` success；RELEASE-PROBE 四态 PASS（②=CDN 直链传播窗 D6 旁路核验；④ start-then-check marker=0.1.53 净停 ok）。vince-pc 生产随升 0.1.52→0.1.53 全验：healthz ok、console 200、installed=running=latest、restart_required=false。本地门禁：bin 95/95（版本动态派生）、gateway pytest 1784+111 subtests、vitest 399、e2e 128。U3（T-08/T-09）全包收束；下一包 R1（0.1.54 · 健康证据 T-10）。
+
+## 2026-12-23 R3 · T-15/16/17 路由解释与协议兼容（0.1.56 实现，vince-pc）
+
+分支 `feat/r3-route-explain`（基点 ad70bed）。**迁前审视**：本包为 SDD 规划内路由收束包，无新增 IF 迁移面（复用既有 select_pool/pool_summary/requestlog 面）；**D2 免库评审声明**——无 schema 变更（pool_summary JSON 附加键 + rowid 读出，读沿对旧行兼容、缺键如实缺省不补算）。
+
+### 0.1.56 发布回执（vince-pc，2026-12-23）
+
+实现 PR #208（R3 T-15/16/17；CI product-e2e 首跑 oauth 35e+tray 36h 两格红——均不在改动域，本地 product-e2e 全绿旁证环境事件，failed-job 重跑 PASS 后合入）→ 发版 PR #209（`56f5f80`，四位版本位+双 CHANGELOG+三行分离用例桩值随 0.1.56 上移；合入 `56f5f80` 构建唯一最终 tgz，预构建与合入后重建 sha256 逐字一致=确定性验证）。tag `v0.1.56`@`56f5f80`；GitHub Release 公开（isDraft=false；asset digest `sha256:4ed85e14…61cb3`=本地构建值）；publish.yml run `51154393250` success；registry 面 integrity 一致。RELEASE-PROBE 四态 PASS（①元数据在册 ②CDN 直链传播窗→D6 旁路 registry API 面核验 ③散列一致 `4ed85e14…61cb3` ④start-then-check marker=0.1.56 净停 ok）。vince-pc 生产随升 0.1.55→0.1.56 全验：healthz ok、console 200、installed=running=latest、restart_required=false；生产空池/空请求实态下新增读面（/api/requests 行 id、dry-run 预览标注）应答正常。**排障注**：生产随升 `npm install -g` 双试 EACCES（mkdir /usr/lib）——`--userconfig ~/.ssh/npmrc-atlas` 覆盖用户 rc 后 prefix 缺失回落 /usr，补 `--prefix /home/vince/.npm-global` 显式指定即解（教训：token npmrc 与 prefix 分离，升级命令须显式带 prefix）。顺带清理 0.1.54 诊断期残留网关（pid 3711014，/tmp/diag0154）。R3 收束=路由域（R1/R2/R3）全包完成；下一包 C1（0.1.57）门槛=R3 双端验收（Mac 复跑同一组合成样本比对决策/触发次数/终态）+ D5 用户裁决。
+
+### 0.1.57 发布回执（vince-pc，2026-12-23）
+
+实现 PR #212（C1 T-18 计量；CI product-e2e 首跑 70-upgrade 步 28/28b 迁移钉 v7——版本位顺延钉更新 v8 后 PASS）→ 发版 PR #213（`1fa0d34`；**附改进**：SettingsWorkbench 三行分离用例桩值改动态派生自 checkout 产品版本——根治连续三轮 bump churn）。tag `v0.1.57`@`1fa0d34`；GitHub Release 公开（isDraft=false；asset digest `sha256:d4475c69…7537`=本地构建值）；publish.yml run `51233491597` success；registry integrity 一致。RELEASE-PROBE 四态 PASS（②=D6 旁路 registry API 面；③ 散列一致 `d4475c69…7537`；④ marker=0.1.57 净停 ok）。vince-pc 生产随升 0.1.56→0.1.57 全验（`--prefix` 显式指定，0.1.56 排障教训即用即验）：healthz ok、console 200、installed=running=latest、restart_required=false。C1 收束——C2（0.1.58 · 价目版本化）前置已齐（D5 裁决+两端评审）。
+
+### D5 用户裁决（2026-12-23，vince-pc 记录）
+
+**D5 成本边界 = 建议形：本机维护版本化价目，缺价保留未知，预算仅提示。** 用户于 0.1.56 收束后经 AskUserQuestion 明示选择「版本化价目+预算提示（建议）」；备选「只展示 Token」「按金额限流」均未采纳（按金额限流不含入 C 包范围，若未来改选须先修订 FR-19/FR-20 规格与排期——release-plan 决策边界条款）。裁决原文存本节；C 包首个 PR 附两端评审结论（altasfabric-review 整体层 + Mac 交接面）后实施。
+
+## 2026-12-23 C1 · T-18 用量归属（0.1.57 实现，vince-pc）
+
+分支 `feat/cost-attempts`（基点 feb4e17=#211 合入点）。**迁前审视**：SDD 规划内成本包首件；**D2 判定（评审 C1-5 采纳）**——新增 `request_attempts` 明细表（CREATE IF NOT EXISTS + user_version 7→8 有序迁移先例：事务内建表+推进+失败回滚）；存量行**不回填**（读面按无明细=未知分支，免迁移期全量解析 JSON）；requests 表零列变更 → 前一版（v7 代码）对 v8 库读/写仅涉 requests 表、未知表天然可忽略 → **不关该版本对自动切换**；回退演练判据=旧版读新数据（recent/get 正常）+ 写一条请求（request_attempts 不受扰）。
+
+- **两端评审结论**：整体层（altasfabric-review）=**有保留同意**，Important C1-1 + minor C1-2~C1-8 共 8 项**全数采纳**（缓存分列/列缺省 0 非证据/UNIQUE+OR IGNORE 幂等语义/同事务+fail-visible/新增表+不回填/清理同事务零残留/truncated 透传/直连 ordinal 钉 1）；交接面（Mac fabric-main）=**同意实施**——四项（去重键幂等成立/直连单尝试/计量写失败零推理影响/旧库三判据含清理级联）+**两钉全吸收**：钉 A 直连行取 lastrowid 不依赖摘要回戳（实现即形）、钉 B 摘要序号**原样用不重编号**（缺序/畸形行弃账不伪造键——特征测试钉）。**前置门槛全齐：R3 双端验收 Mac 31/31 PASS（#210 comment 7967064669）**。
+
+- **计量投影（写时）**：`request_attempts` 表（request_id/ordinal/ts/provider/actual_model/tokens_in/cache_read/cache_creation/tokens_out/usage_known/unknown_reason/truncated，UNIQUE(request_id, ordinal)+INSERT OR IGNORE）——只有 admitted=True 尝试入账（跳过不计费）；**序号原样用不重编号**（钉 B：缺序/畸形弃账）；usage_known=True → tokens 照抄（全零=已知零）；False → tokens 全 NULL+unknown_reason（流中断族=stream_no_tail，其余=no_usage_evidence）；摘要截断 → truncated=1（覆盖不全标注）
+- **逐尝试用量贯通**：`AttemptRecord` 增 cache_read/cache_creation 并在 run_attempts 填充 tokens（usage 缺席=None 不冒认零）；`build_pool_summary` attempts 增 cache_read/cache_creation/provider/physical_model（读沿白名单同步）；`_pool_forward_once` usage 增缓存分列（SSE=scanner.result_detail 分列积累；responses 原生=creation 恒 0；JSON=obs.parse_usage_detail）；**失败尝试保留上游用量**（FR-18 翻转既有「失败体不采 usage」：非 200 分支在 64KB 采样内照析 usage_detail，native 直通分支同）
+- **观测面**：`obs.parse_usage_detail`（usage 缺席=None=未知，区别已知零）+ `usage_cache_split`（Anthropic 分列 read/creation、OpenAI creation 恒 0）+ SseUsageScanner `result_detail`（分字段 max 积累，旧 result 口径零变化）
+- **直连面**：token 证据在场行 → ordinal=1 计量行（provider/model 取行身份）；无证据行（401/no_route 等）**不投影**（未实发不冒认事件，聚合面 coverage=None=未知诚实缺省）
+- **清理与可见性**：`RequestLog.forget(request_id)` 行+明细同事务删除（零残留钉）；`attempts_of`/`metering_coverage`（None=无明细·True=全知·False=有未知）/`reproject_attempts`（幂等重放原语；锁内直查计数——attempts_of 非重入锁禁互调，开发中实证的死锁点）；**计量写入=主记录后独立 try**（Mac 交接面 C1-4 定稿：明细失败不回丢 requests 行）+ `_metering_failures` 计数器+warning（fail-visible，评审 C1-4「失败必须可见」）
+- **读端点**：C1 无独立读面（明细经 C3 /api/metrics/costs 聚合暴露）；metrics-dictionary.md 已登载计量语义
+- **测试**：test_requestlog.py +8（AC-18 主例幂等重放/流中断与旧行 unknown vs 已知零/直连 ordinal/截断标注/forget 零残留/读沿白名单/钉 B 畸形序号弃账/AC-18 HTTP 全链——真网关 401 失败有用量+成功缓存分列 Anthropic 形 440=300+100+40）；test_parse_usage_envelope.py +4（分列四例）；test_block10_s6_provider_ledger 版本位钉随 v8 顺延；回归 pools/dataplane/metrics/stream/R3 全绿
+
+
+- **T-15 历史轨迹（FR-15）**：
+  - `pool_summary` v1 附加键（`build_pool_summary`）：`candidate_order`（选择代候选全序快照——decisions 序为权威，disposition=attempted|blocked|skipped+固定码 reason；无 decisions 入参时从尝试记录派生，不冒认 skipped）、`retry_wait_ms`（逐跳实际等待合计）、`total_elapsed_ms`（尝试链端到端，调用方注入）、`truncated`+`attempts_total`（轨迹上限 `SUMMARY_ATTEMPTS_CAP=64` 保首序截断）、逐 attempt 增 `wait_ms`（同目标重试前实际等待——兑现值非宣称值）与 `switch`（切换原因固定码枚举 `_SWITCH_CODES` 十值：retry_same_target/retry_5xx/prev_cooldown_skip/prev_not_admitted/prev_connect_failure/prev_rate_limited/prev_upstream_5xx/prev_auth_rejected/prev_incompatible/prev_unclassified——按当时动作表分支落码，不事后补算）
+  - `run_attempts`：让位分支落 pending 归因随下一记录入账；429 同目标重试实测 sleep 时长
+  - `RequestLog`：`request_id` 落账回戳（摘要内关联号=行 id，同事务回写）；`recent()` 行含 `id`；新增 `get(row_id)`；读取沿白名单扩展 + candidate_order 类型化投影 + 双层长度钳制（120 字符）
+  - `GET /api/requests/<id>` 单行详情（关联号跳转数据源；受限态行骨架降级与列表同构，两态 no-store）；`_REQUESTS_ROW_SAFE_FIELDS` 增 `id`；契约文档 metrics-dictionary.md 登载两行
+  - **dry-run 预览标注**：响应增 `previewed_at`+`config_revision`（零副作用语义不变；openapi schemas.yaml 同步 + schema.ts 再生成）
+  - **控制台**：UsageWorkbench 轨迹展开全量新键渲染（关联号/当时代次/候选顺序/等待/切换人话映射/总耗时/截断）+ 当前池代次对照（/admin/pools revision，差异显「配置已变化」）+ 旧记录缺键显「历史未记录」禁补算；PoolsWorkbench `DryRunPreview`（预览于/代次/候选排序排除理由人话，旧网关缺省显示 —）
+  - **合成案例验证**（spec §3）：A 冷却跳过、B 限流切换（Retry-After 超上限）、C 成功——候选数 3、尝试目标数 2、重试单列 0，单测逐键断言
+- **T-16 协议与鉴权（FR-16，Issue #21 复核）**：`test_r3_auth_matrix.py` 18 例——本地双面模拟上游（强制 scheme，mode 外头→401 #21 实验形）枚举 **直发/池 × x-api-key/Bearer × 原生/桥接 × 流式/普通** 全格：anthropic 原生面按 anthropic_auth（缺省 x-api-key/bearer）+anthropic-version 恒发；**正向桥/反向桥按目标协议**（openai 面恒 Bearer——anthropic_auth=x-api-key 不泄漏进桥面）；401 错误映射按入站协议信封+凭据零回显（直发/池两面）；未支持组合明确拒绝（无 base→404 no_route；anthropic_auth 枚举外值写面 fail-closed）。**复现结论：Q03 契约①实现完整，修复范围=0**
+- **T-17 隐私与兼容（FR-17）**：路由摘要配置面字符串写/读双层钳制；轨迹截断上限+标志；`/api/requests/<id>` 受限门与列表同构；升级记录沿既有 outcome 枚举白名单+_redact+300 上限（0.1.53 已收口，本包复核）；控制台全字段可选兼容旧网关（6 例 vitest）
+- **测试**：gateway 新增 trajectory **25**（切换码 5/候选顺序 3/钳制 1/截断 3/RequestLog 7/HTTP 面 4/选择失败摘要 1/预览标注 1）+ auth matrix **18**；console vitest **410**（RouteExplain 6）；e2e **144**（route-explain 2×8 project：预览面+轨迹展开）；tsc/lint/build 绿
+- **放行项对照（spec 阶段放行）**：读面零副作用（dry-run 不消费试探/不发上游——既有 R2 特征钉保留）；空闲零新增模型流量（仅读面新增，无探测路径）；同键受控试探/提交后零重放（S3/§6.4 语义不动，演练钉保留）；历史可追溯（代次快照+当时事实入账）；失败撤回路径=新增投影均为附加键，回退 0.1.55 读旧库零迁移负担
+
+
 
 - Mac fabric-main 已审 b16e4a6，总体同意进入实施，指出监督状态目录隔离和 Linux 脱离发起端两项放行前置。修订内容已落阶段一方案，待复核。
 
@@ -51,6 +148,17 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 - Linux altasfabric-review 对 1f658bc 给出放行意见，确认 D1–D4 和依赖链。确认绑定、官方 registry、回退包保留和兼容证据已补入规格。
 - Linux 平台预检确认用户 manager 正常且 Linger=yes。临时 unit 在发起 SSH 退出后写入终态，随后自动回收。该证据覆盖监督生命周期预检，完整 AC-05 随 U2 实现验证。
 - 启动器测试平台差异修复见 PR #187，Mac 和 Linux 各 28/28 通过。
+
+## 2026-12-23 C2 · T-19 价目版本化（0.1.58 实现，vince-pc）
+
+分支 `feat/cost-prices`（基点 300cc2d=#214 合入点）。**迁前审视**：SDD 规划内成本包第二件；**D2 判定**——零 schema 变更（价目在 `config/prices.json` 配置面，不入库不迁移；估值读时派生不落金额列）→ 前一版对本次改动读/写零交叉 → 不关自动切换；回退即旧版忽略 prices.json（记账面 tokens 照旧）。
+
+- **两端评审结论**：整体层（altasfabric-review）=**同意**（无 Important）——先决两项已落规格文字（估值读时派生的措辞强化 + 区间不可变契约与 AC 改写被拒示例）；采纳 pins：②缺价只阻断非零分量（0×任何价=0）+ 三价公式、③价目 CAS 独立域（不占三域组合提交令牌）、④数值字段一律字符串形 Decimal(str)、⑤原因码枚举（usage_unknown 直通/missing_price 指名/无匹配报 input）+ 三条 AC 补充（零分量缺价/整笔缺价指名/已知零估 0）+ 边界测试固定 UTC；minor：C2-1 价目维护面本 PR 仅 CLI/API（控制台编辑面 W 块）、C2-2 币种 fail-closed、C2-3 provider/model 键与计量行同源对齐（attempts 的 provider/actual_model 即匹配键）。交接面（Mac fabric-main）=**同意实施**（PR#214 结论票）：三钉全吸收——①价目字符串定点（实现即形）②区间校验原子（校验先于 CAS 原子替换，冲突 409 零半写）③**事件 currency 取价目权威**（明细估值币种从价目在册键枚举，事件不自造币种）+回退三判据（旧版忽略 prices.json 记账照旧/计量行不受扰/事件与版本引用保留）与台账 D2 判定一致。
+- **D2 落地形态**：`config/prices.json`（CAS revision，与 bindings 同则单文件锁，不占 `_ADMIN_WRITE_LOCK`）；区间（键=provider/model/币种 × `effective_from`）**左闭右开**，显式闭合区间穿插重叠拒绝（to=from 相邻允许）、开放末端（to=null）允许更晚起点接续（估值按 from 最晚命中消解——「修正=新增更正区间」的落地形态）；**已写入区间（键+起点）值不可变**（幂等携带一致值允许，改值 400；整键删除=该键历史估值退化缺价，规格明示）；价列限字符串形 Decimal 有限非负（NaN/Infinity/负数/JSON 数值全拒）；币种 ISO 大写三字母 fail-closed；时间戳 UTC 规范形 `…Z`（同形字符串字典序=时间序，匹配零解析）。
+- **估值读时派生**：`pricing.value_event` 纯函数——计量行按其自身时点匹配区间，公式 (输入−read−creation)×普通价 + read×读价 + creation×写价 + 输出×输出价 /1e6（写价≠读价，C1-1 衔接；普通分量钳非负防御上游报数异常）；缺价只阻断非零分量，非零分量缺价 → `amount=null`+`missing=<价列名>`（不做部分估算）；无匹配 → missing="input"；`usage_unknown:<C1 unknown_reason>` 直通不重推导；已知零估 "0"；金额 `Decimal` 全程字符串形（`format(x.normalize(),"f")` 防科学计数形），展示层才舍入。
+- **读出端**：`GET /api/requests/<id>` 明细态附 `cost.attempts[]`（逐计量行×该键在场币种各自成行——按币种独立核对；受限态不带 cost 段；C1 前旧行=空表不虚构）；`GET/PUT /admin/prices`（PUT=_guard_local CAS 全量替换，400 invalid_config issue 用户可读 / 409 revision_conflict）；af-native-api-contract.md 新族表登载 + metrics-dictionary.md 估值语义行。
+- **测试**：test_cost_prices.py **20**——存储 8（往返/显式穿插重叠拒/相邻允许/开放末端接续+幂等携带/负数非有限非法形/币种白名单/批内 (键,起点) 重复拒/不可变）、估值 8（AC-19 精确 0.002/边界前原值+边界时新价/零分量缺价不阻断/非零缺价指名列/无匹配报 input/usage_unknown 直通/已知零估 0/异币种不混加）、HTTP 面 4（PUT-GET-CAS-400-409-不可变全链/跨源 Origin 403 未授权写入失败证明/明细估值 0.002 全链/usage_unknown 直通全链）；test_af_native_contract 前缀+文档双向绿。
+- **复核收口**：整体层 PR#215 结论票**通过**（2 nit：clamped 显式可见 + price_version 语义澄清——449016b 吸收，估值增 `clamped` 布尔、异常用例 100/400→0.0008 钉住）；交接面 fabric-main **通过（同意合入）**（三钉逐项对码全落实；修复抽查 449016b 通过）。**交接项 T19-X1（Mac，随 C3）**：FR-19「用量未知/缺价/单位不支持分别统计笔数」的聚合面归属落 C3——`/api/metrics/costs` 逐原因计数交付；0.1.58 明细态逐行 `missing` 已可对账，聚合计数随 C3。
 
 ## 交接记录要求
 

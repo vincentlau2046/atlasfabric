@@ -9,6 +9,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { pickRuntime, buildStartArgs, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion, resolveRoot } = require('./lib.cjs');
+const { listJobs, jobSnapshot } = require('./upgrade-registry.cjs');
 
 const HOST = '127.0.0.1';
 const PACKAGE_MANIFEST = path.resolve(__dirname, '../package.json');
@@ -21,11 +22,21 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--port') out.port = Number(argv[++i]);
     else if (argv[i] === '--root') out.root = argv[++i];
+    // U3 断线续查：--job <id> 精确任务 / --latest 最近任务（同源查询）。
+    else if (argv[i] === '--job') out.job = argv[++i];
+    else if (argv[i] === '--latest') out.latest = true;
     // 托盘缺省开启：--tray 仍接受（旧脚本兼容，等同缺省）；--no-tray 显式关闭。
     // 两者同给时以靠后的一个为准。
     else if (argv[i] === '--tray') out.tray = true;
     else if (argv[i] === '--no-tray') out.tray = false;
-    else out._.push(argv[i]);
+    else if (argv[i] === '--handoff') out.handoff = true;
+    else if (argv[i].startsWith('--')) {
+      // 升级族带值旗标（--plan/--confirm/--idempotency-key/--target-version/
+      // --source-tgz/--target-tgz/--prefix）：泛式解析，后随非旗标 token 即其值。
+      const key = argv[i].slice(2);
+      if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) out[key] = argv[++i];
+      else out[key] = true;
+    } else out._.push(argv[i]);
   }
   return out;
 }
@@ -332,6 +343,316 @@ async function cmdUpgradeCheck(args) {
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
 }
 
+// U3 · T-08 断线续查：CLI 同源查询——直接读任务目录（<root>/upgrade-jobs），
+// 不经网关（网关切换/离线期间仍可查，旧版回退后的本地查询指引同源）。
+function cmdUpgradeStatus(args) {
+  const root = resolveRoot(args, process.env);
+  const jobsDir = path.join(root, 'upgrade-jobs');
+  let job = null;
+  if (args.job) {
+    job = listJobs(jobsDir).find((j) => j.jobId === args.job) ?? null;
+    if (!job) {
+      fail(1, `任务未知或不在册：${args.job}（任务目录 ${jobsDir}）\n`
+        + '指引：atlasfabric upgrade check 核对候选；atlasfabric upgrade status --latest 查最近任务');
+    }
+  } else {
+    // 缺省与 --latest 同形：最近一个任务（断线续查找回同一任务的主路径）。
+    job = listJobs(jobsDir)[0] ?? null;
+    if (!job) {
+      fail(1, `尚无在册升级任务（任务目录 ${jobsDir}）\n`
+        + '指引：atlasfabric upgrade check 核对候选与前置条件');
+    }
+  }
+  process.stdout.write(`${JSON.stringify(jobSnapshot(job), null, 2)}\n`);
+}
+
+// U3 · T-08：计划绑定入口——事实收集→evidence 校验→计划持久化→缓存材料
+// 就位。材料路径只来自本地 CLI 参数（HTTP 写口拒绝任意路径）；确认串=计划
+// 标识（D1：绑定精确目标版本与摘要）；实例凭据仅进 digest，零明文。
+function observedFacts(args, plan = null) {
+  const { createHash } = require('node:crypto');
+  const { packagedVersion } = require('./lib.cjs');
+  const sha = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const root = resolveRoot(args, process.env);
+  const launcher = readJson(path.join(root, 'launcher.json'));
+  const lock = readJson(path.join(root, 'gateway.lock'));
+  // 实例归属双源核验（安全复审）：launcher.json 与 gateway.lock 必须同源
+  // （pid/port/token 逐一相符）且记录进程仍在——单文件伪造不足以冒充实例。
+  const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  if (!launcher || !Number.isInteger(launcher.pid) || !Number.isInteger(launcher.port) || !launcher.token
+      || !lock || launcher.pid !== lock.pid || launcher.port !== lock.port
+      || launcher.token !== lock.token || !pidAlive(launcher.pid)) {
+    fail(4, `缺少可验证的运行实例归属：${root}/launcher.json 与 gateway.lock 不一致或进程不在（网关须在运行）`);
+  }
+  const prefix = args.prefix ?? (() => {
+    // --workspaces=false：monorepo 检出内运行时 npm 拒答 workspace 语境的
+    // prefix 查询；cwd 带回主目录双保险。
+    const r = spawnSync('npm', ['config', 'get', 'prefix', '--workspaces=false'],
+      { encoding: 'utf8', cwd: os.homedir() });
+    if (r.status !== 0 || !r.stdout || !r.stdout.trim()) fail(4, '无法取得 npm 全局前缀（npm config get prefix）');
+    return r.stdout.trim();
+  })();
+  return {
+    // apply 时绑定事实取自计划（sha 不重复取证——缓存材料完整性
+    // 由 rehearse 摘要核验兜底）；live 漂移（版本/前缀/实例）即时校验拒绝。
+    sourceVersion: packagedVersion(__dirname),
+    targetVersion: plan ? plan.facts.targetVersion : args['target-version'],
+    sourceSha256: plan ? plan.facts.sourceSha256 : sha(args['source-tgz']),
+    targetSha256: plan ? plan.facts.targetSha256 : sha(args['target-tgz']),
+    platform: `${process.platform}-${process.arch}`, // evidence 白名单校验（linux-x64/darwin-arm64）
+    prefix: path.resolve(prefix),
+    root: fs.realpathSync(root),
+    instance: { pid: launcher.pid, port: launcher.port, token: launcher.token },
+  };
+}
+
+function cmdUpgradePlan(args) {
+  for (const key of ['target-version', 'source-tgz', 'target-tgz']) {
+    if (!args[key]) fail(2, `upgrade plan 需要 --${key}`);
+  }
+  const { createPlan } = require('./upgrade-plan.cjs');
+  const { savePlan } = require('./upgrade-registry.cjs');
+  const root = resolveRoot(args, process.env);
+  const jobsDir = path.join(root, 'upgrade-jobs');
+  let plan;
+  try {
+    plan = createPlan(observedFacts(args));
+  } catch (e) {
+    fail(4, String(e.message));
+  }
+  savePlan(jobsDir, plan);
+  // 缓存材料就位：rehearse 按版本+摘要切片命名取材（复制不移动——原件留给操作者）
+  const cache = path.join(jobsDir, 'cache');
+  fs.mkdirSync(cache, { recursive: true });
+  for (const [ver, dig, file] of [
+    [plan.facts.sourceVersion, plan.facts.sourceSha256, args['source-tgz']],
+    [plan.facts.targetVersion, plan.facts.targetSha256, args['target-tgz']]]) {
+    fs.copyFileSync(file, path.join(cache, `atlaswork-atlasfabric-${ver}-${dig.slice(0, 12)}.tgz`));
+  }
+  process.stdout.write(`${JSON.stringify({
+    plan_id: plan.id,
+    confirmation: plan.id, // D1：确认串=计划标识重放
+    expires_at: plan.expiresAt,
+    source: { version: plan.facts.sourceVersion, sha256: plan.facts.sourceSha256 },
+    target: { version: plan.facts.targetVersion, sha256: plan.facts.targetSha256 },
+    platform: plan.facts.platform, prefix: plan.facts.prefix, root: plan.facts.root,
+    maintenance_impact: '升级期间网关排空停服，控制台断开；终态后新网关自动接管，数据整代备份于任务目录',
+    real_call_default: false,
+  }, null, 2)}\n`);
+}
+
+function cmdUpgradeApply(args) {
+  for (const key of ['plan', 'confirm', 'idempotency-key']) {
+    if (!args[key]) fail(2, `upgrade apply 需要 --${key}`);
+  }
+  const { loadPlan } = require('./upgrade-registry.cjs');
+  const { createJob } = require('./upgrade-jobs.cjs');
+  const { runJob } = require('./upgrade-worker.cjs');
+  const { jobSnapshot } = require('./upgrade-registry.cjs');
+  const root = resolveRoot(args, process.env);
+  const jobsDir = path.join(root, 'upgrade-jobs');
+  const plan = loadPlan(jobsDir, args.plan);
+  if (!plan) fail(4, `计划未知或已过期：${args.plan}（任务目录 ${jobsDir}）`);
+  let job;
+  try {
+    job = createJob(jobsDir, plan, args.confirm, args['idempotency-key'], observedFacts(args, plan));
+  } catch (e) {
+    fail(4, String(e.message));
+  }
+  if (args.handoff) {
+    // 交接模式：同步在册（含校验）后 detached 交接 worker（监督服务/网关受理面共用）
+    process.stdout.write(`${JSON.stringify({ job_id: job.jobId })}\n`);
+    const child = spawn(process.execPath,
+      [path.join(__dirname, 'upgrade-worker.cjs'), '--job', job.jobId, '--jobs-dir', jobsDir],
+      { detached: true, stdio: 'ignore' });
+    child.unref();
+    return;
+  }
+  let out;
+  try {
+    out = runJob({ jobsDir, jobId: job.jobId });
+  } catch (e) {
+    fail(1, `升级执行失败：${e && e.message ? e.message : e}`);
+  }
+  process.stdout.write(`${JSON.stringify(jobSnapshot(out.job), null, 2)}\n`);
+  process.exit(out.exit);
+}
+
+// 账本边界脱敏（与 gateway upgrade_verify._redact 同形——上游错误文本可能
+// 回显凭据形态串，入 stderr/账本前统一抹除）。
+function redactSecrets(text) {
+  return String(text)
+    .replace(/sk-[A-Za-z0-9._-]{6,}/g, '[REDACTED]')
+    .replace(/Bearer\s+\S+/g, 'Bearer [REDACTED]')
+    .replace(/[A-Fa-f0-9]{32,}/g, '[REDACTED]');
+}
+
+// 复核目标身份核验（安全复审：向"本实例"发送密钥前 fail-closed）——
+// launcher.json × gateway.lock 双源相符 + 持锁进程存活 + /api/status.root
+// 归属所选数据根。任何一项不符即拒（陈旧锁/端口复用冒充面）。
+function assertVerifyTargetIdentity(root, lock) {
+  const launcher = readJson(path.join(root, 'launcher.json'));
+  const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  if (!launcher || launcher.pid !== lock.pid || launcher.port !== lock.port
+      || launcher.token !== lock.token || !pidAlive(lock.pid)) {
+    fail(1, '实例归属核验失败：launcher.json 与 gateway.lock 不一致或进程不在——拒绝发送凭据');
+  }
+  return true;
+}
+
+// U3 · T-09（D3）客户端复核：默认合成验证（零外部模型调用——healthz +
+// /api/status 版本对 + pools dry-run 零副作用选择）；--real 走授权面
+// （网关单次消费账本）后对本实例发无工具、max_tokens=1 的短请求并回写
+// 结果。stdout 只输出结果 JSON，人类诊断全部走 stderr（不污染 JSON）。
+async function cmdUpgradeVerify(args) {
+  if (!args.job) fail(2, 'upgrade verify 需要 --job <id>');
+  const root = resolveRoot(args, process.env);
+  const lock = readJson(path.join(root, 'gateway.lock'));
+  if (!Number.isInteger(lock?.port) || lock.port < 1 || lock.port > 65535) {
+    fail(1, '复核需要本数据根的网关运行中（gateway.lock 缺失或不完整）');
+  }
+  const base = `http://127.0.0.1:${lock.port}`; // D3：确认实际 base URL 指向本实例
+  // 发送任何凭据前先核验对端身份（含 /api/status.root 归属所选数据根）
+  assertVerifyTargetIdentity(root, lock);
+  const timeoutMs = Number(args['timeout-ms']) || 30000;
+  const job = readJson(path.join(root, 'upgrade-jobs', `job-${args.job}.json`));
+  if (!job) fail(1, `任务未知或不在册：${args.job}`);
+  const jget = async (p, opts = {}) => {
+    const r = await fetch(`${base}${p}`, { signal: AbortSignal.timeout(timeoutMs), ...opts });
+    return r;
+  };
+  // 密码学面：HMAC 挑战（/admin/instance/proof）——只有持有锁 token 的
+  // 受管实例能给出正确签名；自报 root 的冒充者（陈旧锁/端口复用）在此
+  // fail-closed，凭据零出站。
+  {
+    const nonce = require('node:crypto').randomBytes(16).toString('hex');
+    let proof = null;
+    try {
+      const pr = await jget(`/admin/instance/proof?nonce=${nonce}`);
+      proof = (await pr.json()).proof ?? null;
+    } catch (e) {
+      fail(1, `实例身份挑战不可达：${e && e.message ? e.message : e}`);
+    }
+    const { createHmac, timingSafeEqual } = require('node:crypto');
+    const expected = createHmac('sha256', lock.token).update(nonce).digest('hex');
+    const a = Buffer.from(String(proof ?? ''), 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      fail(1, '实例身份挑战失败（对端非受管实例）——拒绝发送凭据');
+    }
+  }
+  let live = null;
+  try {
+    live = await (await jget('/api/status')).json();
+  } catch (e) {
+    fail(1, `实例归属核验不可达：${e && e.message ? e.message : e}`);
+  }
+  if (!live?.root) {
+    fail(1, '运行实例归属不明（/api/status 无 root）——拒绝发送凭据');
+  }
+  try {
+    if (fs.realpathSync(live.root) !== fs.realpathSync(root)) {
+      fail(1, '运行实例归属不明（/api/status.root 与所选数据根不符）——拒绝发送凭据');
+    }
+  } catch {
+    fail(1, '运行实例归属不明（/api/status.root 无法解析为实路径）——拒绝发送凭据');
+  }
+  if (!args.real) {
+    // 合成验证：零外部模型流量（检查面本身不含任何 /v1 出口请求）
+    const checks = { external_calls: 0 };
+    let ok = true;
+    try {
+      const h = await jget('/healthz');
+      checks.healthz = h.ok;
+      ok = ok && h.ok;
+    } catch (e) { checks.healthz = false; ok = false; checks.healthz_err = String(e.message ?? e); }
+    try {
+      const s = await (await jget('/api/status')).json();
+      checks.status_version = s.version ?? null;
+      checks.version_match = s.version === job.target?.version;
+      ok = ok && checks.version_match === true;
+    } catch (e) { checks.version_match = false; ok = false; checks.status_err = String(e.message ?? e); }
+    try {
+      const d = await (await jget('/admin/pools/dry-run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
+      checks.pools_dryrun = typeof d === 'object' && d !== null;
+      ok = ok && checks.pools_dryrun;
+    } catch (e) { checks.pools_dryrun = false; ok = false; checks.dryrun_err = String(e.message ?? e); }
+    const outcome = ok ? 'ok' : 'failed';
+    process.stderr.write(`合成验证（零外部调用）：${outcome}\n`);
+    process.stdout.write(`${JSON.stringify({ job_id: args.job, mode: 'synthetic', outcome, checks, retry: false }, null, 2)}\n`);
+    process.exit(ok ? 0 : 3);
+  }
+  // 真实验证：授权面（单次消费，网关账本）
+  const grantRes = await jget('/admin/upgrade/verify', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ job_id: args.job, mode: 'real' }),
+  });
+  if (grantRes.status === 409) {
+    const body = await grantRes.json().catch(() => ({}));
+    fail(4, `授权拒绝：${body.detail ?? body.error ?? 'verify_already_consumed'}`);
+  }
+  if (!grantRes.ok) fail(1, `授权面不可用：HTTP ${grantRes.status}`);
+  const grant = await grantRes.json();
+  process.stderr.write(`授权已消费（单次）：${grant.grant}\n`);
+  // 短请求：无工具、无会话持久化、max_tokens=1、单条用户消息。
+  // 密钥来源（安全复审：argv 可被本机进程枚举——优先 env/stdin）：
+  // env ATLASFABRIC_VERIFY_KEY > --key-stdin（读全 stdin）> --key（兼容，stderr 提示迁移）。
+  let verifyKey = process.env.ATLASFABRIC_VERIFY_KEY ?? '';
+  if (!verifyKey && args['key-stdin']) {
+    verifyKey = fs.readFileSync(0, 'utf8').trim();
+  } else if (!verifyKey && args.key) {
+    verifyKey = String(args.key);
+    process.stderr.write('提示：--key 经 argv 传密可被本机进程枚举——建议改用 ATLASFABRIC_VERIFY_KEY 或 --key-stdin\n');
+  }
+  const inferStart = Date.now();
+  let outcome = 'failed', reply = null, requestId = null, detail = '';
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${verifyKey}` },
+      body: JSON.stringify({ model: args.model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 429) {
+      outcome = 'rate_limited';
+      detail = redactSecrets(`外部限流（429）${body?.error?.message ? `：${body.error.message}` : ''}`);
+    } else if (!res.ok) {
+      outcome = 'failed';
+      detail = redactSecrets(`HTTP ${res.status}${body?.error?.message ? `：${body.error.message}` : ''}`);
+    } else {
+      reply = body?.choices?.[0]?.message?.content ?? null;
+      requestId = typeof body?.id === 'string' ? body.id : null;
+      if (typeof reply !== 'string') {
+        outcome = 'failed';
+        detail = '回复形态不符（choices[0].message.content 非字符串）';
+      } else {
+        outcome = 'ok';
+        detail = `耗时 ${Date.now() - inferStart}ms`;
+      }
+    }
+  } catch (e) {
+    if (e?.name === 'TimeoutError' || /timeout|abort/i.test(String(e.message ?? e))) {
+      outcome = 'timeout'; // 结果未知态：禁止自动补发，单列待复核
+      detail = `上游 ${timeoutMs}ms 无响应`;
+    } else {
+      outcome = 'failed';
+      detail = redactSecrets(String(e.message ?? e));
+    }
+  }
+  await jget('/admin/upgrade/verify/outcome', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ job_id: args.job, outcome, detail: redactSecrets(detail) }),
+  }).catch(() => {});
+  process.stderr.write(`真实验证结果：${outcome}（${redactSecrets(detail)}）\n`);
+  process.stdout.write(`${JSON.stringify({
+    job_id: args.job, mode: 'real', outcome, retry: false,
+    ...(reply !== null ? { reply } : {}), ...(requestId ? { request_id: requestId } : {}),
+    detail: redactSecrets(detail),
+  }, null, 2)}\n`);
+  process.exit(outcome === 'ok' ? 0 : 3);
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const args = parseArgs(rest);
@@ -341,14 +662,19 @@ async function main() {
   if (cmd === 'stop') return cmdStop(args);
   if (cmd === 'doctor') return cmdDoctor(args);
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'check') return cmdUpgradeCheck(args);
+  if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'status') return cmdUpgradeStatus(args);
+  if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'plan') return cmdUpgradePlan(args);
+  if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'apply') return cmdUpgradeApply(args);
+  if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'verify') return cmdUpgradeVerify(args);
   if (cmd === 'init') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'init', ...raw], raw);
   if (cmd === 'config') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'config', ...raw], raw);
   // 块12 O6 S3：托盘伴侣 CLI（tray=独立托盘/open=打开控制台）——python 侧
   // 同名子命令直通（stdio 继承、退出码透传，与 init/config 同形）。
   if (cmd === 'tray') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'tray', ...raw], raw);
   if (cmd === 'open') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'open', ...raw], raw);
-  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|tray|open|upgrade check> [--port N] [--root R] [--no-tray]'
-    + '\n（start 缺省随启托盘伴侣；不需要时用 --no-tray 退出）');
+  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|tray|open|upgrade check|upgrade status> [--port N] [--root R] [--no-tray]'
+    + '\n（start 缺省随启托盘伴侣；不需要时用 --no-tray 退出）'
+    + '\n（upgrade status [--job <id>|--latest]：离线读取升级任务目录，断线续查同源）');
 }
 
 main().catch((e) => fail(1, `启动器内部错误：${e && e.stack ? e.stack : e}`));

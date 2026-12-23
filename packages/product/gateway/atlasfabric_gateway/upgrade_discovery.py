@@ -182,7 +182,9 @@ def version_report(installed, running, runtime, release):
         "checking": release.get("checking", False),
         "release_notes": release.get("notes"),
         "target_integrity": release.get("integrity"), "error": release.get("error"),
-        "eligible": False, "blockers": ["upgrade_executor_unavailable"],
+        # U3（0.1.52）：执行器已具备（plan/jobs 提交面在册）；eligible 仍由
+        # local_report 的真实阻断清单决定（兼容证据/监督核验随放行演练补齐）。
+        "eligible": False, "blockers": [],
     }
 
 

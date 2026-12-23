@@ -407,16 +407,28 @@ describe("Q09 配置备份与恢复", () => {
 
 it("separates the installed, running and page builds and checks without installing", async () => {
   const calls: { path: string; method: string }[] = [];
+  // 桩值动态派生自 checkout 产品版本（0.1.57 起根治 bump churn：installed=
+  // checkout 版、latest=patch+1——页面构建随 checkout 同值，getAllByText 合法共存）
+  // jsdom 环境 process.cwd/import.meta.url 不可靠——以 vitest 提供的测试文件
+  // 绝对路径定位仓根（workbenches→src→console→仓根），再读产品版本。
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const repoRoot = path.resolve(
+    path.dirname(expect.getState().testPath ?? "."), "..", "..", "..", "..");
+  const pkgPath = path.join(repoRoot, "packages", "product", "package.json");
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version: string };
+  const installedV = pkg.version;
+  const latestV = installedV.replace(/(\d+)$/, (m) => String(Number(m) + 1));
   stubAll({ calls, upgrade: {
-    installed: "0.1.51", running: "0.1.48", runtime: null,
-    latest: "0.1.52", update_available: true, restart_required: true, stale: false,
+    installed: installedV, running: "0.1.48", runtime: null,
+    latest: latestV, update_available: true, restart_required: true, stale: false,
   } });
   renderBench();
-  // bump 后页面版本与安装包桩值同值——以「运行网关」行等待报告载入（防竞态），
-  // 安装包断言改 getAllByText（页面与安装包同值合法共存，分离语义不变）
+  // bump 后页面版本与 npm 最新桩值同值——以「运行网关」行等待报告载入（防竞态），
+  // 页面/安装包同值断言改 getAllByText（合法共存，分离语义不变）
   expect(await screen.findByText("0.1.48")).toBeInTheDocument();
-  expect(screen.getAllByText("0.1.51").length).toBeGreaterThanOrEqual(1);
-  expect(screen.getByText("0.1.52")).toBeInTheDocument();
+  expect(screen.getAllByText(installedV).length).toBeGreaterThanOrEqual(1);
+  expect(screen.getByText(latestV)).toBeInTheDocument();
   // 页面/安装包/运行网关三行结构在场（bump 后页面与安装包同值，逐值断言已上移）
   expect(screen.getByText("当前页面")).toBeInTheDocument();
   expect(screen.getByText("安装包")).toBeInTheDocument();

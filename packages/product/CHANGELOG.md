@@ -2,6 +2,163 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.58（2026-12-23）（C2 价目）
+
+### 新增
+- **C2 价目版本化与读时估值（#215，SDD docs/sdd/2026-12-20-upgrade-and-routing
+  T-19/FR-19/AC-19）**：
+  - `config/prices.json` 版本化价目：CAS 全量替换（单文件 CAS，与 bindings
+    同则）；区间键=provider/model/币种 × `effective_from`，左闭右开——显式
+    闭合区间穿插重叠拒绝（to=from 相邻允许）、开放末端（to=null）允许更晚
+    起点接续（估值按 from 最晚命中消解）；**已写入区间（键+起点）值不可变**
+    （幂等携带一致值允许，改值 400；整键删除=该键历史估值退化缺价）——修正
+    以新增更正区间表达（D5 裁决）。校验 fail-closed：价列限字符串形 Decimal
+    有限非负（NaN/Infinity/负数/JSON 数值全拒）、币种 ISO 大写三字母、
+    时间戳 UTC 规范形 `…Z`、批内 (键,起点) 重复拒。
+  - `pricing.value_event` 读时估值纯函数：三价公式 (输入−read−creation)×
+    普通价 + read×读价 + creation×写价 + 输出×输出价 /1e6（写价≠读价，
+    C1-1 衔接）；缺价只阻断非零分量（0×任何价=0），非零缺价 → 整笔空 +
+    missing=<价列名>（不做部分估算）；无区间匹配 → missing="input"；
+    `usage_unknown:<C1 原因>` 直通；已知零估 "0"；`clamped` 布尔标注普通
+    分量钳 0 的上游报数异常（显式可见）；Decimal 字符串形全程，展示层才舍入。
+  - 读出端：GET /admin/prices（no-store）+ PUT /admin/prices（_guard_local
+    CAS 全量替换，400 invalid_config / 409 revision_conflict）；
+    GET /api/requests/<id> 明细态附 `cost.attempts[]`——逐计量行 × 价目在册
+    币种各自成行（按币种独立核对，事件币种取价目权威），受限态不带，C1 前
+    旧行空表不虚构。金额不落库（读时派生，改价后历史事件按区间语义复查）。
+- 两端评审：整体层同意（无 Important，2 nit 吸收=clamped 显式可见 +
+  price_version 语义澄清）+ Mac 交接面同意合入（三钉逐项对码全落实）。
+
+### 兼容
+- **零 schema 变更**（D2 判定）：价目在配置面不入库、估值读时派生不落金额
+  列——旧版忽略 prices.json 记账面照旧，不关版本对自动切换；回退保留价目、
+  计量事件与版本引用。控制台编辑面在 W 块（本版价目维护经 CLI/API）；
+  T19-X1（FR-19 逐原因笔数统计聚合面）随 C3 /api/metrics/costs 交付。
+
+## 0.1.57（2026-12-23）（C1 计量）
+
+### 新增
+- **C1 用量归属（#212，SDD docs/sdd/2026-12-20-upgrade-and-routing T-18/FR-18/AC-18）**：
+  - `request_attempts` 计量明细表（schema v8）：每次真实发送一条计量事件——以
+    request_id+ordinal 幂等去重（UNIQUE+INSERT OR IGNORE；幂等=同投影重放，
+    迁移回填/写重试不叠加；跨行不合并）；候选跳过不计费；失败尝试保留上游
+    报告用量；流中断/旧行缺证据=unknown（tokens NULL+固定码），明确零=已知零；
+    摘要截断行 truncated=1（覆盖不全标注）。存量行不回填（无明细=未知）。
+  - 缓存分列不压扁（评审 C1-1）：Anthropic cache_creation（写价）与
+    cache_read（读价）分列——obs.parse_usage_detail/usage_cache_split/SSE
+    scanner result_detail；tokens_in 跨协议恒为总输入（含两缓存分量）。
+  - 直连行 token 证据在场才投影 ordinal=1（未实发的 401/no_route 不冒认
+    计量事件）；计量写入=主记录后独立 try+失败计数器（明细失败不回丢
+    requests 行，fail-visible）；forget 行+明细同事务清理。
+- 两端评审：整体层有保留同意（8 项全采纳）+ Mac 交接面同意实施（两钉全吸收）；
+  R3 双端验收 31/31 PASS；D5 成本边界=版本化价目+预算提示（用户裁决 #211）。
+
+### 兼容
+- schema v8：新增 request_attempts 表（CREATE IF NOT EXISTS，存量库迁移推进
+  user_version；requests 表零列变更）——旧版对未知表天然可忽略，不关版本对
+  自动切换；metering 读面经后续 C3 /api/metrics/costs 聚合暴露。
+
+## 0.1.56（2026-12-23）（R3 路由解释与协议兼容）
+
+### 新增
+- **R3 历史轨迹（#208，SDD docs/sdd/2026-12-20-upgrade-and-routing T-15）**：
+  - pool_summary v1 附加键（无库 schema 变更，旧行缺键=历史未记录，读面不
+    补算）：candidate_order（选择代候选全序 attempted/blocked/skipped+固定码
+    reason）、retry_wait_ms、total_elapsed_ms、truncated/attempts_total（轨迹
+    上限 64 保首序）、逐跳 wait_ms（同目标重试前实际等待）与 switch（切换
+    原因固定码十值，按当时动作表分支落码）。
+  - 请求关联号：行 id 入列并回戳摘要 request_id（同事务）；新增
+    GET /api/requests/<id> 单行详情（受限态行骨架降级与列表同构，两态
+    no-store）；metrics-dictionary.md 契约登载。
+  - dry-run 预览标注 previewed_at + config_revision（零副作用语义不变）。
+  - 控制台：UsageWorkbench 轨迹展开全量渲染（当前池代次对照、差异显「配置
+    已变化」、旧记录「历史未记录」禁补算）+ PoolsWorkbench DryRunPreview
+    （预览于/代次/候选排序排除理由人话）。
+- **R3 协议与鉴权（Issue #21 复核）**：本地双面模拟上游 18 格矩阵（直发/池 ×
+  x-api-key/Bearer × 原生/桥接 × 流式/普通）——原生面按 anthropic_auth
+  （缺省 x-api-key/bearer）+ anthropic-version 恒发；桥按目标协议恒 Bearer
+  （anthropic_auth 不泄漏进桥面）；401 错误映射按入站协议+凭据零回显；未支
+  持组合明确拒绝。复现结论：Q03 契约①实现完整，修复范围=0。
+- **R3 隐私与兼容**：配置面字符串写/读双层长度钳制（120）；受限门覆盖新详情
+  端点；控制台全字段可选兼容旧网关。
+
+### 兼容
+- 无库 schema 变更（pool_summary JSON 附加键 + rowid 读出）；旧记录缺新键 =
+  历史未记录，不补算；/api/requests 行新增 id 字段（关联号，受限面同样可见）。
+
+## 0.1.55（2026-12-23）（R2 并发验证）
+
+### 新增
+- **R2 并发演练与特征钉（#205，SDD docs/sdd/2026-12-20-upgrade-and-routing T-12/13/14）**：
+  并发演练 10 例（屏障含主线程同时放行）——同键到期越点并发 claim_probe 恰一
+  胜者、不同键独立准入、双键部分占用失败释放先前名额（受阻/成功/失败/超时/
+  抛错逐项）、迟到成功不清除新冷却（代次保护）、正常成功恢复后重叠请求同时
+  准入、失败回写重新冷却、空闲推进多周期零探测调用；故障矩阵与流式提交边界
+  审计确认既有特征钉覆盖全表（429 五边界/5xx 同目标一次重试/401/404/熔断
+  阶梯/半开/committed 永不重放/中断原因族）；GET /admin/pools/status 的
+  health.summary 增 earliest_recovery_ms——全部候选被排除时的可知最早机会
+  （无冷却→null，不虚构恢复时间）。
+
+## 0.1.54（2026-12-22）（R1 统一健康证据）
+
+### 新增
+- **R1 健康证据与零副作用投影（#202，SDD docs/sdd/2026-12-20-upgrade-and-routing T-10/T-11）**：
+  CooldownStore 证据记账（note_success/note_failure 既有写入点顺带记——零新写口，
+  不引入第二份准入状态表）+ evidence_snapshot() 只读快照（过期条目如实保留——
+  半开「可试探」与「从未冷却」可分辨；remaining_ms 单调推导）；pool_health 统一
+  投影——状态优先级表（已停用>冷却>可试探>异常>健康>未知）、scope 隔离域
+  （endpoint 端点键连坐 / target 404 仅该物理模型）、多重冷却全部解除才可试探
+  （scope 展示剩余更长键）、OAuth 账号域证据按 provider 聚合附注（不改写候选
+  状态——准入仍由 select_pool 决定）；GET /admin/pools/status 附加 health 投影
+  （同锁同代同观察时点；池级 summary 可选 X/Y+排除原因；附加字段旧客户端兼容）；
+  控制台池行健康条（状态文字+色彩双通道、冷却倒计时归零取新快照、旧服务
+  「暂无健康数据」/读取失败降级语、旧快照标观察时间）+ StatusWorkbench 异常
+  入口（冷却/异常候选池深链 #/pools）。
+
+## 0.1.53（2026-12-22）（U3 客户端复核 D3）
+
+### 新增
+- **U3 客户端复核（#199，SDD docs/sdd/2026-12-20-upgrade-and-routing T-09）**：
+  网关授权账本（POST /admin/upgrade/verify——real 即消费位：O_EXCL 先落盘
+  后请求，二次 409 且结果未知明示「待复核，禁止自动补发」；synthetic 不占
+  授权位；outcome 回写一经写入不可覆盖——迟到结果不改写待复核判定；
+  GET /admin/upgrade/verify/<id> 状态读面）；CLI `upgrade verify`——默认
+  合成三检（healthz + /api/status 版本对 + pools dry-run 零副作用选择）
+  构造性零外部模型调用，--real 经授权面后对本实例发无工具、max_tokens=1
+  短请求，429/超时/形态不符单列待复核 exit 3 不回退不补发，stdout 纯 JSON
+  诊断走 stderr；控制台 VerifyPanel——升级成功态合成验证自动运行（零外部
+  调用展示）、real 显式勾选+费用提示+密钥仅内存会话、待复核态隐藏授权入口。
+- **安全复审三轮收口**：①对端认证——launcher.json × gateway.lock 双源核验
+  + HMAC 实例挑战（GET /admin/instance/proof：nonce 签名=锁 token，端口
+  复用冒充者凭据零出站）②密钥通道 env ATLASFABRIC_VERIFY_KEY / --key-stdin
+  优先（--key 兼容+迁移提示）③凭据形态串 stderr/stdout/账本边界统一
+  [REDACTED] ④outcome 锁 fcntl.flock 持久锁文件（内核代持自动释放）+
+  Node 锁 rename 原子接管（unlink 型 compare-delete 竞态弃用）⑤real 授权
+  生命周期门（任务须 succeeded+terminal）⑥控制台证据核验（版本精确对
+  target、dry-run 已定义形、2xx 形态不符 fail-closed）。
+
+## 0.1.52（2026-12-22）（U3 断线续查）
+
+### 新增
+- **U3 升级事务面与控制台闭环（#196，SDD docs/sdd/2026-12-20-upgrade-and-routing T-08）**：
+  CLI `upgrade plan`（材料摘要计算+私有缓存就位+计划面输出）/`apply`
+  （D1 确认串=计划标识重放+live 漂移即时拒绝+前台驱动｜--handoff detached
+  交接）/`status`（离线同源查询+可执行指引）；网关 GET /admin/upgrade/jobs(/id)
+  白名单快照（16 位 hex 验形防穿越）+POST plan|jobs 提交面（材料路径一律
+  服务端从私有缓存派生，body 仅 target_version；同键幂等复用、计划冲突/
+  失效/确认不符 409 明确原因；real 验证模式显式拒绝——D3 顺延 0.1.53）；
+  控制台升级流程确认/结果/断线三视图（sessionStorage 仅存任务 ID，断线仅
+  退避重读绝不重发，旧版网关 404 降级 CLI 同源查询指引）；监督循环 runOnce
+  接线（脱离发起端；锁冲突跳过不抢、fatal 不杀循环）；执行器占位 blocker
+  摘除。
+- **安全复审五项收口**：①备份改受管成员镜像（与网关 backup_data_root 同形：
+  成员表+WAL 成对+secrets 动态成员（oauth 域不入）+manifest 对账+私有
+  tmpdir 原子改名+fsync；跨语言成员表机械比对测试托底）②请求库三态
+  absent/unreadable/版本——不可读 fail-closed 阻断（schema_unreadable）
+  ③目录量测超深抛错（磁盘按 unknown 阻断）④createJob 注册表 O_EXCL 互斥
+  （同计划不同键并发恰一份在册；死主锁接管）⑤实例归属双源核验
+  （launcher.json × gateway.lock 逐项相符+活进程）。
+
 ## 0.1.51（2026-12-22）（U2 升级执行器）
 
 ### 新增

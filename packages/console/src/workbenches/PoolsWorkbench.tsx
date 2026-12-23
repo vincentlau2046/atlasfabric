@@ -19,6 +19,7 @@ import {
   type PoolDef,
   type PoolsMutationVerdict,
 } from "../api/pools";
+import type { PoolHealthView } from "../api/pools";
 import { moveIfChanged, displayOrder, type MoveOp } from "./pools/reorder";
 import { apiErrorMessage } from "../api/client";
 import { buildConnectSnippet } from "./connectSnippets";
@@ -57,6 +58,65 @@ export function poolHealth(
     };
   }
   return { state: "direct" };
+}
+
+/* R1 · T-11（FR-11）：池行健康条——/admin/pools/status 可选 health 投影的
+ * 只读呈现。状态文字+色彩双通道（禁色依赖）；冷却剩余按数据到达时刻推算，
+ * 归零后由 5s 轮询取新快照；旧服务缺字段=「暂无健康数据」，请求失败=「读取
+ * 失败」；旧快照标出观察时间。零写操作（投影面）。 */
+const healthStateLabels: Record<string, string> = {
+  disabled: "已停用", cooling: "冷却", probe_eligible: "可试探",
+  unhealthy: "异常", healthy: "健康", unknown: "未知",
+};
+
+export function PoolHealthStrip({ name, health, statusError, dataUpdatedAt }: {
+  name: string;
+  health?: PoolHealthView;
+  statusError: boolean;
+  dataUpdatedAt: number;
+}) {
+  if (statusError) {
+    return <p className="af-sb__hint af-product__muted" role="status"
+      data-testid={`pools-health-readfail-${name}`}>健康数据读取失败。</p>;
+  }
+  if (!health) {
+    return <p className="af-sb__hint af-product__muted" role="status"
+      data-testid={`pools-health-missing-${name}`}>暂无健康数据（运行网关未提供投影）。</p>;
+  }
+  const elapsed = Math.max(0, Date.now() - dataUpdatedAt);
+  const entries = Object.entries(health.candidates);
+  return (
+    <div className="af-sb__hint" data-testid={`pool-health-strip-${name}`}
+      aria-label={`池 ${name} 候选健康状态`}>
+      <span className="af-product__muted">
+        健康（可选 {health.summary?.openai?.available ?? "?"}/
+        {health.summary?.openai?.total ?? "?"} · 观察于{" "}
+        {new Date(health.observed_at).toLocaleString()}）
+      </span>
+      <ul style={{ listStyle: "none", margin: "2px 0 0", padding: 0, display: "flex", flexWrap: "wrap", gap: 6 }}>
+        {entries.map(([cid, c]) => {
+          const remainS = Math.max(0, Math.round((c.remaining_ms - elapsed) / 1000));
+          const label = healthStateLabels[c.state] ?? c.state;
+          const scopeNote = c.scope === "endpoint" ? "（端点级）" : c.scope === "target" ? "（仅该模型）" : "";
+          const remain = c.state === "cooling" ? ` 剩余 ${remainS}s` : "";
+          const probe = c.probe_in_flight ? " · 试探中" : "";
+          return (
+            <li key={cid} data-testid={`ph-${name}-${cid}`}
+              aria-label={`${cid} ${label}${scopeNote}${remain}${probe}`}
+              style={{
+                border: "1px solid rgba(128,128,128,.35)", borderRadius: 4,
+                padding: "0 6px", fontSize: 12,
+                color: c.state === "healthy" ? "var(--ok, #2e7d32)"
+                  : c.state === "cooling" || c.state === "unhealthy" ? "var(--warn, #b26a00)"
+                  : "inherit",
+              }}>
+              {cid} {label}{scopeNote}{remain}{probe}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
 }
 
 const collapsedKey = "atlasfabric.pools.collapsed.v1";
@@ -464,6 +524,8 @@ export function PoolsWorkbench() {
                     <span className="af-switch__track"><span className="af-switch__thumb" /></span>
                   </label>
                   </header>
+                  <PoolHealthStrip name={name} health={statusQ.data?.pools[name]?.health}
+                    statusError={statusQ.isError} dataUpdatedAt={statusQ.dataUpdatedAt} />
                   {expanded && <>
                   {degraded && sel && (
                     <p className="af-product__warn af-sb__hint" data-testid={`sb-fallback-hint-${name}`}>
@@ -642,6 +704,9 @@ function OrchestrateDrawer(props: {
             <p>openai: {describeRun(openaiRun)}</p>
             <p>anthropic: {describeRun(anthropicRun)}</p>
             <p>responses: {openaiRun ? `同 openai 形选择（openai 形桥语义）——${describeRun(openaiRun)}` : "待运行"}</p>
+            {/* R3（0.1.56，FR-15 预览面）：当下候选排序/排除理由 + 预览时间 +
+                当时代次（零副作用标注）。 */}
+            <DryRunPreview r={openaiRun} />
           </div>
         )}
       </div>
@@ -653,4 +718,41 @@ function describeRun(r: DryRunResult | null): string {
   if (!r) return "运行失败（dry-run 不可达）";
   if (r.error) return `error=${r.error}`;
   return `chosen=${r.chosen?.id ?? "无"}${r.decisions.length ? `（${r.decisions.map((d) => `${d.candidate_id}:${d.reason}`).join("；")}）` : ""}`;
+}
+
+/** R3（0.1.56）dry-run 预览面：候选排序/排除理由人话 + 预览时间/当时代次。
+ * 旧网关缺 previewed_at/config_revision（可选字段兼容，显示 —）。 */
+const DRYRUN_REASON_LABELS: Record<string, string> = {
+  ok: "就绪",
+  cooldown: "冷却中",
+  local_not_ready: "本地未就绪",
+  cloud_model_missing: "云模型缺失",
+  profile_model_missing: "档案模型缺失",
+  location_not_allowed: "位置不允许",
+  cross_location_disabled: "跨位置回退关闭",
+  candidate_disabled: "候选停用",
+  vision_unsupported: "不支持视觉请求",
+  no_evidence: "协议不可服务",
+};
+
+function DryRunPreview({ r }: { r: DryRunResult | null }) {
+  if (!r) return null;
+  return (
+    <div data-testid="dryrun-preview">
+      <p data-testid="dryrun-preview-meta" className="af-sb__hint af-product__muted">
+        预览于 {r.previewed_at ?? "—"} · 代次 {r.config_revision ?? "—"}
+        （零副作用：不消费试探、不发上游请求）
+      </p>
+      {(r.decisions.length > 0 || r.error) && (
+        <ol data-testid="dryrun-preview-order" className="pool-list">
+          {r.decisions.map((d) => (
+            <li key={d.candidate_id} data-testid={`dryrun-cand-${d.candidate_id}`}>
+              {d.candidate_id}：{d.included ? "入选" : "排除"}
+              （{DRYRUN_REASON_LABELS[d.reason] ?? d.reason}）
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
 }
