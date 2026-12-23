@@ -1308,10 +1308,34 @@ class PoolsHandlersMixin:
                     return pools_mod.AttemptResult(
                         ok=False, committed=True, status=resp.status,
                         error="native_upstream_passthrough",
+                        usage=(lambda d: ({"tokens_in": d["tokens_in"],
+                                           "tokens_in_cached": d["cache_read"],
+                                           "tokens_out": d["tokens_out"],
+                                           "sent": 0,
+                                           "cache_read": d["cache_read"],
+                                           "cache_creation": d["cache_creation"]}
+                                          if d else None))(
+                            obs.parse_usage_detail(err_raw,
+                                                   resp.content_type or "")),
                         direction=row_direction)
+                # C1 · T-18（FR-18，0.1.57）：已发送的失败尝试保留上游报告的
+                # 用量——失败体在 64KB 采样内照析 usage（缓存分列，评审 C1-1）；
+                # 无 usage 形 → AttemptResult 无 usage（计量面 unknown，不冒认）。
+                fail_usage = obs.parse_usage_detail(
+                    bytes(err_body), resp.content_type or "")
+                fail_usage_dict = None
+                if fail_usage is not None:
+                    fail_usage_dict = {
+                        "tokens_in": fail_usage["tokens_in"],
+                        "tokens_in_cached": fail_usage["cache_read"],
+                        "tokens_out": fail_usage["tokens_out"],
+                        "sent": 0,
+                        "cache_read": fail_usage["cache_read"],
+                        "cache_creation": fail_usage["cache_creation"]}
                 return pools_mod.AttemptResult(status=resp.status,
                                                retry_after=retry_after,
                                                incompatible=incompatible,
+                                               usage=fail_usage_dict,
                                                direction=row_direction)
             is_sse = "event-stream" in (resp.content_type or "").lower()
             scanner = (ResponsesSseScanner(t0) if native
@@ -1376,6 +1400,27 @@ class PoolsHandlersMixin:
             else:
                 tokens_in, tokens_cached, tokens_out = obs.parse_usage(
                     bytes(acc), resp.content_type or "")
+            # C1 · T-18（FR-18，评审 C1-1）：计量面缓存分列——Anthropic 写价
+            # （cache_creation）与读价（cache_read）不压扁；usage 缺席=未知
+            #（计量行 tokens None 不冒认零，AC-18 known-zero/unknown 分立）。
+            if is_sse:
+                if isinstance(scanner, obs.SseUsageScanner):
+                    usage_detail = scanner.result_detail
+                else:   # responses 原生 SSE：OpenAI 形无 creation
+                    usage_detail = {"tokens_in": tokens_in,
+                                    "cache_read": tokens_cached,
+                                    "cache_creation": 0,
+                                    "tokens_out": tokens_out}
+            elif native:
+                usage_detail = {"tokens_in": tokens_in,
+                                "cache_read": tokens_cached,
+                                "cache_creation": 0,
+                                "tokens_out": tokens_out}
+            else:
+                usage_detail = (obs.parse_usage_detail(
+                    bytes(acc), resp.content_type or "")
+                    or {"tokens_in": tokens_in, "cache_read": tokens_cached,
+                        "cache_creation": 0, "tokens_out": tokens_out})
             scan_err = None
             if scanner.error_seen:
                 scan_err = "inband_error"
@@ -1393,7 +1438,9 @@ class PoolsHandlersMixin:
                 direction=row_direction,
                 ttft_ms=scanner.ttft_ms,
                 usage={"tokens_in": tokens_in, "tokens_in_cached": tokens_cached,
-                       "tokens_out": tokens_out, "sent": sent})
+                       "tokens_out": tokens_out, "sent": sent,
+                       "cache_read": usage_detail["cache_read"],
+                       "cache_creation": usage_detail["cache_creation"]})
         finally:
             if _pf_token is not None:
                 # S9b-2：finally 恰一次释放，只覆盖已受理尝试

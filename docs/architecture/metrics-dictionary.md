@@ -66,13 +66,23 @@
   pool_summary。
 - `pool_summary`（v1 形白名单投影）：逐跳轨迹（attempts[]：ordinal/candidate_id/
   route/status/ok/committed/duration_ms/**wait_ms/switch**（0.1.56 R3：重试等待与
-  切换原因固定码））+ pool/outcome/attempt_count/retry_count/fallback_count/
+  切换原因固定码）**/tokens_in/tokens_out/cache_read/cache_creation/usage_known/
+  provider/physical_model**（0.1.57 C1：逐尝试计量随行——tokens_in 恒总输入含
+  两缓存分量；cache_creation 写价与 cache_read 读价分列不压扁；usage 未知行
+  tokens 为 null 不冒认零））+ pool/outcome/attempt_count/retry_count/fallback_count/
   requested_model（净化展示字段）+ **candidate_order**（选择代候选全序：
   disposition=attempted|blocked|skipped + 固定码 reason）/ **retry_wait_ms** /
   **total_elapsed_ms** / **truncated**+**attempts_total**（轨迹截断） /
   **request_id**（关联号）。旧摘要行缺新键 = 历史未记录（读面不补算）。
 - 配置面字符串（candidate_id/provider/model 等）写面与读面双层长度钳制
   （120 字符）；凭据与上游原文不入账（C1）。
+- **计量明细（0.1.57 C1 · T-18）**：每次真实发送一条，落库 `request_attempts`
+  表（UNIQUE(request_id, ordinal)+INSERT OR IGNORE——幂等=同投影重放，迁移
+  回填/写重试不叠加；跨行不合并）。跳过候选不计费；失败尝试保留上游报告
+  用量（缓存分列）；流中断/旧行缺证据=unknown（tokens NULL + unknown_reason
+  =stream_no_tail|no_usage_evidence），明确零=已知零；摘要截断行 truncated=1。
+  与 requests 行同事务写入、同事务清理（forget）；读面经 C3 /api/metrics/costs
+  聚合暴露（C1 无独立读端点）。
 - 控制台消费：UsageWorkbench 请求表「物理模型（落点）/方向」列 + 展开轨迹。
 
 ## GET /api/requests/{id}

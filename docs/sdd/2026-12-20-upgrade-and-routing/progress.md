@@ -106,6 +106,21 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 
 **D5 成本边界 = 建议形：本机维护版本化价目，缺价保留未知，预算仅提示。** 用户于 0.1.56 收束后经 AskUserQuestion 明示选择「版本化价目+预算提示（建议）」；备选「只展示 Token」「按金额限流」均未采纳（按金额限流不含入 C 包范围，若未来改选须先修订 FR-19/FR-20 规格与排期——release-plan 决策边界条款）。裁决原文存本节；C 包首个 PR 附两端评审结论（altasfabric-review 整体层 + Mac 交接面）后实施。
 
+## 2026-12-23 C1 · T-18 用量归属（0.1.57 实现，vince-pc）
+
+分支 `feat/cost-attempts`（基点 feb4e17=#211 合入点）。**迁前审视**：SDD 规划内成本包首件；**D2 判定（评审 C1-5 采纳）**——新增 `request_attempts` 明细表（CREATE IF NOT EXISTS + user_version 7→8 有序迁移先例：事务内建表+推进+失败回滚）；存量行**不回填**（读面按无明细=未知分支，免迁移期全量解析 JSON）；requests 表零列变更 → 前一版（v7 代码）对 v8 库读/写仅涉 requests 表、未知表天然可忽略 → **不关该版本对自动切换**；回退演练判据=旧版读新数据（recent/get 正常）+ 写一条请求（request_attempts 不受扰）。
+
+- **两端评审结论**：整体层（altasfabric-review）=**有保留同意**，Important C1-1 + minor C1-2~C1-8 共 8 项**全数采纳**（缓存分列/列缺省 0 非证据/UNIQUE+OR IGNORE 幂等语义/同事务+fail-visible/新增表+不回填/清理同事务零残留/truncated 透传/直连 ordinal 钉 1）；交接面（Mac fabric-main）=**同意实施**——四项（去重键幂等成立/直连单尝试/计量写失败零推理影响/旧库三判据含清理级联）+**两钉全吸收**：钉 A 直连行取 lastrowid 不依赖摘要回戳（实现即形）、钉 B 摘要序号**原样用不重编号**（缺序/畸形行弃账不伪造键——特征测试钉）。**前置门槛全齐：R3 双端验收 Mac 31/31 PASS（#210 comment 7967064669）**。
+
+- **计量投影（写时）**：`request_attempts` 表（request_id/ordinal/ts/provider/actual_model/tokens_in/cache_read/cache_creation/tokens_out/usage_known/unknown_reason/truncated，UNIQUE(request_id, ordinal)+INSERT OR IGNORE）——只有 admitted=True 尝试入账（跳过不计费）；**序号原样用不重编号**（钉 B：缺序/畸形弃账）；usage_known=True → tokens 照抄（全零=已知零）；False → tokens 全 NULL+unknown_reason（流中断族=stream_no_tail，其余=no_usage_evidence）；摘要截断 → truncated=1（覆盖不全标注）
+- **逐尝试用量贯通**：`AttemptRecord` 增 cache_read/cache_creation 并在 run_attempts 填充 tokens（usage 缺席=None 不冒认零）；`build_pool_summary` attempts 增 cache_read/cache_creation/provider/physical_model（读沿白名单同步）；`_pool_forward_once` usage 增缓存分列（SSE=scanner.result_detail 分列积累；responses 原生=creation 恒 0；JSON=obs.parse_usage_detail）；**失败尝试保留上游用量**（FR-18 翻转既有「失败体不采 usage」：非 200 分支在 64KB 采样内照析 usage_detail，native 直通分支同）
+- **观测面**：`obs.parse_usage_detail`（usage 缺席=None=未知，区别已知零）+ `usage_cache_split`（Anthropic 分列 read/creation、OpenAI creation 恒 0）+ SseUsageScanner `result_detail`（分字段 max 积累，旧 result 口径零变化）
+- **直连面**：token 证据在场行 → ordinal=1 计量行（provider/model 取行身份）；无证据行（401/no_route 等）**不投影**（未实发不冒认事件，聚合面 coverage=None=未知诚实缺省）
+- **清理与可见性**：`RequestLog.forget(request_id)` 行+明细同事务删除（零残留钉）；`attempts_of`/`metering_coverage`（None=无明细·True=全知·False=有未知）/`reproject_attempts`（幂等重放原语；锁内直查计数——attempts_of 非重入锁禁互调，开发中实证的死锁点）；**计量写入=主记录后独立 try**（Mac 交接面 C1-4 定稿：明细失败不回丢 requests 行）+ `_metering_failures` 计数器+warning（fail-visible，评审 C1-4「失败必须可见」）
+- **读端点**：C1 无独立读面（明细经 C3 /api/metrics/costs 聚合暴露）；metrics-dictionary.md 已登载计量语义
+- **测试**：test_requestlog.py +8（AC-18 主例幂等重放/流中断与旧行 unknown vs 已知零/直连 ordinal/截断标注/forget 零残留/读沿白名单/钉 B 畸形序号弃账/AC-18 HTTP 全链——真网关 401 失败有用量+成功缓存分列 Anthropic 形 440=300+100+40）；test_parse_usage_envelope.py +4（分列四例）；test_block10_s6_provider_ledger 版本位钉随 v8 顺延；回归 pools/dataplane/metrics/stream/R3 全绿
+
+
 - **T-15 历史轨迹（FR-15）**：
   - `pool_summary` v1 附加键（`build_pool_summary`）：`candidate_order`（选择代候选全序快照——decisions 序为权威，disposition=attempted|blocked|skipped+固定码 reason；无 decisions 入参时从尝试记录派生，不冒认 skipped）、`retry_wait_ms`（逐跳实际等待合计）、`total_elapsed_ms`（尝试链端到端，调用方注入）、`truncated`+`attempts_total`（轨迹上限 `SUMMARY_ATTEMPTS_CAP=64` 保首序截断）、逐 attempt 增 `wait_ms`（同目标重试前实际等待——兑现值非宣称值）与 `switch`（切换原因固定码枚举 `_SWITCH_CODES` 十值：retry_same_target/retry_5xx/prev_cooldown_skip/prev_not_admitted/prev_connect_failure/prev_rate_limited/prev_upstream_5xx/prev_auth_rejected/prev_incompatible/prev_unclassified——按当时动作表分支落码，不事后补算）
   - `run_attempts`：让位分支落 pending 归因随下一记录入账；429 同目标重试实测 sleep 时长

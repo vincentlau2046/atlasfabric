@@ -69,11 +69,12 @@ class MigrationV6Test(unittest.TestCase):
 
     def test_fresh_db_creates_v7_with_provider_and_direction_columns(self):
         # 0.1.41 T3/Q38-7：v7 = provider(v6)+direction(v7) 双迁移列
+        # 0.1.57 C1：v8 = request_attempts 计量明细表（requests 列零变更）
         log = RequestLog(self.db)
         version = int(sqlite3.connect(str(self.db)).execute(
             "PRAGMA user_version").fetchone()[0])
-        self.assertEqual(RequestLog.SCHEMA_VERSION, 7)
-        self.assertEqual(version, 7)
+        self.assertEqual(RequestLog.SCHEMA_VERSION, 8)
+        self.assertEqual(version, 8)
         cols = {r[1] for r in sqlite3.connect(str(self.db)).execute(
             "PRAGMA table_info(requests)").fetchall()}
         self.assertIn("provider", cols)
@@ -84,7 +85,7 @@ class MigrationV6Test(unittest.TestCase):
         log = RequestLog(self.db)
         version = int(sqlite3.connect(str(self.db)).execute(
             "PRAGMA user_version").fetchone()[0])
-        self.assertEqual(version, 7)   # 0.1.41 T3：v7（direction 列）顺延迁移
+        self.assertEqual(version, 8)   # 0.1.57 C1：v8 顺延迁移（v7 双列钉保留于上例）
         self.assertEqual(log.total(), 2)
         rows = log.recent(limit=5)
         self.assertEqual(len(rows), 2)

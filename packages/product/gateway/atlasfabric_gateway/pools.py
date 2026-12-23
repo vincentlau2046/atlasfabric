@@ -576,6 +576,12 @@ class AttemptRecord:
     # switch = 上一尝试为何让位（固定码枚举，见 _SWITCH_CODES；首记录 None）。
     wait_ms: float = 0.0
     switch: str | None = None
+    # C1 · T-18 计量（FR-18，0.1.57）：逐尝试缓存分列（tokens_in/out 复用
+    # 上方既有字段——真实上游调用行才携带）。tokens_in 跨协议恒为总输入
+    # （含 cache_read+cache_creation）；分列不压扁（评审 C1-1：Anthropic
+    # 写价/读价异价，压扁则 C2 无法纠正）。
+    cache_read: int | None = None
+    cache_creation: int | None = None
 
 
 # R3 · T-15：切换原因固定码枚举（C1 纪律——解释按当时动作表分支落码，
@@ -923,13 +929,20 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
 
         tried.add(cand.id)   # 首试消耗槽位（重试到达此处时 set 幂等）
         last = res
+        # C1 · T-18：逐尝试用量入账（真实上游调用行）——usage 缺席=未知
+        #（tokens None 不冒认零）；tokens_in 恒总输入，缓存分列透传。
+        u = res.usage or {}
         add_record(candidate_id=cand.id, route=res.route,
                    status=res.status, error=res.error, committed=res.committed,
                    ok=res.ok, retry_after=res.retry_after,
                    incompatible=res.incompatible,
                    duration_ms=(mono() - t0) * 1000.0,
                    stream_state=None, ttft_ms=res.ttft_ms,
-                   usage_known=bool(res.usage))
+                   usage_known=bool(res.usage),
+                   tokens_in=(u.get("tokens_in") if u else None),
+                   tokens_out=(u.get("tokens_out") if u else None),
+                   cache_read=(u.get("cache_read") if u else None),
+                   cache_creation=(u.get("cache_creation") if u else None))
 
         # 半开探测回写（健康端点未注册 → no-op）；incompatible 视作探测通过
         #（端点有应答、只是拒绝该请求形状——不得把健康端点续冷一整个 TTL）
@@ -1153,7 +1166,8 @@ def build_pool_summary(outcome: AttemptOutcome, *, pool_name: str,
                                                         r.candidate_id)))
 
     # R3 · T-15：轨迹长度上限 + 截断标志（保首序，final 身份另在
-    # final_target 字段——截断不丢落点事实）。
+    # final_target 字段——截断不丢落点事实）。C1 · T-18：逐尝试用量与
+    # 供应方/实际模型随行（计量投影数据源；usage 未知行 None 不冒认零）。
     attempts_all = [{
         "ordinal": r.ordinal, "candidate_id": _cap_str(r.candidate_id),
         "route": _cap_str(r.route), "status": r.status,
@@ -1162,7 +1176,12 @@ def build_pool_summary(outcome: AttemptOutcome, *, pool_name: str,
         "duration_ms": r.duration_ms,
         "stream": r.stream_state, "ttft_ms": r.ttft_ms,
         "tokens_in": r.tokens_in, "tokens_out": r.tokens_out,
+        "cache_read": r.cache_read, "cache_creation": r.cache_creation,
         "usage_known": r.usage_known,
+        "provider": _cap_str(cands[r.candidate_id].cloud_provider
+                             if r.candidate_id in cands else None),
+        "physical_model": _cap_str(cands[r.candidate_id].physical_model
+                                   if r.candidate_id in cands else None),
         "wait_ms": r.wait_ms, "switch": r.switch,
     } for r in outcome.attempts]
     truncated = len(attempts_all) > SUMMARY_ATTEMPTS_CAP

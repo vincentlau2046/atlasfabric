@@ -369,6 +369,9 @@ def parse_usage(body: bytes, content_type: str) -> tuple[int, int, int]:
     cached_tokens）与 IF 风格（prompt_tokens_cached）与 Anthropic
     （input_tokens/output_tokens + cache_read/cache_creation_input_tokens）。
     任何失败 → (0, 0, 0)。
+
+    C1（0.1.57）计量面注意：本函数把 cache_creation 压进总量——计价面需要
+    读写分价时请用 parse_usage_detail（分列 cache_read/cache_creation）。
     """
     try:
         if not content_type or "json" not in content_type.lower() or not body:
@@ -388,6 +391,49 @@ def parse_usage(body: bytes, content_type: str) -> tuple[int, int, int]:
         return (tokens_in, cached, tokens_out)
     except Exception:
         return (0, 0, 0)
+
+
+def parse_usage_detail(body: bytes, content_type: str) -> dict | None:
+    """C1（0.1.57）计量面：非流式 JSON 响应体 → 缓存分列用量四元组。
+
+    返回 {"tokens_in", "cache_read", "cache_creation", "tokens_out"}
+    （tokens_in 跨协议恒为总输入，含 cache_read+cache_creation——与
+    parse_usage 同口径）；usage 对象缺席/解析失败 → None（=未知，区别于
+    已知零：usage 在场但全零 → 全零 dict，known zero）。Anthropic 的
+    cache_creation（写价）与 cache_read（读价）分列不压扁——评审 C1-1
+    （C2 定价正确性上限）。"""
+    try:
+        if not content_type or "json" not in content_type.lower() or not body:
+            return None
+        payload = json.loads(body.decode("utf-8", errors="replace"))
+        if not isinstance(payload, dict):
+            return None
+        usage = payload.get("usage")
+        if not isinstance(usage, dict):
+            data = payload.get("data")
+            usage = data.get("usage") if isinstance(data, dict) else None
+        if not isinstance(usage, dict):
+            return None
+        return usage_cache_split(usage)
+    except Exception:
+        return None
+
+
+def usage_cache_split(usage: dict) -> dict:
+    """单 usage dict → 缓存分列四键 dict（总输入含 cache_read+creation）。
+
+    OpenAI 形：cache_creation 恒 0（协议无写缓存概念）；Anthropic 形分列
+    cache_read_input_tokens / cache_creation_input_tokens。"""
+    if "prompt_tokens" in usage:
+        total, cached, out = _usage_fields(usage)
+        return {"tokens_in": total, "cache_read": cached,
+                "cache_creation": 0, "tokens_out": out}
+    read = _as_int(usage.get("cache_read_input_tokens"))
+    creation = _as_int(usage.get("cache_creation_input_tokens"))
+    total = _as_int(usage.get("input_tokens")) + read + creation
+    out = _as_int(usage.get("completion_tokens", usage.get("output_tokens")))
+    return {"tokens_in": total, "cache_read": read,
+            "cache_creation": creation, "tokens_out": out}
 
 
 def _usage_fields(usage: dict) -> tuple[int, int, int]:
@@ -439,6 +485,8 @@ class SseUsageScanner:
         self._tokens_in = 0
         self._tokens_in_cached = 0
         self._tokens_out = 0
+        self._cache_read = 0        # C1（0.1.57）：计量面缓存分列
+        self._cache_creation = 0
         self._openai_seen = False
         self._anthropic_started = False
         self._error_seen = False
@@ -511,15 +559,29 @@ class SseUsageScanner:
         单调不减，分片/重复 usage 块不得把已计 tokens 打回小值/0；零值/缺失
         帧自然不覆盖（max(x, 0)=x）。Anthropic message_delta 的 output_tokens
         为累计值，max 同样保真。字段口径同 parse_usage（A-B6：Anthropic 形
-        补回 cache_read+cache_creation 成总输入，cached 单列 cache_read）。"""
+        补回 cache_read+cache_creation 成总输入，cached 单列 cache_read）。
+        C1（0.1.57）：cache_read/cache_creation 分列积累（result_detail
+        计量面用）——OpenAI 帧无 creation 自然保持 0。"""
         t_in, cached, t_out = _usage_fields(usage)
         self._tokens_in = max(self._tokens_in, t_in)
         self._tokens_in_cached = max(self._tokens_in_cached, cached)
         self._tokens_out = max(self._tokens_out, t_out)
+        split = usage_cache_split(usage)
+        self._cache_read = max(self._cache_read, split["cache_read"])
+        self._cache_creation = max(self._cache_creation,
+                                   split["cache_creation"])
 
     @property
     def result(self) -> tuple[int, int, int]:
         return (self._tokens_in, self._tokens_in_cached, self._tokens_out)
+
+    @property
+    def result_detail(self) -> dict:
+        """C1 计量面：缓存分列四键（总输入口径与 result 同源）。"""
+        return {"tokens_in": self._tokens_in,
+                "cache_read": self._cache_read,
+                "cache_creation": self._cache_creation,
+                "tokens_out": self._tokens_out}
 
     @property
     def completed(self) -> bool:
