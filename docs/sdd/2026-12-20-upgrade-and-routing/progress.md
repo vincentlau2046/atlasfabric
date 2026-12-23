@@ -198,7 +198,8 @@ C3 聚合直和：EUR 0.00098（unset）；USD 0.002、unknown=1、阈值 0.003 
 
 分支 `console-shell`（基点 b8a78ea=#221 合入点；W 块判域=console 域实现线）。**D6 用户裁决（2026-12-23，AskUserQuestion 原文）**：「阶段三（C 包成本治理）已双票出口通过（Mac 59/59 PASS + 整体层通过，对账证据 #221 已合入），0.1.57–0.1.59 三连发完成。W1（0.1.60 · 六工作台 shell 导航与公共状态统一）开工前需你确认 D6 改版范围——选哪条？」→ **「推荐：保留六工作台+深链（Recommended）」**（即 release-plan 编排项：保留现有六工作台结构与深链，W1 先 shell 导航/HashRouter 参数化/公共状态统一，总览→诊断路径先验收，写面 W3 最后迁移）。出口前置核对：C3 阶段验收=双票过（#220 回执 7988875516+7989260093；#221 整体层出口票通过+F1 已落 #222）；D6=本裁决。**迁前审视**：纯控制台面（gateway 零改动预期）；D2 判定=无 schema/无网关契约变更 → 不关自动切换；回退=回退受影响视图提交时复测深链与已保存配置（phase-4 交付节）。
 
-- **实施前评审**：简报待发（整体层+交接面照旧）；整体层出口票已预告「W1 开工无异议，按判域归 console 域，评审链照旧」。
+- **实施前评审**：整体层简报票=**同意开工**（W1-1 必钉参数维度分名 cost_window 本块纳入+非法枚举静默回退；W1-2 确认同路由保留 query+补全 face 作用域与 replaceState；W1-3 黏合钉 staleness 唯一源=块2 config_version 令牌+no-permission 消费 restricted_sections；W1-4 边角四例）；交接面评审进行中。
+- **第一件已落（83695e1）**：HashRouter 参数化（path/params 拆分，兼容 RED 先行=HashRouter 9+App 2 → GREEN 15/15）；useHashQuery 独立读写（patch 合并/undefined 删键/**replaceState 防刷后退栈**+同步 setState）；navigate 同路由保留 query/跨路由裸 hash（W1-2）；UsageWorkbench 双维接 URL（`window`=主用量窗/`cost_window`=C3 成本窗，W1-1 分名+非法静默回退）；AsyncSection 六态组件（stale 唯一 staleness 源=块2 令牌经入参 W1-3①、no-permission 消费 restricted_sections W1-3②、刷新失败保留最近成功时间）；边角四例+asyncView 八态单测。console 全量 **433 passed**、tsc 净、lint 0 error。**W1 续件**：AsyncSection 在 usage/pools 的渲染层采用（现仅组件+单测）、pools 池选择接 URL、theme.css 语义变量与响应式布局、迟到响应丢弃路由级核对、弹层焦点归还、Playwright 4 视口×双主题深链走查（AC-21 全键）。
 
 ## 交接记录要求
 
