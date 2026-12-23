@@ -160,6 +160,10 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 - **测试**：test_cost_prices.py **20**——存储 8（往返/显式穿插重叠拒/相邻允许/开放末端接续+幂等携带/负数非有限非法形/币种白名单/批内 (键,起点) 重复拒/不可变）、估值 8（AC-19 精确 0.002/边界前原值+边界时新价/零分量缺价不阻断/非零缺价指名列/无匹配报 input/usage_unknown 直通/已知零估 0/异币种不混加）、HTTP 面 4（PUT-GET-CAS-400-409-不可变全链/跨源 Origin 403 未授权写入失败证明/明细估值 0.002 全链/usage_unknown 直通全链）；test_af_native_contract 前缀+文档双向绿。
 - **复核收口**：整体层 PR#215 结论票**通过**（2 nit：clamped 显式可见 + price_version 语义澄清——449016b 吸收，估值增 `clamped` 布尔、异常用例 100/400→0.0008 钉住）；交接面 fabric-main **通过（同意合入）**（三钉逐项对码全落实；修复抽查 449016b 通过）。**交接项 T19-X1（Mac，随 C3）**：FR-19「用量未知/缺价/单位不支持分别统计笔数」的聚合面归属落 C3——`/api/metrics/costs` 逐原因计数交付；0.1.58 明细态逐行 `missing` 已可对账，聚合计数随 C3。
 
+### 0.1.58 发布回执（vince-pc，2026-12-23）
+
+实现 PR #215（C2 T-19；CI 四项全绿，全量网关 1885 passed/1 skipped/111 subtests）→ 发版 PR #216（`b73b126`；四位版本位+双 CHANGELOG）。tag `v0.1.58`@`b73b126`；GitHub Release 公开（isDraft=false；asset 60648205B）；**合并点重建三值逐字一致**（full `964b2d59…6a127` / tar 层 `bc80823d…83525` / 60648205B）。publish.yml run `51261257976` success（SHA256 门+原件直发+registry 复核步全过）。**流程教训（SOP 补钉）**：publish.yml 是 **workflow_dispatch-only**（无 tag 自动触发，防误发设计）——发版链必须显式 `gh workflow run publish.yml -f tag=… -f expected_sha256=…` 并**钉死该 run id** 等终态；本轮曾误把 0.1.57 的旧 success run 当本次信号（`--limit 1` 语义陷阱），probe 900s 超时是诚实信号（版本当时确未发布）。RELEASE-PROBE：①②③实质过（元数据在册/provenance 由 publish.yml 复核步确认/制品 HTTP 200 且 sha256 与验收原件逐字一致；probe 自身 ②③ 轮 404/attestation 读滞后为本机代理抖动噪声——`env -u http_proxy` 手动 curl 即通，与既往代理坑同形，处置指引「本地复核后再判」已执行）；④ 隔离装机 doctor `installed_version: 0.1.58`。vince-pc 生产随升 0.1.57→0.1.58 全验（`--prefix` 显式指定）：stop/start、healthz ok、console 200、**新端点 `/admin/prices` 在线**（`{"revision":0,"prices":[]}`）、installed=running=0.1.58。C2 收束——C3（0.1.59 · 预算提示与 /api/metrics/costs）前置已齐（C2 双票+T19-X1 交接项入账）。
+
 ## 交接记录要求
 
 每次更新记录日期、主写与验收端、基点和提交、PR、RED 与 GREEN 证据、测试退出码、阻塞项、下一动作。阶段放行记录双端原件校验、功能结果、发布回执和回退路径。平台跳过项单列。
