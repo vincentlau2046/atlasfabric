@@ -179,6 +179,21 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 
 实现 PR #218（C3 T-20；CI 四项全绿，全量网关 1908 passed/1 skipped，console vitest 414）→ 发版 PR #219（`89eb95e`→合并 `143a3a9`；四位版本位+双 CHANGELOG）。tag `v0.1.59`@`143a3a9`；GitHub Release 公开（isDraft=false；asset 60670559B）；**合并点重建三值逐字一致**（full `bb22b32c…a4ff84` / tar 层 `fb17dca0…a2dd3c` / 60670559B）。publish.yml run `51301002582` success——**0.1.58 SOP 补钉即用即验：显式 `gh workflow run` dispatch（tag+expected_sha256）并钉死 run id 等终态**（SHA256 门+原件直发+registry 复核步全过）。RELEASE-PROBE：①②③实质过（元数据在册+integrity ok / provenance 由 publish.yml 复核步确认 / 制品 HTTP 200 且 sha256 与验收原件逐字一致——probe 自身 404 再现=本机代理抖动噪声，`env -u http_proxy` 手动复核即通，同 0.1.58 处置）；④ 隔离装机 doctor `installed_version: 0.1.59`。vince-pc 生产随升 0.1.58→0.1.59 全验（`--prefix` 显式指定）：stop/start、healthz ok、console 200、**双新端点在线**（`/api/metrics/costs` 完整聚合形状含 as_of/from/to/display_enabled、`/admin/costs/budgets` 默认空配置）、installed=running=0.1.59。**C 包（成本治理三件）收束**——阶段三出口待两端核对（C1 明细/C2 估值/C3 小计同组合成事件对账）；下一步 W1（0.1.60 · 六工作台 shell，前置=C3 阶段验收+D6 确认）。
 
+### 阶段三出口 · PC 侧对账证据（2026-12-23，vince-pc；release-plan C3 步骤 3）
+
+同组**四父行五尝试**合成事件（synth-*，`/tmp/af-exit-recon.py` 独立脚本跑真网关包，fixture 脱敏）走 C1→C2→C3 全链对账，断言全过：
+
+| 父行 | C1 计量明细 | C2 估值（USD 视图） |
+| --- | --- | --- |
+| R1 | coverage=True/1，ord1 in=1000,r=400,c=0,o=100 known | **0.002**（(600×2+400×1+100×4)/1e6） |
+| R2（流中断） | coverage=False/1，tokens NULL | usage_unknown:stream_no_tail |
+| R3（跳过+失败有用量+成功） | coverage=True/2（跳过不计费），ord2/ord3 | EUR 视图 0.00024+0.00074=**0.00098**（写价 3 参与运算） |
+| R4（无价目键） | coverage=True/1 | unpriced（null 组，尝试级唯一） |
+
+C3 聚合直和：EUR 0.00098（unset）；USD 0.002、unknown=1、阈值 0.003 → **incomplete**（供应方级缺口传播=R2 自身+R4 传播）；null 组 unpriced=1；**顶层尝试级唯一分类** unknown=1/unpriced=1（多币种膨胀修复后口径实测）；requests_total=4=covered（legacy=0，coverage_incomplete=False）。
+
+**出口判据成立**：C1 明细=C2 估值=C3 小计同源零重算；未知/缺价/未定价分原因可辨；回退面=旧版忽略 prices/budgets.json（0.1.56 版实机验证 requestlog v8 读写在 0.1.57 回执）。待两端出口票；通过后 W1（0.1.60）开工。
+
 ## 交接记录要求
 
 每次更新记录日期、主写与验收端、基点和提交、PR、RED 与 GREEN 证据、测试退出码、阻塞项、下一动作。阶段放行记录双端原件校验、功能结果、发布回执和回退路径。平台跳过项单列。
