@@ -102,6 +102,10 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 
 实现 PR #208（R3 T-15/16/17；CI product-e2e 首跑 oauth 35e+tray 36h 两格红——均不在改动域，本地 product-e2e 全绿旁证环境事件，failed-job 重跑 PASS 后合入）→ 发版 PR #209（`56f5f80`，四位版本位+双 CHANGELOG+三行分离用例桩值随 0.1.56 上移；合入 `56f5f80` 构建唯一最终 tgz，预构建与合入后重建 sha256 逐字一致=确定性验证）。tag `v0.1.56`@`56f5f80`；GitHub Release 公开（isDraft=false；asset digest `sha256:4ed85e14…61cb3`=本地构建值）；publish.yml run `51154393250` success；registry 面 integrity 一致。RELEASE-PROBE 四态 PASS（①元数据在册 ②CDN 直链传播窗→D6 旁路 registry API 面核验 ③散列一致 `4ed85e14…61cb3` ④start-then-check marker=0.1.56 净停 ok）。vince-pc 生产随升 0.1.55→0.1.56 全验：healthz ok、console 200、installed=running=latest、restart_required=false；生产空池/空请求实态下新增读面（/api/requests 行 id、dry-run 预览标注）应答正常。**排障注**：生产随升 `npm install -g` 双试 EACCES（mkdir /usr/lib）——`--userconfig ~/.ssh/npmrc-atlas` 覆盖用户 rc 后 prefix 缺失回落 /usr，补 `--prefix /home/vince/.npm-global` 显式指定即解（教训：token npmrc 与 prefix 分离，升级命令须显式带 prefix）。顺带清理 0.1.54 诊断期残留网关（pid 3711014，/tmp/diag0154）。R3 收束=路由域（R1/R2/R3）全包完成；下一包 C1（0.1.57）门槛=R3 双端验收（Mac 复跑同一组合成样本比对决策/触发次数/终态）+ D5 用户裁决。
 
+### 0.1.57 发布回执（vince-pc，2026-12-23）
+
+实现 PR #212（C1 T-18 计量；CI product-e2e 首跑 70-upgrade 步 28/28b 迁移钉 v7——版本位顺延钉更新 v8 后 PASS）→ 发版 PR #213（`1fa0d34`；**附改进**：SettingsWorkbench 三行分离用例桩值改动态派生自 checkout 产品版本——根治连续三轮 bump churn）。tag `v0.1.57`@`1fa0d34`；GitHub Release 公开（isDraft=false；asset digest `sha256:d4475c69…7537`=本地构建值）；publish.yml run `51233491597` success；registry integrity 一致。RELEASE-PROBE 四态 PASS（②=D6 旁路 registry API 面；③ 散列一致 `d4475c69…7537`；④ marker=0.1.57 净停 ok）。vince-pc 生产随升 0.1.56→0.1.57 全验（`--prefix` 显式指定，0.1.56 排障教训即用即验）：healthz ok、console 200、installed=running=latest、restart_required=false。C1 收束——C2（0.1.58 · 价目版本化）前置已齐（D5 裁决+两端评审）。
+
 ### D5 用户裁决（2026-12-23，vince-pc 记录）
 
 **D5 成本边界 = 建议形：本机维护版本化价目，缺价保留未知，预算仅提示。** 用户于 0.1.56 收束后经 AskUserQuestion 明示选择「版本化价目+预算提示（建议）」；备选「只展示 Token」「按金额限流」均未采纳（按金额限流不含入 C 包范围，若未来改选须先修订 FR-19/FR-20 规格与排期——release-plan 决策边界条款）。裁决原文存本节；C 包首个 PR 附两端评审结论（altasfabric-review 整体层 + Mac 交接面）后实施。
