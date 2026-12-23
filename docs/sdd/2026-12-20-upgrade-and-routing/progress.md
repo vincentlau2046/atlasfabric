@@ -158,6 +158,7 @@ T-03 遗留复核（AC-03 五例注入已实现 precheck 单写口）+ T-04/05/0
 - **估值读时派生**：`pricing.value_event` 纯函数——计量行按其自身时点匹配区间，公式 (输入−read−creation)×普通价 + read×读价 + creation×写价 + 输出×输出价 /1e6（写价≠读价，C1-1 衔接；普通分量钳非负防御上游报数异常）；缺价只阻断非零分量，非零分量缺价 → `amount=null`+`missing=<价列名>`（不做部分估算）；无匹配 → missing="input"；`usage_unknown:<C1 unknown_reason>` 直通不重推导；已知零估 "0"；金额 `Decimal` 全程字符串形（`format(x.normalize(),"f")` 防科学计数形），展示层才舍入。
 - **读出端**：`GET /api/requests/<id>` 明细态附 `cost.attempts[]`（逐计量行×该键在场币种各自成行——按币种独立核对；受限态不带 cost 段；C1 前旧行=空表不虚构）；`GET/PUT /admin/prices`（PUT=_guard_local CAS 全量替换，400 invalid_config issue 用户可读 / 409 revision_conflict）；af-native-api-contract.md 新族表登载 + metrics-dictionary.md 估值语义行。
 - **测试**：test_cost_prices.py **20**——存储 8（往返/显式穿插重叠拒/相邻允许/开放末端接续+幂等携带/负数非有限非法形/币种白名单/批内 (键,起点) 重复拒/不可变）、估值 8（AC-19 精确 0.002/边界前原值+边界时新价/零分量缺价不阻断/非零缺价指名列/无匹配报 input/usage_unknown 直通/已知零估 0/异币种不混加）、HTTP 面 4（PUT-GET-CAS-400-409-不可变全链/跨源 Origin 403 未授权写入失败证明/明细估值 0.002 全链/usage_unknown 直通全链）；test_af_native_contract 前缀+文档双向绿。
+- **复核收口**：整体层 PR#215 结论票**通过**（2 nit：clamped 显式可见 + price_version 语义澄清——449016b 吸收，估值增 `clamped` 布尔、异常用例 100/400→0.0008 钉住）；交接面 fabric-main **通过（同意合入）**（三钉逐项对码全落实；修复抽查 449016b 通过）。**交接项 T19-X1（Mac，随 C3）**：FR-19「用量未知/缺价/单位不支持分别统计笔数」的聚合面归属落 C3——`/api/metrics/costs` 逐原因计数交付；0.1.58 明细态逐行 `missing` 已可对账，聚合计数随 C3。
 
 ## 交接记录要求
 
