@@ -83,6 +83,12 @@
 | `/api/metrics/daily` | GET | 回环绑定；no-store | 逐日趋势序列（Q08 #1 收口）：本地自然日桶连续 days 天（空日补 0）；days 1..30 非法回退 7；无身份标签 | `requestlog.daily_series` |
 | `/api/metrics/providers` | GET | 回环绑定；no-store | provider 归属聚合（v6 记账列）：窗口 24h\|7d\|30d 非法回退 24h + cloud.json `budget_warning` 越线标注（仅标注不熔断）；口径 = 窗口 tokens_in+tokens_out（无价格数据，fixture 脱敏红线） | do_GET 内联（server.py） |
 
+## /admin/prices（C2/T-19 价目域，0.1.58；D5 裁决：本机版本化价目+预算仅提示）
+
+| 路径 | 方法 | 门 | 语义 | 实现锚点 |
+|---|---|---|---|---|
+| `/admin/prices` | GET+PUT | PUT=_guard_local | GET 价目全量读（revision + 区间列表，no-store）；PUT CAS 全量替换——校验 fail-closed：同键（provider/model/币种）区间左闭右开，显式闭合区间穿插重叠拒绝（to=from 相邻允许），开放末端（to=null）允许更晚起点接续（估值按 from 最晚命中），已写入区间（键+起点）值不可变（修正=新增更正区间，整键删除=历史估值退化缺价），价列限字符串形 Decimal 有限非负，币种 ISO 大写三字母，时间戳 UTC 规范形；400 invalid_config（issue 用户可读）/ 409 revision_conflict。金额不落库，读时派生（`/api/requests/<id>` 明细态附 `cost.attempts`） | `config.write_prices` / `_handle_put_prices`（config_handlers.py） |
+
 ## 变更规程
 
 1. 新增/修改 AF 原生族端点 → **先改本文档对应族表**（含方法、门、一句语义、实现锚点）；

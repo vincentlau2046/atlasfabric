@@ -12,6 +12,7 @@ import re
 import tempfile
 import threading
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -846,6 +847,122 @@ def read_engines(root: Path) -> dict[str, Any]:
 def write_engines(root: Path, engines: dict[str, Any], expected_revision: int) -> int:
     # 引擎 spec 可含 api_key/密钥 env——0600 与 keys.json 同级
     return _cas_write(engines_path(root), "engines", "engines", engines, expected_revision, mode=0o600)
+
+
+# ---------- 价目域（C2/T-19 FR-19：本机版本化价目，估值读时派生的面） ----------
+# 数值字段一律字符串形 Decimal（JSON float 陷阱，评审 pin ④）；区间左闭右开
+# [from, to)，to=None 为开放末端（允许更晚起点区间接续，估值按 from 最晚命中
+# 消解）；已写入区间（键+起点）值不可变——修正=新增更正区间（D5 裁决）；
+# 时间戳 UTC 规范形 …Z（同形字符串字典序=时间序，匹配零解析）；币种 ISO
+# 大写三字母 fail-closed（评审 C2-2）。价目无密钥，随默认文件权限。
+
+_PRICE_COLUMNS = ("input", "cache_read", "cache_creation", "output")
+_UTC_STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+
+
+class PricesValidationError(ValueError):
+    """价目条目校验失败（重叠/不可变违反/负数/非有限/币种非 ISO 大写三字母）。"""
+
+
+def prices_path(root: Path) -> Path:
+    return root / "config" / "prices.json"
+
+
+def read_prices(root: Path) -> dict[str, Any]:
+    path = prices_path(root)
+    if not path.exists():
+        return {"revision": 0, "prices": []}
+    data = _read_json(path)
+    return {"revision": int(data.get("revision", 0)), "prices": data.get("prices", [])}
+
+
+def _validate_price_entry(entry: Any) -> None:
+    if not isinstance(entry, dict):
+        raise PricesValidationError("价目条目必须是对象")
+    for key in ("provider", "model", "currency", "effective_from"):
+        if not isinstance(entry.get(key), str) or not entry[key]:
+            raise PricesValidationError(f"价目条目缺必填字符串字段 {key}")
+    if not _CURRENCY_RE.fullmatch(entry["currency"]):
+        raise PricesValidationError(f"币种须 ISO 大写三字母: {entry['currency']!r}")
+    if not _UTC_STAMP.fullmatch(entry["effective_from"]):
+        raise PricesValidationError(
+            f"effective_from 须 UTC 规范形（…T…Z）: {entry['effective_from']!r}")
+    try:
+        datetime.strptime(entry["effective_from"], "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError as exc:
+        raise PricesValidationError(
+            f"effective_from 非真实时刻: {entry['effective_from']!r}") from exc
+    to = entry.get("effective_to")
+    if to is not None:
+        if not isinstance(to, str) or not _UTC_STAMP.fullmatch(to):
+            raise PricesValidationError(
+                f"effective_to 须 null 或 UTC 规范形: {to!r}")
+        if to <= entry["effective_from"]:
+            raise PricesValidationError("effective_to 须晚于 effective_from")
+    for col in _PRICE_COLUMNS:
+        raw = entry.get(col)
+        if raw is None:
+            continue
+        if not isinstance(raw, str):
+            raise PricesValidationError(
+                f"价列 {col} 须字符串形 Decimal（禁 JSON 数值，评审 pin ④）")
+        try:
+            value = Decimal(raw)
+        except InvalidOperation as exc:
+            raise PricesValidationError(f"价列 {col} 非法 Decimal: {raw!r}") from exc
+        if not value.is_finite() or value < 0:
+            raise PricesValidationError(f"价列 {col} 须有限非负: {raw!r}")
+
+
+def _price_key(entry: dict[str, Any]) -> tuple[str, str, str]:
+    return (entry["provider"], entry["model"], entry["currency"])
+
+
+def _check_price_intervals(entries: list[dict[str, Any]],
+                           existing: list[dict[str, Any]]) -> None:
+    for entry in entries:
+        _validate_price_entry(entry)
+    # 批内 (键, 起点) 唯一：重复即拒（同值重复也是噪声，主键语义不内嵌双份）
+    seen: set[tuple[tuple[str, str, str], str]] = set()
+    for entry in entries:
+        k = (_price_key(entry), entry["effective_from"])
+        if k in seen:
+            raise PricesValidationError(f"价目条目重复（同键同起点）: {k}")
+        seen.add(k)
+    # 重叠：同键内按起点排序，相邻对判定——前区间显式闭合且 to > 后 from 即
+    # 穿插重叠（to == from 为相邻接续，允许）；开放末端（to=None）允许被更晚
+    # 起点接续（估值按 from 最晚命中消解）。
+    by_key: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for entry in entries:
+        by_key.setdefault(_price_key(entry), []).append(entry)
+    for group in by_key.values():
+        group.sort(key=lambda e: e["effective_from"])
+        for prev, nxt in zip(group, group[1:]):
+            if prev.get("effective_to") is not None \
+                    and prev["effective_to"] > nxt["effective_from"]:
+                raise PricesValidationError(
+                    f"价目区间重叠: {_price_key(prev)} "
+                    f"[{prev['effective_from']}, {prev['effective_to']}) 与 "
+                    f"[{nxt['effective_from']}, …)")
+    # 不可变：已写入区间（键+起点）的值列与闭合界不可改写（幂等携带一致值允许）
+    prior_by = {(_price_key(e), e["effective_from"]): e for e in existing}
+    for entry in entries:
+        prior = prior_by.get((_price_key(entry), entry["effective_from"]))
+        if prior is None:
+            continue
+        for col in (*_PRICE_COLUMNS, "effective_to"):
+            if prior.get(col) != entry.get(col):
+                raise PricesValidationError(
+                    f"已写入区间不可变: {_price_key(entry)} 自 "
+                    f"{entry['effective_from']} 的 {col} 不可改写"
+                    f"（修正=新增更正区间，D5 裁决）")
+
+
+def write_prices(root: Path, prices: list[dict[str, Any]], expected_revision: int) -> int:
+    entries = list(prices or [])
+    _check_price_intervals(entries, read_prices(root)["prices"])
+    return _cas_write(prices_path(root), "prices", "prices", entries, expected_revision)
 
 
 def _cross_profile_model_conflicts(profiles) -> list[str]:
