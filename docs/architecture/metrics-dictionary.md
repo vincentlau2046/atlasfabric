@@ -105,8 +105,32 @@
   价目维护面 PUT/GET `/admin/prices`（af-native-api-contract.md 登载）；
   控制台编辑面在 W 块（本版仅 CLI/API）。
 
-## GET /metrics（Prometheus 抓取）
+## GET /api/metrics/costs（C3 · T-20，0.1.59）
 
+- **窗口成本聚合**（读时派生，金额不落库）：窗口 {24h,7d,30d} **独立枚举**
+  （未知值 400 invalid_window——显式预算语义不静默回退，与 /api/metrics
+  展示面回退不同则）；`as_of` 显式可选（缺省 now，分页/汇总共用同一截止
+  时点）；窗=[from, to) 半开含头不含尾（固定时钟可测）。
+- `by_currency[]`（凭据门内段——status+threshold 组合可泄漏金额区间，整体
+  层裁决 ③）：组键 (provider, currency) 升序、null 殿后；每组
+  `estimated_amount`（Decimal 字符串精确直和）/`estimated_count`/四态
+  `status`（reached≥阈值｜incomplete<阈值且有未知项｜unset 无阈值｜
+  ok<阈值且证据完整）/`threshold`（仅管理门 `/admin/costs/budgets` 可读，
+  聚合面 detail 态随组返回）。
+- **分原因计数（T19-X1）**：unknown_count（usage_unknown:* 直通）/
+  missing_price_count（区间命中但价列缺）/unpriced_count（无价目键或时点
+  无区间命中；null 币种组=无价目键，其笔数作为**供应方级证据缺口**传播进
+  该供应方所有币种组的 status 判定——AC-20a 语义，不改各组计数）/
+  unsupported_unit_count（C2 原因码尚无生产者，契约位恒 0）。
+- `legacy_unattributed_requests`（窗内父行数−计量行覆盖去重父行数；旧行/
+  缺口不归属不推算）+ `coverage_incomplete`（legacy 或任何未知/缺价/未定价
+  或 metering_failures>0）+ `metering_failures_total`（C1 fail-visible 计数
+  回显，进程生命周期）。受限态=providers 面先例：窗口级总量骨架 +
+  `restricted_sections:["by_currency"]`。聚合不携带账号/密钥/原始请求/错误
+  文本；display_enabled 仅控制台金额展示开关（C3-B），API 按门独立返回；
+  提示不参与选路（D5 裁决）。
+
+## GET /metrics（Prometheus 抓取）
 - 文本 0.0.4；**SQL 直聚快路径**（window_stats：不物化全史行、**不含分位数**）。
 - totals 计数族 + by_status + engines_owned/version/anomalies；
   `include_model_series=False`（受限面）→ 模型标签序列剔除+固定注释行。

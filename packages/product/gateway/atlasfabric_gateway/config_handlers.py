@@ -250,6 +250,42 @@ class ConfigHandlersMixin:
         self._snapshot_hook()
         self._json(200, {"revision": revision})
 
+    def _handle_put_budgets(self, body: bytes) -> None:
+        """C3 · T-20（FR-20，0.1.59）：金额阈值 CAS 全量替换
+        （config/budgets.json）。可变现行配置（评审 C3-C：不复用价目区间
+        不可变机器）——阈值变更即时生效下次聚合；display_enabled 仅控制台
+        展示开关（C3-B），API 读面按 detail 门独立返回。校验 fail-closed：
+        threshold 字符串形 Decimal 有限非负、窗口白名单 {24h,7d,30d}、币种
+        ISO 大写三字母、(provider,currency,window) 重复拒；
+        BudgetsValidationError → 400 invalid_config；RevisionConflict → 409
+        返回当前代。"""
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            self._json(400, {"error": "invalid_json"})
+            return
+        expected = payload.get("expected_revision")
+        if not isinstance(expected, int) or isinstance(expected, bool):
+            self._json(400, {"error": "invalid_config",
+                             "issues": ["expected_revision must be an integer"]})
+            return
+        budgets = payload.get("budgets")
+        if not isinstance(budgets, dict):
+            self._json(400, {"error": "invalid_config",
+                             "issues": ["budgets must be an object"]})
+            return
+        try:
+            revision = config.write_budgets(self.deps.root, budgets, expected)
+        except config.BudgetsValidationError as exc:
+            self._json(400, {"error": "invalid_config", "issues": [str(exc)]})
+            return
+        except config.RevisionConflict as exc:
+            self._json(409, {"error": "revision_conflict",
+                             "current_revision": exc.current_revision})
+            return
+        self._snapshot_hook()
+        self._json(200, {"revision": revision})
+
     def _handle_put_config(self, body: bytes) -> None:
         """组合提交：一次用户操作涉及的多域改动 = 一个受校验的提交。
 

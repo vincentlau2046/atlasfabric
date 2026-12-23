@@ -979,6 +979,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 本 PR 仅 CLI/API 维护价目，控制台编辑面在 W 块（评审 C2-1）。
                 self._json(200, pricing.load_prices(root),
                            headers={"Cache-Control": "no-store"})
+            elif path == "/admin/costs/budgets":
+                # C3 · T-20（FR-20）：金额阈值管理读（threshold 经管理门
+                # 可读——聚合面受限态不带组身份/金额/status，评审裁决 ③）
+                self._json(200, config.read_budgets(root),
+                           headers={"Cache-Control": "no-store"})
             elif path == "/admin/pools/status":
                 # 块4 T3：全池双协议决策表（同一选择函数，R2；零副作用）
                 self._handle_pools_status()
@@ -1113,6 +1118,53 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     days = 7
                 self._json(200, {"days": log.daily_series(days)},
                            headers={"Cache-Control": "no-store"})
+            elif path == "/api/metrics/costs":
+                # C3 · T-20（FR-20/AC-20）：窗口成本聚合（读时派生直和）。
+                # 窗口独立枚举，未知值 400——显式预算语义静默回退会算错钱
+                # （与上方展示面回退 24h 不同则，整体层裁决 ④）；as_of 显式
+                # 参数（缺省 now，分页/汇总共用同一截止时点）。估值逐计量行
+                # value_event（币种取价目在册键枚举=C2 钉③）；提示不参与
+                # 选路。受限态=providers 面先例（裁决 ③）：窗口级总量骨架 +
+                # restricted_sections:["by_currency"]，组身份/金额/status/
+                # threshold 整组进 detail 门（status+threshold 组合可泄漏
+                # 金额区间；threshold 只经 /admin/costs/budgets 管理门可读）。
+                q = parse_qs(urlsplit(self.path).query)
+                window = (q.get("window") or ["24h"])[0]
+                if window not in pricing.COST_WINDOWS:
+                    self._json(400, {"error": "invalid_window"})
+                    return
+                as_of_param = (q.get("as_of") or [None])[0]
+                if as_of_param is not None:
+                    try:
+                        as_of_epoch = datetime.strptime(
+                            as_of_param, "%Y-%m-%dT%H:%M:%SZ").replace(
+                            tzinfo=timezone.utc).timestamp()
+                        as_of = as_of_param
+                    except ValueError:
+                        self._json(400, {"error": "invalid_as_of"})
+                        return
+                else:
+                    as_of_epoch = time.time()
+                    as_of = time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                          time.gmtime(as_of_epoch))
+                from_ts = time.strftime(
+                    "%Y-%m-%dT%H:%M:%SZ",
+                    time.gmtime(as_of_epoch - pricing._WINDOW_SECONDS[window]))
+                scan = log.window_cost_scan(from_ts, as_of)
+                agg = pricing.aggregate_costs(
+                    as_of=as_of, window=window, window_from=from_ts,
+                    window_to=as_of, attempts=scan["attempts"],
+                    requests_total=scan["requests_total"],
+                    metering_failures=log.metering_failures(),
+                    prices=pricing.load_prices(root),
+                    budgets=config.read_budgets(root)["budgets"])
+                if self._telemetry_detail_allowed():
+                    self._json(200, agg, headers={"Cache-Control": "no-store"})
+                else:
+                    skeleton = {k: v for k, v in agg.items()
+                                if k != "by_currency"}
+                    skeleton["restricted_sections"] = ["by_currency"]
+                    self._json(200, skeleton, headers={"Cache-Control": "no-store"})
             elif path == "/api/metrics/providers":
                 # 块10 O4 S6：provider 归属聚合（v6 provider 记账列；窗口
                 # 24h|7d|30d，非法回退 24h——obs.resolve_window 同则）+
@@ -1207,6 +1259,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # C2 · T-19（FR-19）：价目 CAS 全量替换（单文件 CAS，与
                 # bindings 同则不占 _ADMIN_WRITE_LOCK；校验 fail-closed）
                 self._handle_put_prices(body)
+            elif path == "/admin/costs/budgets":
+                # C3 · T-20（FR-20）：金额阈值 CAS 全量替换（可变现行配置，
+                # 评审 C3-C；threshold 变更即时生效下次聚合；提示不参与选路）
+                self._handle_put_budgets(body)
             else:
                 self._json(404, {"error": "not_found", "path": path})
 

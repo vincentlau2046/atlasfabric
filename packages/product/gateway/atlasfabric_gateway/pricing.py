@@ -27,6 +27,12 @@ _COMPONENTS = (  # (用量字段, 对应价列) —— 缺价指名顺序
     ("tokens_out", "output"),
 )
 
+# C3 · T-20：成本面窗口独立枚举（整体层裁决 ④——不共享 /api/metrics 的
+# WINDOW_SECONDS：展示面对未知值回退 24h，成本面是显式预算语义，静默回退
+# 会算错钱 → 400 不同则）。机制复用：[from, to) 半开 + UTC ISO 比较。
+COST_WINDOWS = ("24h", "7d", "30d")
+_WINDOW_SECONDS = {"24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
+
 
 def load_prices(root) -> dict[str, Any]:
     return config.read_prices(root)
@@ -101,3 +107,145 @@ def value_event(*, provider: str, model: str, currency: str,
             total += Decimal(count) * Decimal(str(entry[price_col]))
     out["amount"] = format((total / _MILLION).normalize(), "f")
     return out
+
+
+# ---------- C3 · T-20 聚合（FR-20/AC-20，0.1.59）----------
+# 窗口内计量行逐行 value_event 直和（整体层 C3-D 确认）：币种取价目在册键
+# 枚举（=C2 钉③，事件币种取价目权威），逐行按自身 ts 区间匹配。分项计数
+# 与 C1/C2 原因码一一对应直通不重推导；未定价（无价目键或时点无区间命中）
+# 与缺价（区间命中但列缺）分列——T19-X1 逐原因计数。三态之外第④态 ok
+# （C3-A：低于阈值且证据完整，不得并入 unset）。预算=可变现行配置（C3-C，
+# 不复用价目区间不可变机器）；threshold=0 允许（恒 reached，C3-E）。
+
+def _currencies_for(prices: dict[str, Any] | None, provider: str,
+                    model: str) -> list[str]:
+    return sorted({e.get("currency")
+                   for e in (prices or {}).get("prices") or []
+                   if isinstance(e, dict)
+                   and e.get("provider") == provider and e.get("model") == model
+                   and isinstance(e.get("currency"), str)})
+
+
+def _group_sort_key(group: dict[str, Any]) -> tuple[str, int, str]:
+    # provider 升序、currency 升序、null 殿后（整体层裁决 ③）
+    cur = group["currency"]
+    return (group["provider"], 1 if cur is None else 0, cur or "")
+
+
+def aggregate_costs(*, as_of: str, window: str, window_from: str,
+                    window_to: str, attempts: list[dict[str, Any]],
+                    requests_total: int, metering_failures: int,
+                    prices: dict[str, Any] | None,
+                    budgets: dict[str, Any] | None) -> dict[str, Any]:
+    """窗口成本聚合（纯函数）。金额 Decimal 字符串形精确直和（展示层才
+    舍入）；聚合不携带账号/密钥/原始请求/错误文本。"""
+    totals: dict[tuple[str, str | None], dict[str, Any]] = {}
+
+    def _group(provider: str, currency: str | None) -> dict[str, Any]:
+        return totals.setdefault((provider, currency), {
+            "provider": provider, "currency": currency,
+            "estimated_amount": None, "estimated_count": 0,
+            "unknown_count": 0, "missing_price_count": 0,
+            "unpriced_count": 0, "unsupported_unit_count": 0,
+        })
+
+    for a in attempts or []:
+        if not isinstance(a, dict):
+            continue
+        # 窗口半开 [from, to) 由本函数持有（AC-20 固定时钟钉点）——SQL 预
+        # 过滤之外的第二道边界，起点命中/终点排除
+        ts = a.get("ts") or ""
+        if not (window_from <= ts < window_to):
+            continue
+        provider = a.get("provider") or ""
+        model = a.get("actual_model") or ""
+        currencies = _currencies_for(prices, provider, model)
+        for cur in (currencies or [None]):
+            entry = _match_interval((prices or {}).get("prices") or [],
+                                    provider=provider, model=model,
+                                    currency=cur, ts=a.get("ts") or "")
+            v = value_event(
+                provider=provider, model=model, currency=cur,
+                tokens_in=a.get("tokens_in"), cache_read=a.get("cache_read"),
+                cache_creation=a.get("cache_creation"),
+                tokens_out=a.get("tokens_out"),
+                usage_known=(a.get("usage_known") == 1),
+                unknown_reason=a.get("unknown_reason"),
+                ts=a.get("ts") or "", prices=prices)
+            g = _group(provider, cur)
+            missing = v.get("missing")
+            if missing is None:
+                g["estimated_count"] += 1
+                amount = Decimal(v["amount"])
+                g["estimated_amount"] = (
+                    amount if g["estimated_amount"] is None
+                    else g["estimated_amount"] + amount)
+            elif missing.startswith("usage_unknown:"):
+                g["unknown_count"] += 1
+            elif entry is None:
+                g["unpriced_count"] += 1       # 无区间命中=时点未定价
+            else:
+                g["missing_price_count"] += 1  # 区间命中但列缺（T19-X1）
+            # unsupported_unit：C2 原因码尚无生产者，恒 0（契约位保留）
+
+    threshold_by = {}
+    for t in (budgets or {}).get("thresholds") or []:
+        if isinstance(t, dict) and t.get("window") == window:
+            try:
+                threshold_by[(t.get("provider"), t.get("currency"))] = \
+                    Decimal(str(t.get("threshold")))
+            except Exception:
+                continue
+
+    # 供应方级证据缺口传播（AC-20a 语义）：null 币种组（无价目键）的笔数
+    # 对该供应方所有币种组都是缺口——未定价笔归属哪个币种不可知，证据
+    # 不足附着于供应方而非单一币种组。只影响 status 判定，不改各组计数。
+    provider_null_gap: dict[str, int] = {}
+    for (provider, cur), g in totals.items():
+        if cur is None:
+            provider_null_gap[provider] = provider_null_gap.get(provider, 0) \
+                + g["estimated_count"] + g["unknown_count"] \
+                + g["missing_price_count"] + g["unpriced_count"]
+
+    by_currency = []
+    for (provider, cur), g in sorted(totals.items(), key=lambda kv: _group_sort_key(kv[1])):
+        row = dict(g)
+        if row["estimated_amount"] is not None:
+            row["estimated_amount"] = format(row["estimated_amount"].normalize(), "f")
+        threshold = threshold_by.get((provider, cur))
+        row["threshold"] = (format(threshold.normalize(), "f")
+                            if threshold is not None else None)
+        gap = (row["unknown_count"] + row["missing_price_count"]
+               + row["unpriced_count"] + row["unsupported_unit_count"]
+               + (provider_null_gap.get(provider, 0) if cur is not None else 0))
+        if threshold is None:
+            row["status"] = "unset"
+        elif row["estimated_amount"] is not None \
+                and Decimal(row["estimated_amount"]) >= threshold:
+            row["status"] = "reached"
+        elif gap > 0:
+            row["status"] = "incomplete"
+        else:
+            row["status"] = "ok"            # C3-A：低于阈值且证据完整
+        by_currency.append(row)
+
+    with_attempts = len({a.get("request_id") for a in attempts or []
+                         if isinstance(a, dict)})
+    unknown_total = sum(g["unknown_count"] for g in totals.values())
+    missing_total = sum(g["missing_price_count"] for g in totals.values())
+    unpriced_total = sum(g["unpriced_count"] for g in totals.values())
+    legacy = max(int(requests_total or 0) - with_attempts, 0)
+    return {
+        "as_of": as_of, "window": window,
+        "from": window_from, "to": window_to,
+        "display_enabled": bool((budgets or {}).get("display_enabled")),
+        "by_currency": by_currency,
+        "unpriced_count": unpriced_total,
+        "unknown_count": unknown_total,
+        "missing_price_count": missing_total,
+        "unsupported_unit_count": 0,
+        "legacy_unattributed_requests": legacy,
+        "coverage_incomplete": bool(legacy or unknown_total or missing_total
+                                    or unpriced_total or metering_failures),
+        "metering_failures_total": int(metering_failures or 0),
+    }
