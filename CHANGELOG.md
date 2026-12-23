@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.58] - 2026-12-23
+
+- 产品包 0.1.58（C2 价目 T-19，#215；SDD 2026-12-20-upgrade-and-routing 阶段三）：`config/prices.json` 版本化价目（CAS 全量替换；区间键=provider/model/币种×起点左闭右开——显式穿插重叠拒绝、相邻与开放末端接续允许、已写入区间（键+起点）值不可变=修正以新增更正区间表达，D5 裁决）+ `pricing.value_event` 读时估值（三价公式写价≠读价 /1e6；缺价只阻断非零分量、非零缺价=整笔空+指名列；usage_unknown 直通 C1 原因；已知零估 0；Decimal 字符串形全程）+ GET/PUT /admin/prices（PUT=_guard_local CAS）+ /api/requests/<id> 明细态 cost.attempts[]（逐计量行×价目在册币种，按币种独立核对）。零 schema 变更（D2：价目在配置面不入库）。两端评审（整体层同意无 Important、Mac 交接面同意合入三钉全落实）；gateway +21 测试。
+
 ## [0.1.57] - 2026-12-23
 
 - 产品包 0.1.57（C1 计量 T-18，#212；SDD 2026-12-20-upgrade-and-routing 阶段三）：`request_attempts` 计量明细表（schema v8——每次真实发送一条，UNIQUE(request_id, ordinal) 幂等去重；跳过不计费、失败尝试保留上游用量、流中断/缺证据=unknown 区分已知零、摘要截断标注覆盖不全）+ 缓存分列不压扁（Anthropic cache_creation 写价与 cache_read 读价分列，obs.parse_usage_detail/scanner result_detail，tokens_in 恒总输入）+ 直连行 token 证据在场才投影 ordinal=1 + 计量写入主记录后独立 try+失败计数器（fail-visible）+ forget 行明细同事务清理。两端评审（整体层有保留同意 8 项全采纳；Mac 交接面同意实施两钉全吸收）；R3 双端验收 31/31 PASS；D5=版本化价目+预算提示（#211）。

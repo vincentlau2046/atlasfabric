@@ -2,6 +2,39 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.58（2026-12-23）（C2 价目）
+
+### 新增
+- **C2 价目版本化与读时估值（#215，SDD docs/sdd/2026-12-20-upgrade-and-routing
+  T-19/FR-19/AC-19）**：
+  - `config/prices.json` 版本化价目：CAS 全量替换（单文件 CAS，与 bindings
+    同则）；区间键=provider/model/币种 × `effective_from`，左闭右开——显式
+    闭合区间穿插重叠拒绝（to=from 相邻允许）、开放末端（to=null）允许更晚
+    起点接续（估值按 from 最晚命中消解）；**已写入区间（键+起点）值不可变**
+    （幂等携带一致值允许，改值 400；整键删除=该键历史估值退化缺价）——修正
+    以新增更正区间表达（D5 裁决）。校验 fail-closed：价列限字符串形 Decimal
+    有限非负（NaN/Infinity/负数/JSON 数值全拒）、币种 ISO 大写三字母、
+    时间戳 UTC 规范形 `…Z`、批内 (键,起点) 重复拒。
+  - `pricing.value_event` 读时估值纯函数：三价公式 (输入−read−creation)×
+    普通价 + read×读价 + creation×写价 + 输出×输出价 /1e6（写价≠读价，
+    C1-1 衔接）；缺价只阻断非零分量（0×任何价=0），非零缺价 → 整笔空 +
+    missing=<价列名>（不做部分估算）；无区间匹配 → missing="input"；
+    `usage_unknown:<C1 原因>` 直通；已知零估 "0"；`clamped` 布尔标注普通
+    分量钳 0 的上游报数异常（显式可见）；Decimal 字符串形全程，展示层才舍入。
+  - 读出端：GET /admin/prices（no-store）+ PUT /admin/prices（_guard_local
+    CAS 全量替换，400 invalid_config / 409 revision_conflict）；
+    GET /api/requests/<id> 明细态附 `cost.attempts[]`——逐计量行 × 价目在册
+    币种各自成行（按币种独立核对，事件币种取价目权威），受限态不带，C1 前
+    旧行空表不虚构。金额不落库（读时派生，改价后历史事件按区间语义复查）。
+- 两端评审：整体层同意（无 Important，2 nit 吸收=clamped 显式可见 +
+  price_version 语义澄清）+ Mac 交接面同意合入（三钉逐项对码全落实）。
+
+### 兼容
+- **零 schema 变更**（D2 判定）：价目在配置面不入库、估值读时派生不落金额
+  列——旧版忽略 prices.json 记账面照旧，不关版本对自动切换；回退保留价目、
+  计量事件与版本引用。控制台编辑面在 W 块（本版价目维护经 CLI/API）；
+  T19-X1（FR-19 逐原因笔数统计聚合面）随 C3 /api/metrics/costs 交付。
+
 ## 0.1.57（2026-12-23）（C1 计量）
 
 ### 新增
