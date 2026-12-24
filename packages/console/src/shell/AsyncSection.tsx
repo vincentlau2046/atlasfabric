@@ -78,7 +78,8 @@ export function AsyncPlaceholder({ phase, lastSuccessAt, children }: {
   const when = lastSuccessAt !== null
     ? `（最近成功 ${new Date(lastSuccessAt).toLocaleTimeString()}）` : "";
   return (
-    <p className="af-sb__hint af-product__muted" data-testid={`async-${phase}`}>
+    <p className="af-sb__hint af-product__muted" role="status" aria-live="polite"
+       data-testid={`async-${phase}`}>
       {text}
       {phase === "stale" || phase === "refreshing" ? when : ""}
       {children}

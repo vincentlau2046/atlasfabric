@@ -42,7 +42,7 @@ describe("useHashRoute", () => {
 // W1 · T-21（FR-21，0.1.60）：HashRouter 参数化——path/params 拆分；
 // 保留 useHashRoute 二元返回与既有调用方式；新增独立筛选读写入口。
 // （phase-4 实施补充：先落兼容测试，再拆解析；同路径仅参数变化也要刷新筛选。）
-import { useHashQuery } from "./HashRouter";
+import { useFaceQuery, useHashQuery } from "./HashRouter";
 
 describe("W1 useHashRoute 参数兼容", () => {
   it("#/usage?window=day → route=usage（问号不炸 route 解析）", () => {
@@ -138,6 +138,34 @@ describe("W1 useHashQuery 边角（评审 W1-4）", () => {
     });
     // replaceState 不 push：history.length 不变（hash 赋值会 +1）
     expect(history.length).toBe(before);
+    expect(window.location.hash).toBe("#/usage?window=day");
+  });
+});
+
+describe("W1 useFaceQuery（Mac 终审钉 N1）", () => {
+  const FACE = { window: ["24h", "day", "month"] as const,
+                 cost_window: ["24h", "7d", "30d"] as const };
+
+  it("非法值回默认并清理地址（不残留）", () => {
+    window.location.hash = "#/usage?window=bogus";
+    const { result } = renderHook(() => useFaceQuery(FACE));
+    expect(result.current[0].window).toBe("24h");
+    expect(window.location.hash).toBe("#/usage");   // 清理地址
+  });
+
+  it("未知键忽略并清理；合法值原样读出", () => {
+    window.location.hash = "#/usage?window=day&secret=x&dup=a&dup=b";
+    const { result } = renderHook(() => useFaceQuery(FACE));
+    expect(result.current[0]).toEqual({ window: "day" });
+    expect(window.location.hash).toBe("#/usage?window=day");
+  });
+
+  it("写侧白名单：越界键/越界值拒写", () => {
+    window.location.hash = "#/usage";
+    const { result } = renderHook(() => useFaceQuery(FACE));
+    act(() => {
+      result.current[1]({ window: "day", evil: "1", cost_window: "bogus" });
+    });
     expect(window.location.hash).toBe("#/usage?window=day");
   });
 });

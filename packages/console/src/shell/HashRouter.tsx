@@ -67,6 +67,55 @@ export function useHashQuery(): [URLSearchParams,
   return [query, patch];
 }
 
+/** face 作用域筛选读写（Mac 终审钉 N1）：在 useHashQuery 之上固化「写侧
+ * 键白名单 + 读侧未知键忽略/非法值回默认并清理地址」。非法值清理=检测到
+ * 非法即 replaceState 重写合法形态（地址不留残渣——phase-4「清理地址」句
+ * 落地）；读出值恒属 allowed 枚举（调用方免二次校验）。 */
+export function useFaceQuery(
+  allowed: Record<string, readonly string[]>,
+): [Record<string, string>, (patch: Record<string, string | undefined>) => void] {
+  const [query, patchQuery] = useHashQuery();
+  const values: Record<string, string> = {};
+  let dirty = false;
+  const next = new URLSearchParams(query);
+  for (const [key, enums] of Object.entries(allowed)) {
+    const raw = query.get(key);
+    if (raw === null) {
+      dirty = true;                       // 缺省键也不回写（保持地址干净）
+      next.delete(key);
+      continue;
+    }
+    if (!enums.includes(raw)) {
+      values[key] = enums[0];             // 非法 → 静默回默认
+      next.delete(key);                   // 清理地址（不残留非法值）
+      dirty = true;
+    } else {
+      values[key] = raw;
+    }
+  }
+  for (const key of [...next.keys()]) {
+    if (!(key in allowed)) {
+      next.delete(key);                   // 未知键忽略并清理（本 face 作用域外）
+      dirty = true;
+    }
+  }
+  if (dirty) {
+    const { route } = splitHash();
+    const qs = next.toString();
+    history.replaceState(null, "", qs ? `#/${route}?${qs}` : `#/${route}`);
+  }
+  const patch = useCallback((changes: Record<string, string | undefined>) => {
+    const scoped: Record<string, string | undefined> = {};
+    for (const [key, value] of Object.entries(changes)) {
+      if (key in allowed && (value === undefined || allowed[key].includes(value))) {
+        scoped[key] = value;              // 写侧白名单：越界键拒写（结构安全）
+      }
+    }
+    patchQuery(scoped);
+  }, [allowed, patchQuery]);
+  return [values, patch];
+}
+
 export function useHashRoute(): [string, (route: string) => void] {
   const [route, setRoute] = useState(currentRoute);
 

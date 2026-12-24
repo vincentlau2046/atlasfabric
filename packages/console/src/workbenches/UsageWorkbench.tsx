@@ -24,7 +24,7 @@ import {
 } from "../api/af/requests";
 import { fetchPoolsView } from "../api/pools";
 import { fetchAnomalies } from "../api/af/anomalies";
-import { useHashQuery } from "../shell/HashRouter";
+import { useFaceQuery } from "../shell/HashRouter";
 import {
   fetchCostsWithKey,
   type CostGroup,
@@ -82,16 +82,17 @@ export function UsageWorkbench() {
   // W1-1（整体层必钉）：URL 筛选按维度分名——`window`=主用量窗维
   // （24h|day|month；day/month=本地自然窗，深链只编码窗名、自然窗边界渲染
   // 时算）；`cost_window`=C3 成本滚动窗维（24h|7d|30d，两族独立不混名）。
-  // 非法枚举=客户端静默回退默认（URL 用户可手改不报错）；密码/查询原文/
-  // 草稿不入 URL（FR-21）。
-  const [hashQuery, patchHashQuery] = useHashQuery();
-  const rawWin = hashQuery.get("window");
-  const win: UsageWindow = rawWin === "day" || rawWin === "month" ? rawWin : "24h";
-  const rawCost = hashQuery.get("cost_window");
-  const costWin: CostWindowName =
-    rawCost === "7d" || rawCost === "30d" ? rawCost : "24h";
-  const setWin = (w: UsageWindow) => patchHashQuery({ window: w });
-  const setCostWin = (w: CostWindowName) => patchHashQuery({ cost_window: w });
+  // face 作用域 hook（Mac 终审钉 N1）：写侧白名单越界拒写、读侧未知键/
+  // 非法值清理地址；非法枚举=静默回退默认（URL 用户可手改不报错）；
+  // 密码/查询原文/草稿不入 URL（FR-21）。
+  const [face, patchFace] = useFaceQuery({
+    window: ["24h", "day", "month"],
+    cost_window: ["24h", "7d", "30d"],
+  });
+  const win: UsageWindow = (face.window ?? "24h") as UsageWindow;
+  const costWin: CostWindowName = (face.cost_window ?? "24h") as CostWindowName;
+  const setWin = (w: UsageWindow) => patchFace({ window: w });
+  const setCostWin = (w: CostWindowName) => patchFace({ cost_window: w });
 
   const metricsQ = useQuery({
     queryKey: ["af-metrics", win, key ?? ""],
