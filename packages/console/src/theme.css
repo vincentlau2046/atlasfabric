@@ -35,14 +35,39 @@ body {
 }
 ::-webkit-scrollbar-thumb:hover { background: var(--border); background-clip: content-box; }
 
-/* focus-visible 铜琥珀聚焦环（全局兜底；控件级已各自带环）。 */
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
+/* focus-visible 铜琥珀聚焦环收编至文末语义刻度块（--af-focus-ring 同源）。 */
 
 /* 代码/等宽读数沿用 token 字族。 */
 code,
 pre {
   font-family: var(--font-mono);
+}
+
+/* W1（FR-21，0.1.60）语义刻度：间距/排版/状态色/聚焦轮廓——工作台消费
+   语义变量而非散落字面量。全部绑定 ui-kit L1/L2 令牌（本文件纪律：不新增
+   颜色字面量；状态色随双主题自动切换）。 */
+:root {
+  /* 间距刻度（4 基线） */
+  --af-space-1: 4px;
+  --af-space-2: 8px;
+  --af-space-3: 12px;
+  --af-space-4: 16px;
+  --af-space-6: 24px;
+  --af-space-8: 32px;
+  /* 排版刻度（绑定既有字级令牌） */
+  --af-fs-caption: var(--fs-table);
+  --af-fs-body: var(--fs-body);
+  --af-fs-title: var(--fs-title);
+  /* 状态色（语义名→L2 状态令牌） */
+  --af-status-ok: var(--ok);
+  --af-status-warn: var(--warn);
+  --af-status-crit: var(--crit);
+  /* 聚焦轮廓（全局 :focus-visible 同源统一取用） */
+  --af-focus-ring: 2px solid var(--accent);
+  --af-focus-offset: 2px;
+}
+
+:focus-visible {
+  outline: var(--af-focus-ring);
+  outline-offset: var(--af-focus-offset);
 }
