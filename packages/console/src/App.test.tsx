@@ -67,3 +67,21 @@ describe("App", () => {
     expect(window.location.hash).toBe("#/usage");
   });
 });
+
+// W1 · T-21（FR-21）：带参数深链直达工作台（path/params 拆分兼容钉）。
+describe("W1 参数化深链", () => {
+  it("#/usage?window=day 直接渲染用量工作台（问号不炸 Shell 查找）", async () => {
+    stubGateway();
+    window.location.hash = "#/usage?window=day";
+    renderWithProviders(<App />);
+    await screen.findByTestId("workbench-usage");
+    expect(screen.getByRole("button", { name: "用量观测" })).toHaveClass("is-active");
+  });
+
+  it("刷新（重渲染）保持带参深链解析", async () => {
+    stubGateway();
+    window.location.hash = "#/pools?pool=fabric-a";
+    renderWithProviders(<App />);
+    await screen.findByTestId("workbench-pools");
+  });
+});

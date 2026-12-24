@@ -38,7 +38,7 @@
 
 当前 shell/HashRouter.ts 将 #/ 之后的整段作为 route。直接添加问号会使 Shell 查不到工作台。先给 HashRouter.test.tsx 和 App.test.tsx 加兼容测试，再把路径与参数分开解析。保留原 useHashRoute 的二元返回和现有调用方式，新增独立筛选读取入口。同路径仅参数变化也要刷新筛选，不能只观察 route。
 
-- 可分享示例为 `#/usage?window=24h&outcome=failed`。首批只允许 usage 的 window=24h|7d|30d、outcome=all|failed 和 pools 的 health=all|available|cooling。未知键、重复键、非法编码回到该字段默认值并清理地址。已有别名按现有 Shell 映射处理，覆盖 #/models → #/local、空 hash 和未知页。
+- 可分享示例为 `#/usage?window=24h&outcome=failed`。首批只允许 usage 的 **window=24h|day|month（主用量窗维，day/month=本地自然窗）与 cost_window=24h|7d|30d（C3 成本滚动窗维——两族分名不混用，0.1.59 C3 定稿消解旧文单维歧义，整体层 W1-1 必钉）**、pools 的 health=all|available|cooling；outcome 筛选随 W2 观测诊断件纳入。未知键、重复键、非法编码回到该字段默认值并清理地址（**face 作用域白名单 hook 固化**——写侧越界拒写、读侧未知/非法清理 replaceState，Mac 终审钉 N1 落地形态）。已有别名按现有 Shell 映射处理，覆盖 #/models → #/local、空 hash 和未知页。
 - 精确请求、模型与供应商标识、列表定位、抽屉和焦点只存当前历史项的内存状态。跨页点击产生新历史项，同页输入过程用 replaceState 并显式同步订阅者。刷新只恢复允许的筛选。切换数据根、实例或丢失权限时清理缓存。
 - 每次读取绑定实例、页面、规范化筛选和递增序号。只有当前序号可更新页面，包括错误及 finally。取消旧请求后仍验证序号。数据为空与首次失败分别渲染；同权限刷新失败保留上次成功数据及时间，鉴权失败立即清屏。
 
