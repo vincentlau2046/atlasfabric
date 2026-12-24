@@ -25,6 +25,7 @@ import {
 import { fetchPoolsView } from "../api/pools";
 import { fetchAnomalies } from "../api/af/anomalies";
 import { useFaceQuery } from "../shell/HashRouter";
+import { asyncView } from "../shell/AsyncSection";
 import {
   fetchCostsWithKey,
   type CostGroup,
@@ -141,14 +142,29 @@ export function UsageWorkbench() {
     || (metrics?.restricted_sections ?? []).includes("by_model");
   // Q08 T2（0.1.43）：四态严格区分——请求失败/权限不足/空数据/正常有数
   //（空数据 ≠ 需钥匙：受限与空是两件事）。
+  // W1：四态收敛到 asyncView 六态（旧四标签保留兼容，新增 stale/refreshing/
+  // loading 三相——旧数据带最近成功时间，刷新中不闪空；序号闸由 queryKey
+  // 派生换代承担）。
+  const usageView = asyncView({
+    isPending: metricsQ.isPending,
+    isError: metricsQ.isError,
+    isFetching: metricsQ.isFetching,
+    dataUpdatedAt: metricsQ.dataUpdatedAt,
+    data: metrics,
+    restricted,
+    isEmpty: (d) => (d as MetricsWindow | undefined)?.totals?.requests === 0,
+  });
   const usagePhase: "error" | "restricted" | "empty" | "ok"
-    = metricsQ.isError ? "error"
-    : restricted ? "restricted"
-    : !metrics || metrics.totals.requests === 0 ? "empty"
-    : "ok";
+                  | "stale" | "loading"
+    = usageView.phase === "error" ? "error"
+    : usageView.phase === "no-permission" ? "restricted"
+    : usageView.phase === "empty" ? "empty"
+    : usageView.phase === "ok" || usageView.phase === "refreshing" ? "ok"
+    : usageView.phase;   // stale/loading 直通（六态新增相）
   const USAGE_PHASE_TEXT = {
     error: "请求失败", restricted: "权限不足（明细段需钥匙）",
-    empty: "空数据", ok: "正常有数" } as const;
+    empty: "空数据", ok: "正常有数", loading: "首次载入中…",
+    refreshing: "刷新中…", stale: "旧数据（上次刷新失败）" } as const;
   const requests: RequestRow[] = requestsQ.data?.requests ?? [];
   const requestRestricted = requestsQ.data?.restricted_sections?.includes("requests.detail") ?? false;
   const costs = costsQ.data;
