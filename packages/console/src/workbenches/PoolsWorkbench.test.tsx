@@ -10,6 +10,7 @@ import { PoolsWorkbench } from "./PoolsWorkbench";
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  window.location.hash = "";   // W1：URL 承载筛选状态后，用例间须复位
 });
 
 function jsonResponse(body: unknown, status = 200) {

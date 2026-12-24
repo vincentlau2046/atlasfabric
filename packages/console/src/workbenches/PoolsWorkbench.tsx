@@ -1,6 +1,7 @@
 import { PoolEditorPanel, type PoolEditorDraft } from "./pools/PoolEditorPanel";
 // 首页快捷操作即时应用。编辑从打开时的版本保存，接入与测试不修改配置。
 import { useMemo, useState } from "react";
+import { useFaceQuery } from "../shell/HashRouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge, Card, Drawer } from "@atlaswork/ui-kit";
 import {
@@ -171,7 +172,16 @@ export function PoolsWorkbench() {
   };
 
   const [search, setSearch] = useState("");
-  const [degradedOnly, setDegradedOnly] = useState(false);
+  // W1（FR-21）：health 筛选接 URL（face 白名单 all|available|cooling——
+  // phase-4 首批契约）；旧「仅看降级中」勾选收编为 health=cooling 相
+  //（degradedOnly 由 URL 派生，写路径经 patchFace 进地址栏可分享）。
+  const [face, patchFace] = useFaceQuery({
+    health: ["all", "available", "cooling"],
+  });
+  const healthFilter = face.health ?? "all";
+  const degradedOnly = healthFilter === "cooling";
+  const setDegradedOnly = (on: boolean) =>
+    patchFace({ health: on ? "cooling" : "all" });
   const [drawerPool, setDrawerPool] = useState<string | null>(null);
   const [verdict, setVerdict] = useState<PoolsMutationVerdict | null>(null);
   const [dryruns, setDryruns] = useState<Record<string, (DryRunResult | null)[]> | null>(null);
@@ -223,6 +233,10 @@ export function PoolsWorkbench() {
   const visibleNames = names.filter((name) => {
     const pool = pools?.[name];
     if (!pool) return false;
+    const hState = poolHealth(pool, statusQ.data?.pools[name]?.openai).state;
+    if (healthFilter === "available" && hState !== "direct") return false;
+    if (healthFilter === "cooling"
+        && !(hState === "degraded" || hState === "unavailable")) return false;
     if (degradedOnly && !isDegraded(name)) return false;
     if (!search.trim()) return true;
     const q = search.trim().toLowerCase();
