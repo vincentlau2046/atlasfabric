@@ -523,3 +523,21 @@ describe("Q05 首池空态（F08 收口）", () => {
     expect(screen.getByTestId("pools-empty-go-import")).toHaveAttribute("href", "#/settings?import=1");
   });
 });
+
+// W1 · AC-21（0.1.60）：弹层焦点归还——键盘开抽屉→Esc 关→焦点回触发钮
+//（共享 Drawer 既有焦点恢复机制的功能钉，键盘可达路径）。
+describe("W1 AC-21 弹层焦点归还", () => {
+  it("编排抽屉 Esc 关闭后焦点回触发钮（仅键盘路径）", async () => {
+    stubBase();
+    const user = userEvent.setup();
+    renderBench();
+    const trigger = await screen.findByTestId("sb-orchestrate-fabric-a");
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    await screen.findByTestId("orch-drawer");
+    expect(document.activeElement).not.toBe(trigger);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("orch-drawer")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+  });
+});

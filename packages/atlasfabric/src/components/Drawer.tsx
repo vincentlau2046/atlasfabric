@@ -27,18 +27,19 @@ export function Drawer({ open, onClose, title, children, ariaLabel }: DrawerProp
   const panelRef = useRef<HTMLElement | null>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
 
-  // ④ 打开沿登记触发元素；关闭沿恢复焦点。
+  // ④ 打开沿登记触发元素；关闭沿恢复焦点。恢复放 **effect cleanup**——
+  // 调用方常见形态是条件卸载（{open && <Drawer/>}），整树移除时 [open]
+  // 翻沿分支不执行，cleanup 是两条关闭路径（翻沿/卸载）的公共汇（W1 AC-21）。
   useEffect(() => {
-    if (open) {
-      restoreRef.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      return;
-    }
-    const el = restoreRef.current;
-    restoreRef.current = null;
-    if (el && document.contains(el)) {
-      el.focus();
-    }
+    if (!open) return;
+    const prev =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return () => {
+      restoreRef.current = null;
+      if (prev && document.contains(prev)) {
+        prev.focus();
+      }
+    };
   }, [open]);
 
   // ① 初始焦点 + ② Tab 循环 + ③ Esc。
