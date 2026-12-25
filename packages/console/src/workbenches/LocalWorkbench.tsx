@@ -11,7 +11,7 @@
 // - 能力包目录平台过滤：默认仅本机兼容条目 +「显示非当前平台」复选；
 //   消费 /admin/deploy/options platform_note / native_packs；占位条目安装
 //   带 image_override 输入（R-O3-2 真镜像不落公开 catalog）。
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge, Card } from "@atlaswork/ui-kit";
 import {
@@ -24,6 +24,8 @@ import {
 import { fetchGatewayStatus } from "../api/af/status";
 import { fetchPacksCatalog } from "../api/packs";
 import { apiErrorMessage } from "../api/client";
+import { useSaveGuard, withWriteTimeout, WRITE_CONFIG, type VerifyOutcome } from "../lib/useSaveGuard";
+import { setRouteDirty } from "../lib/dirtyForm";
 import "./workbenches.css";
 
 type PacksCatalogEntry = {
@@ -96,11 +98,26 @@ export function LocalWorkbench() {
   const ids = useMemo(() => Object.keys(specs).sort(), [specs]);
   const activeId = selected && specs[selected] ? selected : ids[0] ?? null;
 
+  // W3（FR-23）：保存守卫（模块级注册表锁+待核验四分类）+ 冲突态 + 脏注册
+  const guard = useSaveGuard();
+  const [conflict, setConflict] = useState<{ currentRevision: number | null } | null>(null);
+  const [showConflictDiff, setShowConflictDiff] = useState(false);
+  const draftSnapshotRef = useRef<string | null>(null);
+  const verifyCtxRef = useRef<{ baselineRevision: number; expected: string; engineId: string } | null>(null);
   useEffect(() => {
-    // 引擎被删/未选 → 草稿复位
+    // 引擎被删/未选 → 草稿复位（脏随之清）
     setDraft(null);
     setSaveNote(null);
+    setConflict(null);
+    setShowConflictDiff(false);
   }, [activeId]);
+  // 脏判定：草稿快照对比（编辑未保存=脏；保存成功/载入即清）→ 注册给 Shell 守卫
+  useEffect(() => {
+    const d = draft != null && draftSnapshotRef.current != null
+      && JSON.stringify(draft) !== draftSnapshotRef.current;
+    setRouteDirty("local", activeId ?? "-", d);
+    return () => setRouteDirty("local", activeId ?? "-", false);
+  }, [draft, activeId]);
 
   if (engineDomain === false) {
     return (
@@ -134,9 +151,38 @@ export function LocalWorkbench() {
       argvJson: JSON.stringify(spec.launch?.argv ?? [], null, 2),
       envJson: JSON.stringify(spec.launch?.env ?? {}, null, 2),
     });
+    draftSnapshotRef.current = JSON.stringify({
+      engineId: activeId, revision: configQ.data.revision,
+      port: String(spec.port ?? ""),
+      ctx: spec.params?.ctx_size != null ? String(spec.params.ctx_size) : "",
+      batch: spec.params?.batch_size != null ? String(spec.params.batch_size) : "",
+      idle: spec.idle_timeout_s != null ? String(spec.idle_timeout_s) : "",
+      gpuRole: spec.gpu_role ?? "none",
+      anthropicNative: spec.anthropic_native === true,
+      argvJson: JSON.stringify(spec.launch?.argv ?? [], null, 2),
+      envJson: JSON.stringify(spec.launch?.env ?? {}, null, 2),
+    });
+    setConflict(null);
+    setShowConflictDiff(false);
   };
   // 选中即装载草稿（无草稿或草稿属其他引擎时）
   if (spec && activeId && (!draft || draft.engineId !== activeId)) loadDraft();
+  const saveKey = activeId ? `engine-save:${activeId}` : "engine-save:-";
+
+  const verifyNote = (o: VerifyOutcome): string =>
+    o === "applied" ? "核对：已应用（revision 已推进，字段与本次保存一致）。"
+    : o === "unchanged" ? "核对：未变化（revision 未推进——本次写入未生效，可重新保存）。"
+    : o === "other_changes" ? "核对：其他更改（revision 已推进但字段与本次草稿不一致——请载入最新后编辑）。"
+    : "核对：无法确认——保持待核验，保存已禁用；可用「重新核对」（只读）。";
+
+  const readbackVerify = async (): Promise<VerifyOutcome> => {
+    const ctx = verifyCtxRef.current;
+    if (!ctx) return "unconfirmed";
+    const cfg = await fetchEnginesConfig();
+    if (cfg.revision === ctx.baselineRevision) return "unchanged";
+    const spec2 = cfg.engines[ctx.engineId];
+    return spec2 != null && JSON.stringify(spec2) === ctx.expected ? "applied" : "other_changes";
+  };
 
   const save = async () => {
     if (!draft || draft.engineId !== activeId || !configQ.data) return;
@@ -185,27 +231,52 @@ export function LocalWorkbench() {
     if (target.type !== "docker") target.launch = { ...target.launch, argv };
     if (Object.keys(env).length) target.launch = { ...target.launch, env };
     else if (target.launch) delete target.launch.env;
+    // W3（P3+A2 修订）：同步注册表锁在**全部校验通过后**才获取，acquire 后
+    // 所有路径进单一 try/finally（校验失败提前 return 不再绕开 release 死锁）。
+    if (!guard.acquire(saveKey)) return;   // acquire 后所有路径经下方 finally 释放
+    verifyCtxRef.current = { baselineRevision: draft.revision, expected: JSON.stringify(target), engineId: activeId };
     try {
-      const res = await fetch("/admin/engines", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        // S7h-2：expected_revision = 草稿创建时的基版本
-        body: JSON.stringify({ engines: next, expected_revision: draft.revision }),
-      });
+      let res: Response;
+      try {
+        res = await withWriteTimeout(fetch("/admin/engines", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          // S7h-2：expected_revision = 草稿创建时的基版本
+          body: JSON.stringify({ engines: next, expected_revision: draft.revision }),
+        }), WRITE_CONFIG.timeoutMs);
+      } catch {
+        // W3（P4）：网络类失败（断网/连接断）→ 待核验四分类读回（只读）；
+        // 红线：不自动重发写请求，重提必须用户手动再点保存。
+        const outcome = await guard.verifyWrite(saveKey, "保存", readbackVerify);
+        setSaveNote(`网络错误：${apiErrorMessage(new Error("network"))}——${verifyNote(outcome)}`);
+        return;
+      }
       const body = await res.json().catch(() => ({})) as {
         issues?: string[]; error?: string; current_revision?: number;
       };
       if (res.status === 409) {
-        // S7h-2：不静默覆盖——保留未保存编辑 + 提示刷新合并
+        // S7h-2+W3（P2）：不静默覆盖——保留未保存编辑 + 冲突处置三动作
+        //（重锚/弃稿/对比差异，均不自动重发写请求；重提由用户再点保存）。
+        setConflict({ currentRevision: body.current_revision ?? null });
         setSaveNote(`配置冲突：他端已更新（当前 revision ${body.current_revision ?? "未知"}）——`
-          + "未保存编辑已保留，请核对合并后重试。");
+          + "未保存编辑已保留，请选择下方处置动作。");
         await qc.invalidateQueries({ queryKey: ["af-engines-config"] });
         return;
       }
+      if (res.status >= 500) {
+        // W3（P4）：请求已抵网关可能已写入 → 待核验四分类读回
+        const outcome = await guard.verifyWrite(saveKey, "保存", readbackVerify);
+        setSaveNote(`保存失败（HTTP ${res.status}）——${verifyNote(outcome)}`);
+        return;
+      }
       if (!res.ok) {
+        // 4xx（非 409）：请求确定未写入（服务端校验拒绝）——如实呈现，非待核验
         setSaveNote(body.issues?.length ? `校验拒绝：${body.issues.join("；")}` : `保存失败（HTTP ${res.status}）`);
         return;
       }
+      setConflict(null);
+      setShowConflictDiff(false);
+      draftSnapshotRef.current = JSON.stringify(draft);   // 保存成功清脏
       setSaveNote("已保存（声明≠运行值——运行中实例需重启生效）。");
       const flags = { ...readRestartFlags() };
       if (running) flags[activeId] = true;
@@ -214,14 +285,45 @@ export function LocalWorkbench() {
       setRestartFlags(flags);
       await qc.invalidateQueries({ queryKey: ["af-engines-config"] });
       await qc.invalidateQueries({ queryKey: ["af-engines-runtime"] });
-    } catch (e) {
-      setSaveNote(`网络错误：${apiErrorMessage(e)}`);
+    } finally {
+      guard.release(saveKey);
     }
+  };
+
+  const reverify = async (): Promise<void> => {
+    // W3（P4）：「重新核对」只读动作——不重发写请求
+    await guard.verifyWrite(saveKey, "重新核对", readbackVerify);
+  };
+
+  const reanchorConflict = (): void => {
+    // W3（P2）：以我为准=重锚新 expected revision+保留草稿 → 回编辑态重出确认行；
+    // 重提由用户再点保存（不自动重发）。
+    if (!conflict || !draft) return;
+    setDraft({ ...draft, revision: conflict.currentRevision ?? draft.revision });
+    setConflict(null);
+    setShowConflictDiff(false);
+    setSaveNote(`已重锚到 revision ${conflict.currentRevision ?? draft.revision}——请核对变更后重新保存。`);
+  };
+
+  const discardDraft = (): void => {
+    // W3（P2）：以远端为准=弃稿载入最新
+    setConflict(null);
+    setShowConflictDiff(false);
+    setSaveNote(null);
+    loadDraft();
   };
 
   // Q04 T3（D2/收编②）：旗标清除双门=动作 verdict.ok ∧ 服务端 spec_match=="match"。
   // unknown/drift/缺字段 → 保留（unknown≠match 防假清——升级前存量/adopted 前代；
   // 服务端真值自愈，localStorage 陈旧旗标仅提示性）。
+  // W3（B2 修订）：引擎动作互斥锁（锁键表 engine-action:<kind>:<id>——
+  // Q04 语义沿用，仅经注册表挂锁防并发重复动作）。
+  const actLock = async (kind: string, fn: () => Promise<void>): Promise<void> => {
+    const key = activeId ? `engine-action:${kind}:${activeId}` : null;
+    if (!key || !guard.acquire(key)) return;
+    try { await fn(); } finally { guard.release(key); }
+  };
+
   const clearFlagIfTakenOver = async (id: string): Promise<boolean> => {
     try {
       const runtime = await fetchEnginesRuntime();
@@ -236,7 +338,12 @@ export function LocalWorkbench() {
     return true;
   };
 
-  const act = async (action: "start" | "stop" | "sleep") => {
+  const act = (action: "start" | "stop" | "sleep"): Promise<void> =>
+    actLock(action, async () => {
+      await actInner(action);
+    });
+
+  const actInner = async (action: "start" | "stop" | "sleep") => {
     if (!activeId) return;
     const verdict = await engineAction(activeId, action);
     if (action === "stop" && verdict.ok) {
@@ -253,7 +360,9 @@ export function LocalWorkbench() {
     await qc.invalidateQueries({ queryKey: ["af-gpu"] });
   };
 
-  const restart = async () => {
+  const restart = (): Promise<void> => actLock("restart", async () => { await restartInner(); });
+
+  const restartInner = async () => {
     if (!activeId) return;
     // Q04 T3（D1）：restart=服务端原子动作（stop→start 组合在 mgr 内，docker/
     // foreign/sleeping/回滚语义全继承）；单一 verdict。S7h-1 fail-open 语义随
@@ -334,6 +443,17 @@ export function LocalWorkbench() {
                   )}
                   <button type="button" className="af-btn" data-testid="engine-action-restart" onClick={() => void restart()}>重启生效</button>
                   {restartFlags[activeId] && <Badge tone="warn" title="声明已改，运行值待重启接管">需重启</Badge>}
+                  {/* W3（P1）：生效态徽章——ownership/spec_match 口径（运行态无实例
+                      revision，禁止拿配置 revision 自比伪造「已生效」） */}
+                  <span data-testid={`engine-effective-${activeId}`}>
+                    <EffectiveBadge runtime={rt} restartFlag={!!restartFlags[activeId]} />
+                  </span>
+                  <button type="button" className="af-btn" data-testid="engine-requery"
+                    onClick={() => {
+                      // W3（P1）：phase-4 local 行「允许重新查询」——只读刷新
+                      void qc.invalidateQueries({ queryKey: ["af-engines-runtime"] });
+                      void qc.invalidateQueries({ queryKey: ["af-engines-config"] });
+                    }}>重新查询</button>
                 </div>
                 <span data-testid={`engine-restart-flag-${activeId}`} style={{ display: restartFlags[activeId] ? undefined : "none" }} />
                 <div className="af-product__form">
@@ -411,11 +531,50 @@ export function LocalWorkbench() {
                       </label>
                     </div>
                   )}
+                  {draft && (
+                    <p className="af-sb__hint af-product__muted" data-testid="local-confirm-row">
+                      将写入 engine {draft.engineId}（基线 revision {draft.revision}）——保存后需重启生效；
+                      换选引擎将重载草稿并重出本行（D1）。
+                    </p>
+                  )}
                   <div className="af-conn__row">
-                    <button type="button" className="af-btn af-btn--primary" data-testid="param-save" onClick={() => void save()}>保存配置</button>
+                    <button type="button" className="af-btn af-btn--primary" data-testid="param-save"
+                      disabled={!draft || conflict != null || guard.isLocked(saveKey)
+                        || guard.verifyOf(saveKey)?.outcome === "unconfirmed"}
+                      onClick={() => void save()}>保存配置</button>
                     <span className="af-sb__hint af-product__muted" data-testid="param-save-note">{saveNote ?? ""}</span>
                     <span className="af-sb__hint af-product__muted" data-testid="engine-restart-note">{restartNote ?? ""}</span>
                   </div>
+                  {guard.verifyOf(saveKey) && (
+                    <div className="af-conn__row" data-testid="local-verify-banner">
+                      <span className={`af-sb__hint ${guard.verifyOf(saveKey)!.outcome === "unconfirmed" ? "af-product__warn" : "af-product__muted"}`}>
+                        {guard.verifyOf(saveKey)!.detail}：{verifyNote(guard.verifyOf(saveKey)!.outcome)}
+                      </span>
+                      {guard.verifyOf(saveKey)!.outcome === "unconfirmed" && (
+                        <button type="button" className="af-btn" data-testid="local-reverify"
+                          onClick={() => void reverify()}>重新核对</button>
+                      )}
+                    </div>
+                  )}
+                  {conflict && draft && (
+                    <div className="af-product__form" data-testid="local-conflict-panel">
+                      <p className="af-product__warn">冲突处置（三选一，均不自动重发写请求——重提请手动点保存）：</p>
+                      <div className="af-conn__row">
+                        <button type="button" className="af-btn" data-testid="local-conflict-reanchor"
+                          onClick={reanchorConflict}>重锚到新版本并保留草稿</button>
+                        <button type="button" className="af-btn" data-testid="local-conflict-discard"
+                          onClick={discardDraft}>放弃草稿，载入最新</button>
+                        <button type="button" className="af-btn" data-testid="local-conflict-diff"
+                          aria-expanded={showConflictDiff}
+                          onClick={() => setShowConflictDiff((v) => !v)}>对比差异</button>
+                      </div>
+                      {showConflictDiff && (
+                        <div className="af-fold__body" data-testid="local-conflict-diff-body">
+                          <LocalConflictDiff draft={draft} spec={spec} />
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -499,6 +658,46 @@ export function LocalWorkbench() {
       setInstallNote(`网络错误：${apiErrorMessage(err)}`);
     }
   }
+}
+
+/** W3（P1）：生效态三态+未知——ownership/spec_match 口径（配合本地重启旗标）。 */
+function EffectiveBadge({ runtime, restartFlag }: { runtime?: EngineRuntime; restartFlag: boolean }) {
+  if (!runtime || runtime.ownership === "stopped")
+    return <Badge tone="neutral">已保存·运行未就绪/未运行</Badge>;
+  if (runtime.ownership === "unknown")
+    return <Badge tone="neutral">状态未知（无法确认）</Badge>;
+  if (runtime.spec_match !== "match" || restartFlag)
+    return <Badge tone="warn">已保存·待生效（重启后核对）</Badge>;
+  return <Badge tone="ok">已生效</Badge>;
+}
+
+/** W3（P2）：冲突差异——字段名级呈现；env 只报键名集合差异，不打印值明文。 */
+function LocalConflictDiff({ draft, spec }: {
+  draft: { port: string; ctx: string; batch: string; idle: string; gpuRole: string;
+    anthropicNative: boolean; argvJson: string; envJson: string };
+  spec: EngineSpec | null;
+}) {
+  if (!spec) return <p className="af-product__muted">远端已无此引擎。</p>;
+  const rows: string[] = [];
+  const curPort = String(spec.port ?? "");
+  if (curPort !== draft.port) rows.push(`port：远端 ${curPort || "—"} / 草稿 ${draft.port || "—"}`);
+  const curCtx = spec.params?.ctx_size != null ? String(spec.params.ctx_size) : "";
+  if (curCtx !== draft.ctx) rows.push(`ctx_size：远端 ${curCtx || "—"} / 草稿 ${draft.ctx || "—"}`);
+  const curBatch = spec.params?.batch_size != null ? String(spec.params.batch_size) : "";
+  if (curBatch !== draft.batch) rows.push(`batch_size：远端 ${curBatch || "—"} / 草稿 ${draft.batch || "—"}`);
+  const curIdle = spec.idle_timeout_s != null ? String(spec.idle_timeout_s) : "";
+  if (curIdle !== draft.idle) rows.push(`idle_timeout_s：远端 ${curIdle || "—"} / 草稿 ${draft.idle || "—"}`);
+  const curGpu = spec.gpu_role ?? "none";
+  if (curGpu !== draft.gpuRole) rows.push(`gpu_role：远端 ${curGpu} / 草稿 ${draft.gpuRole}`);
+  const curNative = spec.anthropic_native === true;
+  if (curNative !== draft.anthropicNative) rows.push(`anthropic_native：远端 ${curNative} / 草稿 ${draft.anthropicNative}`);
+  const curArgv = JSON.stringify(spec.launch?.argv ?? [], null, 2);
+  if (curArgv !== draft.argvJson) rows.push("launch.argv：远端与草稿不一致（进入高级面板查看）");
+  const curEnvKeys = Object.keys(spec.launch?.env ?? {}).sort().join(",");
+  const draftEnvKeys = (() => { try { return Object.keys(JSON.parse(draft.envJson) as Record<string, string>).sort().join(","); } catch { return "?"; } })();
+  if (curEnvKeys !== draftEnvKeys) rows.push(`launch.env 键集：远端 [${curEnvKeys || "无"}] / 草稿 [${draftEnvKeys || "无"}]（值不展示）`);
+  if (!rows.length) return <p className="af-product__muted">无字段级差异（仅 revision 推进）。</p>;
+  return <ul>{rows.map((r) => <li key={r} className="af-sb__hint">{r}</li>)}</ul>;
 }
 
 function HealthBadge({ runtime }: { runtime?: EngineRuntime }) {

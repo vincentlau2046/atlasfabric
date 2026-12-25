@@ -30,6 +30,8 @@ import {
 } from "../api/cloud";
 import { fetchUpstreamsLayered } from "../api/af/upstreams";
 import { apiErrorMessage } from "../api/client";
+import { useSaveGuard, withWriteTimeout, WRITE_CONFIG, type VerifyOutcome } from "../lib/useSaveGuard";
+import { setRouteDirty } from "../lib/dirtyForm";
 import "./workbenches.css";
 
 interface OAuthAccount {
@@ -346,11 +348,33 @@ function ProviderDetail({ provider, quota, onDeleted }: {
   const [probe, setProbe] = useState<{ text: string; fp: string } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  // W3（FR-23）：保存守卫（锁+待核验）+ 冲突态（409 清 apiKey）+ 脏注册
+  const guard = useSaveGuard();
+  const [conflict, setConflict] = useState<{ currentFp: string | null } | null>(null);
+  const [showConflictDiff, setShowConflictDiff] = useState(false);
+
   const [modelInput, setModelInput] = useState("");
   const [discoverState, setDiscoverState] = useState<{ busy: boolean; msg: string | null }>(
     { busy: false, msg: null });
   const [tagBusy, setTagBusy] = useState<string | null>(null);
   const name = provider.name;
+  const verifyCtxRef = useRef<{ fp: string; changes: Record<string, unknown> } | null>(null);
+  const cloudVerifyNote = (o: VerifyOutcome): string =>
+    o === "applied" ? "核对：已应用（指纹已推进，字段与本次保存一致）。"
+    : o === "unchanged" ? "核对：未变化（指纹未推进——本次写入未生效，可重新保存）。"
+    : o === "other_changes" ? "核对：其他更改（指纹已推进但字段与本次草稿不一致——请载入最新后编辑）。"
+    : "核对：无法确认——保持待核验，保存已禁用；可用「重新核对」（只读）。";
+  // W3（§4）：脏表单注册——draft 任一字段偏离 provider 投影即脏
+  // A1（实现评审）：按六区 route 名 "cloud" 聚合上报，实例键=provider 名
+  //（多 ProviderDetail 各持键，卸载 cleanup 只摘己键不互抹）。
+  useEffect(() => {
+    const d = draft.openaiBase !== (provider.openai_base ?? "")
+      || draft.anthropicBase !== (provider.anthropic_base ?? "")
+      || draft.anthropicAuth !== (provider.anthropic_auth ?? "x-api-key")
+      || draft.apiKey.trim() !== "";
+    setRouteDirty("cloud", name, d);
+    return () => setRouteDirty("cloud", name, false);
+  }, [draft, provider.openai_base, provider.anthropic_base, provider.anthropic_auth, name]);
 
   // T0-2（0.1.44 工单 39cc）：刷新远端目录 = 真实发现（POST /admin/cloud/
   // discover）——此前误接 invalidateQueries（零远端请求，列表也不含候选），
@@ -408,37 +432,91 @@ function ProviderDetail({ provider, quota, onDeleted }: {
   const refresh = () => void qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
 
   const update = async (changes: Record<string, unknown>,
-                        opts?: { cas?: "draft" | "latest"; revertEnabled?: boolean }) => {
+                        opts?: { cas?: "draft" | "latest"; revertEnabled?: boolean;
+                                 lockKey?: string }) => {
     // S7j-4：cas="latest"（立即动作，如 enable 开关）用最新确认态指纹；
     // 缺省 cas="draft"（保存按钮）用草稿期锚定指纹（S7i-3）。
     const fp = opts?.cas === "latest" ? latestFp : draftFp;
-    setPending(true);
-    let v;
+    // W3（P3）：同步注册表锁（锁键表：cloud-save / cloud-toggle 分键——
+    // 同 tick 双击/双操作恰一次写）；disabled 只作视觉不作守门。
+    const lockKey = opts?.lockKey ?? `cloud-save:${name}`;
+    if (!guard.acquire(lockKey)) return;   // A2 修订：acquire 后全部路径经单一 finally
     try {
-      v = await postProviderUpdate(name, fp, changes);
+      setPending(true);
+      // W3（P4）：预期字段快照（读回比对：fingerprint + 目标 dirty 字段值）
+      verifyCtxRef.current = { fp, changes };
+      let v: Awaited<ReturnType<typeof postProviderUpdate>>;
+      try {
+        // A4：显式写超时——超时/网络类/5xx 同入待核验四分类
+        v = await withWriteTimeout(postProviderUpdate(name, fp, changes), WRITE_CONFIG.timeoutMs);
+      } finally {
+        setPending(false);
+      }
+      await updateApply(v, opts);
     } finally {
-      setPending(false);
+      guard.release(lockKey);
+    }
+  };
+
+  /** A5 修订：结果分派（冲突**不**自动 reanchor——重锚移入用户按钮回调）。 */
+  const updateApply = async (
+    v: Awaited<ReturnType<typeof postProviderUpdate>>,
+    opts?: { cas?: "draft" | "latest"; revertEnabled?: boolean },
+  ): Promise<void> => {
+    if (v.kind === "error" && (v.status === null || v.status === undefined || v.status >= 500)) {
+      // W3（P4）：网络类（status=null，请求未抵网关）或 5xx（已抵可能已写入）
+      // → 待核验四分类读回（只读，禁止自动重发）
+      const outcome = await guard.verifyWrite(`cloud-save:${name}`, "保存", readbackVerify);
+      setNote(`失败：${v.message}——${cloudVerifyNote(outcome)}`);
+      return;
     }
     if (v.kind === "ok") {
       // S7i-1：仅服务端确认成功 → 已保存 + 清 key 输入
       setNote("已保存。");
       setDraft((d) => ({ ...d, apiKey: "" }));
+      setConflict(null);
+      setShowConflictDiff(false);
+      guard.clearVerify(`cloud-save:${name}`);
       // S7j-2：成功 = 配置写 = 代际推进 → 草稿基重锚到新代际（编辑保留；
       // await 重取完成后再读缓存，避免重锚到旧代际）
       await qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
       reanchor();
     } else if (v.kind === "conflict") {
-      // S7i-3/S7j-2：保留编辑 + 提示重载合并；重锚到刷新后的新代际（显式
-      // 合并语义——重试不再恒 409）；enable 失败回滚服务端确认态
-      setNote("配置冲突：他端已更新——编辑已保留，请核对合并后重试。");
+      // S7i-3/S7j-2 + W3（P2/A5）：409 冲突——**清空秘密输入**（改现行保留 key
+      // 行为），保留非秘密编辑；**不自动 reanchor**（重锚移入「已重锚」按钮）；
+      // 冲突未处置期间保存禁用（disabled 绑 conflict）。
+      setDraft((d) => ({ ...d, apiKey: "" }));
+      setConflict({ currentFp: null });
+      setNote("配置冲突：他端已更新——秘密输入已清空，非秘密编辑已保留；请选择处置动作。");
       if (opts?.revertEnabled) setDraft((d) => ({ ...d, enabled: serverEnabled }));
       await qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
-      reanchor();
     } else {
       // S7i-1：探测族/托管 key 错误如实浮出，key 输入保留
       setNote(`失败：${v.message}`);
       if (opts?.revertEnabled) setDraft((d) => ({ ...d, enabled: serverEnabled }));
     }
+  };
+
+  // W3（P4）：Cloud 读回四分类——fingerprint 未推进=未变化；推进后按
+  // 目标 dirty 字段值比对=已应用/其他更改；读回失败由 verifyWrite 归无法确认。
+  const readbackVerify = async (): Promise<VerifyOutcome> => {
+    const ctx = verifyCtxRef.current;
+    if (!ctx) return "unconfirmed";
+    const ps = await fetchCloudProviders();
+    const cur = (ps.providers ?? []).find((x) => x.name === name);
+    if (!cur) return "other_changes";
+    if ((cur.config_fingerprint ?? "") === ctx.fp) return "unchanged";
+    const fieldOf = (p: typeof cur, k: string): unknown =>
+      k === "openai_base" ? (p.openai_base ?? null)
+      : k === "anthropic_base" ? (p.anthropic_base ?? null)
+      : k === "anthropic_auth" ? (p.anthropic_auth ?? "x-api-key")
+      : undefined;
+    for (const [k, want] of Object.entries(ctx.changes)) {
+      const got = fieldOf(cur, k);
+      if (got === undefined) continue;   // 非投影字段（api_key 等）不比对
+      if (got !== want) return "other_changes";
+    }
+    return "applied";
   };
 
   /** S7j-2：从已重取的查询缓存读最新确认指纹并显式重锚草稿基。 */
@@ -449,24 +527,43 @@ function ProviderDetail({ provider, quota, onDeleted }: {
   };
 
   const toggleModel = async (model: string, enable: boolean) => {
-    await postProviderModels(name, enable ? "enable" : "disable", model);
-    await refresh();
+    if (!guard.acquire(`cloud-models:${name}`)) return;   // W3（P3）锁键表
+    try {
+      await postProviderModels(name, enable ? "enable" : "disable", model);
+      await refresh();
+    } finally {
+      guard.release(`cloud-models:${name}`);
+    }
   };
 
   const addModel = async () => {
     const m = modelInput.trim();
     if (!m) return;
-    await postProviderModels(name, "add", m);
-    setModelInput("");
-    await refresh();
+    if (!guard.acquire(`cloud-models:${name}`)) return;
+    try {
+      await postProviderModels(name, "add", m);
+      setModelInput("");
+      await refresh();
+    } finally {
+      guard.release(`cloud-models:${name}`);
+    }
   };
 
   const doProbe = async () => {
-    // S7i-4：结果绑定探测时的 fingerprint
-    setProbe({ text: "探测中…", fp: draftFp });
-    const res = await providerTest(name);
-    const s = summarizeProviderTest(res);
-    setProbe({ text: s.pass ? (s.msg || "连通正常") : (s.msg || "探测失败"), fp: draftFp });
+    // W3（P6+评审①）：探测与保存 provider 级互斥——双键持有（探测持
+    // cloud-probe + cloud-save 两键；保存只持 cloud-save）→ 双向互斥。
+    if (!guard.acquire(`cloud-probe:${name}`)) return;
+    if (!guard.acquire(`cloud-save:${name}`)) { guard.release(`cloud-probe:${name}`); return; }
+    try {
+      // S7i-4：结果绑定探测时的 fingerprint
+      setProbe({ text: "探测中…", fp: draftFp });
+      const res = await providerTest(name);
+      const s = summarizeProviderTest(res);
+      setProbe({ text: s.pass ? (s.msg || "连通正常") : (s.msg || "探测失败"), fp: draftFp });
+    } finally {
+      guard.release(`cloud-save:${name}`);
+      guard.release(`cloud-probe:${name}`);
+    }
   };
 
   // v0.1.40（用户工作单）：删除服务商——两击式二次确认；成功后清选中
@@ -491,6 +588,7 @@ function ProviderDetail({ provider, quota, onDeleted }: {
   // 不触服务端；计数与筛选同源 isEnabledModel，绝不假报）。
   const [modelFilter, setModelFilter] = useState<"all" | "enabled" | "disabled">("all");
   const saveAlias = async (modelId: string, alias: string) => {
+    if (!guard.acquire(`cloud-alias:${name}`)) return;   // W3（P3）锁键表
     try {
       const v = await postProviderAlias(name, modelId, alias, latestFp);
       if (v.kind === "conflict") {
@@ -503,6 +601,8 @@ function ProviderDetail({ provider, quota, onDeleted }: {
       await refresh();
     } catch (e) {
       setNote(`别名保存失败：${apiErrorMessage(e)}`);
+    } finally {
+      guard.release(`cloud-alias:${name}`);
     }
   };
 
@@ -522,7 +622,7 @@ function ProviderDetail({ provider, quota, onDeleted }: {
               setDraft((d) => ({ ...d, enabled: next }));
               // S7j-4：立即动作走最新确认态（独立于草稿 fp）；不夹带草稿的
               // 端点/凭据编辑（提交体只含 enabled）；pending 禁用防并发。
-              void update({ enabled: next }, { cas: "latest", revertEnabled: true });
+              void update({ enabled: next }, { cas: "latest", revertEnabled: true, lockKey: `cloud-toggle:${name}` });
             }} />
           <span className="af-switch__track"><span className="af-switch__thumb" /></span>
         </label>
@@ -567,8 +667,13 @@ function ProviderDetail({ provider, quota, onDeleted }: {
             onChange={(e) => setDraft((d) => ({ ...d, apiKey: e.target.value }))} />
         </label>
         </div>
+        <p className="af-sb__hint af-product__muted" data-testid={`cloud-confirm-row-${name}`}>
+          将写入接入源 {name}（凭据 write-only 掩码不回显；仅 dirty 字段入提交体，D1：换目标重出本行）。
+        </p>
         <div className="af-conn__row">
           <button type="button" className="af-btn af-btn--primary" data-testid={`cloud-save-${name}`}
+            disabled={conflict != null || guard.isLocked(`cloud-save:${name}`)
+              || guard.verifyOf(`cloud-save:${name}`)?.outcome === "unconfirmed"}
             onClick={() => void update({
               // S7i-3：仅 dirty 字段入提交体
               ...(draft.openaiBase !== (provider.openai_base ?? "")
@@ -593,6 +698,46 @@ function ProviderDetail({ provider, quota, onDeleted }: {
           </button>
           <span className="af-sb__hint af-product__muted" data-testid={`cloud-save-note-${name}`}>{note ?? ""}</span>
         </div>
+        {guard.verifyOf(`cloud-save:${name}`) && (
+          <div className="af-conn__row" data-testid={`cloud-verify-banner-${name}`}>
+            <span className={`af-sb__hint ${guard.verifyOf(`cloud-save:${name}`)!.outcome === "unconfirmed" ? "af-product__warn" : "af-product__muted"}`}>
+              {guard.verifyOf(`cloud-save:${name}`)!.detail}：{cloudVerifyNote(guard.verifyOf(`cloud-save:${name}`)!.outcome)}
+            </span>
+            {guard.verifyOf(`cloud-save:${name}`)!.outcome === "unconfirmed" && (
+              <button type="button" className="af-btn" data-testid={`cloud-reverify-${name}`}
+                onClick={() => void guard.verifyWrite(`cloud-save:${name}`, "重新核对", readbackVerify)}>重新核对</button>
+            )}
+          </div>
+        )}
+        {conflict && (
+          <div className="af-product__form" data-testid={`cloud-conflict-panel-${name}`}>
+            <p className="af-product__warn">冲突处置（三选一，均不自动重发写请求——重提请手动点保存）：</p>
+            <div className="af-conn__row">
+              <button type="button" className="af-btn" data-testid={`cloud-conflict-reanchor-${name}`}
+                onClick={() => void (async () => {
+                  // A5：重锚动作在用户点击时执行（刷新缓存→重锚新指纹）
+                  await qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
+                  reanchor();
+                  setConflict(null);
+                  setShowConflictDiff(false);
+                  setNote("已重锚到最新指纹——请核对编辑后重新保存。");
+                })()}>
+                已重锚，保留编辑</button>
+              <button type="button" className="af-btn" data-testid={`cloud-conflict-discard-${name}`}
+                onClick={() => { setDraft({ openaiBase: provider.openai_base ?? "", anthropicBase: provider.anthropic_base ?? "",
+                  anthropicAuth: provider.anthropic_auth ?? "x-api-key", apiKey: "", enabled: provider.enabled === true }); setConflict(null); setShowConflictDiff(false); setNote("已放弃编辑，载入最新。"); }}>
+                放弃编辑，载入最新</button>
+              <button type="button" className="af-btn" data-testid={`cloud-conflict-diff-${name}`}
+                aria-expanded={showConflictDiff}
+                onClick={() => setShowConflictDiff((v) => !v)}>对比差异</button>
+            </div>
+            {showConflictDiff && (
+              <div className="af-fold__body" data-testid={`cloud-conflict-diff-${name}`}>
+                <CloudConflictDiff draft={draft} provider={provider} />
+              </div>
+            )}
+          </div>
+        )}
         {probeQuota != null && (
           <div className="af-product__form" data-testid={`cloud-probe-quota-${name}`}>
             <strong className="af-sb__hint">余量探针（结构化）</strong>
@@ -954,4 +1099,20 @@ async function apiGet<T, B = never>(path: string, init?: { method?: string; json
     throw new Error(`API ${res.status}: ${text.slice(0, 200) || res.statusText}`);
   }
   return { data: (await res.json()) as T };
+}
+
+/** W3（P2）：Cloud 冲突差异——投影字段名级呈现；凭据/键不出现（不打印值）。 */
+function CloudConflictDiff({ draft, provider }: {
+  draft: { openaiBase: string; anthropicBase: string; anthropicAuth: string; apiKey: string; enabled: boolean };
+  provider: { openai_base?: string | null; anthropic_base?: string | null; anthropic_auth?: string | null };
+}) {
+  const rows: string[] = [];
+  const curOpenai = provider.openai_base ?? "";
+  if (curOpenai !== draft.openaiBase) rows.push(`OpenAI Base URL：远端 ${curOpenai || "—"} / 草稿 ${draft.openaiBase || "—"}`);
+  const curAnthropic = provider.anthropic_base ?? "";
+  if (curAnthropic !== draft.anthropicBase) rows.push(`Anthropic Base URL：远端 ${curAnthropic || "—"} / 草稿 ${draft.anthropicBase || "—"}`);
+  const curAuth = provider.anthropic_auth ?? "x-api-key";
+  if (curAuth !== draft.anthropicAuth) rows.push(`Anthropic 鉴权头：远端 ${curAuth} / 草稿 ${draft.anthropicAuth}`);
+  if (!rows.length) return <p className="af-product__muted">无投影字段差异（仅指纹推进）。</p>;
+  return <ul>{rows.map((r) => <li key={r} className="af-sb__hint">{r}</li>)}</ul>;
 }

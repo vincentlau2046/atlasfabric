@@ -9,6 +9,15 @@ import { useCallback, useEffect, useState } from "react";
 const ENTRY_NS = "afEntry";
 const entryPayloads = new Map<string, Record<string, unknown>>();
 let entrySeq = 0;
+// W3（A3 修订）：导航序号（每 push 项递增，存 history.state.navIdx）——
+// Shell 离开守卫「留在此页」按 navIdx 差 history.go 撤销 Back/Forward。
+// 初值取自当前项（reload 后模块计数复位但历史项 state 存续——续接不重用）。
+let navIdxSeq: number = (() => {
+  try {
+    const st = window.history.state as Record<string, unknown> | null;
+    return typeof st?.navIdx === "number" ? (st.navIdx as number) : 0;
+  } catch { return 0; }
+})();
 
 function currentEntryId(): string | null {
   const st = window.history.state as Record<string, unknown> | null;
@@ -20,8 +29,15 @@ export function tagNewHistoryEntry(): void {
   const st = window.history.state as Record<string, unknown> | null;
   if (typeof st?.[ENTRY_NS] === "string") return;   // 已有标不覆盖（goBack 回访）
   entrySeq += 1;
+  navIdxSeq += 1;
   window.history.replaceState(
-    { ...(st ?? {}), [ENTRY_NS]: `e${entrySeq}` }, "");
+    { ...(st ?? {}), [ENTRY_NS]: `e${entrySeq}`, navIdx: navIdxSeq }, "");
+}
+
+/** 当前历史项 navIdx（未打标=-1）——Shell 守卫 delta 计算（A3）。 */
+export function currentNavIdx(): number {
+  const st = window.history.state as Record<string, unknown> | null;
+  return typeof st?.navIdx === "number" ? (st.navIdx as number) : -1;
 }
 
 /** 测试专用：清空载荷缓存（模拟 reload 后的内存态丢失）。 */

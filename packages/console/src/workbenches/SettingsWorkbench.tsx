@@ -19,6 +19,8 @@ import { apiErrorMessage } from "../api/client";
 import { setTelemetryKey } from "./telemetryKey";
 import { useConfigDraftGuard, useConfigSync } from "../lib/configSync";
 import { resolveConfigState } from "../lib/configEffectState";
+import { useSaveGuard, withWriteTimeout } from "../lib/useSaveGuard";
+import { setRouteDirty } from "../lib/dirtyForm";
 import { ConfigDiffPreview, ConfigStateBadge } from "../lib/configDiffPreview";
 import {
   fetchConfigExport, fetchConfigSnapshots, postConfigDiff, postConfigRestore,
@@ -44,6 +46,7 @@ export function SettingsWorkbench() {
   const [issued, setIssued] = useState<string | null>(null);
   // Q05（0.1.42 T1b）：#/settings?import=1 深链 → 高级诊断折叠自动展开
   //（引导卡/池空态三入口的「导入配置」落点）
+  const opsGuard = useSaveGuard();       // W3（B2）：reconcile/reset 写互斥
   const [advancedOpen, setAdvancedOpen] = useState(() => {
     try {
       return new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("import") === "1";
@@ -187,13 +190,23 @@ export function SettingsWorkbench() {
               <Card title="手动维护（写操作——reconcile/reset 显式隔离区）">
                 <div className="af-conn__row">
                   <Button data-testid="settings-ops-reconcile"
-                    onClick={() => void fetch("/admin/ops/reconcile", { method: "POST" }).catch(() => undefined)}>
-                    reconcile（一致性校准）
+                    onClick={() => void (async () => {
+                      if (!opsGuard.acquire("settings-config:write")) return;   // W3（B2）
+                      try { await fetch("/admin/ops/reconcile", { method: "POST" }); }
+                      catch { /* 呈现面走既有错误处理 */ }
+                      finally { opsGuard.release("settings-config:write"); }
+                    })()}
+                    >reconcile（一致性校准）
                   </Button>
                   <Button variant="danger" data-testid="settings-ops-reset"
                     onClick={() => {
                       if (window.confirm("确认 reset？降级语义 = 停全部自有引擎 + 清账本。")) {
-                        void fetch("/admin/ops/reset", { method: "POST" }).catch(() => undefined);
+                        void (async () => {
+                          if (!opsGuard.acquire("settings-config:write")) return;
+                          try { await fetch("/admin/ops/reset", { method: "POST" }); }
+                          catch { /* 同上 */ }
+                          finally { opsGuard.release("settings-config:write"); }
+                        })();
                       }
                     }}>
                     reset（重置引擎域）
@@ -224,6 +237,7 @@ export function SettingsWorkbench() {
 function ConfigBackupCard() {
   const qc = useQueryClient();
   const guard = useConfigDraftGuard();
+  const restoreGuard = useSaveGuard();   // W3：settings-config:write 锁
   useConfigSync();   // 版本轮询驱动（App 级单一版本源——页面不自建定时器）
   const [draft, setDraft] = useState<{ name: string; body: ConfigExport } | null>(null);
   const [diffLines, setDiffLines] = useState<string[] | null>(null);
@@ -232,6 +246,12 @@ function ConfigBackupCard() {
   const snapsQ = useQuery({ queryKey: ["af-config-snapshots"], queryFn: fetchConfigSnapshots });
 
   const state = resolveConfigState({ localDirty: draft != null, remoteChanged: guard.conflict });
+  // A1（实现评审）：Settings 脏注册（上传草稿在场=脏——含待比对差异）
+  const draftPresent = draft != null;
+  useEffect(() => {
+    setRouteDirty("settings", "draft", draftPresent);
+    return () => setRouteDirty("settings", "draft", false);
+  }, [draftPresent]);
 
   // 版本晚到补登记：上传瞬间版本查询未就绪（本地端点常态毫秒级，竞态仅
   // 理论）——到位后立即补基线（同一渲染代），草稿基线绝不缺锚。
@@ -317,6 +337,7 @@ function ConfigBackupCard() {
       + "（CAS：当前代不一致则拒绝落盘；keys 明文不在快照内，恢复后需重签密钥）。";
     if (!window.confirm(first)) return;
     if (!window.confirm("再次确认：恢复会覆盖当前 profiles/bindings/keys 声明面。继续？")) return;
+    if (!restoreGuard.acquire("settings-config:write")) return;   // W3（P3）锁键表
     setBusy(true); setMsg(null);
     try {
       const v = await postConfigRestore(snap.name, expected);
@@ -335,6 +356,7 @@ function ConfigBackupCard() {
       }
     } finally {
       setBusy(false);
+      restoreGuard.release("settings-config:write");
     }
   };
 
@@ -702,6 +724,7 @@ async function fetchJob(id: string): Promise<JobSnapshot> {
 }
 
 function UpgradeFlow({ target }: { target: string }) {
+  const guard = useSaveGuard();   // W3：upgrade:submit 同步锁（双击恰一次申请）
   const [sheet, setSheet] = useState<PlanSheet | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -725,14 +748,43 @@ function UpgradeFlow({ target }: { target: string }) {
   }
   async function confirm() {
     if (!sheet) return;
-    setSubmitting(true);
+    if (!guard.acquire("upgrade:submit")) return;   // W3（P3）：同 tick 双击恰一次申请
     setPlanError(null);
     try {
-      const snap = await submitJob(sheet);
+      // W3（D1，评审口径②）：提交前重拉 plan 比对（plan_id/target.sha256/
+      // version）——目标或基线推进 → 确认页失效重出，绝不提交陈旧计划。
+      let fresh: PlanSheet;
+      try {
+        fresh = await fetchPlanSheet(target);
+      } catch (e) {
+        setPlanError(`确认校验失败（未提交）：${String((e as Error).message)}——请重新查看升级计划。`);
+        return;
+      }
+      if (fresh.plan_id !== sheet.plan_id
+          || fresh.target?.sha256 !== sheet.target?.sha256
+          || fresh.target?.version !== sheet.target?.version
+          || sheet.target.version !== target) {
+        setSheet(null);
+        setPlanError("升级计划已变化（目标或基线推进）——本次提交已取消，请重新查看升级计划再确认（D1）。");
+        return;
+      }
+      // W3（D1）：确认单过期作废（expires_at 秒/毫秒双单位容忍）
+      const expMs = sheet.expires_at > 1e12 ? sheet.expires_at : sheet.expires_at * 1000;
+      if (expMs < Date.now()) {
+        setSheet(null);
+        setPlanError("确认页已过期——请重新查看升级计划再确认（D1）。");
+        return;
+      }
+      setSubmitting(true);
+      // W3（A4）：显式写超时——挂起申请超时进 catch 如实浮出，不静默不重发
+      const snap = await withWriteTimeout(submitJob(sheet));
       storeJob(snap.job_id);
       setJobId(snap.job_id);
       setSheet(null);
-    } catch (e) { setPlanError(String((e as Error).message)); } finally { setSubmitting(false); }
+    } catch (e) { setPlanError(String((e as Error).message)); } finally {
+      setSubmitting(false);
+      guard.release("upgrade:submit");
+    }
   }
 
   if (jobId != null) {

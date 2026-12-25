@@ -22,3 +22,5 @@ packages/console/tsconfig.tsbuildinfo
 # Python caches (gateway)
 __pycache__/
 *.pyc
+packages/console/playwright-report/
+packages/console/test-results/

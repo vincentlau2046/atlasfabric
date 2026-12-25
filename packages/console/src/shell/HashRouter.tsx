@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { tagNewHistoryEntry } from "./entryState";
 
 /** 手写 hash 路由（③-1 零新依赖）：`#/models` → "models"；无 hash →
  * "status"（六区缺省）。深链 + 刷新保态由 location.hash 天然承载；
@@ -60,7 +61,9 @@ export function useHashQuery(): [URLSearchParams,
     // W1-2（整体层补全）：仅参数变化走 replaceState——筛选操作不刷爆后退
     // 栈（路由变化仍是 navigate 的 push 语义不动）；replaceState 不触发
     // hashchange，故同步 setState 刷新（外部变更仍走 hashchange 监听）。
-    history.replaceState(null, "", url);
+    // W3（评审交互口径①）：state 必须透传 history.state——传 null 会擦掉
+    // entryState 依赖的 afEntry 身份（筛选操作后 goBack 丢选中态）。
+    history.replaceState(history.state, "", url);
     setQuery(splitHash().query);
   }, []);
 
@@ -103,7 +106,8 @@ export function useFaceQuery(
   const cleanQs = cleanup.toString();
   const cleanUrl = cleanQs ? `#/${route}?${cleanQs}` : `#/${route}`;
   useEffect(() => {
-    if (dirty) history.replaceState(null, "", cleanUrl);
+    // W3（评审交互口径①）：透传 history.state——null 会擦 entryState 的 afEntry
+    if (dirty) history.replaceState(history.state, "", cleanUrl);
   });
   const patch = useCallback((changes: Record<string, string | undefined>) => {
     const scoped: Record<string, string | undefined> = {};
@@ -135,6 +139,9 @@ export function useHashRoute(): [string, (route: string) => void] {
     } else {
       window.location.hash = `#/${next}`;
     }
+    // W3（§4 离开守卫）：路由项打 afEntry 标（seq 单调）——Shell 守卫据
+    // history.state 的 seq 差判定 Back/Forward 方向以撤销（forward()/back()）。
+    tagNewHistoryEntry();
   }, []);
 
   return [route, navigate];

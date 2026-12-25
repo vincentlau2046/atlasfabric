@@ -101,6 +101,8 @@ test.describe("0.1.34 池页 F03 语义修（默认态/记忆/布局三独立）
   });
 
   test("F03a 默认态：fresh profile 首访队列全展开且内容完整（collapsed.v1 预清）", async ({ page }) => {
+    // （F03a 自种子已撤：多 worker 下会与 light-desktop 写用例的 CAS 窗口互撞
+    //   ——断言自带 5s 重试覆盖写用例复原窗；若再现持续序错另开裁决）
     await page.addInitScript(() => localStorage.removeItem("atlasfabric.pools.collapsed.v1"));
     await page.goto("/");
     await page.getByTestId("nav-pools").click();

@@ -4,6 +4,7 @@
  * 刷新/重连找回同一任务；旧版网关缺接口降级 CLI 同源查询指引。 */
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { WRITE_CONFIG } from "../lib/useSaveGuard";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsWorkbench } from "./SettingsWorkbench";
 
@@ -272,5 +273,53 @@ describe("U3 · T-09 客户端复核 D3", () => {
     const err = await screen.findByTestId("verify-error");
     await waitFor(() => expect(err.textContent).toContain("待复核"));
     expect(calls.filter((c) => c.path.startsWith("/v1/")).length).toBe(0);
+  });
+});
+
+// W3（B1 修订）：Settings 升级确认双击——upgrade:submit 同步锁恰一次申请
+describe("W3 upgrade:submit 双击锁", () => {
+  it("同 tick 双击确认 → /admin/upgrade/jobs 恰 1 次申请", async () => {
+    const calls: Call[] = [];
+    stubAll({}, calls);
+    renderSettings();
+    const confirmGo = await openConfirm();
+    fireEvent.click(confirmGo);
+    fireEvent.click(confirmGo);   // 同 tick 第二击（无 await 隔帧）
+    const state = await screen.findByTestId("upgrade-result-state");
+    await waitFor(() => expect(state.textContent).toContain("已受理"));
+    const jobPosts = calls.filter((c) => c.path === "/admin/upgrade/jobs" && c.method === "POST");
+    expect(jobPosts.length).toBe(1);
+  });
+
+  it("W3（A4）写超时进待核验：挂起 jobs 申请超时后如实浮出不重发", async () => {
+    // 真实短超时（50ms）：jobs POST 挂起 → withWriteTimeout 超时 → confirm
+    // catch → 升级面错误如实浮出；不自动重发（jobs POST 计数恒 1）。
+    const calls: Call[] = [];
+    WRITE_CONFIG.timeoutMs = 50;
+    try {
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+        const path = url.pathname;
+        const method = init?.method ?? "GET";
+        calls.push({ path, method });
+        if (path === "/admin/upgrade/status") return jsonResponse(REPORT);
+        if (path === "/admin/upgrade/plan" && method === "POST") return jsonResponse(SHEET);
+        if (path === "/admin/upgrade/jobs" && method === "POST") {
+          return new Promise(() => { /* 永挂起——模拟断网请求无响应 */ });
+        }
+        if (path === "/api/status") return jsonResponse({ name: "af", version: "0.1.53", root: "/af-root", started_at: "", upstreams: 0, requests_total: 0 });
+        if (path.startsWith("/admin/upgrade/jobs/")) return jsonResponse(jobSnap());
+        return jsonResponse({}, 404);
+      }));
+      renderSettings();
+      await screen.findByText("0.1.48");
+      fireEvent.click(screen.getByTestId("upgrade-plan-open"));
+      fireEvent.click(await screen.findByTestId("upgrade-confirm-go"));
+      await waitFor(() => expect(screen.getByTestId("upgrade-error").textContent).toContain("超时"));
+      expect(calls.filter((c) => c.path === "/admin/upgrade/jobs" && c.method === "POST").length).toBe(1);
+    } finally {
+      WRITE_CONFIG.timeoutMs = 15000;
+      vi.unstubAllGlobals();
+    }
   });
 });
