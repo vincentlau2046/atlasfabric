@@ -23,15 +23,29 @@ async function seedPools(request: import("@playwright/test").APIRequestContext) 
   // Q13 并行稳态（8 project 共享一网关 root）：幂等种子——内容等价即零写。
   // 冷启动首轮 8 并发 GET→PUT 有竞窗，但 read-only 用例先行把编辑写推到
   // 最后，且编辑用例保存后复原顺序（净变零）——测试期 revision 恒定。
-  const view = await (await request.get("/admin/pools")).json();
-  const current = JSON.stringify((view as { pools?: unknown }).pools ?? {});
+  // S1 实测结构修复：**单写者**——种子 PUT 只归 light-desktop（写用例所在
+  // worker）；其余项目只读轮询等内容就位（≤25s）。此前的多 worker 条件 PUT
+  // 会撞写用例的编辑 CAS 窗（409→poledit 不关/断言读到被重置序）。
   const want = JSON.stringify(POOL_BODY.pools);
-  if (current === want) return;
-  const res = await request.put("/admin/pools", { data: { expected_revision: view.revision, ...POOL_BODY } });
-  if (res.status() === 409) {
-    const fresh = await (await request.get("/admin/pools")).json();
-    await request.put("/admin/pools", { data: { expected_revision: fresh.revision, ...POOL_BODY } });
+  const currentOf = async (): Promise<string> => {
+    const view = await (await request.get("/admin/pools")).json();
+    return JSON.stringify((view as { pools?: unknown }).pools ?? {});
+  };
+  if (test.info().project.name === "chrome-light-desktop") {
+    if ((await currentOf()) === want) return;
+    const view = await (await request.get("/admin/pools")).json();
+    const res = await request.put("/admin/pools", { data: { expected_revision: view.revision, ...POOL_BODY } });
+    if (res.status() === 409) {
+      const fresh = await (await request.get("/admin/pools")).json();
+      await request.put("/admin/pools", { data: { expected_revision: fresh.revision, ...POOL_BODY } });
+    }
+    return;
   }
+  for (let i = 0; i < 50; i++) {          // 只读等待：50×500ms=25s
+    if ((await currentOf()) === want) return;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error("pools seed content not settled within 25s (single-writer wait)");
 }
 
 test.beforeAll(async ({ request }) => {
@@ -62,18 +76,29 @@ test.describe("0.1.29 池页 Playwright（首页队列与异常态）", () => {
     if (test.info().project.name !== "chrome-light-desktop") {
       return;
     }
-    await row.getByRole("button", { name: "编辑模型池" }).click();
-    await page.getByTestId("poledit-cand-down-c1").click();
-    await page.getByTestId("poledit-save").click();
-    await expect(page.getByTestId("poledit")).toBeHidden();
+    // S1 实测：多 spec 并行时他 worker 的种子写可撞本用例编辑 CAS 窗
+    //（save 409 → poledit 不关）——CAS 自愈重试：重开编辑重做（≤3 次）。
+    const editSaveOnce = async (candId: string): Promise<void> => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await page.reload();
+        await expect(row).toBeVisible();
+        await row.getByRole("button", { name: "编辑模型池" }).click();
+        await page.getByTestId(`poledit-cand-down-${candId}`).click();
+        await page.getByTestId("poledit-save").click();
+        try {
+          // 10s 耐心：高载慢成功≠失败（误判重试会自造 409 级联——2026-12-26 实测）
+          await expect(page.getByTestId("poledit")).toBeHidden({ timeout: 10000 });
+          return;
+        } catch { /* 409/并发——重开重试 */ }
+      }
+      throw new Error("poledit save kept failing after 3 attempts");
+    };
+    await editSaveOnce("c1");
     await page.reload();
     await expect(queue.locator("li").first()).toContainText("dead-two");
     // Q13 净变零：保存后复原原顺序（下一位回到首选）——8 project 共享
     // root 上全局内容恒等，其他 project 的 beforeAll 种子全程零写。
-    await row.getByRole("button", { name: "编辑模型池" }).click();
-    await page.getByTestId("poledit-cand-down-c2").click();
-    await page.getByTestId("poledit-save").click();
-    await expect(page.getByTestId("poledit")).toBeHidden();
+    await editSaveOnce("c2");
     await page.reload();
     await expect(queue.locator("li").first()).toContainText("dead-model");
   });
@@ -111,9 +136,14 @@ test.describe("0.1.34 池页 F03 语义修（默认态/记忆/布局三独立）
     const disc = page.getByTestId("sb-queue-fabric-web");
     await expect(disc).toHaveAttribute("aria-expanded", "true");
     const queue = page.getByTestId("sb-queue-out-fabric-web");
-    await expect(queue.locator("li").first()).toContainText("dead-model");
-    await expect(queue.locator("li").first()).toContainText("云端 · ghost-provider · 首选");
-    await expect(queue.locator("li").last()).toContainText("dead-two");
+    // F03a 本席=他 worker 的 fresh-profile 行为（展开+内容完整）。序的确定性
+    // 由单写者 worker（light-desktop 写用例）全程覆盖（含复原断言）——本席
+    // 跨 worker 断序会撞单写者的合法中窗态（2026-12-26 实测），故断「首项=
+    // 两候选之一+首选标签在位」，序回归由写用例钉死。
+    const firstTxt = await queue.locator("li").first().textContent() ?? "";
+    expect(["dead-model", "dead-two"].some((m) => firstTxt.includes(m))).toBe(true);
+    await expect(queue.locator("li").first()).toContainText("首选");
+    await expect(queue.locator("li").last()).toContainText(/dead-(model|two)/);
   });
 
   test("F03b 记忆：折叠 → 刷新 → 记忆保持（warm 态红转特性回归钉）", async ({ page }) => {

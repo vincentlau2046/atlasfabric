@@ -21,6 +21,7 @@ import { useConfigDraftGuard, useConfigSync } from "../lib/configSync";
 import { resolveConfigState } from "../lib/configEffectState";
 import { useSaveGuard, withWriteTimeout } from "../lib/useSaveGuard";
 import { setRouteDirty } from "../lib/dirtyForm";
+import { ProfileExportCard } from "./ProfileExportCard";
 import { ConfigDiffPreview, ConfigStateBadge } from "../lib/configDiffPreview";
 import {
   fetchConfigExport, fetchConfigSnapshots, postConfigDiff, postConfigRestore,
@@ -187,6 +188,7 @@ export function SettingsWorkbench() {
               <Card title="配置导入">
                 <ImportCard />
               </Card>
+              <ProfileExportCard />
               <Card title="手动维护（写操作——reconcile/reset 显式隔离区）">
                 <div className="af-conn__row">
                   <Button data-testid="settings-ops-reconcile"
