@@ -19,6 +19,7 @@ export function ProfileExportCard() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [note, setNote] = useState<string | null>(null);
   const [alertMsg, setAlertMsg] = useState<string | null>(null);
+  const [excluded, setExcluded] = useState<{ id: string; kind: string; reason: string }[]>([]);   // M2：排除清单渲染
 
   // P4：单发一次单域 GET（不 fetchUpstreamsLayered——地址域从源头不碰）；
   // 快照存 state：展示清单与导出同源（护栏①——导出不二次 fetch）。
@@ -52,6 +53,7 @@ export function ProfileExportCard() {
     if (!view || selected.size === 0) return;
     const r = buildProfileExport(view.profiles, [...selected],
       { sourceVersion: __APP_VERSION__, exportedAt: new Date().toISOString() });
+    setExcluded(r.excluded);   // M2：跳过项不静默丢——排除清单渲染（id+reason）
     if (r.error != null || r.file == null) {
       setAlertMsg(r.error ?? "导出被拒。");   // role="alert"；超限只报计数/字节，不派发下载
       setNote(null);
@@ -105,6 +107,18 @@ export function ProfileExportCard() {
             {note != null && <span role="status" className="af-sb__hint" data-testid="profile-export-note">{note}</span>}
             {alertMsg != null && <span role="alert" className="af-product__warn" data-testid="profile-export-alert">{alertMsg}</span>}
           </div>
+          {excluded.length > 0 && (
+            <div data-testid="profile-export-excluded-list">
+              <p className="af-sb__hint af-product__warn">以下条目被跳过（不静默丢）：</p>
+              <ul>
+                {excluded.map((x) => (
+                  <li key={x.id} className="af-sb__hint" data-testid={`profile-export-excluded-${x.id}`}>
+                    {x.id}（{x.kind}）：{x.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </>
       )}
     </Card>

@@ -23,8 +23,12 @@ test.beforeAll(async ({ request }) => {
   if (!view.profiles["e2e-p1"]) {
     const res = await request.put("/admin/profiles", { data: {
       profiles: { ...view.profiles, "e2e-p1": SEED_PROFILE }, expected_revision: view.revision } });
-    if (!res.ok()) view = await getProfiles(request);
-    if (!view.profiles["e2e-p1"]) throw new Error("profile seed failed");
+    // M1（实现票）：PUT 成功路径也**无条件重读**——否则唯一 200 的 worker
+    // 拿着 PUT 前旧快照自判失败（冷启动 8 并发确定性挂 1 格的根因）。
+    view = await getProfiles(request);
+    if (!view.profiles["e2e-p1"]) {
+      throw new Error(`profile seed failed (PUT status=${res.status()})`);
+    }
   }
   for (let i = 0; i < 20; i++) {
     const a = await getProfiles(request);
@@ -35,14 +39,12 @@ test.beforeAll(async ({ request }) => {
 });
 
 test.describe("S1 profile 导出真下载链", () => {
-  test("导出→落盘字节过校验器+排除域不泄+revision/config_version 不变", async ({ page }) => {
-    await page.goto("#/settings");
-    const before = { revision: 0 };  // 全局 revision 仅辅助记录（并行下不作断言）
-    void before;
-    let pageWriteCount = 0;   // 本页写计数（不变量=0——导出零写）
-    await page.route("**/admin/profiles", (route) => {
-      if (route.request().method() !== "GET") pageWriteCount += 1;
-      return route.fallback();
+  test("导出→落盘字节过校验器+排除域不泄+本页零写（全局请求计数）", async ({ page }) => {
+    // M3（实现票）：计数挂全局 page.on("request")（任何路径的非 GET/HEAD/
+    // OPTIONS 皆计——防误发 /admin/config 或 /v1/ 写/推理漏计）。
+    let pageWriteCount = 0;
+    page.on("request", (req) => {
+      if (!["GET", "HEAD", "OPTIONS"].includes(req.method())) pageWriteCount += 1;
     });
     await page.goto("#/settings");
     await page.getByTestId("settings-advanced-toggle").click();   // 折叠区前置（评审护栏③）

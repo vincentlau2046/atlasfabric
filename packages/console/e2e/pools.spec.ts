@@ -16,6 +16,19 @@ const POOL_BODY = {
         { id: "c2", priority: 2, kind: "cloud", provider: "ghost-two", model_id: "dead-two" },
       ],
     },
+    "fabric-edit": {   // M4（实现票）：写用例专属池——fabric-web 全程所有项目只读
+      // （池名必须 fabric- 起头=网关数据面约定；pool 对象 enabled:bool 必填）
+      enabled: true,
+      strategy: "priority_failover",
+      allowed_locations: ["cloud"],
+      allow_cross_location: false,
+      max_attempts: 3,
+      deadline_ms: 60000,
+      candidates: [
+        { id: "e1", priority: 1, kind: "cloud", provider: "ghost-edit", model_id: "edit-model-a" },
+        { id: "e2", priority: 2, kind: "cloud", provider: "ghost-edit-two", model_id: "edit-model-b" },
+      ],
+    },
   },
 };
 
@@ -76,31 +89,30 @@ test.describe("0.1.29 池页 Playwright（首页队列与异常态）", () => {
     if (test.info().project.name !== "chrome-light-desktop") {
       return;
     }
-    // S1 实测：多 spec 并行时他 worker 的种子写可撞本用例编辑 CAS 窗
-    //（save 409 → poledit 不关）——CAS 自愈重试：重开编辑重做（≤3 次）。
-    const editSaveOnce = async (candId: string): Promise<void> => {
-      for (let attempt = 0; attempt < 2; attempt++) {
+    // M4（实现票）：写链只动**专属写池 fabric-edit（池名必须 fabric- 起头——网关数据面约定）**（fabric-web 全程只读，
+    // 他项目断言零竞态）。editSaveOnce 超时先 reload 查序（cand-down 非幂等——
+    // 慢成功后再点会多移一位）；attempt<2 与注释一致。
+    const editRow = page.getByTestId("sb-row-fabric-edit");
+    const editQueue = page.getByTestId("sb-queue-out-fabric-edit");
+    const orderIs = async (first: string): Promise<boolean> =>
+      ((await editQueue.locator("li").first().textContent()) ?? "").includes(first);
+    const editSaveOnce = async (candId: string, targetFirst: string): Promise<void> => {
+      for (let attempt = 0; attempt < 2; attempt++) {   // 2 次尝试（注释与实现一致）
         await page.reload();
-        await expect(row).toBeVisible();
-        await row.getByRole("button", { name: "编辑模型池" }).click();
+        await expect(editRow).toBeVisible();
+        await editRow.getByRole("button", { name: "编辑模型池" }).click();
         await page.getByTestId(`poledit-cand-down-${candId}`).click();
         await page.getByTestId("poledit-save").click();
         try {
           // 10s 耐心：高载慢成功≠失败（误判重试会自造 409 级联——2026-12-26 实测）
           await expect(page.getByTestId("poledit")).toBeHidden({ timeout: 10000 });
-          return;
-        } catch { /* 409/并发——重开重试 */ }
+          if (await orderIs(targetFirst)) return;   // 已达目标序（含慢成功 reload 复核防多移一位）
+        } catch { /* 409/未达目标序——重开重试 */ }
       }
-      throw new Error("poledit save kept failing after 3 attempts");
+      throw new Error(`poledit save to ${targetFirst} kept failing after 2 attempts`);
     };
-    await editSaveOnce("c1");
-    await page.reload();
-    await expect(queue.locator("li").first()).toContainText("dead-two");
-    // Q13 净变零：保存后复原原顺序（下一位回到首选）——8 project 共享
-    // root 上全局内容恒等，其他 project 的 beforeAll 种子全程零写。
-    await editSaveOnce("c2");
-    await page.reload();
-    await expect(queue.locator("li").first()).toContainText("dead-model");
+    await editSaveOnce("e1", "edit-model-b");   // e1 下移 → e2 首选
+    await editSaveOnce("e2", "edit-model-a");   // 复原 → e1 首选（净变零）
   });
 
   test("异常态：候选上游不存在 → 不可用/排除原因如实呈现（不掩盖）——F04/F05", async ({ page }) => {
@@ -136,14 +148,10 @@ test.describe("0.1.34 池页 F03 语义修（默认态/记忆/布局三独立）
     const disc = page.getByTestId("sb-queue-fabric-web");
     await expect(disc).toHaveAttribute("aria-expanded", "true");
     const queue = page.getByTestId("sb-queue-out-fabric-web");
-    // F03a 本席=他 worker 的 fresh-profile 行为（展开+内容完整）。序的确定性
-    // 由单写者 worker（light-desktop 写用例）全程覆盖（含复原断言）——本席
-    // 跨 worker 断序会撞单写者的合法中窗态（2026-12-26 实测），故断「首项=
-    // 两候选之一+首选标签在位」，序回归由写用例钉死。
-    const firstTxt = await queue.locator("li").first().textContent() ?? "";
-    expect(["dead-model", "dead-two"].some((m) => firstTxt.includes(m))).toBe(true);
-    await expect(queue.locator("li").first()).toContainText("首选");
-    await expect(queue.locator("li").last()).toContainText(/dead-(model|two)/);
+    // M4：fabric-web 全程只读（写链移 fabric-edit）——原严格序断言零竞态复原
+    await expect(queue.locator("li").first()).toContainText("dead-model");
+    await expect(queue.locator("li").first()).toContainText("云端 · ghost-provider · 首选");
+    await expect(queue.locator("li").last()).toContainText("dead-two");
   });
 
   test("F03b 记忆：折叠 → 刷新 → 记忆保持（warm 态红转特性回归钉）", async ({ page }) => {

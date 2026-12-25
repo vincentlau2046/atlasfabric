@@ -90,3 +90,33 @@ describe("ProfileExportCard（S1 导出卡）", () => {
     expect(await screen.findByTestId("profile-export-empty")).toBeTruthy();
   });
 });
+
+describe("ProfileExportCard M2 排除清单", () => {
+  it("勾选含不支持 kind 条目 → 导出后页面渲染被排除项（id+reason，不静默丢）", async () => {
+    stubProfiles({ profiles: {
+      "p-a": PROFILES.profiles["p-a"],
+      "p-x": { kind: "future-kind", models: ["mx"], credential_ref: null,
+        ingress: { openai: true, anthropic: false }, enabled: true, source: "user", note: "" },
+    } });
+    let captured: Blob | null = null;
+    vi.spyOn(URL, "createObjectURL").mockImplementation(((b: Blob) => { captured = b; return "blob:x"; }) as typeof URL.createObjectURL);
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<ProfileExportCard />);
+    const checkA = await screen.findByTestId("profile-export-check-p-a");
+    await act(async () => { fireEvent.click(checkA); });
+    const checkX = await screen.findByTestId("profile-export-check-p-x");
+    await act(async () => { fireEvent.click(checkX); });
+    fireEvent.click(screen.getByTestId("profile-export-go"));
+    const list = await screen.findByTestId("profile-export-excluded-list");
+    expect(list.textContent).toContain("p-x");
+    expect(list.textContent).toContain("kind 不在支持范围");
+    expect((screen.getByTestId("profile-export-note") as HTMLElement).textContent).toContain("已导出 1 条");
+    const text = await new Promise<string>((resolve) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result));
+      fr.readAsText(captured as unknown as Blob);
+    });
+    expect(text).not.toContain("p-x");   // 被排除项不入包
+  });
+});

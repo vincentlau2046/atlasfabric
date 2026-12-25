@@ -66,7 +66,7 @@
 | 恰好 1 MiB / +1 字节 | S1 | 恰好通过 / 多一字节拒（每次仅改一个变量） |
 | 500 条恰好 | S1 | 499/500/501 三例（500=合法通过） |
 | 空条目集 | S1 | 文件 `[]` 拒+UI 双禁用路径 |
-| **目标 revision 不变/无写入** | S1 | ①纯函数无副作用；②导出+校验全链 HTTP 写请求（POST/PUT/PATCH/DELETE）计数=0 且零推理/探测外呼（D3）；③e2e 导出前后 `/admin/profiles` `revision` 与 `config_version` 不变（P3-②）。三域写入精确断言随 S2（零写预览）/S3 |
+| **目标 revision 不变/无写入** | S1 | ①纯函数无副作用；②导出+校验全链 **全局请求计数**（`page.on("request")` 非 GET/HEAD/OPTIONS，任何路径皆计）=0 且零推理/探测外呼（D3）；③并行 worker 共享网关下全局 revision 会被种子合法推进——e2e 不变量收敛为**本页零写**（M3 实现票对齐），三域写入精确断言随 S2（零写预览）/S3 |
 | 真下载链（P6-④） | S1 | Playwright `waitForEvent("download")` → 读落盘原始字节 → 过 `validateProfileExportFile`+`Buffer.byteLength`≤1 MiB+含所选条目+不含排除标记；390×844 `scrollWidth` 无横向溢出 |
 
 ## 交付与回退
