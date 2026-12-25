@@ -10,11 +10,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Card } from "@atlaswork/ui-kit";
 import { ApiError, apiFetch, apiErrorMessage } from "../api/client";
+import { useSaveGuard, withWriteTimeout } from "../lib/useSaveGuard";
 import { validateProfileExportFile } from "../lib/profileExport";
 import {
   allowedActions,
   buildSelections,
   defaultAction,
+  type ApplyResponse,
   type ImportGroup,
   type ImportPreviewResponse,
   type RowState,
@@ -50,6 +52,10 @@ export function ProfileImportCard() {
   const [stale, setStale] = useState<string | null>(null);
   const [ackSource, setAckSource] = useState(false);
   const [lastFileText, setLastFileText] = useState<string | null>(null);
+  const [applyResult, setApplyResult] = useState<ApplyResponse | null>(null);
+  const [reconcileBanner, setReconcileBanner] = useState<string | null>(null);
+  const [lastRequestId, setLastRequestId] = useState<string | null>(null);
+  const guard = useSaveGuard();
   const seqRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // 顺手项（整体层实现票）：行态经 ref 读——updateRow 闭包 rows 会串批。
@@ -168,9 +174,99 @@ export function ProfileImportCard() {
   const submitDisabled = preview == null || previewing || stale != null
     || !preview.differs || !ackSource;
 
+  // S3：挂载查最近导入任务（断线恢复；localStorage 为 per-viewer 便利）
+  useEffect(() => {
+    let rid: string | null = null;
+    try { rid = localStorage.getItem("af-import-last-request"); } catch { /* 忽略 */ }
+    if (!rid) return;
+    setLastRequestId(rid);
+    void (async () => {
+      try {
+        const r = await apiFetch<import("../lib/importPreview").StatusResponse>(
+          `/admin/config/import/status?request_id=${encodeURIComponent(rid)}`);
+        if (r.data.state === "pending_reconcile") {
+          setReconcileBanner("上次应用状态不明——请人工核对配置实况后，重新预览生成新任务（不提供自动恢复/重放）。");
+        } else if (r.data.state === "applied" || r.data.state === "restored") {
+          setApplyResult((prev) => prev ?? { request_id: rid!, result: r.data.state,
+            revisions: {}, applied_count: 0, skipped_identical_count: 0, recoverable: true });
+        }
+      } catch { /* 诊断面不可达不打断 */ }
+    })();
+  }, []);
+
   const onSubmit = (): void => {
-    // S3 apply 未在本版交付：预览零写入，点击仅明示。
-    setNote("应用链路（S3）随下一版本交付——本版仅预览与选择，未写入任何配置。");
+    if (preview == null || submitDisabled) return;
+    if (!guard.acquire("import-apply")) return;   // 双击恰一次（S3 真写取锁）
+    void (async () => {
+      try {
+        const request_id = (crypto?.randomUUID?.() ??
+          `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+        const r = await withWriteTimeout(
+          apiFetch<ApplyResponse>("/admin/config/import/apply", {
+            method: "POST",
+            json: { preview_id: preview.preview_id, request_id },
+          }));
+        setApplyResult(r.data);
+        setNote(null);
+        try { localStorage.setItem("af-import-last-request", request_id); } catch { /* 忽略 */ }
+        setLastRequestId(request_id);
+        if (lastFileText != null) await runPreview(lastFileText, rowsRef.current);  // 应用后刷新
+      } catch (e) {
+        let code = "";
+        let first = "";
+        if (e instanceof ApiError) {
+          try {
+            const raw = JSON.parse(e.body ?? "") as { error?: string; issues?: string[] };
+            code = raw.error ?? "";
+            first = raw.issues?.[0] ?? "";
+          } catch { /* 走原 msg */ }
+        }
+        const msg = apiErrorMessage(e);
+        if (code === "post_write_drift") {
+          setReconcileBanner("写入后核对漂移——请人工核对配置实况（status 状态可查），不要直接重试。");
+        } else if (code === "maintenance") {
+          setAlertMsg("升级维护期，禁止写入——待维护结束后重试。");
+        } else if (code === "backup_unavailable") {
+          setAlertMsg("无法保证恢复点（快照缺失或空基线）——拒绝写入。");
+        } else if (code === "revision_conflict") {
+          setAlertMsg("基线已被并发编辑（revision 冲突，零写入）——预览可重试。");
+        } else if (code.startsWith("preview_") || code === "baseline_changed"
+          || code.startsWith("intent_mismatch")) {
+          setAlertMsg(`预览已失效（${first || code}）——请重新预览。`);
+          setStale("应用被拒：预览状态不再有效。");
+        } else {
+          setAlertMsg(`应用失败：${first || msg}`);
+        }
+      } finally {
+        guard.release("import-apply");
+      }
+    })();
+  };
+
+  const onRestore = (): void => {
+    if (lastRequestId == null) return;
+    if (!guard.acquire("import-restore")) return;
+    void (async () => {
+      try {
+        const r = await withWriteTimeout(
+          apiFetch<ApplyResponse>("/admin/config/import/restore", {
+            method: "POST", json: { request_id: lastRequestId },
+          }));
+        setApplyResult(r.data);
+        setNote("已恢复到应用前内容（revision 单调推进，未回退）。");
+        if (lastFileText != null) await runPreview(lastFileText, rowsRef.current);
+      } catch (e) {
+        let code = "";
+        if (e instanceof ApiError) {
+          try { code = (JSON.parse(e.body ?? "") as { error?: string }).error ?? ""; } catch { /* 忽略 */ }
+        }
+        setAlertMsg(code === "edited_since_apply"
+          ? "应用后配置已被编辑——自动恢复被拒（零写入），请人工处置差异。"
+          : `恢复失败：${apiErrorMessage(e)}`);
+      } finally {
+        guard.release("import-restore");
+      }
+    })();
   };
 
   return (
@@ -200,6 +296,24 @@ export function ProfileImportCard() {
         data-testid="profile-import-alert">{alertMsg}</p>}
       {stale != null && <p role="alert" className="af-product__warn"
         data-testid="profile-import-stale">{stale}</p>}
+      {reconcileBanner != null && <p role="alert" className="af-product__warn"
+        data-testid="profile-import-reconcile">{reconcileBanner}</p>}
+      {applyResult != null && (
+        <div role="status" className="af-sb__hint" data-testid="profile-import-receipt">
+          上次导入任务 {applyResult.request_id.slice(0, 13)}…：{applyResult.result}
+          （应用 {applyResult.applied_count} 条/跳过 {applyResult.skipped_identical_count} 条）
+          {applyResult.note != null && <>——{applyResult.note}</>}
+        </div>
+      )}
+      {applyResult != null && applyResult.result === "applied" && (
+        <div className="af-conn__row">
+          <Button data-testid="profile-import-restore"
+            onClick={() => void onRestore()}>恢复到应用前</Button>
+          <span className="af-sb__hint af-product__muted">
+            恢复=以新 revision 写回应用前 profiles 内容（不回退版本号）。
+          </span>
+        </div>
+      )}
       {note != null && <p role="status" className="af-sb__hint"
         data-testid="profile-import-note">{note}</p>}
       {preview != null && (
@@ -299,7 +413,10 @@ export function ProfileImportCard() {
             <Button data-testid="profile-import-submit" disabled={submitDisabled}
               onClick={onSubmit}>提交应用</Button>
             <span className="af-sb__hint af-product__muted" data-testid="profile-import-differs">
-              {preview.differs ? "有变更待应用。" : "无差异（空选择）——无可提交变更。"}
+              {preview.differs ? "有变更待应用。"
+                : (preview.skipped_identical?.length
+                  ? "无差异（目标已存在且无差异）——无可提交变更。"
+                  : "无差异（空选择）——无可提交变更。")}
             </span>
           </div>
         </>

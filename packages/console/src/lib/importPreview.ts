@@ -27,7 +27,25 @@ export interface ImportPreviewResponse {
   }>;
   changeset: Record<string, Record<string, unknown>>;
   changeset_issues: string[];
+  skipped_identical: string[];
   differs: boolean;
+}
+
+export interface ApplyResponse {
+  request_id: string;
+  result: string;
+  revisions: Record<string, number | null>;
+  applied_count: number;
+  skipped_identical_count: number;
+  recoverable: boolean;
+  note?: string;
+}
+
+export interface StatusResponse {
+  request_id: string;
+  state: "applied" | "restored" | "failed_no_write" | "written_unverified"
+    | "pending_reconcile" | "unknown";
+  applied: boolean;
 }
 
 export interface RowState { action: RowAction; renameTo: string }
