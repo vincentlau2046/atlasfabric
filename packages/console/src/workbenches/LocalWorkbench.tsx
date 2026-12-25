@@ -554,7 +554,7 @@ export function LocalWorkbench() {
                           onClick={() => setShowConflictDiff((v) => !v)}>对比差异</button>
                       </div>
                       {showConflictDiff && (
-                        <div className="af-fold__body" data-testid="local-conflict-diff">
+                        <div className="af-fold__body" data-testid="local-conflict-diff-body">
                           <LocalConflictDiff draft={draft} spec={spec} />
                         </div>
                       )}
