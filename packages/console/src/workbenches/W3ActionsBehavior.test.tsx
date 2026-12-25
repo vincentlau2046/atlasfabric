@@ -244,3 +244,105 @@ describe("W3 Cloud 行为钉", () => {
     expect(posts.filter((p) => p.path === "/admin/cloud/provider-update").length).toBe(1);
   });
 });
+
+// ---------- C2/C3（增量票）：锁表覆盖写口测试 + A1/A2 回归入库 ----------
+const EXPORT_BODY = { atlasfabric_export: 1, version: "0.1.62",
+  profiles: {}, bindings: {}, keys: [], secrets: {} };
+describe("W3 C2 settings-config:write 双击恰一次写", () => {
+  it("reconcile 双击 → /admin/ops/reconcile 恰 1 次", async () => {
+    const posts: { path: string; method: string }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      const method = init?.method ?? "GET";
+      if (method === "POST") posts.push({ path, method });
+      if (path === "/api/status") return jsonResponse(STATUS_OK);
+      if (path === "/admin/engines") return jsonResponse(ENGINES);
+      if (path === "/api/engines") return jsonResponse(RUNTIME);
+      if (path === "/api/gpu") return jsonResponse({ mode: "idle", exclusive: [], shared: [], source: "x", vram_used_mb: null, vram_total_mb: null, util_pct: null, host: { source: "x", state: "ok", gpus: [] } });
+      if (path === "/admin/deploy/options") return jsonResponse({ capabilities: [], engines: [], platform: { os: "linux", arch: "x64", nvidia: false } });
+      if (path === "/admin/packs/catalog") return jsonResponse({ packs: [] });
+      if (path === "/admin/packs/status") return jsonResponse({ packs: [] });
+      if (path === "/admin/packs/policy") return jsonResponse({ max_model_parameters_b: 4, system_reserved_memory_mb: 8192 });
+      if (path === "/admin/ops/reconcile") return jsonResponse({ ok: true });
+      if (path === "/admin/security/status") return jsonResponse({ mode: "off", keys: [] });
+      return jsonResponse({}, 404);
+    }));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { SettingsWorkbench } = await import("./SettingsWorkbench");
+    render(<QueryClientProvider client={qc}><SettingsWorkbench /></QueryClientProvider>);
+    fireEvent.click(await screen.findByTestId("settings-advanced-toggle"));
+    const btn = await screen.findByTestId("settings-ops-reconcile");
+    fireEvent.click(btn);
+    fireEvent.click(btn);   // 同 tick 双击
+    await waitFor(() => expect(posts.filter((p) => p.path === "/admin/ops/reconcile").length).toBe(1));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(posts.filter((p) => p.path === "/admin/ops/reconcile").length).toBe(1);
+  });
+});
+
+describe("W3 C3 A2 回归：非法 JSON 不死锁，改对后可存", () => {
+  it("非法 argv → 校验拒绝且保存钮不锁死；改对后再存发出 PUT", async () => {
+    const puts: unknown[] = [];
+    stubLocal({ puts });
+    renderLocal();
+    const btn = await screen.findByTestId("param-save");
+    await waitFor(() => expect(btn).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId("param-advanced"));   // 展开 argv 高级折叠
+    await act(async () => {
+      fireEvent.change(screen.getByTestId("param-argv"), { target: { value: "{not json" } });
+    });
+    fireEvent.click(btn);
+    await waitFor(() => expect(screen.getByTestId("param-save-note").textContent).toContain("解析失败"));
+    expect(btn).not.toBeDisabled();                       // A2：无死锁（未发写、锁未持）
+    expect(puts.length).toBe(0);
+    await act(async () => {
+      fireEvent.change(screen.getByTestId("param-argv"),
+        { target: { value: JSON.stringify(["synth-engine"]) } });
+    });
+    fireEvent.click(btn);
+    await waitFor(() => expect(puts.length).toBe(1));     // 改对后正常发出写
+  });
+});
+
+describe("W3 C3 A1 Settings 脏注册 wiring", () => {
+  it("上传有效导出 → route settings 脏在册（Shell 守卫据此触发）", async () => {
+    const posts: { path: string; method: string }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      const method = init?.method ?? "GET";
+      if (method === "POST") posts.push({ path, method });
+      if (path === "/api/status") return jsonResponse(STATUS_OK);
+      if (path === "/admin/engines") return jsonResponse(ENGINES);
+      if (path === "/api/engines") return jsonResponse(RUNTIME);
+      if (path === "/api/gpu") return jsonResponse({ mode: "idle", exclusive: [], shared: [], source: "x", vram_used_mb: null, vram_total_mb: null, util_pct: null, host: { source: "x", state: "ok", gpus: [] } });
+      if (path === "/admin/deploy/options") return jsonResponse({ capabilities: [], engines: [], platform: { os: "linux", arch: "x64", nvidia: false } });
+      if (path === "/admin/packs/catalog") return jsonResponse({ packs: [] });
+      if (path === "/admin/packs/status") return jsonResponse({ packs: [] });
+      if (path === "/admin/packs/policy") return jsonResponse({ max_model_parameters_b: 4, system_reserved_memory_mb: 8192 });
+      if (path === "/admin/security/status") return jsonResponse({ mode: "off", keys: [] });
+      if (path === "/admin/config/version") return jsonResponse({ instance: "i1", config_version: 3 });
+      if (path === "/admin/config/export") return jsonResponse(EXPORT_BODY);
+      if (path === "/admin/config/diff") return jsonResponse({ diff: [] });
+      return jsonResponse({}, 404);
+    }));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { SettingsWorkbench } = await import("./SettingsWorkbench");
+    const { isRouteDirty } = await import("../lib/dirtyForm");
+    render(<QueryClientProvider client={qc}><SettingsWorkbench /></QueryClientProvider>);
+    fireEvent.click(await screen.findByTestId("settings-advanced-toggle"));
+    const input = await screen.findByTestId("settings-config-upload") as HTMLInputElement;
+    // jsdom 25 无 File.prototype.text（浏览器有）——测试桩补齐（内容即导出体）
+    const proto = File.prototype as unknown as Record<string, unknown>;
+    const hadText = "text" in proto;
+    proto.text = async () => JSON.stringify(EXPORT_BODY);
+    try {
+      const file = new File([JSON.stringify(EXPORT_BODY)], "synth-export.json", { type: "application/json" });
+      await act(async () => { fireEvent.change(input, { target: { files: [file] } }); });
+      await waitFor(() => expect(isRouteDirty("settings")).toBe(true));   // A1 wiring 钉
+    } finally {
+      if (hadText) delete proto.text; else delete proto.text;
+    }
+  });
+});

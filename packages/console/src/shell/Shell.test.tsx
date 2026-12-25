@@ -31,6 +31,17 @@ function stubGateway() {
     if (path === "/admin/packs/catalog") return jsonResponse({ packs: [] });
     if (path === "/admin/packs/status") return jsonResponse({ packs: [] });
     if (path === "/admin/packs/policy") return jsonResponse({ max_model_parameters_b: 4, system_reserved_memory_mb: 8192 });
+    if (path === "/admin/cloud/providers") {
+      return jsonResponse({ providers: [{ name: "prov-a", enabled: true, openai_base: "https://a.example/v1",
+        anthropic_base: null, anthropic_auth: "x-api-key", enabled_models: ["m1"], model_specs: [{ id: "m1" }],
+        aliases: {}, key_env_set: false, candidates: [], routable_count: 1, model_count: 1, config_fingerprint: "fp-1" }],
+        models: [{ provider: "prov-a", model_id: "m1", openai_available: true, anthropic_available: true }], total_cloud_models: 1 });
+    }
+    if (path === "/admin/profiles") return jsonResponse({ revision: 1, profiles: {} });
+    if (path === "/admin/bindings") return jsonResponse({ revision: 1, bindings: {} });
+    if (path === "/admin/oauth/accounts") return jsonResponse({ accounts: [] });
+    if (path === "/admin/quota") return jsonResponse({ generated_at: "t", window_ttl_s: 60, providers: {} });
+    if (path === "/admin/cloud/presets") return jsonResponse({ presets: [] });
     return jsonResponse({}, 404);
   }));
 }
@@ -153,5 +164,24 @@ describe("W3 Shell 离开守卫", () => {
     await screen.findByTestId("workbench-status");
     expect(screen.queryByTestId("shell-leave-guard")).toBeNull();
     expect(window.location.hash).toBe("#/status");
+  });
+});
+
+// W3 C3（A1 回归入库）：Cloud 脏表单 nav 守卫（此前仅临时探针——防退化）
+describe("W3 C3 Cloud 脏守卫", () => {
+  it("Cloud 编辑后点 nav：守卫弹出+渲染不切+地址不动", async () => {
+    stubGateway();
+    const user = userEvent.setup();
+    renderWithProviders(<Shell />);
+    await user.click(screen.getByTestId("nav-cloud"));
+    const base = await screen.findByTestId("cloud-openai-base-prov-a");
+    await user.type(base, "x");                      // 编辑 → 脏（A1：route "cloud" 聚合）
+    await user.click(screen.getByTestId("nav-status"));
+    expect(await screen.findByTestId("shell-leave-guard")).toBeInTheDocument();
+    expect(screen.queryByTestId("workbench-status")).toBeNull();
+    expect(screen.getByTestId("workbench-cloud")).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/cloud");
+    await user.click(screen.getByTestId("shell-leave-stay"));
+    expect(window.location.hash).toBe("#/cloud");    // 零地址操作
   });
 });

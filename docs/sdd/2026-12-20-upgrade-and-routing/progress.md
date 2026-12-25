@@ -254,3 +254,7 @@ O1 迟到覆盖不变量**行为钉**（慢 day 响应迟到 resolve→视图仍
 ### W3 实施落码（2026-12-25，vince-pc；console-actions @ 175db91，0.1.63 发版位）
 
 v1.1 八钉全落：`lib/useSaveGuard.ts`（模块级注册表同步锁+待核验四分类，跨挂载存活=口径③）+ `lib/dirtyForm.ts`（路由脏注册）；Local（生效徽章 ownership/spec_match 口径+重新查询+409 三动作 env 不打印值+四分类读回+确认行）/Cloud（probe-save 双键互斥+409 清 apiKey 改现行行为+fingerprint 读回+确认行）/Settings（upgrade:submit 锁+confirm() D1 三校验=重拉 plan 比 plan_id/sha256+目标一致+expires_at 过期作废；生效行=0.1.44 六态机既有）+Shell 离开守卫（displayedRoute 解耦/nav 预拦截零地址取消/Back-Forward seq 判向 forward()/back() 撤销+自撤销守卫保留/dirty-only beforeunload）+navigate 打标+useFaceQuery 清理保 state（口径①两处 null 擦 afEntry 顺手修）。门禁：console vitest 470/470+tsc 净+e2e 2×223/223（含 actions.spec 4 链：nav/后退/刷新/注桩冲突）+lint 0 errors（2 warning=基线既有、新 lockfile eslint 显现，随台账记录）；附带修复 pools F03a 并发竞态（多 spec 并行后置首复原窗口可被读走——断言前幂等自种子）。Mac darwin 0.1.62 验收回执（8060044461 三值一致）待下一台账 PR 并记（本节即并记）。
+
+### W3 修复轮+增量票收口（2026-12-25，vince-pc；console-actions 终头随本轮 commit）
+
+整体层实现票（c273cd7）五阻断 A1-A5+四硬交付 B1-B4 全清（0696d4b）；增量票 C1-C3 收口（本轮）：C1 断线 e2e 并行互撞根治（端口按 parallelIndex 派生+③ stub 确定性成功+②宽容断言；全量 **240 格=30×8、0 failed** 三轮连跑，报数纪律=passed/failed 两行同读）；C2 settings-config:write 双击锁测试（reconcile 恰 1 写）+锁表行同步三写口；C3 回归入库（Cloud 脏 nav 守卫 Shell.test/Settings 脏注册 wiring 钉（jsdom File.text 桩）/A2 非法 JSON 不死锁改对可存/A3 离开后 Back 不落脏页+深链 STAY 双 e2e）。附带：F03a 自种子撤（与写用例 CAS 窗口互撞——断言 5s 重试覆盖复原窗，3×240 稳定）。门禁累计：vitest 476/476+tsc 净+e2e 3×240/240+lint 0 errors。待双席终票合入。

@@ -41,7 +41,7 @@
    | `cloud-models:<provider>` | toggleModel | 纳入声明：同上 |
    | `cloud-alias:<provider>` | saveAlias | 纳入声明：同上 |
    | `cloud-probe:<provider>` | 显式手动探测 | 与 `cloud-save` 互斥（探测期间禁保存，反之亦然）；不随保存/确认/核对自动触发（P6） |
-   | `settings-config:write` | 配置域写 | 单锁（Settings 逐域写共享一把，冲突机在 configSync） |
+   | `settings-config:write` | 配置域写（快照恢复+reconcile+reset） | 单锁；三写口全挂（C2 增量票对齐） |
    | `upgrade:submit` | 升级 confirm | 单锁；防 sheet 重复提交 |
 
 2. **网络结果待核验状态机（P4 四分类）**：触发条件写全=①fetch reject（断网/连接断）②请求超时（显式超时控制）③HTTP 5xx（请求已抵网关可能已写入）。进入待核验后**锁不释放**；普通配置按**基线 revision+预期字段值**读回四态：revision 仍等于基线→**未变化**；revision 推进且目标字段==草稿预期值→**已应用**；revision 推进但目标字段≠预期值→**其他更改**；读回失败/持续超时→**无法确认**（保持待核验，仅允许「重新核对」只读动作）。Cloud 对应以 fingerprint+目标 dirty 字段值比对；Settings 升级写按 `job_id` 原事务续查（沿用 `sessionStorage` JOB_KEY，**绝不重发 `/admin/upgrade/jobs` 申请**）。**红线：断线恢复后禁止自动重放任何写请求**（重提必须用户手动点保存，计数断言见 P7-①）。
@@ -113,5 +113,7 @@ e2e 主链（新 `e2e/actions.spec.ts`）：编辑→保存→生效徽章流转
 | ① 断线 | 保存 1 次（GET/PUT 全断）+禁用态强点 2 次 | **1**（尝试 1，重试 0） | 待核验锁存=禁用守门，断线重试零新增 |
 | ② 恢复核对 | 「重新核对」只读 | **1**（不变） | 读回四分类不重发写 |
 | ③ 手动再存 | 用户点保存 | **2**（恰 +1） | 重提必须用户手动 |
+
+> C1 修订（增量票）：端口按 `parallelIndex` 派生（9500+idx×10）+③ 成功段 stub 确定性 200（不落共享库——并行项目共享网关 CAS 互撞根因）；全量 8 project 连跑实测 **240 格=30 用例×8 project、0 failed**（3 轮连跑确认；此前 229 报数漏读 failed 行已更正）。F03a 自种子已撤（与写用例 CAS 窗口互撞——断言自带 5s 重试覆盖复原窗）。
 
 同表取证：双击恰 1 写（同 tick 双击 ×2 工作台单测+e2e）；409 处置不自动重发（e2e 注桩链 putCount 恒 1 直至用户手动）。

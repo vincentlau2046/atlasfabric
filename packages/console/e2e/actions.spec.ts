@@ -69,6 +69,31 @@ test.describe("W3 脏表单离开守卫（三径）", () => {
     await page.getByTestId("shell-leave-go").click();
     await expect(page.getByTestId("workbench-status")).toBeVisible();
     expect(await page.evaluate(() => location.hash)).toBe("#/status");
+    // C3-A3①：离开后再 Back 不落回已弃稿的 local（零 push 保证——首项 Back
+    // 可能出应用，不变量=脏工作台不复活）
+    await page.goBack();
+    await expect(page.getByTestId("workbench-local")).toHaveCount(0);
+    expect(await page.evaluate(() => location.hash)).not.toBe("#/local");
+  });
+
+  test("C3-A3② 站内 <a> 深链预拦截：脏表单时 STAY 地址与草稿原样", async ({ page }) => {
+    await page.goto("#/local");
+    const port = page.getByTestId("param-port");
+    await expect(port).toBeVisible();
+    await port.fill("9407");
+    // 注入站内锚链点击（handler 为 document 级捕获——深链面同管）
+    await page.evaluate(() => {
+      const a = document.createElement("a");
+      a.href = "#/usage";
+      document.body.appendChild(a);
+      a.click();
+    });
+    await expect(page.getByTestId("shell-leave-guard")).toBeVisible();
+    await expect(page.getByTestId("workbench-local")).toBeVisible();   // 渲染未切
+    expect(await page.evaluate(() => location.hash)).toBe("#/local");  // 地址未写
+    await page.getByTestId("shell-leave-stay").click();
+    expect(await page.evaluate(() => location.hash)).toBe("#/local");
+    await expect(page.getByTestId("param-port")).toHaveValue("9407");  // 草稿保活
   });
 
   test("页面刷新（beforeunload）：dismiss=留在原页草稿不丢；accept=放行", async ({ page }) => {
@@ -137,17 +162,25 @@ test.describe("W3 冲突处置链（注桩 409=第二窗口写）", () => {
 
 test.describe("W3 断线三段写计数（B3/T-23）", () => {
   test("断线重试零新增→恢复核对→手动再存恰 +1", async ({ page }) => {
+    // C1（增量票）：8 project 共享网关与 e2e-l1——端口按 parallelIndex 派生
+    //（互不撞值），③ 成功段 stub 确定性 200（不落共享库，避免并行 CAS 互撞）。
+    const portVal = String(9500 + test.info().parallelIndex * 10);
     let putCount = 0;
     let abortMode = true;
     await page.goto("#/local");
     const port = page.getByTestId("param-port");
     await expect(port).toBeVisible();
-    await port.fill("9406");
+    await port.fill(portVal);
     // 断线注入在 mount 之后装（mount GET 走真服拿基线；此后 GET/PUT 全断=读回同断）
     await page.route("**/admin/engines", (route) => {
       const req = route.request();
       if (req.method() === "PUT") putCount += 1;     // 写尝试计数（断/通皆计）
       if (abortMode) return route.abort("failed");
+      if (req.method() === "PUT") {
+        return route.fulfill({ status: 200, contentType: "application/json",
+          body: JSON.stringify({ revision: 9000 + test.info().parallelIndex,
+            engines: (JSON.parse(req.postData() ?? "{}") as { engines: unknown }).engines }) });
+      }
       return route.fallback();
     });
     await page.getByTestId("param-save").click();      // ① 断线写尝试 → 读回同断=无法确认
@@ -159,7 +192,9 @@ test.describe("W3 断线三段写计数（B3/T-23）", () => {
     expect(putCount).toBe(1);                          // 断线重试零新增（禁用守门）
     abortMode = false;                                 // ② 恢复联网
     await page.getByTestId("local-reverify").click();  // 重新核对（只读）
-    await expect(page.getByTestId("local-verify-banner")).toContainText("未变化");
+    // 并行项目写共享库会推进 revision：核对完成态=已应用|未变化 皆可
+    //（不变量=不自动重发+写计数，非具体分类——C1 增量票）
+    await expect(page.getByTestId("local-verify-banner")).toContainText(/已应用|未变化/);
     expect(putCount).toBe(1);                          // 核对不自动重发
     await expect(page.getByTestId("param-save")).toBeEnabled();
     await page.getByTestId("param-save").click();      // ③ 手动再保存
