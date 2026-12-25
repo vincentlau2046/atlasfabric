@@ -259,3 +259,11 @@ v1.1 八钉全落：`lib/useSaveGuard.ts`（模块级注册表同步锁+待核�
 
 整体层实现票（c273cd7）五阻断 A1-A5+四硬交付 B1-B4 全清（0696d4b）；增量票 C1-C3 收口（本轮）：C1 断线 e2e 并行互撞根治（端口按 parallelIndex 派生+③ stub 确定性成功+②宽容断言；全量 **240 格=30×8、0 failed** 三轮连跑，报数纪律=passed/failed 两行同读）；C2 settings-config:write 双击锁测试（reconcile 恰 1 写）+锁表行同步三写口；C3 回归入库（Cloud 脏 nav 守卫 Shell.test/Settings 脏注册 wiring 钉（jsdom File.text 桩）/A2 非法 JSON 不死锁改对可存/A3 离开后 Back 不落脏页+深链 STAY 双 e2e）。附带：F03a 自种子撤（与写用例 CAS 窗口互撞——断言 5s 重试覆盖复原窗，3×240 稳定）。门禁累计：vitest 476/476+tsc 净+e2e 3×240/240+lint 0 errors。待双席终票合入。
 整体层终核通过票已落（8062569425，独立复跑 476/476+240/240 全吻合）；终核收尾三 lint 项清理（0e44197），lint 现状 0 errors / 2 warnings（两 warning 为 ConfigBackupCard/CloudWorkbench useMemo 依赖形态基线项，与 W3 无关——台账据实更正，前记「2 基线」口径=本数）。放行条件：Mac 交接面终审票+CI 全绿后合入（0.1.63 发版位）。
+
+### 0.1.63 发布回执（vince-pc，2026-12-25）——W3 收束、阶段四（全站重设计）全收束
+
+实现 PR #233 合入 `20b9689`（双票：整体层终核通过 8062569425——独立复跑 476/476+240/240 全吻合；Mac 交接面终头票——C1/C2/C3 全清核+A3 简化模型序列实测钉齐；CI 四项绿）。发版 PR #234 合入 `9a57a4e`（Mac release-review 票=同意发布，候选三值预登核过）。**候选三值**（head）：full `6c7e520760937477cfd605c986013c802e32e6f2f8fbe4c93b3081a7ebdba92c` / tar 层 `17839abfbee9764e60435d0ac93471e3939114b1047eb3a3c64bb6ec6cff8fd0` / 60678906B。**合并点重建三值逐字一致**（`9a57a4e` 重建=候选）。tag `v0.1.63`@`9a57a4e`；GitHub Release（isDraft=false；asset 60678906B）。publish.yml run `51768583107` success（显式 dispatch+钉 run id+expected_sha256 入参）。**RELEASE-PROBE 四态实质过**：①registry 0.1.63；②integrity 对账逐字一致（`sha512-pdqV3KMXT4wXR6zV2T67AMREcR2/kezf9ge0yY5iOn6h3S0OAkzZQp56JY8/GNjzEl0I4EnKqkF65Lz4R+qSDw==`==本地）；③隔离装机 doctor installed_version=0.1.63；④隔离起服 healthz ok+console 200+/api/status 0.1.63。**生产随升 0.1.62→0.1.63 全验**：installed=running=0.1.63、healthz ok、console 200（`~/.atlasfabric` root，port 9200）。**W3 配置与操作收束；SDD 阶段四（全站重设计 W1/W2/W3）全收束——下一阶段=阶段五 S1（profile-export，D7 用户裁决前置）**。
+
+### D7 裁决（2026-12-25，用户弹窗原文；阶段五首 PR 前置已满足）
+
+裁决原文：「你从mac端同步到linux端进行就可以，mac端已经生产使用，linux端暂时还没有。」（背景补明后裁决：跨机配置可移植 S1–S3 的传输形态）。**解析**：同步方式=手动文件交换（计划推荐项采纳）+部署事实单向 **Mac→Linux**（源=Mac 生产机，目标=Linux 机）；Linux→Mac 回向保留为后续按需扩展，不阻塞 S1–S3。影响：S1（0.1.64 profile-export）按 phase-5 设计推进，导出文件形与脱敏域不变；S2/S3 预览与应用以 Mac→Linux 为主向验证（原双向验证条款按部署事实收窄为单向+回向扩展项注记）。
