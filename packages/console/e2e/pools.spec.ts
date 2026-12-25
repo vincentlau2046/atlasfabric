@@ -190,7 +190,11 @@ test.describe("W2 refetch 保形", () => {
       return window.scrollY;
     });
     expect(y).toBe(400);               // 注桩保证可滚达（各视口确定性）
-    await page.waitForTimeout(6000);   // 跨 5s status 轮询重渲染
+    // 跨一次真实 status 轮询重渲染（Mac 终审 Minor：waitForResponse 取代定长
+    // 等待——等到的就是触发重渲染的那次响应；+300ms 留 React 提交帧）。
+    await page.waitForResponse((r) => r.url().includes("/admin/pools/status"),
+      { timeout: 15000 });
+    await page.waitForTimeout(300);
     expect(await page.evaluate(() => window.scrollY)).toBe(y);
     await expect(page.getByTestId("sb-queue-out-fabric-web")).toBeVisible();
   });

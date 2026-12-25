@@ -414,11 +414,11 @@ describe("W2 续件 O1 迟到覆盖不变量", () => {
     renderBench();
     await screen.findByText("12345");            // 24h 数据在位
     await user.click(screen.getByTestId("usage-win-day"));   // 切 day（慢挂起）
+    await waitFor(() => expect(resolveDay).not.toBeNull());  // day 请求确已挂起（resolver 已捕获）——防迟到场景空转（Mac 终审 Minor：原在 actDayResolve 后恒真）
     await user.click(screen.getByTestId("usage-win-24h"));   // 切回 24h
     await screen.findByText("12345");            // 24h 数据恢复在位
     actDayResolve();                              // 迟到的 day 响应此刻 resolve
     function actDayResolve() { resolveDay?.(undefined); }
-    await waitFor(() => expect(resolveDay).not.toBeNull());
     await new Promise((r) => setTimeout(r, 50));  // 让迟到响应写缓存
     expect(screen.getByText("12345")).toBeInTheDocument();   // 视图仍 24h 数据
     expect(screen.queryByText("99999")).toBeNull();          // 未被迟到响应覆盖

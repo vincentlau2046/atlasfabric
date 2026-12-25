@@ -406,7 +406,7 @@ export function PoolsWorkbench() {
       >
         {/* W2 续件②：列表标题锚——抽屉关闭焦点兜底目标（原行消失时聚焦此处） */}
         <h3 ref={listTitleRef} tabIndex={-1} data-testid="pools-list-title"
-          style={{ position: "absolute", left: -9999, margin: 0 }} aria-hidden="true">
+          style={{ position: "absolute", left: -9999, margin: 0 }}>
           池列表
         </h3>
         <div className="af-sb__toolbar">
