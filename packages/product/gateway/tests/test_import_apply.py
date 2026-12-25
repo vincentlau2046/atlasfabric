@@ -102,13 +102,19 @@ class ApplyGateTest(ApplyBase):
         self.assertEqual(out["error"], "backup_unavailable")
 
     def test_empty_profiles_rev0_503_n2(self):
-        # profiles.json 已初始化但空 map 且 revision==0 → 503（N2 显式判据）
-        _seed_locals(self.gw, {"tmp": _local_profile()})
-        _seed_locals(self.gw, {})
-        code, out = _preview(self.gw, _export_file([_entry("synth-add")]))
-        self.assertEqual(code, 200)
+        # N2 显式判据：bindings/keys 在场、profiles.json 空 map 且 revision==0
+        #（外部构造——正常写路径首个 PUT 即 rev1）→ 503
+        cfg = config.profiles_path(self.gw.root).parent
+        config.write_bindings(self.gw.root, {}, 0)
+        config.write_keys(self.gw.root, {"keys": []} and {} or {}, 0)  # 造 keys 域
+        config._atomic_write(cfg / "profiles.json",
+                             {"revision": 0, "profiles": {}})
+        code, out = _preview(self.gw, _export_file([_entry("synth-add")]),
+                             [{"id": "synth-add", "action": "add"}])
+        self.assertEqual(code, 200, out)
         code, out = _apply(self.gw, out["preview_id"])
         self.assertEqual(code, 503, out)
+        self.assertEqual(out["error"], "backup_unavailable")
 
     def test_maintenance_503_m7(self):
         _seed_locals(self.gw, {"local-a": _local_profile()})
@@ -126,14 +132,24 @@ class ApplyGateTest(ApplyBase):
                          http_call(self.gw.base_url, "GET", "/admin/profiles")[1]["revision"])
 
     def test_missing_domain_503_m3(self):
+        # M3 少一域判据（单元级注入）：快照含 keys 而活域已删 → 覆盖检查拒
         _seed_locals(self.gw, {"local-a": _local_profile()})
+        config.write_keys(self.gw.root, {}, 0)   # keys 域在场
+        from atlasfabric_gateway import config_snapshots as cs
+        name = cs.snapshot_last_good(self.gw.root)      # 快照含 keys
         (config.profiles_path(self.gw.root).parent / "keys.json").unlink()
-        code, out = _preview(self.gw, _export_file([_entry("synth-add")]),
-                             [{"id": "synth-add", "action": "add"}])
-        self.assertEqual(code, 200)
-        code, out = _apply(self.gw, out["preview_id"])
-        self.assertEqual(code, 503, out)
-        self.assertEqual(out["error"], "backup_unavailable")
+        from atlasfabric_gateway import config_handlers as ch
+        ok, reason = ch.check_snapshot_coverage(self.gw.root, name)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "backup_unavailable")
+        # 反向：快照缺活域同样拒
+        name2 = cs.snapshot_last_good(self.gw.root)     # 现快照无 keys（已删）
+        (config.profiles_path(self.gw.root).parent / "keys.json").write_bytes(
+            json.dumps({"revision": 1, "keys": {}}).encode())   # 对齐旧快照 metadata rev
+        ok2, _ = ch.check_snapshot_coverage(self.gw.root, name2)
+        self.assertFalse(ok2)   # 快照缺活域 keys
+        ok3, _ = ch.check_snapshot_coverage(self.gw.root, name)  # 旧快照有 keys=活域齐
+        self.assertTrue(ok3)
 
 
 class ApplyTransactionTest(ApplyBase):
@@ -180,13 +196,15 @@ class ApplyTransactionTest(ApplyBase):
         self.assertEqual(out3["error"], "preview_consumed")
 
     def test_cas_conflict_409_zero_write(self):
-        # 预览后外部并发 PUT（revision 推进）→ apply 409 零写（AC-26）
+        # 预览后外部并发 PUT（revision 推进）→ apply 409，且 apply 本身零写
+        #（外部 PUT 的变更为其自有语义；断言点=外部写后快照不被 apply 再动）
         _seed_locals(self.gw, {"local-b": _local_profile()})
+        after_external = _domain_bytes(self.gw)["profiles"]
         code, out = _apply(self.gw, self.pv["preview_id"])
         self.assertEqual(code, 409, out)
         self.assertIn(out["error"],
                       ("revision_conflict", "baseline_changed", "preview_consumed"))
-        self.assertEqual(_domain_bytes(self.gw)["profiles"], self.before_bytes["profiles"])
+        self.assertEqual(_domain_bytes(self.gw)["profiles"], after_external)
 
     def test_request_id_traversal_400_m5(self):
         code, out = _apply(self.gw, self.pv["preview_id"], "../../etc/passwd")
@@ -258,8 +276,10 @@ class RestoreTest(ApplyBase):
         self.assertEqual(code, 200, out)
         self.assertEqual(out["result"], "restored")
         self.assertEqual(_revisions(self.gw)["profiles"], self.base_rev + 2)   # 9
-        # 内容=应用前（7），版本=9
-        self.assertEqual(_domain_bytes(self.gw)["profiles"], self.base_profiles_bytes)
+        # 内容=应用前（7），版本=9（比映射内容——原始字节含 revision 号必异）
+        restored = json.loads(_domain_bytes(self.gw)["profiles"])
+        base = json.loads(self.base_profiles_bytes)
+        self.assertEqual(restored["profiles"], base["profiles"])
         # 旧客户端持 7 或 8 均冲突：write_profiles expected=7 或 8 抛 RevisionConflict
         for stale in (self.base_rev, self.base_rev + 1):
             with self.assertRaises(config.RevisionConflict):

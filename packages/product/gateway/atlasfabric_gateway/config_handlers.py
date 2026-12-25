@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import time
 from datetime import datetime, timezone  # 随迁助手引用面（_parse_expires_at/_key_effective）
 
 from . import config
+from . import config_snapshots as config_snapshots_mod
 from .config import _fabric_namespace_conflicts  # 校验器同源（server 既有 import 同名）
 
 _PROFILE_KINDS = ("engine", "cloud")
@@ -731,6 +733,7 @@ class ImportPreviewStore:
         self._ttl = float(ttl_seconds)
         self._cap = int(capacity)
         self._data: dict[str, tuple[float, dict]] = {}
+        self._consumed: set[str] = set()
 
     @property
     def ttl_seconds(self) -> float:
@@ -756,6 +759,14 @@ class ImportPreviewStore:
         self._prune(now)
         rec = self._data.get(pid)
         return rec[1] if rec is not None else None
+
+    def consume(self, pid: str) -> None:
+        """S3 消费标记（N1：仅 CAS 已执行后由 apply 置位——写前 409/503
+        不置位，preview_id 保持可复用）。"""
+        self._consumed.add(pid)
+
+    def consumed(self, pid: str) -> bool:
+        return pid in self._consumed
 
     def __len__(self) -> int:
         self._prune(time.monotonic())
@@ -1082,3 +1093,348 @@ def preview_compute(parsed, file_sha256, *, meta, integrity, local_profiles,
         "differs": differs,
     }
     return 200, body
+
+
+# ---------------------------------------------------------------------------
+# S3 跨机配置导入应用与恢复（FR-26/AC-26/AC-26a；s3-apply-restore-design.md
+# v1.1+N1-N4）。HTTP 壳在 server.py（三路由字面）；apply 全程单次
+# _ADMIN_WRITE_LOCK（幂等回执=锁内第一步 M1），锁内只调不持锁纯函数
+# （config.write_profiles/_atomic_write——M2 防死锁）；任务记录两段式
+# （_atomic_write 0600，M5①）；断线判定只比 profiles 域（M5②）。
+
+_IMPORT_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
+_IMPORT_JOB_TERMINAL = {"succeeded", "failed", "cancelled", "done",
+                        "applied", "restored", "failed_no_write"}
+
+
+def _import_jobs_dir(root) -> "object":
+    from pathlib import Path as _P
+    return _P(root) / "config" / "import-jobs"
+
+
+def _job_path(root, request_id: str):
+    return _import_jobs_dir(root) / f"{request_id}.json"
+
+
+def _read_job(root, request_id: str):
+    p = _job_path(root, request_id)
+    if not p.exists():
+        return None
+    try:
+        return config._read_json(p)
+    except Exception:  # noqa: BLE001 — 损坏记录按 unknown 处理不炸端点
+        return None
+
+
+def _maintenance_pending(root) -> bool:
+    """M7①：升级维护判据=<root>/upgrade-jobs/job-*.json 存在非终态任务。"""
+    jobs = _import_jobs_dir(root).parent.parent / "upgrade-jobs"
+    if not jobs.is_dir():
+        return False
+    for jf in sorted(jobs.glob("job-*.json")):
+        try:
+            data = config._read_json(jf)
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(data, dict) and data.get("state") not in _IMPORT_JOB_TERMINAL:
+            return True
+    return False
+
+
+def _snapshot_gate(root) -> tuple[bool, str]:
+    """M3/N2：快照门禁——(ok, reason)。snapshot_last_good 返 None/三域缺/
+    metadata revisions 不符/空 profiles（未部署或空 map 且 rev0）→ (False, ...)。"""
+    try:
+        name = config_snapshots_mod.snapshot_last_good(root)
+    except Exception:  # noqa: BLE001
+        return False, "backup_unavailable"
+    if not name:
+        return False, "backup_unavailable"
+    return check_snapshot_coverage(root, name)
+
+
+def check_snapshot_coverage(root, name: str) -> tuple[bool, str]:
+    """M3「少一域」判据：快照必须与活域集合一致（双向）——快照缺活域=淘汰/
+    损坏；活域缺快照档=快照后删除；metadata revisions 与实读吻合。从未部署的
+    域（integrity unknown 正常态）双侧都不要求。"""
+    snap_dir = config_snapshots_mod.last_good_dir(root) / name
+    if not snap_dir.is_dir():
+        return False, "backup_unavailable"
+    cfg = _import_jobs_dir(root).parent
+    live = {d for d in ("profiles", "bindings", "keys", "pools")
+            if (cfg / f"{d}.json").exists()}
+    snap_domains = {d for d in ("profiles", "bindings", "keys", "pools")
+                    if (snap_dir / f"{d}.json").exists()}
+    if live - snap_domains:
+        return False, "backup_unavailable"   # 快照缺活域
+    if snap_domains - live:
+        return False, "backup_unavailable"   # 快照后删除（少一域）
+    try:
+        meta = config._read_json(snap_dir / "metadata.json")
+    except Exception:  # noqa: BLE001
+        return False, "backup_unavailable"
+    for d in sorted(live):
+        if meta.get("revisions", {}).get(d) != config_read_rev(root, d):
+            return False, "backup_unavailable"
+    view = config.read_profiles(root)
+    profiles = view.get("profiles") or {}
+    if not config.profiles_path(root).exists() or (not profiles and view.get("revision", 0) == 0):
+        return False, "backup_unavailable"   # N2：空 root/空 profiles rev0
+    return True, ""
+
+
+def config_read_rev(root, dom: str) -> int:
+    readers = {"profiles": config.read_profiles, "bindings": config.read_bindings,
+               "keys": config.read_keys, "pools": config.read_pools}
+    return readers[dom](root).get("revision", 0)
+
+
+def _domain_state(root) -> dict:
+    """实读域体现算 digest（N4①：不读 .integrity.json 缓存）。
+    域文件缺失/损坏抛 ConfigError——调用方兜 503（完整基线不可验证）。"""
+    prof = config.read_profiles(root)
+    bind = config.read_bindings(root)
+    keys = config.read_keys(root)
+    pools = config.read_pools(root)
+    return {
+        "revisions": {"profiles": prof["revision"], "bindings": bind["revision"],
+                      "keys": keys["revision"], "pools": pools["revision"]},
+        "digests": {
+            "profiles": config._content_digest(prof["profiles"]),
+            "bindings": config._content_digest(bind["bindings"]),
+            "keys": config._content_digest(keys["keys"]),
+            "pools": config._content_digest(pools["pools"]),
+        },
+        "profiles_map": prof["profiles"],
+    }
+
+
+def _intent_digest(preview_id: str, changeset: dict) -> str:
+    return config._content_digest({"preview_id": preview_id, "changeset": changeset})
+
+
+def _write_job(root, request_id: str, record: dict) -> None:
+    config._atomic_write(_job_path(root, request_id), record, mode=0o600)
+
+
+def _write_before(root, request_id: str, profiles_map: dict, revision: int) -> None:
+    """M3：应用前 profiles 单域内容固定恢复点（0600；非导入文件无密钥明文）。"""
+    config._atomic_write(_job_path(root, request_id).with_suffix("").with_name(
+        f"{request_id}.before.json"),
+        {"revision": revision, "profiles": profiles_map}, mode=0o600)
+
+
+def apply_request(root, payload, *, store):
+    """apply 主核（server 侧锁内调用）。返回 (code, body)。"""
+    if not isinstance(payload, dict):
+        return 400, {"error": "invalid_request", "issues": ["请求体必须为对象"]}
+    request_id = payload.get("request_id")
+    preview_id = payload.get("preview_id")
+    if not isinstance(request_id, str) or not _IMPORT_REQUEST_ID_RE.fullmatch(request_id):
+        return 400, {"error": "invalid_request", "issues": ["request_id 非法（8-64 位安全段）"]}
+    if not isinstance(preview_id, str) or not preview_id:
+        return 400, {"error": "invalid_request", "issues": ["preview_id 缺失"]}
+
+    # ---- 锁内第一步：幂等回执（M1/N1）----
+    job = _read_job(root, request_id)
+    if job is not None:
+        state = job.get("state")
+        if state in ("applied", "restored"):
+            if job.get("preview_id") == preview_id:
+                return 200, job.get("receipt") or {
+                    "request_id": request_id, "result": state}
+            return 409, {"error": "intent_mismatch_request",
+                         "issues": ["request_id 已绑定不同意图——换新 request_id（J10）"]}
+        return 409, {"error": "request_in_flight",
+                     "issues": [f"request_id 任务非终态（{state}）——换新 request_id 重试（J10）"]}
+
+    # ---- 预览标识与消费标记（N1：仅 CAS 后置位）----
+    record = store.peek(preview_id)
+    if record is None:
+        return 409, {"error": "preview_expired",
+                     "issues": ["预览标识过期或实例重启——请重新预览"]}
+    if store.consumed(preview_id):
+        return 409, {"error": "preview_consumed",
+                     "issues": ["预览已消费——请重新预览"]}
+
+    # ---- 四元组核对（实读现算 digest，N4①）----
+    try:
+        cur = _domain_state(root)
+    except (OSError, config.ConfigError):
+        return 503, {"error": "backup_unavailable",
+                     "issues": ["基线域缺失或损坏——完整基线不可验证，拒绝写入"]}
+    if cur["digests"] != record["digests"]:
+        return 409, {"error": "baseline_changed",
+                     "issues": ["目标基线已漂移——请重新预览"]}
+
+    # ---- 门禁（M7①维护/M3 快照/N2 空 root）----
+    if _maintenance_pending(root):
+        return 503, {"error": "maintenance", "issues": ["升级维护期，禁止写入"]}
+    ok, reason = _snapshot_gate(root)
+    if not ok:
+        return 503, {"error": reason, "issues": ["无法保证恢复点（快照缺失或空基线）——拒绝写入"]}
+
+    target_profiles = record["target_profiles"]
+    issues = _validate_profiles(target_profiles)
+    if not issues:
+        amb = config.case_collisions(list(target_profiles))
+        if amb:
+            issues = [f"case collision: {a}" for a in amb]
+        ns = _fabric_namespace_conflicts(target_profiles, "profile")
+        if ns:
+            issues = issues + list(ns)
+    if issues:
+        return 400, {"error": "invalid_config", "issues": issues}
+
+    intent = _intent_digest(preview_id, record["changeset"])
+    _import_jobs_dir(root).mkdir(parents=True, exist_ok=True)
+    before_rev = cur["revisions"]["profiles"]
+    _write_before(root, request_id, cur["profiles_map"], before_rev)
+    _write_job(root, request_id, {
+        "state": "pending", "request_id": request_id, "preview_id": preview_id,
+        "intent_digest": intent,
+        "before": {"profiles_digest": cur["digests"]["profiles"],
+                   "profiles_revision": before_rev},
+        "expected": {"profiles_digest": config._content_digest(target_profiles),
+                     "profiles_revision": before_rev + 1},
+        "after": {"profiles": {"revision": before_rev + 1,
+                               "digest": config._content_digest(target_profiles)},
+                  "bindings": {"revision": cur["revisions"]["bindings"],
+                               "digest": cur["digests"]["bindings"]},
+                  "keys": {"revision": cur["revisions"]["keys"],
+                           "digest": cur["digests"]["keys"]}},
+        "applied_count": len(record["changeset"]),
+        "skipped_count": len(record.get("skipped_identical") or []),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+
+    # ---- CAS 只写 profiles（M2：锁内直调不持锁 write_profiles）----
+    try:
+        new_rev = config.write_profiles(root, target_profiles, expected_revision=before_rev)
+    except config.RevisionConflict:
+        _write_job(root, request_id, {**_read_job(root, request_id),
+                                      "state": "failed_no_write"})
+        return 409, {"error": "revision_conflict",
+                     "issues": ["基线 revision 已变化（并发写）——请重新预览"]}
+
+    # ---- 写后读回核对（M2：只核 bindings/keys；drift 非零写）----
+    after = _domain_state(root)
+    drift = after["digests"]["profiles"] != config._content_digest(target_profiles) or \
+        after["revisions"]["profiles"] != new_rev or \
+        after["digests"]["bindings"] != cur["digests"]["bindings"] or \
+        after["digests"]["keys"] != cur["digests"]["keys"]
+    receipt = {
+        "request_id": request_id, "result": "applied",
+        "revisions": after["revisions"],
+        "applied_count": len(record["changeset"]),
+        "skipped_identical_count": len(record.get("skipped_identical") or []),
+        "recoverable": True,
+        "integrity": config.read_integrity(root),
+        "note": "导入条目均为禁用态（enabled=false），待本机配置 ingress/凭据/启用后再启用——本端点不自动启用",
+    }
+    if drift:
+        _write_job(root, request_id, {**_read_job(root, request_id),
+                                      "state": "written_unverified", "receipt": receipt})
+        store.consume(preview_id)   # CAS 已执行——消费标记置位（N1）
+        return 409, {"error": "post_write_drift",
+                     "issues": ["写入后核对漂移——请人工核对（status 端点可查）"]}
+
+    final = _read_job(root, request_id)
+    final["state"] = "applied"
+    final["after"] = {"profiles": {"revision": new_rev,
+                                   "digest": after["digests"]["profiles"]},
+                      "bindings": {"revision": after["revisions"]["bindings"],
+                                   "digest": after["digests"]["bindings"]},
+                      "keys": {"revision": after["revisions"]["keys"],
+                               "digest": after["digests"]["keys"]}}
+    final["receipt"] = receipt
+    _write_job(root, request_id, final)
+    store.consume(preview_id)
+    return 200, receipt
+
+
+def status_request(root, request_id: str):
+    """断线判定（M5②只比 profiles 域）：盘上 pending 按规则现算。"""
+    if not isinstance(request_id, str) or not _IMPORT_REQUEST_ID_RE.fullmatch(request_id):
+        return 400, {"error": "invalid_request", "issues": ["request_id 非法"]}
+    job = _read_job(root, request_id)
+    if job is None:
+        return 200, {"request_id": request_id, "state": "unknown", "applied": False}
+    state = job.get("state")
+    if state == "pending":
+        cur = _domain_state(root)
+        d = config._content_digest(cur["profiles_map"])
+        if d == job["before"]["profiles_digest"] and \
+                cur["revisions"]["profiles"] == job["before"]["profiles_revision"]:
+            state = "failed_no_write"
+        elif d == job["expected"]["profiles_digest"] and \
+                cur["revisions"]["profiles"] == job["expected"]["profiles_revision"]:
+            state = "applied"
+        else:
+            state = "pending_reconcile"   # 禁自动重放——人工核对
+        if state != "pending":
+            job = {**job, "state": state}
+            _write_job(root, request_id, job)
+    return 200, {"request_id": request_id, "state": state,
+                 "applied": state in ("applied", "restored"),
+                 "revisions": (job.get("receipt") or {}).get("revisions")
+                 or job.get("after") and {k: v.get("revision") if isinstance(v, dict) else v
+                                          for k, v in job["after"].items()}}
+
+
+def restore_request(root, payload):
+    """导入恢复（P3；M4①②③④）。锁内调用。"""
+    if not isinstance(payload, dict):
+        return 400, {"error": "invalid_request", "issues": ["请求体必须为对象"]}
+    request_id = payload.get("request_id")
+    if not isinstance(request_id, str) or not _IMPORT_REQUEST_ID_RE.fullmatch(request_id):
+        return 400, {"error": "invalid_request", "issues": ["request_id 非法"]}
+    job = _read_job(root, request_id)
+    if job is None:
+        return 404, {"error": "not_found", "issues": ["无此导入任务记录"]}
+    # M4①：restored 幂等短路第一分支
+    if job.get("state") == "restored":
+        return 200, job.get("restore_receipt") or {
+            "request_id": request_id, "result": "restored"}
+    if job.get("state") != "applied":
+        return 400, {"error": "not_reconciled",
+                     "issues": [f"任务非 applied 态（{job.get('state')}）——禁止自动恢复，请人工核对"]}
+    if _maintenance_pending(root):
+        return 503, {"error": "maintenance", "issues": ["升级维护期，禁止写入"]}
+    cur = _domain_state(root)
+    # M4②：bindings/keys 先比（S3-5 三域核对）
+    after = job.get("after") or {}
+    for dom in ("bindings", "keys"):
+        rec = after.get(dom) or {}
+        if rec.get("digest") != cur["digests"][dom] or \
+                rec.get("revision") != cur["revisions"][dom]:
+            return 409, {"error": "edited_since_apply",
+                         "issues": [f"{dom} 在应用后已被编辑——禁止自动恢复"]}
+    # 恢复前 profiles 后续编辑比对
+    if cur["digests"]["profiles"] != (after.get("profiles") or {}).get("digest") or \
+            cur["revisions"]["profiles"] != (after.get("profiles") or {}).get("revision"):
+        return 409, {"error": "edited_since_apply",
+                     "issues": ["profiles 在应用后已被编辑——禁止自动恢复（冲突需人工处置）"]}
+    before_p = _job_path(root, request_id).parent / f"{request_id}.before.json"
+    if not before_p.exists():
+        return 409, {"error": "recoverable_missing",
+                     "issues": ["应用前恢复点文件缺失——请人工核对"]}
+    before = config._read_json(before_p)
+    try:
+        new_rev = config.write_profiles(root, before["profiles"],
+                                        expected_revision=cur["revisions"]["profiles"])
+    except config.RevisionConflict:
+        return 409, {"error": "revision_conflict",
+                     "issues": ["基线 revision 已变化——请人工核对"]}
+    post = _domain_state(root)
+    receipt = {"request_id": request_id, "result": "restored",
+               "revisions": post["revisions"]}
+    drift = post["digests"]["bindings"] != cur["digests"]["bindings"] or \
+        post["digests"]["keys"] != cur["digests"]["keys"]
+    job["state"] = "written_unverified" if drift else "restored"
+    job["restore_receipt"] = receipt
+    _write_job(root, request_id, job)
+    if drift:
+        return 409, {"error": "post_restore_drift",
+                     "issues": ["恢复后核对漂移——请人工核对（state=written_unverified）"]}
+    return 200, receipt

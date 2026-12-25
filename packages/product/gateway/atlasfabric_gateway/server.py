@@ -70,8 +70,11 @@ from .config_handlers import (  # Q12 T1：配置域搬移（mixin+校验器回�
     _validate_bindings,
     _validate_keys,
     _validate_profiles,
+    apply_request,
     preview_compute,
     preview_parse,
+    restore_request,
+    status_request,
 )
 from .cloud_handlers import (  # P0-3 T3：云端域搬移（mixin+符号回流）
     ANTHROPIC_MESSAGES,
@@ -854,6 +857,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 presets = cloud_mod.load_presets(root)
                 self._json(200, {"presets": [dict(p, id=pid, model_count=len(p.get("models") or {}))
                                              for pid, p in presets.items()]})
+            elif path == "/admin/config/import/status":
+                # S3：导入任务状态——本机授权；断线三分支只比 profiles 域
+                # （M5②）；不暴露原文件内容；no-store。
+                if not self._guard_local():
+                    return
+                qs = urlsplit(self.path).query
+                rid = dict(pair.split("=", 1) for pair in qs.split("&") if "=" in pair).get(
+                    "request_id", "")
+                with _ADMIN_WRITE_LOCK:
+                    code, body = status_request(root, rid)
+                self._json(code, body, headers={"Cache-Control": "no-store"})
             elif path == "/admin/config/version":
                 # 块1 T4：轻量版本端点——前台轮询「版本没变不取正文」的基础；
                 # 只含实例标识与三域 revision，无任何秘密。
@@ -1388,6 +1402,35 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         store=_import_previews,
                         instance=_instance_id,
                     )
+                self._json(code, body, headers={"Cache-Control": "no-store"})
+            elif path == "/admin/config/import/apply":
+                # S3（FR-26）：导入应用——锁内第一步幂等回执（M1）；锁内只调
+                # 不持锁纯函数 config.write_profiles（M2 防死锁）；CAS 只写
+                # profiles；写后 bindings/keys 核对 drift→written_unverified。
+                if not self._guard_local():
+                    return
+                try:
+                    payload = json.loads(self._read_body())
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid_json"})
+                    return
+                with _ADMIN_WRITE_LOCK:
+                    code, body = apply_request(root, payload,
+                                               store=_import_previews)
+                self._json(code, body, headers={"Cache-Control": "no-store"})
+            elif path == "/admin/config/import/restore":
+                # S3：导入恢复——独立语义（不复用整代 /admin/config/restore）；
+                # restored 幂等第一分支；bindings/keys 先比 409 零写（M4②）；
+                # 只对 profiles 以新 revision 提交旧内容（7→8→9，AC-26a）。
+                if not self._guard_local():
+                    return
+                try:
+                    payload = json.loads(self._read_body())
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid_json"})
+                    return
+                with _ADMIN_WRITE_LOCK:
+                    code, body = restore_request(root, payload)
                 self._json(code, body, headers={"Cache-Control": "no-store"})
             elif path == "/admin/config/diff":
                 # Q09 T2：只读差异预览——body {local, other}（两份脱敏导出形）
