@@ -169,3 +169,50 @@ describe("W1 useFaceQuery（Mac 终审钉 N1）", () => {
     expect(window.location.hash).toBe("#/usage?window=day");
   });
 });
+
+describe("W2 useFaceQuery 重复键（M-1，:41 差一钉）", () => {
+  it("?window=day&window=month → 回默认并清理地址", () => {
+    window.location.hash = "#/usage?window=day&window=month";
+    const { result } = renderHook(() => useFaceQuery({
+      window: ["24h", "day", "month"] as const }));
+    expect(result.current[0].window).toBe("24h");
+    expect(window.location.hash).toBe("#/usage");
+  });
+});
+
+// W2-2（AC-22/:42）：按历史项内存态——goBack 保选中行 / reload 不恢复两例分测。
+import { useEntryState, resetEntryCacheForTest, tagNewHistoryEntry } from "./entryState";
+
+describe("W2 useEntryState 按历史项内存态", () => {
+  afterEach(() => resetEntryCacheForTest());
+
+  it("goBack 命中原历史项 → 选中行读回（AC-22）", () => {
+    window.location.hash = "#/usage";
+    tagNewHistoryEntry();
+    const { result } = renderHook(() => useEntryState<string | null>("sel", null));
+    act(() => { result.current[1]("fabric-a"); });
+    expect(result.current[0]).toBe("fabric-a");
+    // 模拟前进到新历史项再返回：回填 entry1 身份 + popstate
+    const entry1 = (window.history.state as { afEntry?: string }).afEntry;
+    act(() => {
+      window.history.replaceState({ afEntry: "e999" }, "");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(result.current[0]).toBeNull();      // 新历史项无载荷=初始
+    act(() => {
+      window.history.replaceState({ afEntry: entry1 }, "");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(result.current[0]).toBe("fabric-a"); // goBack 读回
+  });
+
+  it("reload（载荷缓存清空）→ 不恢复选中行（:42 只恢复白名单筛选）", () => {
+    window.location.hash = "#/usage";
+    tagNewHistoryEntry();
+    const { result } = renderHook(() => useEntryState<string | null>("sel", null));
+    act(() => { result.current[1]("fabric-a"); });
+    resetEntryCacheForTest();                  // 模拟 reload 内存清空
+    act(() => { window.dispatchEvent(new PopStateEvent("popstate")); });
+    expect(result.current[0]).toBeNull();
+  });
+});

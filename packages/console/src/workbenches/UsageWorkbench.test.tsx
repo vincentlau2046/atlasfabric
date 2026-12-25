@@ -367,3 +367,21 @@ describe("C3 成本核对（FR-20，0.1.59）", () => {
     expect(seen).toContain("24h");
   });
 });
+
+// W2-1（FR-22/AC-22）：outcome 筛选——实际尝试区只发既有读面，failed=error 列。
+describe("W2 outcome 筛选", () => {
+  it("仅失败：过滤出 error/status>=400 行（URL 同步 outcome=failed）", async () => {
+    stubAll();
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByTestId("usage-outcome-seg");
+    await user.click(screen.getByTestId("usage-outcome-failed"));
+    await waitFor(() =>
+      expect(window.location.hash).toContain("outcome=failed"));
+    // REQUEST_ROWS 单行 status=200 无 error → 全部被滤掉 → 空表提示
+    expect(screen.getByText("窗口内暂无请求。")).toBeInTheDocument();
+    await user.click(screen.getByTestId("usage-outcome-clear"));
+    await waitFor(() =>
+      expect(window.location.hash).not.toContain("outcome"));
+  });
+});

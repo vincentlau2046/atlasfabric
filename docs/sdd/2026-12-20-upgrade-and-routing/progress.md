@@ -220,3 +220,12 @@ C3 聚合直和：EUR 0.00098（unset）；USD 0.002、unknown=1、阈值 0.003 
 ### 0.1.60 发布回执（vince-pc，2026-12-25）
 
 实现 PR #223（W1 第一件）→ 续件 PR #224（五提交：usage 六态采用+sequenceGate/pools health 接 URL/useFaceQuery effect 化/theme 语义刻度/Drawer 焦点恢复修复+AC-21 走查 80/80；双票=整体层通过+Mac 终审通过）→ 发版 PR #225（`df99f09`→合并 `ed96e17`）。tag `v0.1.60`@`ed96e17`；GitHub Release 公开（isDraft=false；asset 60673551B）；**合并点重建三值逐字一致**（full `1ab91f76…caaf6a` / tar 层 `35c70dbd…2fa3d1` / 60673551B）。publish.yml run `51720523875` success（显式 dispatch+钉 run id）。RELEASE-PROBE：①②④实质过；③本首次出现**新形态**——直连 tarball URL 持续 404（5 试）而 npm 客户端安装路径通（隔离装机 doctor 0.1.60），字节等价改证=**registry dist.integrity 与本地构建件 sha512-base64 逐字比对成立**（npm 客户端装包即按 integrity 校验，等价于原件验收；404=CDN 边缘缓存噪声）。vince-pc 生产随升 0.1.59→0.1.60 全验：installed=running=0.1.60、healthz ok、console 200。**W1 收束**——W2（0.1.61 · console-observe 观测与诊断）按用户指示随即开工。
+
+## 2026-12-25 W2 · T-22 观测与诊断（0.1.61 实现，vince-pc）
+
+分支 `console-observe`（基点 ed96e17；console 域实现线）。**迁前审视**：纯控制台面消费既有读面（/api/requests、/admin/pools/dry-run），**gateway 零改动**（D2）→ 不关自动切换。整体层简报票=同意开工（W2-1 数据载体/W2-2 Important 两义分名与历史项内存态/①②③裁+M-1/M-2/W2-3）；Mac 交接面前审=同意开工六钉。
+
+- **七步全落**：M-1 重复键差一钉（:41）；W2-2 entryState（history.state 身份+内存 Map 载荷——goBack 保选中行/reload 不恢复两例分测，AC-22 与 :42 各自钉住）；W2-1 outcome 筛选实际尝试区（face 白名单 outcome=all|failed，:41 首批示例值域，failed=既有 error 面不引入新值域；gateway 零改）；来源徽章 SourceBadge 三源（estimate 必带「按当前价目」、live 未测=待探测）；DryRunPreview 零增量钉（连续 3 次预览请求清单零推理路径）；M-2 清除筛选（本页）钮；W2-3 sequenceGate 清退（无消费方死代码）。
+- **裁决分歧处置（Mac 终审）**：W2-3 清退接受——迟到写隔离由 keyed query 结构天然承担；**随行义务**：O1 [收口件] 迟到覆盖不变量行为钉（慢 day 响应迟到 resolve→视图仍 24h 数据）；O2 [发布链条件] 0.1.61 CHANGELOG 记 sequenceGate 移除注记（0.1.60 曾列交付面，删除留痕）；O3 [已落] W1-M1 终态=「清退非消费」+迟到写隔离结构性论证入账（本节即证）。
+- **W2 续件义务清单（Mac 终审原文入账，收口件前置）**：①AC-22 全路径 e2e 走查 ②回返焦点兜底「原行消失时聚焦列表标题」（钉 A）③SourceBadge 消费落位=pool 采样时间+usage 三源标注（at 取**响应体时间戳**非本地时钟）④O1 行为钉 ⑤滚动保形断言。Minor：pool_summary 强转改类型引用（schema 入位后）。
+- **测试**：console 全量 446 passed、tsc 净、lint 0 error；CI 四项绿。双票：整体层通过（首件可合，AC-22 e2e 与下钻入口归续件）+Mac 交接面同意合入（对码 10 文件+255/-53）。
