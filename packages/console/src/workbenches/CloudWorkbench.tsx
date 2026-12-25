@@ -445,15 +445,14 @@ function ProviderDetail({ provider, quota, onDeleted }: {
     let v: Awaited<ReturnType<typeof postProviderUpdate>> | { kind: "network"; message: string };
     try {
       v = await postProviderUpdate(name, fp, changes);
-    } catch (e) {
-      v = { kind: "network", message: apiErrorMessage(e) };
     } finally {
       setPending(false);
     }
-    if (v.kind === "network") {
-      // W3（P4）：网络类失败 → 待核验四分类读回（只读，禁止自动重发）
+    if (v.kind === "error" && (v.status === null || v.status === undefined || v.status >= 500)) {
+      // W3（P4）：网络类（status=null，请求未抵网关）或 5xx（已抵可能已写入）
+      // → 待核验四分类读回（只读，禁止自动重发）
       const outcome = await guard.verifyWrite(lockKey, "保存", readbackVerify);
-      setNote(`网络错误：${v.message}——${cloudVerifyNote(outcome)}`);
+      setNote(`失败：${v.message}——${cloudVerifyNote(outcome)}`);
       guard.release(lockKey);
       return;
     }

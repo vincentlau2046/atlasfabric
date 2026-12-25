@@ -424,7 +424,9 @@ export type UpdateResult =
   | { kind: "ok" }
   | { kind: "conflict" }
   | { kind: "probe"; message: string }
-  | { kind: "error"; message: string };
+  /** W3（P4）：error 附 status 供待核验分流——status=null=网络类（请求未抵
+   *  网关）；status>=500=已抵网关可能已写入。两者均应进四分类读回。 */
+  | { kind: "error"; message: string; status?: number | null };
 
 const PROBE_ERRORS = new Set([
   "probe_failed",
@@ -450,7 +452,7 @@ export async function postProviderUpdate(
     data = (r.data ?? null) as Record<string, unknown> | null;
   } catch (e) {
     if (!(e instanceof ApiError)) {
-      return { kind: "error", message: (e as Error)?.message || String(e) };
+      return { kind: "error", status: null, message: (e as Error)?.message || String(e) };
     }
     status = e.status;
     data = tryParseBody(e.body);
@@ -465,7 +467,7 @@ export async function postProviderUpdate(
     const why =
       (data && ((typeof data.detail === "string" && data.detail) ||
                  (typeof data.error === "string" && data.error))) || `HTTP ${status}`;
-    return { kind: "error", message: why };
+    return { kind: "error", status, message: why };
   }
   return { kind: "ok" };
 }
