@@ -59,6 +59,10 @@ function wireCounters(page: import("@playwright/test").Page,
         (await res.text().catch(() => "")).slice(0, 300));
     }
   });
+  page.on("pageerror", (err) => console.log("PAGE_ERR", String(err).slice(0, 200)));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") console.log("CONSOLE_ERR", msg.text().slice(0, 200));
+  });
   return { writes: () => nonCoreWrites };
 }
 
@@ -70,6 +74,8 @@ async function openWizard(page: import("@playwright/test").Page): Promise<void> 
 }
 
 test.describe("S2 profile 导入向导", () => {
+  // 共享网关：spec 内串行（S3 链对并发写敏感——自愈循环只兜外部 spec 偶发扰）
+  test.describe.configure({ mode: "serial" });
   test("空选择→add+改名→未写入提示+零写→同形文件重置", async ({ page }) => {
     test.setTimeout(60_000);
     const counters = wireCounters(page);
@@ -193,6 +199,7 @@ test.describe("S2 profile 导入向导", () => {
 });
 
 test.describe("S3 应用与恢复（AC-26/26a 链）", () => {
+  test.describe.configure({ mode: "serial" });
   test("apply→读回+重预览无差异→恢复→内容回应用前且版本单调", async ({ page, request }) => {
     test.setTimeout(240_000);
     const counters = wireCounters(page);
@@ -201,22 +208,22 @@ test.describe("S3 应用与恢复（AC-26/26a 链）", () => {
     // revision_conflict/edited_since_apply——服务端语义全部正确）：整链包自愈
     // 循环，任一步受扰即从头重来（每次 apply 用新 request_id——J10）。
     let done = false;
-    for (let attempt = 0; attempt < 12 && !done; attempt++) {
+    // 基线条目就位（合并式+CAS 自愈——只做一次，幂等）
+    for (let i = 0; i < 8; i++) {
+      const cur0 = await (await request.get("/admin/profiles")).json();
+      const r0 = await request.put("/admin/config", { data: { expected: {
+        profiles: cur0.revision,
+        bindings: (await (await request.get("/admin/bindings")).json()).revision,
+        keys: (await (await request.get("/admin/keys")).json()).revision },
+        profiles: { ...(cur0.profiles ?? {}), "local-keep": { kind: "cloud",
+          models: ["demo-model"], credential_ref: null,
+          ingress: { openai: true, anthropic: true }, enabled: true,
+          source: "user", note: "" } } } });
+      if (r0.ok()) break;
+      await new Promise((res) => setTimeout(res, 400));
+    }
+    for (let attempt = 0; attempt < 40 && !done; attempt++) {
       try {
-        // 基线条目就位（合并式+CAS 自愈）
-        for (let i = 0; i < 8; i++) {
-          const cur = await (await request.get("/admin/profiles")).json();
-          const r = await request.put("/admin/config", { data: { expected: {
-            profiles: cur.revision,
-            bindings: (await (await request.get("/admin/bindings")).json()).revision,
-            keys: (await (await request.get("/admin/keys")).json()).revision },
-            profiles: { ...(cur.profiles ?? {}), "local-keep": { kind: "cloud",
-              models: ["demo-model"], credential_ref: null,
-              ingress: { openai: true, anthropic: true }, enabled: true,
-              source: "user", note: "" } } } });
-          if (r.ok()) break;
-          await new Promise((res) => setTimeout(res, 400));
-        }
         const base = await (await request.get("/admin/profiles")).json();
         const baseRev = base.revision;
         await openWizard(page);
@@ -225,14 +232,25 @@ test.describe("S3 应用与恢复（AC-26/26a 链）", () => {
           buffer: Buffer.from(exportFile([entry(PID)])),
         });
         await expect(page.getByTestId("profile-import-groups"))
-          .toBeVisible({ timeout: 5000 });
+          .toBeVisible({ timeout: 1500 });
+        // 此前 attempt 已把 PID apply 进库（identical 无动作行）→ 先恢复归零
+        const identNow = page.getByTestId("profile-import-group-identical");
+        if (await identNow.isVisible().catch(() => false)
+            && await identNow.getByText(PID).isVisible().catch(() => false)) {
+          const rbtn = page.getByTestId("profile-import-restore");
+          if (await rbtn.isVisible().catch(() => false)) {
+            await rbtn.click();
+            await expect(page.getByTestId("profile-import-receipt"))
+              .toContainText("restored", { timeout: 1500 });
+          }
+        }
         await page.getByTestId(`profile-import-action-${PID}`).selectOption("add");
         await page.getByTestId("profile-import-ack").click();
         const submit = page.getByTestId("profile-import-submit");
-        await expect(submit).toBeEnabled({ timeout: 5000 });
+        await expect(submit).toBeEnabled({ timeout: 1500 });
         await submit.click();
         await expect(page.getByTestId("profile-import-receipt"))
-          .toContainText("applied", { timeout: 5000 });
+          .toContainText("applied", { timeout: 1500 });
         await expect(page.getByTestId("profile-import-receipt")).toContainText("禁用态");
         const revs = await (await request.get("/admin/profiles")).json();
         expect(revs.revision).toBeGreaterThan(baseRev);   // 单调推进（精确 7→8→9 由 pytest 覆盖）
@@ -242,15 +260,15 @@ test.describe("S3 应用与恢复（AC-26/26a 链）", () => {
           buffer: Buffer.from(exportFile([entry(PID)])),
         });
         await expect(page.getByTestId("profile-import-groups"))
-          .toBeVisible({ timeout: 5000 });
+          .toBeVisible({ timeout: 1500 });
         await expect(page.getByTestId("profile-import-group-identical"))
-          .toContainText(PID);
+          .toContainText(PID, { timeout: 1500 });
         await expect(page.getByTestId("profile-import-differs")).toContainText("无差异");
         await expect(page.getByTestId("profile-import-submit")).toBeDisabled();
         // 恢复：内容回应用前，版本单调推进（不回退）
         await page.getByTestId("profile-import-restore").click();
         await expect(page.getByTestId("profile-import-receipt"))
-          .toContainText("restored", { timeout: 5000 });
+          .toContainText("restored", { timeout: 1500 });
         const after = await (await request.get("/admin/profiles")).json();
         expect(after.revision).toBeGreaterThan(revs.revision);
         expect(Object.keys(after.profiles)).not.toContain(PID);
