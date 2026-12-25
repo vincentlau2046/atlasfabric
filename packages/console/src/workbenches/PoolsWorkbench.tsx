@@ -1,6 +1,7 @@
 import { PoolEditorPanel, type PoolEditorDraft } from "./pools/PoolEditorPanel";
 // 首页快捷操作即时应用。编辑从打开时的版本保存，接入与测试不修改配置。
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { SourceBadge } from "../shell/SourceBadge";
 import { useFaceQuery } from "../shell/HashRouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge, Card, Drawer } from "@atlaswork/ui-kit";
@@ -82,13 +83,19 @@ export function PoolHealthStrip({ name, health, statusError, dataUpdatedAt }: {
   }
   if (!health) {
     return <p className="af-sb__hint af-product__muted" role="status"
-      data-testid={`pools-health-missing-${name}`}>暂无健康数据（运行网关未提供投影）。</p>;
+      data-testid={`pools-health-missing-${name}`}>
+      暂无健康数据（运行网关未提供投影）。
+      <SourceBadge source="live" missing />
+    </p>;
   }
   const elapsed = Math.max(0, Date.now() - dataUpdatedAt);
   const entries = Object.entries(health.candidates);
   return (
     <div className="af-sb__hint" data-testid={`pool-health-strip-${name}`}
       aria-label={`池 ${name} 候选健康状态`}>
+      {/* W2 续件③：live 徽章——at 取**响应体 observed_at**（非本地时钟） */}
+      <SourceBadge source="live"
+        at={new Date(health.observed_at).toISOString()} />
       <span className="af-product__muted">
         健康（可选 {health.summary?.openai?.available ?? "?"}/
         {health.summary?.openai?.total ?? "?"} · 观察于{" "}
@@ -183,6 +190,14 @@ export function PoolsWorkbench() {
   const setDegradedOnly = (on: boolean) =>
     patchFace({ health: on ? "cooling" : "all" });
   const [drawerPool, setDrawerPool] = useState<string | null>(null);
+  const listTitleRef = useRef<HTMLHeadingElement | null>(null);
+  // W2 续件②（判据表 status 行）：抽屉关闭后焦点回触发钮；原行消失（被筛
+  // 选/删除）时恢复落空 → 兜底聚焦列表标题（不落 body）。
+  useEffect(() => {
+    if (drawerPool === null && document.activeElement === document.body) {
+      listTitleRef.current?.focus();
+    }
+  }, [drawerPool]);
   const [verdict, setVerdict] = useState<PoolsMutationVerdict | null>(null);
   const [dryruns, setDryruns] = useState<Record<string, (DryRunResult | null)[]> | null>(null);
   // 0.1.29 F03：默认展开完整配置队列 + 一键可服务清单（发现接口不替代队列）
@@ -389,6 +404,11 @@ export function PoolsWorkbench() {
           <button type="button" className="af-btn af-btn--primary" disabled={!poolsQ.data}
             onClick={() => beginEdit()}>新建模型池</button></>}
       >
+        {/* W2 续件②：列表标题锚——抽屉关闭焦点兜底目标（原行消失时聚焦此处） */}
+        <h3 ref={listTitleRef} tabIndex={-1} data-testid="pools-list-title"
+          style={{ position: "absolute", left: -9999, margin: 0 }} aria-hidden="true">
+          池列表
+        </h3>
         <div className="af-sb__toolbar">
           <input
             className="af-input"
