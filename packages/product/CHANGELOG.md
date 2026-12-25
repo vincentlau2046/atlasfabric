@@ -2,6 +2,37 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.64（2026-12-26）（S1 profile 导出）
+
+### 新增
+- **Profiles 导出卡（Settings 高级折叠区，#236）**：
+  - 导出文件形 `atlasfabric_profile_export` v1：五顶层键（atlasfabric_profile_export=
+    1/schema_version/source_version/exported_at/profiles），profile 条目码元排序；
+    `source_version` 记导出源实例版本（phase-5 原名回齐）。
+  - 单读快照同源：挂载即一次 GET /admin/profiles，导出零二次 fetch（e2e 页级
+    零写取证=全局非 GET 请求计数为 0）；勾选→模型清单+排除说明固定文案
+    （排除键不回显值）。
+  - 限值硬校验：TextEncoder UTF-8 字节计（非字符串长度）1 MiB 上限+500 条目
+    上限，超限 role=alert 且不派发下载；对象 URL 用后延时回收。
+  - 排除键：credential_ref/ingress/enabled/source/note/default_route 及地址形
+    键不入导出（脱敏域与 phase-5 设计一致）。
+  - 导入校验器严格拒分向（S3 应用侧共用）：组装器对不识别 kind 跳过并记
+    excluded，校验器对非法文件严格拒——五顶层键白名单/ID 规则+重复 ID 大小写
+    折叠/条目级白名单/models 非空+同条目重复拒+fabric- 保留前缀拒/空集拒/
+    `atlasfabric_export` 旧名互斥；同名模型同条目 models 数组合法（D4）。
+- **pools e2e 结构修复（S1 实测显形）**：种子单写者化（种子 PUT 归 light-desktop，
+  他项目只读轮询 ≤25s）+写链移专属写池 `fabric-edit`（池名必须 fabric- 起头+
+  enabled 必填两网关约定实证记入注释；fabric-web 全程所有项目只读——写用例与
+  他项目断言零竞态）+F03 在专属池上 editSaveOnce（超时先 reload 查目标序——
+  cand-down 非幂等防多移一位）+F03a 原严格序断言一字不改复原。
+
+### 兼容
+- gateway 零改动（导出走既有只读端点）；console vitest 496、tsc/lint 净、
+  e2e 248/248（冷空 root 两轮复跑实证）；两端评审（整体层方案 v1.1 六钉+
+  实现票 M1-M4+终核通过；Mac 交接面终审+终头票+新 head 双快核放行，均同意合入）。
+- D7 跨机配置可移植裁决落台账：同步方式=手动文件交换；部署事实单向 Mac→Linux；
+  收窄边界三条款（真实跨机验收单向/合成双向注入用例保留/phase-5 表述注记收窄）。
+
 ## 0.1.63（2026-12-25）（W3 配置与操作）
 
 ### 新增
