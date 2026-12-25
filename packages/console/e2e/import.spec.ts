@@ -33,6 +33,13 @@ test.describe("S2 profile 导入向导", () => {
       if (req.url().includes("/admin/config/import/preview")) return;  // 豁免自身
       nonPreviewWrites += 1;
     });
+    // 闪败取证：preview 4xx/5xx 时打印状态+响应体（issues 进 report）
+    page.on("response", async (res) => {
+      if (res.url().includes("/admin/config/import/preview") && res.status() >= 400) {
+        console.log("PREVIEW_FAIL", res.status(),
+          (await res.text().catch(() => "")).slice(0, 300));
+      }
+    });
 
     await page.goto("/#/settings");
     await page.getByTestId(ADVANCED_TOGGLE).click();

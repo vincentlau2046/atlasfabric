@@ -123,7 +123,9 @@ describe("ProfileImportCard", () => {
     fireEvent.change(screen.getByTestId("profile-import-action-synth-add"),
       { target: { value: "add" } });                           // ②挂起
     fireEvent.change(screen.getByTestId("profile-import-action-synth-add"),
-      { target: { value: "rename" } });                        // ③即时回
+      { target: { value: "rename" } });                        // 空 rename_to 不派发
+    fireEvent.change(screen.getByTestId("profile-import-rename-synth-add"),
+      { target: { value: "synth-a2" } });                      // ③即时回
     await waitFor(() => expect(
       screen.getByTestId("profile-import-rename-synth-add")).toBeTruthy());
     resolveSecond({ data: previewPayload() });                 // ②迟到 resolve
@@ -131,6 +133,24 @@ describe("ProfileImportCard", () => {
     // 迟到的 differs=false 不得覆盖：改名输入框仍在（行态保持最新 seq）
     expect(screen.getByTestId("profile-import-rename-synth-add")).toBeTruthy();
     expect(screen.queryByTestId("profile-import-alert")).toBeNull();
+  });
+
+  it("选改名（空 rename_to）不派发预览；填入后重发带合法 rename_to", async () => {
+    apiFetchMock.mockResolvedValue({ data: previewPayload() });
+    render(<ProfileImportCard />);
+    pickFile(VALID_FILE);
+    await waitFor(() => expect(screen.getByTestId("profile-import-groups")).toBeTruthy());
+    const callsAfterPick = apiFetchMock.mock.calls.length;
+    fireEvent.change(screen.getByTestId("profile-import-action-synth-add"),
+      { target: { value: "rename" } });
+    expect(screen.getByTestId("profile-import-rename-synth-add")).toBeTruthy();
+    expect(apiFetchMock.mock.calls.length).toBe(callsAfterPick);   // 空值不触网
+    fireEvent.change(screen.getByTestId("profile-import-rename-synth-add"),
+      { target: { value: "synth-renamed" } });
+    await waitFor(() => expect(apiFetchMock.mock.calls.length).toBe(callsAfterPick + 1));
+    const last = apiFetchMock.mock.calls.at(-1)!;
+    expect((last[1] as { json: { selections: { action: string; rename_to?: string }[] } })
+      .json.selections).toEqual([{ id: "synth-add", action: "rename", rename_to: "synth-renamed" }]);
   });
 
   it("换文件重置选择并自动重预览（selections 回空）", async () => {

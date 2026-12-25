@@ -109,6 +109,10 @@ export function ProfileImportCard() {
     if (lastFileText == null) return;
     const merged = { ...rows, [id]: next };
     setRows(merged);
+    // rename_to 为空不派发预览（空值是非法 profile id——服务端必 400 且
+    // 失败会卸载分组区，令进行中的 fill 死等元素；空值只存本地行态，
+    // 待填入合法 id 再重发。全量并行负载会放大此窗口——2026-12-26 实发）。
+    if (next.action === "rename" && next.renameTo.trim() === "") return;
     await runPreview(lastFileText, merged);   // 每次变更即重发（seq 闸防吞）
   }, [rows, lastFileText, runPreview]);
 
