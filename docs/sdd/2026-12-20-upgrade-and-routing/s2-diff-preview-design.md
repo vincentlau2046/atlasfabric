@@ -41,7 +41,7 @@
 | `blocked` | 同 id 但 kind 不同，或本机 `source=="builtin"`（受保护内置） | `keep`/`rename`（禁原位替换） |
 | `local_only` | 本机有、文件无 | 无（原样保留展示——**不构成删除指令**） |
 
-- **悬空依赖源（S2-P2 硬纠偏）**：bindings 实码只绑 URL→profile ID（**无 models 字段，不引用模型**）；真正引用模型的是 **pools 中 `kind=="profile"` 候选**：`c["profile"]==pid and c["model"] in removed_models`（字段名 `model`，config.py:415-427）；候选自身 `enabled=true` 时阻断该替换（口径写死：启用中候选引用被删模型=悬空，禁替换）。
+- **悬空依赖源（S2-P2 硬纠偏）**：bindings 实码只绑 URL→profile ID（**无 models 字段，不引用模型**）；真正引用模型的是 **pools 中 `kind=="profile"` 候选**：`c["profile"]==pid and c["model"] in removed_models`（字段名 `model`，config.py:415-427）；**启用池内**启用候选引用被删模型=悬空（候选 `enabled` 缺省继承池），禁替换。
 - 改名目标新 ID 过全量冲突检查（`profile_id_valid`+`case_collisions`+保留命名空间+与本机及本批改名互撞）；rename_to 已存在入行级禁用+提示（不跳组）。
 - 默认全保留本机（空选择/无差异=`differs=false` 禁用提交）。
 
@@ -82,6 +82,7 @@
 | --- | --- | --- |
 | 默认保留（空选择零变更/提交禁用） | e2e+vitest | differs=false+零写计数（豁免 preview 自身 POST） |
 | 改名碰撞 | pytest+vitest | rename_to 已存在行级禁用+提示 |
+| AC-25a 尾段（同映射再预览无差异——R2 幂等：rename_to 本机已存在同内容非 builtin→skipped_identical 不入变更集；撞不同内容才冲突） | pytest+e2e | 夹具用例（归属 S2——整体层实现票裁定，不依赖 S3 apply） |
 | 缺引用（悬空依赖阻断替换） | pytest+e2e | pools 候选 `model` 引用清单+enabled 阻断 |
 | 取消 | e2e | 离开守卫+零写计数 |
 | 替换影响清单 | pytest+vitest | pools 引用逐条 |

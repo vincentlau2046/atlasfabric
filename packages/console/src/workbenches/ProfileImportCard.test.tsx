@@ -4,13 +4,23 @@
 // 缺口，S1 同款）。
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../api/client";
 import { ProfileImportCard } from "./ProfileImportCard";
 
 const apiFetchMock = vi.fn();
-vi.mock("../api/client", () => ({
-  apiFetch: (...args: unknown[]) => apiFetchMock(...args),
-  apiErrorMessage: (e: unknown) => `ERR:${String(e)}`,
-}));
+vi.mock("../api/client", () => {
+  class ApiError extends Error {
+    constructor(public status: number, message: string, public body?: string) {
+      super(message);
+      this.name = "ApiError";
+    }
+  }
+  return {
+    ApiError,
+    apiFetch: (...args: unknown[]) => apiFetchMock(...args),
+    apiErrorMessage: (e: unknown) => `ERR:${String(e)}`,
+  };
+});
 
 function previewPayload(over: Record<string, unknown> = {}) {
   return {
@@ -151,6 +161,31 @@ describe("ProfileImportCard", () => {
     const last = apiFetchMock.mock.calls.at(-1)!;
     expect((last[1] as { json: { selections: { action: string; rename_to?: string }[] } })
       .json.selections).toEqual([{ id: "synth-add", action: "rename", rename_to: "synth-renamed" }]);
+  });
+
+  it("R3②：预检失败递增 seq——在飞旧 preview 迟到不复活旧分组", async () => {
+    let resolveFirst: (v: { data: unknown }) => void = () => {};
+    apiFetchMock.mockImplementationOnce(
+      () => new Promise((res) => { resolveFirst = res; }));
+    render(<ProfileImportCard />);
+    pickFile(VALID_FILE);                                     // call1 在飞
+    await waitFor(() => expect(screen.getByTestId("profile-import-busy")).toBeTruthy());
+    pickFile("{not json");                                    // 预检失败→seq 递增
+    await waitFor(() => expect(screen.getByTestId("profile-import-alert")).toBeTruthy());
+    resolveFirst({ data: previewPayload() });                 // call1 迟到 resolve
+    await waitFor(() => expect(apiFetchMock.mock.calls.length).toBe(1));
+    expect(screen.queryByTestId("profile-import-groups")).toBeNull();  // 不复活
+  });
+
+  it("R4①：400 首错 issues[0] 明示（字段路径进 alert）", async () => {
+    apiFetchMock.mockRejectedValue(new ApiError(400, "invalid_file",
+      JSON.stringify({ error: "invalid_file",
+        issues: ["selections[synth-add].rename_to: 非法 profile id"] })));
+    render(<ProfileImportCard />);
+    pickFile(VALID_FILE);
+    await waitFor(() => expect(screen.getByTestId("profile-import-alert")).toBeTruthy());
+    expect(screen.getByTestId("profile-import-alert").textContent)
+      .toContain("rename_to");
   });
 
   it("换文件重置选择并自动重预览（selections 回空）", async () => {

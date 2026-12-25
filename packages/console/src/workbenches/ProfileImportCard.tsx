@@ -9,7 +9,7 @@
 // 注册（settings×profile-import 键）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Card } from "@atlaswork/ui-kit";
-import { apiFetch, apiErrorMessage } from "../api/client";
+import { ApiError, apiFetch, apiErrorMessage } from "../api/client";
 import { validateProfileExportFile } from "../lib/profileExport";
 import {
   allowedActions,
@@ -52,6 +52,9 @@ export function ProfileImportCard() {
   const [lastFileText, setLastFileText] = useState<string | null>(null);
   const seqRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // 顺手项（整体层实现票）：行态经 ref 读——updateRow 闭包 rows 会串批。
+  const rowsRef = useRef<Record<string, RowState>>({});
+  rowsRef.current = rows;
 
   // 离开守卫：文件载入即注册脏态（选择状态离开即失）。
   useEffect(() => {
@@ -75,10 +78,20 @@ export function ProfileImportCard() {
       setStale(null);
     } catch (e) {
       if (my !== seqRef.current) return;
-      const msg = apiErrorMessage(e);
-      setAlertMsg(msg.includes("file_too_large") ? "文件超过 1 MiB 上限，整体拒绝。"
-        : msg.includes("integrity_degraded") ? "目标实例完整性异常（corrupted/external_unversioned），拒绝预览——请先在状态页核对。"
-        : `预览失败：${msg}`);
+      let msg = apiErrorMessage(e);
+      // R4①（整体层实现票）：卡片本地解析 ApiError.body——按 error 码分派
+      // 413/完整性专文案；其余 400 以 issues[0]（含字段路径）为首错明示。
+      // 不改共享 apiErrorMessage。
+      if (e instanceof ApiError) {
+        try {
+          const raw = JSON.parse(e.body ?? "") as { error?: string; issues?: string[] };
+          if (raw.error === "file_too_large") msg = "文件超过 1 MiB 上限，整体拒绝。";
+          else if (raw.error === "integrity_degraded") {
+            msg = "目标实例完整性异常（corrupted/external_unversioned），拒绝预览——请先在状态页核对。";
+          } else if (raw.issues?.length) msg = raw.issues[0];
+        } catch { /* 非 JSON body 走原 msg */ }
+      }
+      setAlertMsg(`预览失败：${msg}`);
       setPreview(null);
     } finally {
       if (my === seqRef.current) setPreviewing(false);
@@ -89,15 +102,18 @@ export function ProfileImportCard() {
     // 客户端预检（S1 校验器复用）：失败即短路，零网络。
     const v = validateProfileExportFile(text);
     if (!v.ok) {
+      seqRef.current += 1;   // R3②：在飞旧 preview 迟到不得复活旧分组
       setAlertMsg(`文件校验未过：${v.error ?? "非法文件"}`);
       setFileLoaded(false);
       setPreview(null);
       setRows({});
+      rowsRef.current = {};
       setLastFileText(null);
       return;
     }
     setFileLoaded(true);
     setRows({});          // 换文件=重置空选择（S2-P6）
+    rowsRef.current = {};
     setStale(null);
     setNote(null);
     setAckSource(false);
@@ -107,14 +123,15 @@ export function ProfileImportCard() {
 
   const updateRow = useCallback(async (id: string, next: RowState): Promise<void> => {
     if (lastFileText == null) return;
-    const merged = { ...rows, [id]: next };
+    const merged = { ...rowsRef.current, [id]: next };
+    rowsRef.current = merged;
     setRows(merged);
     // rename_to 为空不派发预览（空值是非法 profile id——服务端必 400 且
     // 失败会卸载分组区，令进行中的 fill 死等元素；空值只存本地行态，
     // 待填入合法 id 再重发。全量并行负载会放大此窗口——2026-12-26 实发）。
     if (next.action === "rename" && next.renameTo.trim() === "") return;
     await runPreview(lastFileText, merged);   // 每次变更即重发（seq 闸防吞）
-  }, [rows, lastFileText, runPreview]);
+  }, [lastFileText, runPreview]);
 
   const repreview = useCallback(async (): Promise<void> => {
     if (lastFileText == null) return;
@@ -281,7 +298,7 @@ export function ProfileImportCard() {
           <div className="af-conn__row">
             <Button data-testid="profile-import-submit" disabled={submitDisabled}
               onClick={onSubmit}>提交应用</Button>
-            <span className="af-sb__hint af-product__muted">
+            <span className="af-sb__hint af-product__muted" data-testid="profile-import-differs">
               {preview.differs ? "有变更待应用。" : "无差异（空选择）——无可提交变更。"}
             </span>
           </div>

@@ -210,6 +210,20 @@ class PreviewFileValidationTest(PreviewBase):
         code, out = _preview(self.gw, _export_file([_entry("synth-add")]))
         self.assertEqual(code, 409, out)
 
+    def test_fabric_model_prefix_rejected_r1(self):
+        # R1：模型标识禁 fabric- 前缀（池命名空间保留，S1 客户端同源）
+        code, out = _preview(self.gw, _export_file(
+            [_entry("synth-p1", models=("fabric-flash",))]))
+        self.assertEqual(code, 400, out)
+        self.assertTrue(any("fabric-" in i for i in out["issues"]))
+
+    def test_bool_marker_rejected_r1(self):
+        # 顺手项：bool 是 int 子类——True 冒充 1 须 type 级拒
+        raw = _export_file([_entry("synth-p1")]).replace(
+            '"atlasfabric_profile_export": 1', '"atlasfabric_profile_export": true')
+        code, out = _preview(self.gw, raw)
+        self.assertEqual(code, 400, out)
+
 
 class PreviewGroupingTest(PreviewBase):
     """②五组静态唯一归属+悬空依赖（pools kind=profile 候选 model 口径）。"""
@@ -240,9 +254,9 @@ class PreviewGroupingTest(PreviewBase):
         self.assertEqual(code, 200, out)
         g = out["groups"]
         self.assertEqual(g["added"], ["synth-add"])
-        self.assertEqual(g["identical"], ["local-a"])
+        self.assertEqual(g["identical"], ["builtin-x", "local-a"])  # R3①：builtin 同内容→identical
         self.assertEqual(g["conflict"], ["conflict-a"])
-        self.assertEqual(sorted(g["blocked"]), ["builtin-x", "local-b"])
+        self.assertEqual(g["blocked"], ["local-b"])   # kind 不同→blocked
         self.assertEqual(g["local_only"], ["local-only-z"])
         # 行级可行性与默认动作
         ca = out["impacts"]["conflict-a"]
@@ -284,6 +298,42 @@ class PreviewGroupingTest(PreviewBase):
             {"id": "conflict-a", "action": "replace"}])
         self.assertEqual(code, 200, out)
         self.assertTrue(out["impacts"]["conflict-a"]["replace_allowed"])
+
+    def test_builtin_identical_not_blocked_r3(self):
+        # R3①：受保护内置对象与本机同 kind/models → identical（非 blocked）
+        _seed_locals(self.gw, {"builtin-x": _local_profile(
+            models=("demo-model",), source="builtin")})
+        raw = _export_file([_entry("builtin-x", models=("demo-model",))])
+        code, out = _preview(self.gw, raw)
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["groups"]["identical"], ["builtin-x"])
+        self.assertNotIn("builtin-x", out["groups"]["blocked"])
+        # 内容不同仍禁原位替换（blocked 二选：保留/改名）
+        raw2 = _export_file([_entry("builtin-x", models=("other-m",))])
+        code, out = _preview(self.gw, raw2)
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["groups"]["blocked"], ["builtin-x"])
+        self.assertFalse(out["impacts"]["builtin-x"]["replace_allowed"])
+
+    def test_rename_idempotent_skip_r2(self):
+        # R2/AC-25a 尾段：本机预置改名后对象（同内容夹具）→ 同映射再预览
+        # 应无差异（skipped_identical+differs=false 禁提交语义）
+        _seed_locals(self.gw, {"dst": _local_profile(models=("synth-model-a",))})
+        raw = _export_file([_entry("synth-add", models=("synth-model-a",))])
+        code, out = _preview(self.gw, raw, selections=[
+            {"id": "synth-add", "action": "rename", "rename_to": "dst"}])
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["skipped_identical"], ["synth-add"])
+        self.assertEqual(out["changeset"], {})
+        self.assertEqual(out["differs"], False)
+
+    def test_rename_conflict_different_content_r2(self):
+        # R2：撞不同内容才冲突
+        _seed_locals(self.gw, {"dst": _local_profile(models=("other-m",))})
+        raw = _export_file([_entry("synth-add", models=("synth-model-a",))])
+        code, out = _preview(self.gw, raw, selections=[
+            {"id": "synth-add", "action": "rename", "rename_to": "dst"}])
+        self.assertEqual(code, 400, out)
 
 
 class PreviewCompletionTest(PreviewBase):

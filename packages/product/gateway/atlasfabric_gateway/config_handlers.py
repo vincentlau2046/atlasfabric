@@ -800,7 +800,9 @@ def preview_parse(payload):
     if unknown:
         return 400, {"error": "invalid_file",
                      "issues": [f"未知顶层键 {sorted(unknown)}（fail-closed 拒收）"]}, None
-    if data.get("atlasfabric_profile_export") != 1:
+    marker = data.get("atlasfabric_profile_export")
+    if type(marker) is not int or marker != 1:
+        # bool 是 int 子类——True 冒充 1 必须 type 级拒（整体层实现票顺手项）
         return 400, {"error": "invalid_file",
                      "issues": ["atlasfabric_profile_export 必须为 1"
                                 "（旧名 atlasfabric_export 不受支持）"]}, None
@@ -854,6 +856,12 @@ def preview_parse(payload):
             return 400, {"error": "invalid_file",
                          "issues": [f"profiles[{i}].models: 条目内重复"
                                     "（S1 对齐 fail-closed）"]}, None
+        if any(m.startswith("fabric-") for m in models):
+            # R1（整体层实现票）：模型标识禁 fabric- 前缀——与 S1 客户端
+            # 校验器同源（池命名空间保留，fail-closed）。
+            return 400, {"error": "invalid_file",
+                         "issues": [f"profiles[{i}].models: 模型标识禁 fabric- 前缀"
+                                    "（池命名空间保留）"]}, None
     return 200, data, hashlib.sha256(file_raw.encode("utf-8")).hexdigest()
 
 
@@ -898,9 +906,10 @@ def preview_compute(parsed, file_sha256, *, meta, integrity, local_profiles,
     """锁内计算（S2-P3）：409 完整性门→五组静态归属→selections 校验与
     处置→changeset+基线校验→标识落表。返回 (code, body)。基线漂移返回
     200+新代（S2-P5：preview 是只读重算，409 留给 S3 apply 锁内重验）。"""
-    # 409 门：仅相关域（本实现读 profiles+pools）corrupted/external_unversioned；
-    # unknown=文件未部署/无基线的正常态（S2-P1：不得挡死新实例）。
-    gate_domains = ("profiles", "pools")
+    # 409 门：仅相关域（本实现读 profiles+bindings+pools）corrupted/
+    # external_unversioned；unknown=文件未部署/无基线的正常态（S2-P1：不得
+    # 挡死新实例）。（R4 顺手项：bindings 入门——changeset 核对引用面）
+    gate_domains = ("profiles", "bindings", "pools")
     bad = {d: integrity.get(d) for d in gate_domains
            if integrity.get(d) in ("corrupted", "external_unversioned")}
     if bad:
@@ -911,6 +920,8 @@ def preview_compute(parsed, file_sha256, *, meta, integrity, local_profiles,
     local_ids = set(local_profiles)
 
     # 五组静态唯一归属（S2-P2：条目落组与用户点击无关；仅比 id/kind/models）
+    # R3①（整体层实现票）：identical 判定先于 builtin——受保护内置对象与本机
+    # 同 kind/models 时属「无差异」而非 blocked（重复导入无差异语义优先）。
     groups = {g: [] for g in _PREVIEW_GROUPS}
     for pid in file_ids:
         entry = file_entries[pid]
@@ -918,11 +929,13 @@ def preview_compute(parsed, file_sha256, *, meta, integrity, local_profiles,
             groups["added"].append(pid)
             continue
         spec = local_profiles[pid]
-        if not isinstance(spec, dict) or spec.get("source") == "builtin" \
-                or spec.get("kind") != entry["kind"]:
-            groups["blocked"].append(pid)   # kind 不同/受保护内置=禁原位替换
-        elif list(spec.get("models") or []) == list(entry["models"]):
-            groups["identical"].append(pid)  # 本机字段差异不计入（P2 口径）
+        if not isinstance(spec, dict):
+            groups["blocked"].append(pid)
+        elif spec.get("kind") == entry["kind"] \
+                and list(spec.get("models") or []) == list(entry["models"]):
+            groups["identical"].append(pid)   # 本机字段差异不计入（P2 口径）
+        elif spec.get("source") == "builtin" or spec.get("kind") != entry["kind"]:
+            groups["blocked"].append(pid)     # kind 不同/受保护内置=禁原位替换
         else:
             groups["conflict"].append(pid)
     groups["local_only"] = sorted(local_ids - file_ids)  # 不构成删除指令
@@ -949,6 +962,7 @@ def preview_compute(parsed, file_sha256, *, meta, integrity, local_profiles,
     seen_sel: set = set()
     rename_targets: set = set()
     renames: dict[str, str] = {}
+    skipped_identical: list[str] = []
     for sel in selections:
         if not isinstance(sel, dict):
             return 400, {"error": "invalid_file",
@@ -976,6 +990,17 @@ def preview_compute(parsed, file_sha256, *, meta, integrity, local_profiles,
             if not isinstance(rid, str) or not config.profile_id_valid(rid):
                 return 400, {"error": "invalid_file",
                              "issues": [f"selections[{pid}].rename_to: 非法 profile id"]}
+            # R2（整体层实现票，AC-25a 尾段幂等规则）：rename_to 本机已存在且
+            # kind/models 与源条目一致（非 builtin）→ 跳过不入 changeset
+            # （重复预览幂等=无差异；撞不同内容才冲突）。phase-5 §AC-25a
+            # 「使用已存在改名后对象的夹具按同一映射再次预览，应无差异」。
+            hit = local_profiles.get(rid)
+            if isinstance(hit, dict) and hit.get("source") != "builtin" \
+                    and hit.get("kind") == file_entries[pid]["kind"] \
+                    and list(hit.get("models") or []) == list(file_entries[pid]["models"]):
+                skipped_identical.append(pid)
+                rename_targets.add(rid)
+                continue
             if rid.lower() in ({p.lower() for p in file_ids}
                                | {p.lower() for p in local_ids}
                                | {r.lower() for r in rename_targets}):
@@ -990,8 +1015,11 @@ def preview_compute(parsed, file_sha256, *, meta, integrity, local_profiles,
 
     # changeset（内存权威对象：替换条目保留本机真实 credential_ref）
     changeset: dict[str, dict] = {}
+    skipped_set = set(skipped_identical)
     for sel in selections:
         pid = sel["id"]
+        if pid in skipped_set:
+            continue   # R2：rename 幂等命中——目标已存在同内容，不入变更集
         action = sel["action"]
         entry = file_entries[pid]
         if action == "add":
@@ -1004,6 +1032,15 @@ def preview_compute(parsed, file_sha256, *, meta, integrity, local_profiles,
     target_map = dict(local_profiles)
     target_map.update(changeset)
     issues = _validate_profiles(target_map)
+    if not issues:
+        # R1（整体层实现票）：合并后全量图过命名空间/大小写互斥（fabric- 保留
+        # 前缀+case collisions）——_validate_profiles 管不到跨条目歧义。
+        amb = config.case_collisions(list(target_map))
+        if amb:
+            issues = [f"case collision: {a}" for a in amb]
+        ns = _fabric_namespace_conflicts(target_map, "profile")
+        if ns:
+            issues = issues + list(ns)
     if issues:
         # 组装后过基线校验器 fail-closed（补全不得产出非法候选）
         return 400, {"error": "invalid_config", "issues": issues}
@@ -1039,6 +1076,7 @@ def preview_compute(parsed, file_sha256, *, meta, integrity, local_profiles,
         "impacts": impacts,
         "changeset": changeset,
         "changeset_issues": [],
+        "skipped_identical": sorted(skipped_identical),
         "differs": differs,
     }
     return 200, body
