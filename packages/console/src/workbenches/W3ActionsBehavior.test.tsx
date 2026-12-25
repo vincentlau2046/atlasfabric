@@ -342,7 +342,7 @@ describe("W3 C3 A1 Settings 脏注册 wiring", () => {
       await act(async () => { fireEvent.change(input, { target: { files: [file] } }); });
       await waitFor(() => expect(isRouteDirty("settings")).toBe(true));   // A1 wiring 钉
     } finally {
-      if (hadText) delete proto.text; else delete proto.text;
+      if (!hadText) delete proto.text;
     }
   });
 });

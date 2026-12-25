@@ -316,7 +316,6 @@ describe("W3 upgrade:submit 双击锁", () => {
       fireEvent.click(screen.getByTestId("upgrade-plan-open"));
       fireEvent.click(await screen.findByTestId("upgrade-confirm-go"));
       await waitFor(() => expect(screen.getByTestId("upgrade-error").textContent).toContain("超时"));
-      // eslint-disable-next-line no-console
       expect(calls.filter((c) => c.path === "/admin/upgrade/jobs" && c.method === "POST").length).toBe(1);
     } finally {
       WRITE_CONFIG.timeoutMs = 15000;

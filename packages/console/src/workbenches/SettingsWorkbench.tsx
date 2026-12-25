@@ -247,10 +247,11 @@ function ConfigBackupCard() {
 
   const state = resolveConfigState({ localDirty: draft != null, remoteChanged: guard.conflict });
   // A1（实现评审）：Settings 脏注册（上传草稿在场=脏——含待比对差异）
+  const draftPresent = draft != null;
   useEffect(() => {
-    setRouteDirty("settings", "draft", draft != null);
+    setRouteDirty("settings", "draft", draftPresent);
     return () => setRouteDirty("settings", "draft", false);
-  }, [draft != null]);
+  }, [draftPresent]);
 
   // 版本晚到补登记：上传瞬间版本查询未就绪（本地端点常态毫秒级，竞态仅
   // 理论）——到位后立即补基线（同一渲染代），草稿基线绝不缺锚。
