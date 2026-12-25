@@ -24,14 +24,16 @@ PREVIEW = "/admin/config/import/preview"
 
 
 def _export_file(profiles, *, source_version="0.1.64",
-                 exported_at="2026-12-26T00:00:00Z", schema_version=1):
-    return json.dumps({
+                 exported_at="2026-12-26T00:00:00Z", schema_version=1, **extra):
+    doc = {
         "atlasfabric_profile_export": 1,
         "schema_version": schema_version,
         "source_version": source_version,
         "exported_at": exported_at,
         "profiles": profiles,
-    })
+    }
+    doc.update(extra)
+    return json.dumps(doc)
 
 
 def _entry(pid, models=("synth-model-a",), kind="cloud"):
@@ -46,7 +48,9 @@ def _local_profile(models=("demo-model",), *, enabled=True, source="user",
 
 
 def _pool(cands=None, *, enabled=True):
-    return {"strategy": "priority_failover", "enabled": enabled,
+    return {"enabled": enabled, "strategy": "priority_failover",
+            "allowed_locations": ["cloud"], "allow_cross_location": False,
+            "max_attempts": 3, "deadline_ms": 60000,
             "candidates": cands if cands is not None else []}
 
 
@@ -56,10 +60,15 @@ def _cand(cid, pid, model, *, enabled=True, priority=0):
 
 
 def _seed_locals(gw, profiles: dict):
-    """写本机 profiles（经基线 PUT 通道，expected 取当前 revision）。"""
-    _, view = http_call(gw.base_url, "GET", "/admin/profiles")
-    body = {"expected_revision": view["revision"], "profiles": profiles}
-    code, out = http_call(gw.base_url, "PUT", "/admin/config", body)
+    """写本机 profiles（经基线三域 CAS 提交通道，expected 取当前 revision）。"""
+    exp = {}
+    for dom, path in (("profiles", "/admin/profiles"),
+                      ("bindings", "/admin/bindings"),
+                      ("keys", "/admin/keys")):
+        _, view = http_call(gw.base_url, "GET", path)
+        exp[dom] = view["revision"]
+    code, out = http_call(gw.base_url, "PUT", "/admin/config",
+                          {"expected": exp, "profiles": profiles})
     assert code == 200, out
 
 
@@ -196,7 +205,7 @@ class PreviewFileValidationTest(PreviewBase):
         # 外部直改内容但保持侧车 revision 不变（external_unversioned）
         pf = config.profiles_path(self.gw.root)
         view = json.loads(pf.read_bytes())
-        view["local-a"]["note"] = "external touch"
+        view["profiles"]["local-a"]["note"] = "external touch"
         pf.write_bytes(json.dumps(view).encode())
         code, out = _preview(self.gw, _export_file([_entry("synth-add")]))
         self.assertEqual(code, 409, out)
@@ -216,19 +225,10 @@ class PreviewGroupingTest(PreviewBase):
             "local-b": _local_profile(models=("demo-model",), kind="cloud"),
             "builtin-x": _local_profile(models=("demo-model",), source="builtin"),
             "local-only-z": _local_profile(models=("demo-model",)),
+            "conflict-a": _local_profile(models=("old-m",)),
         })
 
-    def _file(self):
-        return _export_file([
-            _entry("synth-add"),                                   # added
-            _entry("local-a", models=("demo-model",)),             # identical
-            _entry("local-a2", models=("demo-model",)),            # conflict 本机同名?
-            _entry("local-b", models=("demo-model",), kind="engine"),  # blocked(kind)
-        ])
-
     def test_five_groups_static_assignment(self):
-        # local-a2 本机不存在→added；构造真 conflict：本机有 conflict-a
-        _seed_locals(self.gw, {"conflict-a": _local_profile(models=("old-m",))})
         raw = _export_file([
             _entry("synth-add"),
             _entry("local-a", models=("demo-model",)),
@@ -258,19 +258,24 @@ class PreviewGroupingTest(PreviewBase):
         self.assertNotIn("local-a", out["groups"]["conflict"])
 
     def test_replace_dangling_pool_ref_blocked(self):
-        _seed_locals(self.gw, {"conflict-a": _local_profile(models=("old-m",))})
         code, _ = http_call(self.gw.base_url, "PUT", "/admin/pools", {
             "expected_revision": 0,
             "pools": {"fabric-test": _pool([_cand("c1", "conflict-a", "old-m")])},
         })
         self.assertEqual(code, 200)
         raw = _export_file([_entry("conflict-a", models=("new-m",))])
-        code, out = _preview(self.gw, raw, selections=[
-            {"id": "conflict-a", "action": "replace"}])
+        # 行级可行性与引用清单（无选择时预览即示）
+        code, out = _preview(self.gw, raw)
         self.assertEqual(code, 200, out)
         self.assertFalse(out["impacts"]["conflict-a"]["replace_allowed"])
         self.assertTrue(any(c["pool"] == "fabric-test"
                             for c in out["impacts"]["conflict-a"]["pools_refs"]))
+        # 悬空依赖下 replace 意图严格拒（phase-5：存在悬空依赖时拒绝）
+        code, out = _preview(self.gw, raw, selections=[
+            {"id": "conflict-a", "action": "replace"}])
+        self.assertEqual(code, 400, out)
+        self.assertTrue(any("悬空" in i or "replace" in i
+                            for i in out["issues"]))
 
     def test_replace_without_refs_allowed(self):
         _seed_locals(self.gw, {"conflict-a": _local_profile(models=("old-m",))})
@@ -379,8 +384,9 @@ class PreviewTokenAndZeroWriteTest(PreviewBase):
         store = ImportPreviewStore(ttl_seconds=0.05, capacity=3)
         ids = [store.put({"k": i}) for i in range(5)]      # 超 3 条→旧者被逐
         self.assertEqual(len(store), 3)
-        self.assertNotIn(ids[0], [store.peek(i) is not None for i in ids[:2]] or [0])
-        self.assertIsNone(store.peek(ids[0]))
+        self.assertIsNone(store.peek(ids[0]))              # 最早两条被逐
+        self.assertIsNone(store.peek(ids[1]))
+        self.assertIsNotNone(store.peek(ids[2]))
         self.assertIsNotNone(store.peek(ids[-1]))
         _time.sleep(0.06)                                   # TTL 过期→惰性清理
         self.assertIsNone(store.peek(ids[-1]))

@@ -62,6 +62,7 @@ from .security_handlers import (  # Q12 T1 第 2 步：鉴权/密钥/导入域�
 )
 from .config_handlers import (  # Q12 T1：配置域搬移（mixin+校验器回流）
     ConfigHandlersMixin,
+    ImportPreviewStore,
     _extract_profile_key_channel,
     _key_effective,
     _parse_expires_at,
@@ -69,6 +70,8 @@ from .config_handlers import (  # Q12 T1：配置域搬移（mixin+校验器回�
     _validate_bindings,
     _validate_keys,
     _validate_profiles,
+    preview_compute,
+    preview_parse,
 )
 from .cloud_handlers import (  # P0-3 T3：云端域搬移（mixin+符号回流）
     ANTHROPIC_MESSAGES,
@@ -425,6 +428,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     # 块10 O4 S4：余量视图聚合（第一层探针 + Codex 窗口 + S5 头捕获并位；
     # 60s TTL 视图缓存——_gpu_capability 同族观测热路径纪律）
     _quota_store = quota_mod.QuotaStore(root, ledger=_oauth_ledger)
+    # S2（FR-25）：导入预览标识表——仅内存（重启失效），进程内单表随实例。
+    _import_previews = ImportPreviewStore()
 
     # 块1 T2/T4：实例标识与有效代令牌。实例标识每次 make_server 重生成——
     # 重启/回滚后客户端按「实例 + 版本」重取基线，不比较单调数字；令牌只含
@@ -1339,6 +1344,51 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._eng_call(lambda: self._reconcile_with_packs())
             elif path == "/admin/ops/reset":
                 self._eng_call(lambda: mgr.reset(config.read_engines(root)["engines"]))
+            elif path == "/admin/config/import/preview":
+                # S2（FR-25/AC-25）：跨机配置导入差异预览——受保护零写端点。
+                # 服务端原始解析+校验在 _ADMIN_WRITE_LOCK 之外（S2-P3：413 按
+                # 解析后 file_raw UTF-8 字节判）；锁内只做读基线+分组+标识落表。
+                # 零写入零上游请求；基线漂移返回 200 新代（S2-P5，409 留给
+                # S3 apply 锁内重验）。
+                if not self._guard_local():
+                    return
+                try:
+                    payload = json.loads(self._read_body())
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid_json"})
+                    return
+                code, value, file_sha = preview_parse(payload)
+                if code != 200:
+                    self._json(code, value, headers={"Cache-Control": "no-store"})
+                    return
+                with _ADMIN_WRITE_LOCK:
+                    integrity = config.read_integrity(root)   # 诊断面：永不抛
+                    try:
+                        meta = _generation_meta_locked()
+                        local = config.read_profiles(root)["profiles"]
+                        pools_v = config.read_pools(root)["pools"]
+                        bind_v = config.read_bindings(root)["bindings"]
+                        keys_v = config.read_keys(root)["keys"]
+                    except config.ConfigError:
+                        # 域文件损坏（corrupted 读必抛）→ 完整性降级 409，
+                        # 不得让预览链 500（integrity 已附诊断态）。
+                        self._json(409, {"error": "integrity_degraded",
+                                         "integrity": integrity},
+                                   headers={"Cache-Control": "no-store"})
+                        return
+                    code, body = preview_compute(
+                        value, file_sha,
+                        meta=meta,
+                        integrity=integrity,
+                        local_profiles=local,
+                        pools_view=pools_v,
+                        bindings_view=bind_v,
+                        keys_view=keys_v,
+                        selections=payload.get("selections"),
+                        store=_import_previews,
+                        instance=_instance_id,
+                    )
+                self._json(code, body, headers={"Cache-Control": "no-store"})
             elif path == "/admin/config/diff":
                 # Q09 T2：只读差异预览——body {local, other}（两份脱敏导出形）
                 # → config_diff.diff_export 行数组（纯函数面，服务端不落盘）。
