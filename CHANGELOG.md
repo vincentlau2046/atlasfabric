@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.65] - 2026-12-26
+
+- 产品包 0.1.65（S2 差异预览 FR-25/AC-25/AC-25a，#239；SDD 2026-12-20-upgrade-and-routing 阶段五第二项）。**导入预览端点**：受保护零写 `POST /admin/config/import/preview`（af-native 契约登载）——服务端原始校验先行（重复对象键 `object_pairs_hook` 拒/`fabric-` 保留前缀拒/bool 冒充 type 级拒/413 按解析后 file_raw UTF-8 字节/409 仅 corrupted+external_unversioned，unknown=正常态）；五组静态归属（added/identical/conflict/blocked/local_only，仅比 id/kind/models）+行级可行性与 pools 启用候选 `model` 引用悬空阻断；本地补全（source=user/enabled=false/双 ingress=false/无凭据）后过 `_validate_profiles`+合并图命名空间互斥；**内存预览标识**（15min TTL 惰性清理/容量 256/绑定完整四域基线+完整变更集，S3 apply 仅凭标识取用）；基线漂移返 200 新代；**AC-25a 幂等**：rename_to 本机已存在同内容→`skipped_identical` 不入变更集。**导入向导**（Settings 高级区）：客户端预检复用 S1 校验器不触网、递增 seq 序号闸（迟到响应丢弃）、对账四元组确认行（file_meta SHA256 与标识绑定同源+J6 勾认）、失效三语义（换文件/revision 漂移/过期）、离开守卫 dirtyForm 注册；空 rename_to 不派发预览（全量并行闪败根治）。e2e 五链 40 例（零写=除 preview 自身 POST 外非 GET=0）；两端评审（整体层方案 v1.2 六钉+实现票 R1-R4 修复轮+放行；Mac 交接面 J4-J7+终头票，均同意合入）。
+
 ## [0.1.64] - 2026-12-26
 
 - 产品包 0.1.64（S1 profile 导出 T-24/FR-24/AC-24，#236；SDD 2026-12-20-upgrade-and-routing 阶段五首项）。Settings 高级区新增「导出模型 profiles」卡：导出文件形 `atlasfabric_profile_export` v1（五顶层键 atlasfabric_profile_export/schema_version/source_version/exported_at/profiles+条目码元排序；排除键 credential_ref/ingress/enabled/source/note/default_route 及地址形键不入导出、固定文案不回显值）；单读 GET /admin/profiles 快照同源（导出零二次 fetch，e2e 页级零写取证）；TextEncoder UTF-8 字节限 1 MiB/500 条目（超限 alert 不派发下载；对象 URL 用后延时回收）；导入校验器严格拒分向（组装器跳过 vs 校验器拒：五顶层键白名单/ID 规则+重复 ID 大小写折叠/条目级白名单/models 非空+同条目重复拒+fabric- 保留前缀拒/空集拒/旧名互斥；同名模型同条目 models 数组合法）。e2e 真下载链（download 事件落盘字节过自家校验器+排除标记不泄）+pools 写链移专属写池 fabric-edit（fabric-web 全程只读，F03a 原严格序断言复原）。D7 跨机配置可移植裁决落台账（手动文件交换+部署事实单向 Mac→Linux+收窄边界三条款）。gateway 零改动（导出走既有只读端点）；console vitest 496+tsc/lint 净、e2e 248/248（冷空 root 两轮复跑）；两端评审（整体层方案 v1.1 六钉+实现票 M1-M4+终核通过；Mac 交接面终审+终头票+新 head 双快核放行，均同意合入）。
