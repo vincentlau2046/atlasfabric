@@ -258,3 +258,4 @@ v1.1 八钉全落：`lib/useSaveGuard.ts`（模块级注册表同步锁+待核�
 ### W3 修复轮+增量票收口（2026-12-25，vince-pc；console-actions 终头随本轮 commit）
 
 整体层实现票（c273cd7）五阻断 A1-A5+四硬交付 B1-B4 全清（0696d4b）；增量票 C1-C3 收口（本轮）：C1 断线 e2e 并行互撞根治（端口按 parallelIndex 派生+③ stub 确定性成功+②宽容断言；全量 **240 格=30×8、0 failed** 三轮连跑，报数纪律=passed/failed 两行同读）；C2 settings-config:write 双击锁测试（reconcile 恰 1 写）+锁表行同步三写口；C3 回归入库（Cloud 脏 nav 守卫 Shell.test/Settings 脏注册 wiring 钉（jsdom File.text 桩）/A2 非法 JSON 不死锁改对可存/A3 离开后 Back 不落脏页+深链 STAY 双 e2e）。附带：F03a 自种子撤（与写用例 CAS 窗口互撞——断言 5s 重试覆盖复原窗，3×240 稳定）。门禁累计：vitest 476/476+tsc 净+e2e 3×240/240+lint 0 errors。待双席终票合入。
+整体层终核通过票已落（8062569425，独立复跑 476/476+240/240 全吻合）；终核收尾三 lint 项清理（0e44197），lint 现状 0 errors / 2 warnings（两 warning 为 ConfigBackupCard/CloudWorkbench useMemo 依赖形态基线项，与 W3 无关——台账据实更正，前记「2 基线」口径=本数）。放行条件：Mac 交接面终审票+CI 全绿后合入（0.1.63 发版位）。
