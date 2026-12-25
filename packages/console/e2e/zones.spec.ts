@@ -100,3 +100,54 @@ test.describe("W1 参数化深链", () => {
     await expect(page.getByTestId("usage-win-24h")).toHaveClass(/is-active/);
   });
 });
+
+// W2 收口补件②（AC-22 全路径）：真实跨工作台主链——StatusWorkbench 异常卡
+// 点击 → URL 带白名单筛选键 → 列表只显示筛后行 → 清除筛选恢复全量且
+// replaceState 不增长 history → 未知 outcome 值白名单清理不白屏。
+// 网关数据面按需注桩（anomalies/requests 两端点），其余走真服。
+test.describe("W2 收口 AC-22 全路径", () => {
+  test("异常卡下钻→outcome 筛选→清除恢复→未知值不白屏", async ({ page }) => {
+    await page.route("**/api/anomalies**", (route) => route.fulfill({
+      status: 200, contentType: "application/json",
+      body: JSON.stringify({ events: [{ id: "e1", ts: new Date().toISOString(),
+        category: "model", severity: "error", model: "synth-model-a",
+        message: "synth engine failure" }], count: 1 }) }));
+    const mkRow = (id: number, model: string, status: number, error: string | null) => ({
+      id, ts: new Date().toISOString(), route: "synth/route", model, upstream: "synth-up",
+      provider: "synth", key_name: null, status, duration_ms: 12, request_bytes: 10,
+      response_bytes: 20, error, direction: "chat",
+    });
+    await page.route("**/api/requests**", (route) => route.fulfill({
+      status: 200, contentType: "application/json",
+      body: JSON.stringify({ requests: [
+        mkRow(101, "synth-model-a", 500, "synth upstream 500"),
+        mkRow(102, "synth-model-b", 200, null),
+      ] }) }));
+
+    // ① 异常卡点击 → ② URL 带筛选键
+    await page.goto("#/status");
+    const go = page.getByTestId("status-anomaly-go-usage-e1");
+    await expect(go).toBeVisible();
+    await go.click();
+    await expect(page).toHaveURL(/#\/usage\?outcome=failed$/);
+    await expect(page.getByTestId("workbench-usage")).toBeVisible();
+
+    // ③ 列表只显示筛后行（失败行在、成功行不在）
+    await expect(page.getByText("synth-model-a")).toBeVisible();
+    await expect(page.getByText("synth-model-b")).toHaveCount(0);
+
+    // ④⑤ 清除筛选：URL 移除键（replaceState）+ 恢复全量 + history.length 不增长
+    const lenBefore = await page.evaluate(() => history.length);
+    await page.getByTestId("usage-outcome-clear").click();
+    await expect(page).toHaveURL(/#\/usage$/);
+    await expect(page.getByText("synth-model-a")).toBeVisible();
+    await expect(page.getByText("synth-model-b")).toBeVisible();
+    expect(await page.evaluate(() => history.length)).toBe(lenBefore);
+
+    // ⑥ 未知 outcome 值：白名单清理回默认，页面正常渲染不白屏
+    await page.goto("#/usage?outcome=bogus");
+    await expect(page.getByTestId("usage-outcome-seg")).toBeVisible();
+    await expect(page).not.toHaveURL(/outcome=bogus/);
+    await expect(page.getByTestId("workbench-usage")).toBeVisible();
+  });
+});

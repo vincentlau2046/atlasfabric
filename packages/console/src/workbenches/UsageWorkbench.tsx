@@ -26,6 +26,7 @@ import { fetchPoolsView } from "../api/pools";
 import { fetchAnomalies } from "../api/af/anomalies";
 import { useFaceQuery } from "../shell/HashRouter";
 import { asyncView } from "../shell/AsyncSection";
+import { SourceBadge } from "../shell/SourceBadge";
 import {
   fetchCostsWithKey,
   type CostGroup,
@@ -265,6 +266,7 @@ export function UsageWorkbench() {
         }
       >
         <div data-testid="usage-costs">
+          <SourceBadge source="estimate" at={costs?.as_of ?? null} />
           {costsRestricted ? (
             <p className="af-sb__hint af-product__muted" data-testid="usage-costs-note">
               成本组明细（金额/阈值/状态）需钥匙——接入会话钥匙后可见；未定价等窗口级计数不受限。
@@ -419,6 +421,7 @@ export function UsageWorkbench() {
       )}
 
       <Card title="最近请求（展开看池路由轨迹）">
+        <SourceBadge source="history" at={requests[0]?.ts ?? null} />
         {/* W2-1（FR-22）：实际尝试区 outcome 筛选段控（URL 可分享；
             清除筛选=回 all 并从地址移除键，:41/:42 纪律）。 */}
         <div className="af-conn__row" data-testid="usage-outcome-seg"

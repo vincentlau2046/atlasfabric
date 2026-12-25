@@ -575,3 +575,19 @@ describe("W2 DryRunPreview 零增量", () => {
       .toBeGreaterThanOrEqual(3);
   });
 });
+
+// W2 续件②（判据表 status 行）：抽屉关闭原行消失 → 兜底聚焦列表标题。
+describe("W2 焦点兜底", () => {
+  it("抽屉关闭时触发行已被筛选移除 → 焦点落列表标题（不落 body）", async () => {
+    stubBase();
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByTestId("sb-orchestrate-fabric-a");
+    await user.click(screen.getByTestId("sb-orchestrate-fabric-a"));
+    await screen.findByTestId("orch-drawer");
+    await user.type(screen.getByTestId("sb-search"), "nomatch-xyz");  // 触发行被滤掉
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("orch-drawer")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByTestId("pools-list-title"));
+  });
+});

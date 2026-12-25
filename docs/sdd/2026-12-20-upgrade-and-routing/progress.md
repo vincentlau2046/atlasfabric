@@ -233,3 +233,16 @@ C3 聚合直和：EUR 0.00098（unset）；USD 0.002、unknown=1、阈值 0.003 
 ### 0.1.61 发布回执（vince-pc，2026-12-25）
 
 实现 PR #227（W2 首件；双票=整体层通过+Mac 终审同意合入，合入前义务 O3+台账 W2 节已落）→ 发版 PR #228（`60eef94`→合并 `1ea7d52`；四位版本位+双 CHANGELOG **含 O2 sequenceGate 移除注记**——0.1.60 曾列交付面，删除版本史留痕）。tag `v0.1.61`@`1ea7d52`；GitHub Release（isDraft=false；asset 60674141B）；**合并点重建三值逐字一致**（full `78d93966…4f9a` / tar 层 `7cc598fb…9cf25` / 60674141B）。publish.yml run `51730661990` success（显式 dispatch+钉 run id）。RELEASE-PROBE：①②④实质过；③=**integrity 对账形态**（registry dist.integrity 与本地构建件 sha512-base64 逐字比对成立；直连 tarball CDN 噪声复现不再单独取证——0.1.60 起以 integrity 对账为字节等价判据）+ 隔离装机 doctor `installed_version: 0.1.61`。**流程坑复现与处置**：gh release create 中断留 draft（release-draft-pitfall 既有预案）——edit --draft=false 转正后必验 isDraft=false，再 dispatch。vince-pc 生产随升 0.1.60→0.1.61 全验：installed=running=0.1.61、healthz ok、console 200。**W2 首件收束**——W2 续件五项义务（O1 行为钉/AC-22 e2e/回返焦点兜底/SourceBadge 消费落位/滚动保形）随即开工，完成后 0.1.62 与 W3 衔接。
+
+### W2 续件收口（2026-12-25，vince-pc；五项义务全落）
+
+O1 迟到覆盖不变量**行为钉**（慢 day 响应迟到 resolve→视图仍 24h 数据；keyed query 结构保证的行为级取证）✓；②回返焦点兜底（原行消失聚焦列表标题——sr-only 可聚焦锚+行为测试）✓；③SourceBadge 消费落位（at 取**响应体时间戳**：pool=observed_at/usage=to_ts/costs=as_of/requests=attempt ts）✓；⑤refetch 保形走查（滚动位置与展开队列跨 5s 轮询保留，真浏览器滚动断言；规格勘误：池队列折叠态=持久偏好带重载记忆，:42 reload 边界只约束历史项选择态）✓；④已并 O1/⑤。e2e pools+zones 162/162、console 446+tsc 净。
+
+### W2 收口判定与排期顺延（2026-12-25，整体层拦截，vince-pc 执行）
+
+整体层 #230 复核票两段式：代码通过**但不同意宣告 W2 全收束**——#227 票「W2 收口必含」两项（①StatusWorkbench 下钻入口本体 ②AC-22 全路径 e2e）与 Mac 五项清单漏接，两清单各管一段。**采纳 A 路径**：#230 照合随 0.1.62 发版；0.1.63=W2 收口补件（①+②，很小）；**W3 顺延 0.1.64**（排号规则）。硬要求：①+②未落前不宣告 W2 收束。**复盘入账**：跨 PR 义务清单需单一权威源——收口判定以整体层首件票原文为准重读全链票文，防清单分叉漏接。
+
+### W2 收口补件落码（2026-12-25，vince-pc；console-observe-2 @ a2e4044）
+
+**补件①（8588fa3）**StatusWorkbench 下钻入口本体：健康卡裸链 `#/pools` 收编为 `#/pools?health=cooling`（白名单筛选键直达，R1 pin 随收编更新）；新增异常事件卡（/api/anomalies 最近 5 条）——category model/routing 下钻 `#/usage?outcome=failed`，其余 category 显式「（X 域无下钻）」不产死链；单测 2 例（映射 href 钉+非下钻域处置），PoolsHealth R1 钉同步。**补件②（a2e4044）**AC-22 全路径 Playwright e2e（zones.spec）：真实跨工作台主链——异常卡点击→URL 带筛选键→列表只显示筛后行→清除筛选恢复全量（replaceState 移除键+history.length 不增长）→未知 outcome 值白名单清理不白屏；anomalies/requests 按需注桩余走真服。**同笔根治 ⑤ 实发 flake**：refetch 保形测试两段病根（①天然高度依赖网关数据态=桌面视口 y=0；②Chrome scroll anchoring 对轮询重渲染的 ±4px 代偿 400→396）——body minHeight 注桩+`overflow-anchor:none` 注入解耦，4×192/192 稳定。**排期并轨（对 A 路径的并轨修订）**：补件于同分支同日落码并全绿，拆 0.1.62/0.1.63 两版只增发布负担不减风险——**0.1.62=续件五项+W2 收口补件单一发版，W3 提前至 0.1.63**；W2 收束宣告随 0.1.62 发布回执落账。补件双票请求已发（整体层 altasfabric-review + Mac fabric-main）。
+补件票进度：整体层补件票已到（通过+收口门①②闭合+同意合入+并轨追认）；Mac 终审三互补 Minor 已清（e167c4e：O1 waitFor 守门前移/焦点锚去 aria-hidden/refetch e2e waitForResponse）；终头 e167c4e，待 Mac 补件票+CI 尾即合入 0.1.62。

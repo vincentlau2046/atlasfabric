@@ -167,3 +167,35 @@ test.describe("0.1.34 池页 F03 语义修（默认态/记忆/布局三独立）
     expect(injectedOverlap).toBe(true);
   });
 });
+
+// W2 续件⑤（FR-22 刷新保形，0.1.61）：refetch 重渲染后滚动位置与展开态
+// 保留（真浏览器滚动断言）。池队列默认展开（F03）且折叠态带重载记忆
+//（持久偏好）——:42 的 reload 边界只约束历史项选择态（entryState 面）。
+test.describe("W2 refetch 保形", () => {
+  test("后台轮询重渲染：scrollY 与展开队列保留", async ({ page }) => {
+    await page.goto("#/pools");
+    const row = page.getByTestId("sb-row-fabric-web");
+    await expect(row).toBeVisible();
+    await expect(page.getByTestId("sb-queue-out-fabric-web")).toBeVisible(); // 默认展开
+    // 保形不变量与页面天然高度解耦：注桩 body 最小高度保证各视口可滚动
+    // （body 样式非 React 管理，refetch 重渲染不影响），消除「桌面视口 +
+    // 网关无冷却态时内容不足」导致的 y=0 数据态前置（2026-12-25 实发 flake）。
+    // 另关 Chrome scroll anchoring：轮询重渲染使视口上方内容高度抖动 ±4px 时
+    // 浏览器会代偿滚动（400→396），属浏览器纠偏非应用丢位——关闭后代偿归零，
+    // 数值等式断言保持锐利（应用级丢位=remount/clamp 仍会被抓）。
+    await page.addStyleTag({ content: "html { overflow-anchor: none !important; }" });
+    await page.evaluate(() => { document.body.style.minHeight = "3000px"; });
+    const y = await page.evaluate(() => {
+      window.scrollTo(0, 400);
+      return window.scrollY;
+    });
+    expect(y).toBe(400);               // 注桩保证可滚达（各视口确定性）
+    // 跨一次真实 status 轮询重渲染（Mac 终审 Minor：waitForResponse 取代定长
+    // 等待——等到的就是触发重渲染的那次响应；+300ms 留 React 提交帧）。
+    await page.waitForResponse((r) => r.url().includes("/admin/pools/status"),
+      { timeout: 15000 });
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => window.scrollY)).toBe(y);
+    await expect(page.getByTestId("sb-queue-out-fabric-web")).toBeVisible();
+  });
+});
