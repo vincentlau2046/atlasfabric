@@ -241,3 +241,7 @@ O1 迟到覆盖不变量**行为钉**（慢 day 响应迟到 resolve→视图仍
 ### W2 收口判定与排期顺延（2026-12-25，整体层拦截，vince-pc 执行）
 
 整体层 #230 复核票两段式：代码通过**但不同意宣告 W2 全收束**——#227 票「W2 收口必含」两项（①StatusWorkbench 下钻入口本体 ②AC-22 全路径 e2e）与 Mac 五项清单漏接，两清单各管一段。**采纳 A 路径**：#230 照合随 0.1.62 发版；0.1.63=W2 收口补件（①+②，很小）；**W3 顺延 0.1.64**（排号规则）。硬要求：①+②未落前不宣告 W2 收束。**复盘入账**：跨 PR 义务清单需单一权威源——收口判定以整体层首件票原文为准重读全链票文，防清单分叉漏接。
+
+### W2 收口补件落码（2026-12-25，vince-pc；console-observe-2 @ a2e4044）
+
+**补件①（8588fa3）**StatusWorkbench 下钻入口本体：健康卡裸链 `#/pools` 收编为 `#/pools?health=cooling`（白名单筛选键直达，R1 pin 随收编更新）；新增异常事件卡（/api/anomalies 最近 5 条）——category model/routing 下钻 `#/usage?outcome=failed`，其余 category 显式「（X 域无下钻）」不产死链；单测 2 例（映射 href 钉+非下钻域处置），PoolsHealth R1 钉同步。**补件②（a2e4044）**AC-22 全路径 Playwright e2e（zones.spec）：真实跨工作台主链——异常卡点击→URL 带筛选键→列表只显示筛后行→清除筛选恢复全量（replaceState 移除键+history.length 不增长）→未知 outcome 值白名单清理不白屏；anomalies/requests 按需注桩余走真服。**同笔根治 ⑤ 实发 flake**：refetch 保形测试两段病根（①天然高度依赖网关数据态=桌面视口 y=0；②Chrome scroll anchoring 对轮询重渲染的 ±4px 代偿 400→396）——body minHeight 注桩+`overflow-anchor:none` 注入解耦，4×192/192 稳定。**排期并轨（对 A 路径的并轨修订）**：补件于同分支同日落码并全绿，拆 0.1.62/0.1.63 两版只增发布负担不减风险——**0.1.62=续件五项+W2 收口补件单一发版，W3 提前至 0.1.63**；W2 收束宣告随 0.1.62 发布回执落账。补件双票请求已发（整体层 altasfabric-review + Mac fabric-main）。
