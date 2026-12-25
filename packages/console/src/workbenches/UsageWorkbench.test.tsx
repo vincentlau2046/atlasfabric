@@ -385,3 +385,42 @@ describe("W2 outcome 筛选", () => {
       expect(window.location.hash).not.toContain("outcome"));
   });
 });
+
+// W2 续件 O1（Mac 终审 Important）：迟到覆盖不变量**行为钉**——慢 window=day
+// 响应在用户切回 24h 后才 resolve，视图仍显 24h 数据（keyed query 结构保证
+// 的行为级取证；判据表 usage 行放行条件）。
+describe("W2 续件 O1 迟到覆盖不变量", () => {
+  it("慢 day 响应迟到 resolve → 视图仍 24h 数据（keyed query 行为钉）", async () => {
+    let resolveDay: ((v: unknown) => void) | null = null;
+    const dayPromise = () => new Promise((resolve) => { resolveDay = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      if (url.pathname === "/api/metrics") {
+        if (url.searchParams.get("window") === "day") {
+          return dayPromise().then(() => jsonResponse({
+            ...METRICS("day"), totals: { requests: 99999, errors: 0, error_rate: 0, tokens_in: 99999, tokens_in_cached: 0, tokens_out: 0 },
+            by_pool: [{ pool: "fabric-a", requests: 99999, successes: 99999, success_rate: 1, primary_direct: 0, fallbacks: 0, duration_p50_ms: 0, duration_p95_ms: 0, ttft_p50_ms: 0, tokens_in: 99999, tokens_out: 0 }],
+          }));
+        }
+        return jsonResponse({ ...METRICS("24h"), totals: { requests: 12345, errors: 0, error_rate: 0, tokens_in: 12345, tokens_in_cached: 0, tokens_out: 0 },
+          by_pool: [{ pool: "fabric-a", requests: 12345, successes: 12345, success_rate: 1, primary_direct: 0, fallbacks: 0, duration_p50_ms: 0, duration_p95_ms: 0, ttft_p50_ms: 0, tokens_in: 12345, tokens_out: 0 }] });
+      }
+      if (url.pathname === "/api/requests") return jsonResponse({ requests: [] });
+      if (url.pathname === "/api/anomalies") return jsonResponse(ANOMALIES_FULL);
+      if (url.pathname === "/api/metrics/costs") return jsonResponse(COSTS_DISABLED);
+      return jsonResponse(QUOTA);
+    }));
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByText("12345");            // 24h 数据在位
+    await user.click(screen.getByTestId("usage-win-day"));   // 切 day（慢挂起）
+    await user.click(screen.getByTestId("usage-win-24h"));   // 切回 24h
+    await screen.findByText("12345");            // 24h 数据恢复在位
+    actDayResolve();                              // 迟到的 day 响应此刻 resolve
+    function actDayResolve() { resolveDay?.(undefined); }
+    await waitFor(() => expect(resolveDay).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 50));  // 让迟到响应写缓存
+    expect(screen.getByText("12345")).toBeInTheDocument();   // 视图仍 24h 数据
+    expect(screen.queryByText("99999")).toBeNull();          // 未被迟到响应覆盖
+  });
+});
