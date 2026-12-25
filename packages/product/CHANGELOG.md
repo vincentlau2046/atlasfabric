@@ -2,6 +2,33 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.61（2026-12-25）（W2 观测与诊断首件）
+
+### 新增
+- **W2 观测与诊断首件（#227，SDD T-22/FR-22/AC-22 部分；AC-22 全路径 e2e 走查与下钻入口归续件）**：
+  - UsageWorkbench outcome 筛选（实际尝试区）：face 白名单 `outcome=all|failed`
+    （:41 首批示例值域，failed=既有 error 列/status>=400/池摘要 failed——不引入
+    新值域）；消费既有 /api/requests 读面，gateway 零改动（D2）；
+    「清除筛选（本页）」钮（patch undefined 移除键，replaceState 纪律）。
+  - entryState 按历史项内存态：entry 身份存 history.state（goBack 存续）、
+    载荷存内存 Map（reload 清空=重载只恢复白名单筛选不恢复选中行/展开）——
+    goBack 保选中行 / reload 不恢复 两例分测（AC-22 与 :42 各自钉住）。
+  - useFaceQuery 重复键差一钉：`?k=a&k=b` 回默认并清理地址（:41「重复键回到
+    默认值并清理」）。
+  - SourceBadge 数据来源三源徽章：live=实时快照（未测=待探测不冒充已测）、
+    history=历史记录（attempt ts）、estimate=**估算（按当前价目）**（读时重算
+    非历史事实，D5 建议形纪律）。
+  - DryRunPreview 零增量证据钉：连续 3 次预览请求清单零推理路径（AC-22 增量=0）。
+
+### 移除
+- **sequenceGate 序号闸清退（O2 版本史留痕）**：0.1.60 曾列交付面，W2-3 裁决
+  清退（无消费方死代码；迟到写隔离由 keyed query 结构天然承担——迟到响应写
+  非活跃键缓存不覆盖新窗口视图；W1-M1 终态=清退非消费，台账入账）。
+
+### 兼容
+- gateway 零改动（D2）；console vitest 446、tsc/lint 净；两端评审（整体层
+  同意开工+首件通过；Mac 交接面前审+终审同意合入）。
+
 ## 0.1.60（2026-12-25）（W1 shell 导航与公共状态）
 
 ### 新增
