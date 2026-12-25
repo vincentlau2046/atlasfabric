@@ -67,7 +67,7 @@
 
 ### 4. 离开脏表单守卫（P5，含刷新项采纳评审推荐 a）
 
-**拦截机制（防卸载丢草稿）**：Shell 维护「已确认渲染路由 `displayedRoute`」与地址 hash 解耦——脏表单在场时，`navigate()` 意图与 `hashchange` 事件（含浏览器后退/深链/手动改 hash）只记 `pendingTarget` 并渲染内联确认条，**不切换 `displayedRoute`（脏工作台保持挂载，草稿无损）**；「留在此页」= `history.replaceState` 还原原完整 hash（含原 query；replaceState 不派发 hashchange，须手动同步路由订阅态），不产生新历史项；「离开」才切 `displayedRoute` 并清脏态。后退取消/确认两向用例齐备（后退取消后 `history.back()` 不回垃圾页、草稿仍在）。
+**拦截机制（防卸载丢草稿；评审交互口径①修订）**：Shell 维护「已确认渲染路由 `displayedRoute`」与地址 hash 解耦，`active`/标题/`aria-current`/`<Workbench/>` 全部由 `displayedRoute` 派生（实码 Shell.tsx 多处绑裸 route，只改 Workbench 会出现高亮与正文分裂）；`REDIRECTS` effect 不得绕过守卫直接 `window.location.replace`。拦截分来源：**六 nav/`navigate()`/深链 `<a>` 在写 hash 前拦截**（脏表单时只记 `pendingTarget` 并渲染内联确认条，不写地址、不切渲染——取消=零地址操作只清 `pendingTarget`）；**浏览器 Back/Forward 已触发 `hashchange` 的，取消=`history.go(±delta)`（按 `history.state` 自增 idx 算差）退回原 entry**，禁止用 `replaceState` 改写（Back 后栈指针已在 A 项，replaceState 会把 A 的 URL 改写成原页、污染历史栈且指针不回）；本守卫如需 replaceState 必须透传 `history.state`（传 null 擦 `entryState` 依赖的 `afEntry`——`HashRouter.tsx` 既有 `patch` 同病已顺手修并加 pin）。「离开」才切 `displayedRoute` 并清脏态。后退取消/确认两向用例齐备（后退取消后 `history.back()` 不回垃圾页、草稿仍在）。
 
 **页面刷新：采纳评审推荐 (a)**——dirty 时挂载 `beforeunload` 监听（仅 dirty 挂、clean 移除，~10 行 effect），reload/关页走浏览器原生确认：取消即留在原页草稿不丢（满足判据「取消离开时不得丢失当前非敏感草稿」原文）；放行即刷新（reload 后草稿不恢复=:42 既有语义不变）。Playwright 用 `page.on("dialog")` dismiss/accept 双向断言。
 

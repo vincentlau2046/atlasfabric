@@ -140,6 +140,22 @@ describe("W1 useHashQuery 边角（评审 W1-4）", () => {
     expect(history.length).toBe(before);
     expect(window.location.hash).toBe("#/usage?window=day");
   });
+
+  it("patch 保留 history.state（afEntry 身份不被擦——W3 评审交互口径①）", () => {
+    window.location.hash = "#/usage";
+    // 模拟 entryState 打过标的 entry（tagNewHistoryEntry 写入 afEntry）
+    window.history.replaceState({ afEntry: "afEntry:usage:7" }, "");
+    renderHook(() => useHashQuery());
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    const { result: q } = renderHook(() => useHashQuery());
+    act(() => {
+      q.current[1]({ window: "day" });   // 筛选操作 = patch = replaceState
+    });
+    expect(window.location.hash).toBe("#/usage?window=day");
+    expect((window.history.state as { afEntry?: string }).afEntry).toBe("afEntry:usage:7");
+  });
 });
 
 describe("W1 useFaceQuery（Mac 终审钉 N1）", () => {

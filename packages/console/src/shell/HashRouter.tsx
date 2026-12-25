@@ -60,7 +60,9 @@ export function useHashQuery(): [URLSearchParams,
     // W1-2（整体层补全）：仅参数变化走 replaceState——筛选操作不刷爆后退
     // 栈（路由变化仍是 navigate 的 push 语义不动）；replaceState 不触发
     // hashchange，故同步 setState 刷新（外部变更仍走 hashchange 监听）。
-    history.replaceState(null, "", url);
+    // W3（评审交互口径①）：state 必须透传 history.state——传 null 会擦掉
+    // entryState 依赖的 afEntry 身份（筛选操作后 goBack 丢选中态）。
+    history.replaceState(history.state, "", url);
     setQuery(splitHash().query);
   }, []);
 
