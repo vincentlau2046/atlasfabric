@@ -2,6 +2,30 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.63（2026-12-25）（W3 配置与操作）
+
+### 新增
+- **五态独立反馈（保存/生效/失败/冲突/恢复，#233）**：
+  - useSaveGuard 共享件：模块级注册表同步锁（九键锁表=对象×操作互斥，双击恰一次
+    写）+待核验四分类读回（已应用/未变化/其他更改/无法确认；触发=网络失败/5xx/
+    显式超时）+断线恢复禁止自动重放（重提必须用户手动）。
+  - Local：期望配置与进程实况双卡（生效徽章按 ownership/spec_match 口径——运行态
+    无实例 revision 不冒充已生效）+「重新查询」+确认行（D1 换引擎重出）。
+  - Cloud：凭据仅显示设置状态不冒充已验证+确认行；probe 与保存互斥（双键持有）。
+  - Settings：升级 confirm() D1 三校验（重拉 plan 比 plan_id/target.sha256+目标
+    一致+expires_at 过期作废重拉）+生效核对行（0.1.44 六态机既有）。
+- **脏表单三径守卫**：Shell displayedRoute 与地址解耦（active/标题/aria-current/
+  Workbench 全量派生）+nav 与站内深链写前拦截（取消=零地址操作）+浏览器 Back/
+  Forward 按 navIdx 差 history.go 撤销（零历史栈污染）+dirty-only beforeunload；
+  HashRouter patch/useFaceQuery 清理透传 history.state（afEntry 不再被筛选擦除）。
+- **冲突处置三动作**：409 保留非敏感草稿+清秘密输入（Cloud 改现行保留 key 行为）+
+  重锚/弃稿/展差异（均不自动重发，重提手动）。
+
+### 兼容
+- gateway 零改动（D2）；console vitest 476、tsc/lint 净、e2e 240/240×8 稳定（含
+  断线三段写计数/注桩冲突链/守卫三径/双击恰一次写）；两端评审（整体层 v1.1 八钉
+  +实现票两轮+终核通过；Mac 交接面 v1.1 终审+终头票，均同意合入）。
+
 ## 0.1.62（2026-12-25）（W2 观测与诊断续件+收口补件）
 
 ### 新增
