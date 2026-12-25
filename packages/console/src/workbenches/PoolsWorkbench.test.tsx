@@ -541,3 +541,37 @@ describe("W1 AC-21 弹层焦点归还", () => {
     expect(document.activeElement).toBe(trigger);
   });
 });
+
+// W2（AC-22，整体层裁③）：DryRunPreview 零增量证据——挂载/连发只发
+// dry-run 端点（请求清单无推理端点），上游调用增量=0。
+describe("W2 DryRunPreview 零增量", () => {
+  it("连续 3 次预览只发 dry-run 端点（无 /v1|/pool 推理路径）", async () => {
+    const paths: string[] = [];
+    stubBase({
+      dryRun: { pool: "fabric-a", chosen: { id: "c1" }, error: null,
+        ordered: [{ id: "c1" }], decisions:
+          [{ candidate_id: "c1", included: true, reason: "ready" }],
+        compatible_count: 1 },
+    });
+    // 包一层记录器：转调 stubBase 的 stub（保形状），只旁路记路径
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      paths.push(new URL(typeof input === "string" ? input : input.toString(), "http://localhost").pathname);
+      return inner(input, init);
+    }));
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByTestId("sb-row-fabric-a");
+    await user.click(screen.getByTestId("sb-orchestrate-fabric-a"));
+    await user.click(screen.getByTestId("orch-dryrun-fabric-a"));
+    await screen.findByTestId("orch-dryrun-out-fabric-a");
+    for (let i = 0; i < 2; i += 1) {
+      await user.click(screen.getByTestId("orch-dryrun-fabric-a"));
+      await screen.findByTestId("orch-dryrun-out-fabric-a");
+    }
+    const inference = paths.filter((p) => p.startsWith("/v1") || p.startsWith("/pool/"));
+    expect(inference).toEqual([]);           // 零推理调用（AC-22 增量=0）
+    expect(paths.filter((p) => p === "/admin/pools/dry-run").length)
+      .toBeGreaterThanOrEqual(3);
+  });
+});
