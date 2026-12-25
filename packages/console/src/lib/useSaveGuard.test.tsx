@@ -1,6 +1,6 @@
 // W3（FR-23/T-23）useSaveGuard 行为钉：同步 ref 锁（同 tick 双 acquire 互斥）、
 // 待核验四分类读回（读回失败=无法确认）、核验期间锁不放、清态恢复。
-import { renderHook, act, waitFor } from "@testing-library/react";
+import { renderHook, act } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { resetGuardsForTest, useSaveGuard, type VerifyOutcome } from "./useSaveGuard";
 
