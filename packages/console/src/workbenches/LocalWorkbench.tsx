@@ -24,7 +24,7 @@ import {
 import { fetchGatewayStatus } from "../api/af/status";
 import { fetchPacksCatalog } from "../api/packs";
 import { apiErrorMessage } from "../api/client";
-import { useSaveGuard, type VerifyOutcome } from "../lib/useSaveGuard";
+import { useSaveGuard, withWriteTimeout, WRITE_CONFIG, type VerifyOutcome } from "../lib/useSaveGuard";
 import { setRouteDirty } from "../lib/dirtyForm";
 import "./workbenches.css";
 
@@ -115,9 +115,9 @@ export function LocalWorkbench() {
   useEffect(() => {
     const d = draft != null && draftSnapshotRef.current != null
       && JSON.stringify(draft) !== draftSnapshotRef.current;
-    setRouteDirty("local", d);
-    return () => setRouteDirty("local", false);
-  }, [draft]);
+    setRouteDirty("local", activeId ?? "-", d);
+    return () => setRouteDirty("local", activeId ?? "-", false);
+  }, [draft, activeId]);
 
   if (engineDomain === false) {
     return (
@@ -186,8 +186,6 @@ export function LocalWorkbench() {
 
   const save = async () => {
     if (!draft || draft.engineId !== activeId || !configQ.data) return;
-    // W3（P3）：同步 ref 注册表锁——同 tick 双击第二次短路（恰 1 次写请求）
-    if (!guard.acquire(saveKey)) return;
     // S7h-3：JSON parse 校验（非法阻断保存并标注）
     let argv: string[] | undefined;
     let env: Record<string, string> | undefined;
@@ -233,17 +231,19 @@ export function LocalWorkbench() {
     if (target.type !== "docker") target.launch = { ...target.launch, argv };
     if (Object.keys(env).length) target.launch = { ...target.launch, env };
     else if (target.launch) delete target.launch.env;
-    // W3（P4）：预期终态快照（读回四分类比对用）
+    // W3（P3+A2 修订）：同步注册表锁在**全部校验通过后**才获取，acquire 后
+    // 所有路径进单一 try/finally（校验失败提前 return 不再绕开 release 死锁）。
+    if (!guard.acquire(saveKey)) return;   // acquire 后所有路径经下方 finally 释放
     verifyCtxRef.current = { baselineRevision: draft.revision, expected: JSON.stringify(target), engineId: activeId };
     try {
       let res: Response;
       try {
-        res = await fetch("/admin/engines", {
+        res = await withWriteTimeout(fetch("/admin/engines", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           // S7h-2：expected_revision = 草稿创建时的基版本
           body: JSON.stringify({ engines: next, expected_revision: draft.revision }),
-        });
+        }), WRITE_CONFIG.timeoutMs);
       } catch {
         // W3（P4）：网络类失败（断网/连接断）→ 待核验四分类读回（只读）；
         // 红线：不自动重发写请求，重提必须用户手动再点保存。
@@ -316,6 +316,14 @@ export function LocalWorkbench() {
   // Q04 T3（D2/收编②）：旗标清除双门=动作 verdict.ok ∧ 服务端 spec_match=="match"。
   // unknown/drift/缺字段 → 保留（unknown≠match 防假清——升级前存量/adopted 前代；
   // 服务端真值自愈，localStorage 陈旧旗标仅提示性）。
+  // W3（B2 修订）：引擎动作互斥锁（锁键表 engine-action:<kind>:<id>——
+  // Q04 语义沿用，仅经注册表挂锁防并发重复动作）。
+  const actLock = async (kind: string, fn: () => Promise<void>): Promise<void> => {
+    const key = activeId ? `engine-action:${kind}:${activeId}` : null;
+    if (!key || !guard.acquire(key)) return;
+    try { await fn(); } finally { guard.release(key); }
+  };
+
   const clearFlagIfTakenOver = async (id: string): Promise<boolean> => {
     try {
       const runtime = await fetchEnginesRuntime();
@@ -330,7 +338,12 @@ export function LocalWorkbench() {
     return true;
   };
 
-  const act = async (action: "start" | "stop" | "sleep") => {
+  const act = (action: "start" | "stop" | "sleep"): Promise<void> =>
+    actLock(action, async () => {
+      await actInner(action);
+    });
+
+  const actInner = async (action: "start" | "stop" | "sleep") => {
     if (!activeId) return;
     const verdict = await engineAction(activeId, action);
     if (action === "stop" && verdict.ok) {
@@ -347,7 +360,9 @@ export function LocalWorkbench() {
     await qc.invalidateQueries({ queryKey: ["af-gpu"] });
   };
 
-  const restart = async () => {
+  const restart = (): Promise<void> => actLock("restart", async () => { await restartInner(); });
+
+  const restartInner = async () => {
     if (!activeId) return;
     // Q04 T3（D1）：restart=服务端原子动作（stop→start 组合在 mgr 内，docker/
     // foreign/sleeping/回滚语义全继承）；单一 verdict。S7h-1 fail-open 语义随
@@ -524,7 +539,7 @@ export function LocalWorkbench() {
                   )}
                   <div className="af-conn__row">
                     <button type="button" className="af-btn af-btn--primary" data-testid="param-save"
-                      disabled={!draft || guard.isLocked(saveKey)
+                      disabled={!draft || conflict != null || guard.isLocked(saveKey)
                         || guard.verifyOf(saveKey)?.outcome === "unconfirmed"}
                       onClick={() => void save()}>保存配置</button>
                     <span className="af-sb__hint af-product__muted" data-testid="param-save-note">{saveNote ?? ""}</span>

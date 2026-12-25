@@ -105,3 +105,17 @@ export function useSaveGuard(): UseSaveGuard {
 
   return { acquire, release, isLocked, verifyOf, verifyWrite, clearVerify };
 }
+
+// W3（A4 实现评审）：显式写超时——判据「超时进入结果待核验」。超时不 abort
+// 连接（请求可能已落地→正应核验）；原 promise 落地值静默丢弃（防未处理拒绝）。
+export class WriteTimeoutError extends Error {}
+/** 可注入超时（测试用短值；默认 15s）。 */
+export const WRITE_CONFIG = { timeoutMs: 15000 };
+export function withWriteTimeout<T>(p: Promise<T>, ms: number = WRITE_CONFIG.timeoutMs): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, rej) => {
+    timer = setTimeout(() => rej(new WriteTimeoutError(`写请求超时（${ms}ms）——结果待核验`)), ms);
+  });
+  void p.catch(() => {});
+  return Promise.race([p, timeout]).finally(() => { if (timer) clearTimeout(timer); });
+}

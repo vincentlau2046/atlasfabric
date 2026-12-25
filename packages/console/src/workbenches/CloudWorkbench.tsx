@@ -30,7 +30,7 @@ import {
 } from "../api/cloud";
 import { fetchUpstreamsLayered } from "../api/af/upstreams";
 import { apiErrorMessage } from "../api/client";
-import { useSaveGuard, type VerifyOutcome } from "../lib/useSaveGuard";
+import { useSaveGuard, withWriteTimeout, WRITE_CONFIG, type VerifyOutcome } from "../lib/useSaveGuard";
 import { setRouteDirty } from "../lib/dirtyForm";
 import "./workbenches.css";
 
@@ -365,13 +365,15 @@ function ProviderDetail({ provider, quota, onDeleted }: {
     : o === "other_changes" ? "核对：其他更改（指纹已推进但字段与本次草稿不一致——请载入最新后编辑）。"
     : "核对：无法确认——保持待核验，保存已禁用；可用「重新核对」（只读）。";
   // W3（§4）：脏表单注册——draft 任一字段偏离 provider 投影即脏
+  // A1（实现评审）：按六区 route 名 "cloud" 聚合上报，实例键=provider 名
+  //（多 ProviderDetail 各持键，卸载 cleanup 只摘己键不互抹）。
   useEffect(() => {
     const d = draft.openaiBase !== (provider.openai_base ?? "")
       || draft.anthropicBase !== (provider.anthropic_base ?? "")
       || draft.anthropicAuth !== (provider.anthropic_auth ?? "x-api-key")
       || draft.apiKey.trim() !== "";
-    setRouteDirty(`cloud:${name}`, d);
-    return () => setRouteDirty(`cloud:${name}`, false);
+    setRouteDirty("cloud", name, d);
+    return () => setRouteDirty("cloud", name, false);
   }, [draft, provider.openai_base, provider.anthropic_base, provider.anthropic_auth, name]);
 
   // T0-2（0.1.44 工单 39cc）：刷新远端目录 = 真实发现（POST /admin/cloud/
@@ -438,22 +440,34 @@ function ProviderDetail({ provider, quota, onDeleted }: {
     // W3（P3）：同步注册表锁（锁键表：cloud-save / cloud-toggle 分键——
     // 同 tick 双击/双操作恰一次写）；disabled 只作视觉不作守门。
     const lockKey = opts?.lockKey ?? `cloud-save:${name}`;
-    if (!guard.acquire(lockKey)) return;
-    setPending(true);
-    // W3（P4）：预期字段快照（读回比对：fingerprint + 目标 dirty 字段值）
-    verifyCtxRef.current = { fp, changes };
-    let v: Awaited<ReturnType<typeof postProviderUpdate>> | { kind: "network"; message: string };
+    if (!guard.acquire(lockKey)) return;   // A2 修订：acquire 后全部路径经单一 finally
     try {
-      v = await postProviderUpdate(name, fp, changes);
+      setPending(true);
+      // W3（P4）：预期字段快照（读回比对：fingerprint + 目标 dirty 字段值）
+      verifyCtxRef.current = { fp, changes };
+      let v: Awaited<ReturnType<typeof postProviderUpdate>>;
+      try {
+        // A4：显式写超时——超时/网络类/5xx 同入待核验四分类
+        v = await withWriteTimeout(postProviderUpdate(name, fp, changes), WRITE_CONFIG.timeoutMs);
+      } finally {
+        setPending(false);
+      }
+      await updateApply(v, opts);
     } finally {
-      setPending(false);
+      guard.release(lockKey);
     }
+  };
+
+  /** A5 修订：结果分派（冲突**不**自动 reanchor——重锚移入用户按钮回调）。 */
+  const updateApply = async (
+    v: Awaited<ReturnType<typeof postProviderUpdate>>,
+    opts?: { cas?: "draft" | "latest"; revertEnabled?: boolean },
+  ): Promise<void> => {
     if (v.kind === "error" && (v.status === null || v.status === undefined || v.status >= 500)) {
       // W3（P4）：网络类（status=null，请求未抵网关）或 5xx（已抵可能已写入）
       // → 待核验四分类读回（只读，禁止自动重发）
-      const outcome = await guard.verifyWrite(lockKey, "保存", readbackVerify);
+      const outcome = await guard.verifyWrite(`cloud-save:${name}`, "保存", readbackVerify);
       setNote(`失败：${v.message}——${cloudVerifyNote(outcome)}`);
-      guard.release(lockKey);
       return;
     }
     if (v.kind === "ok") {
@@ -462,27 +476,25 @@ function ProviderDetail({ provider, quota, onDeleted }: {
       setDraft((d) => ({ ...d, apiKey: "" }));
       setConflict(null);
       setShowConflictDiff(false);
-      guard.clearVerify(lockKey);
+      guard.clearVerify(`cloud-save:${name}`);
       // S7j-2：成功 = 配置写 = 代际推进 → 草稿基重锚到新代际（编辑保留；
       // await 重取完成后再读缓存，避免重锚到旧代际）
       await qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
       reanchor();
     } else if (v.kind === "conflict") {
-      // S7i-3/S7j-2 + W3（P2）：409 冲突——**清空秘密输入**（改现行保留 key
-      // 行为，对齐判据「清空秘密输入、重读差异后重新确认」），保留非秘密
-      // 编辑；重锚到刷新后的新代际；冲突处置面板三动作（均不自动重发）。
+      // S7i-3/S7j-2 + W3（P2/A5）：409 冲突——**清空秘密输入**（改现行保留 key
+      // 行为），保留非秘密编辑；**不自动 reanchor**（重锚移入「已重锚」按钮）；
+      // 冲突未处置期间保存禁用（disabled 绑 conflict）。
       setDraft((d) => ({ ...d, apiKey: "" }));
       setConflict({ currentFp: null });
       setNote("配置冲突：他端已更新——秘密输入已清空，非秘密编辑已保留；请选择处置动作。");
       if (opts?.revertEnabled) setDraft((d) => ({ ...d, enabled: serverEnabled }));
       await qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
-      reanchor();
     } else {
       // S7i-1：探测族/托管 key 错误如实浮出，key 输入保留
       setNote(`失败：${v.message}`);
       if (opts?.revertEnabled) setDraft((d) => ({ ...d, enabled: serverEnabled }));
     }
-    guard.release(lockKey);
   };
 
   // W3（P4）：Cloud 读回四分类——fingerprint 未推进=未变化；推进后按
@@ -660,7 +672,7 @@ function ProviderDetail({ provider, quota, onDeleted }: {
         </p>
         <div className="af-conn__row">
           <button type="button" className="af-btn af-btn--primary" data-testid={`cloud-save-${name}`}
-            disabled={guard.isLocked(`cloud-save:${name}`)
+            disabled={conflict != null || guard.isLocked(`cloud-save:${name}`)
               || guard.verifyOf(`cloud-save:${name}`)?.outcome === "unconfirmed"}
             onClick={() => void update({
               // S7i-3：仅 dirty 字段入提交体
@@ -702,7 +714,14 @@ function ProviderDetail({ provider, quota, onDeleted }: {
             <p className="af-product__warn">冲突处置（三选一，均不自动重发写请求——重提请手动点保存）：</p>
             <div className="af-conn__row">
               <button type="button" className="af-btn" data-testid={`cloud-conflict-reanchor-${name}`}
-                onClick={() => { setConflict(null); setShowConflictDiff(false); setNote("已重锚到最新指纹——请核对编辑后重新保存。"); }}>
+                onClick={() => void (async () => {
+                  // A5：重锚动作在用户点击时执行（刷新缓存→重锚新指纹）
+                  await qc.invalidateQueries({ queryKey: ["af-cloud-providers"] });
+                  reanchor();
+                  setConflict(null);
+                  setShowConflictDiff(false);
+                  setNote("已重锚到最新指纹——请核对编辑后重新保存。");
+                })()}>
                 已重锚，保留编辑</button>
               <button type="button" className="af-btn" data-testid={`cloud-conflict-discard-${name}`}
                 onClick={() => { setDraft({ openaiBase: provider.openai_base ?? "", anthropicBase: provider.anthropic_base ?? "",

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type JSX } from "react";
 import { useHashRoute, DEFAULT_ROUTE } from "./HashRouter";
-import { dirtyVersion, isRouteDirty, setRouteDirty, subscribeDirty } from "../lib/dirtyForm";
-import { tagNewHistoryEntry } from "./entryState";
+import { clearRoute, dirtyVersion, isRouteDirty, subscribeDirty } from "../lib/dirtyForm";
+import { currentNavIdx, tagNewHistoryEntry } from "./entryState";
 import { StatusWorkbench } from "../workbenches/StatusWorkbench";
 import { PoolsWorkbench } from "../workbenches/PoolsWorkbench";
 import { LocalWorkbench } from "../workbenches/LocalWorkbench";
@@ -54,15 +54,6 @@ const REDIRECTS: Record<string, string> = {
   security: "settings",
 };
 
-/** W3（§4 离开守卫）：从 history.state.afEntry 读 seq（navigate 打标，单调
- *  递增）——Back/Forward 方向判定用；未打标项=-1（应用首项/外部项）。 */
-function entrySeqOf(): number {
-  const st = window.history.state as Record<string, unknown> | null;
-  const id = typeof st?.afEntry === "string" ? (st.afEntry as string) : "";
-  const m = /^e(\d+)$/.exec(id);
-  return m ? Number(m[1]) : -1;
-}
-
 export function Shell() {
   const [route, navigate] = useHashRoute();
   const [theme, setTheme] = useState<ThemeName>(() => readStoredTheme());
@@ -72,16 +63,18 @@ export function Shell() {
   // 分裂）；脏表单在场时地址可先行而渲染不切（草稿保活）。
   const [displayed, setDisplayed] = useState<string>(() =>
     WORKBENCHES[route] ? route : DEFAULT_ROUTE);
-  const [pendingTarget, setPendingTarget] = useState<string | null>(null);
+  // A3（实现评审简化模型）：pending 记录来源与撤销 delta——
+  // soft=地址未动（nav 钮/站内深链被预拦截）：留=清 pending；离=navigate(to)。
+  // moved=Back/Forward 已触发（地址在目标项）：留=history.go(delta) 回原项；
+  // 离=直接切 displayed（地址已在目标项，零 push——不污染历史栈）。
+  const [pending, setPending] = useState<{ to: string; source: "soft" | "moved"; delta: number } | null>(null);
   const displayedRef = useRef(displayed);
   displayedRef.current = displayed;
-  const lastSeqRef = useRef<number>(entrySeqOf());
-  const revertingRef = useRef(false);   // 自撤销（forward/back 归位）中——复入不清洁 pending
+  const lastNavIdxRef = useRef<number>(currentNavIdx());
   const dirtyV = useSyncExternalStore(subscribeDirty, dirtyVersion, dirtyVersion);
 
-  // 应用首项打标（幂等——已有标不覆盖）：Back 回首项时 seq 判向才可用
-  //（否则 Back 到未打标首项时 seq=-1 撤销分支被跳过，地址停在目标项）。
-  useEffect(() => { tagNewHistoryEntry(); }, []);
+  // 应用首项打标（幂等）：navIdx 对所有路由项可用（A3 delta 判算基础）。
+  useEffect(() => { tagNewHistoryEntry(); lastNavIdxRef.current = currentNavIdx(); }, []);
 
   // P5a（评审推荐 a）：dirty-only beforeunload——reload/关页走浏览器原生确认
   //（取消=留在原页草稿不丢；放行=刷新，:42 reload 语义不变）。
@@ -96,61 +89,78 @@ export function Shell() {
   }, [displayed, dirtyV]);
 
   // 路由到达闸门（hashchange 异步到——含浏览器 Back/Forward/深链/手动改 hash）：
-  // 干净=直接切渲染；脏=不切渲染只记 pendingTarget，并按 seq 差撤销地址
-  //（Back→forward()，Forward→back()——评审口径①：禁 replaceState 改写历史栈）。
+  // 干净=直接切渲染；脏=不切渲染（草稿保活），地址**暂留目标项**不撤销
+  //（A3 简化模型——撤销只发生在用户点「留在此页」：history.go(delta) 回原项）。
   useEffect(() => {
     const target = WORKBENCHES[route] ? route : DEFAULT_ROUTE;
     if (target === displayedRef.current) {
-      if (revertingRef.current) {
-        revertingRef.current = false;       // 自撤销归位：守卫保留（用户仍须裁决）
-        lastSeqRef.current = entrySeqOf();
-        return;
-      }
-      setPendingTarget(null);
-      lastSeqRef.current = entrySeqOf();
+      setPending(null);
+      lastNavIdxRef.current = currentNavIdx();
       return;
     }
     if (!isRouteDirty(displayedRef.current)) {
-      setPendingTarget(null);
+      setPending(null);
       setDisplayed(target);
-      lastSeqRef.current = entrySeqOf();
+      lastNavIdxRef.current = currentNavIdx();
       return;
     }
-    setPendingTarget(target);
-    const seq = entrySeqOf();
-    if (seq !== -1 && lastSeqRef.current !== -1 && seq !== lastSeqRef.current) {
-      revertingRef.current = true;
-      if (seq < lastSeqRef.current) history.forward();    // Back 已发生→退回原项
-      else history.back();                                 // Forward 已发生→回原项
-      return;                                              // 归位复入保留守卫
-    }
-    // seq 不可判（未打标）——保留确认条由用户裁决（地址已在目标项）
+    const cur = currentNavIdx();
+    setPending({ to: target, source: "moved",
+      delta: (lastNavIdxRef.current !== -1 && cur !== -1) ? lastNavIdxRef.current - cur : 0 });
   }, [route]);
+
+  // 站内深链 <a href="#/..."> 预拦截（A3：未拦截时 hash 已写、seq=-1 不撤销
+  // →「留在此页」URL 与正文分裂）：脏表单时 preventDefault 走 soft 守卫。
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      const a = (e.target as HTMLElement | null)?.closest?.("a[href^='#/']");
+      if (!a) return;
+      const routePart = (a.getAttribute("href") ?? "").slice(2).split("?")[0];
+      const to = WORKBENCHES[routePart] ? routePart : null;
+      if (!to || to === displayedRef.current) return;
+      if (!isRouteDirty(displayedRef.current)) return;
+      e.preventDefault();                        // 地址未写（零地址操作）
+      setPending({ to, source: "soft", delta: 0 });
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [dirtyV]);
 
   // 旧路由兼容：命中映射即原位替换地址——不得绕过离开守卫（口径②）。
   useEffect(() => {
     const to = REDIRECTS[route];
     if (!to) return;
     if (to === displayedRef.current) return;
-    if (isRouteDirty(displayedRef.current)) { setPendingTarget(to); return; }
+    if (isRouteDirty(displayedRef.current)) {
+      setPending({ to, source: "soft", delta: 0 });
+      return;
+    }
     window.location.replace(`#/${to}`);
   }, [route]);
 
   // 六 nav 守卫包裹：脏表单时**写 hash 前拦截**（取消=零地址操作只清 pending）。
   const guardedNavigate = (to: string) => {
     if (to === displayedRef.current) { navigate(to); return; }
-    if (isRouteDirty(displayedRef.current)) { setPendingTarget(to); return; }
+    if (isRouteDirty(displayedRef.current)) {
+      setPending({ to, source: "soft", delta: 0 });
+      return;
+    }
     navigate(to);
   };
 
   const leaveConfirmed = () => {
-    const to = pendingTarget;
-    if (!to) return;
-    setPendingTarget(null);
-    setRouteDirty(displayedRef.current, false);   // 用户确认弃稿（草稿随卸载丢弃）
-    setDisplayed(to);
-    lastSeqRef.current = entrySeqOf();
-    if (route !== to) navigate(to);               // nav 源：地址还没走（hashchange 复入幂等）
+    if (!pending) return;
+    clearRoute(displayedRef.current);   // 用户确认弃稿（实例卸载 cleanup 随后成无操作）
+    const to = pending.to;
+    if (pending.source === "moved") {
+      // 地址已在目标项：直接切渲染（零 push——不产生垃圾历史项）
+      setPending(null);
+      setDisplayed(to);
+      lastNavIdxRef.current = currentNavIdx();
+      return;
+    }
+    setPending(null);
+    navigate(to);                                   // soft：地址未动，正常 push
   };
 
   const active = displayed;
@@ -193,14 +203,18 @@ export function Shell() {
       </aside>
       <main className="af-shell__main">
         <h2 className="page-title">{ZONES.find((z) => z.route === active)?.label}</h2>
-        {pendingTarget && (
+        {pending && (
           <div className="af-conn__row" role="alertdialog" aria-label="未保存更改"
             data-testid="shell-leave-guard">
             <span className="af-product__warn">
               有未保存更改（含结果待核验未决——后台只核对不重发写请求）：离开将丢弃当前非敏感草稿。
             </span>
             <button type="button" className="af-btn" data-testid="shell-leave-stay"
-              onClick={() => setPendingTarget(null)}>留在此页</button>
+              onClick={() => {
+                if (!pending) return;
+                if (pending.source === "moved") history.go(pending.delta);   // 回原项（不产生新项）
+                setPending(null);
+              }}>留在此页</button>
             <button type="button" className="af-btn af-btn--danger" data-testid="shell-leave-go"
               onClick={leaveConfirmed}>离开</button>
           </div>

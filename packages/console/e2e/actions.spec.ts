@@ -52,13 +52,20 @@ test.describe("W3 脏表单离开守卫（三径）", () => {
     const port = page.getByTestId("param-port");
     await expect(port).toBeVisible();
     await port.fill("9403");                                  // 脏
-    await page.goBack();                                      // Back：地址先行
+    await page.goBack();                                      // Back：地址先行到目标项
     await expect(page.getByTestId("shell-leave-guard")).toBeVisible();
-    // 守卫撤销地址（seq 判向→forward()）——hash 回原项、草稿仍在
+    // A3 简化模型：地址暂留目标项、渲染未切（草稿保活）
     await expect(page.getByTestId("workbench-local")).toBeVisible();
+    expect(await page.evaluate(() => location.hash)).toBe("#/status");
+    await expect(page.getByTestId("param-port")).toHaveValue("9403");
+    // 「留在此页」= history.go(delta) 回原项（不产生新项）+草稿仍在
+    await page.getByTestId("shell-leave-stay").click();
+    await expect(page.getByTestId("shell-leave-guard")).toBeHidden();
     expect(await page.evaluate(() => location.hash)).toBe("#/local");
     await expect(page.getByTestId("param-port")).toHaveValue("9403");
-    // 守卫常驻（用户裁决）：离开 → 切渲染（无垃圾页——地址本就在目标项）
+    // 再走离开向：Back → 守卫 → 离开 = 直接切渲染（地址已在目标项，零 push）
+    await page.goBack();
+    await expect(page.getByTestId("shell-leave-guard")).toBeVisible();
     await page.getByTestId("shell-leave-go").click();
     await expect(page.getByTestId("workbench-status")).toBeVisible();
     expect(await page.evaluate(() => location.hash)).toBe("#/status");
@@ -125,5 +132,38 @@ test.describe("W3 冲突处置链（注桩 409=第二窗口写）", () => {
     await page.getByTestId("param-save").click();                         // 用户手动重存
     await expect(page.getByTestId("param-save-note")).toContainText("已保存");
     expect(putCount).toBe(2);
+  });
+});
+
+test.describe("W3 断线三段写计数（B3/T-23）", () => {
+  test("断线重试零新增→恢复核对→手动再存恰 +1", async ({ page }) => {
+    let putCount = 0;
+    let abortMode = true;
+    await page.goto("#/local");
+    const port = page.getByTestId("param-port");
+    await expect(port).toBeVisible();
+    await port.fill("9406");
+    // 断线注入在 mount 之后装（mount GET 走真服拿基线；此后 GET/PUT 全断=读回同断）
+    await page.route("**/admin/engines", (route) => {
+      const req = route.request();
+      if (req.method() === "PUT") putCount += 1;     // 写尝试计数（断/通皆计）
+      if (abortMode) return route.abort("failed");
+      return route.fallback();
+    });
+    await page.getByTestId("param-save").click();      // ① 断线写尝试 → 读回同断=无法确认
+    await expect(page.getByTestId("local-verify-banner")).toContainText("无法确认");
+    await expect(page.getByTestId("param-save")).toBeDisabled();   // 待核验锁存
+    await page.getByTestId("param-save").click({ force: true }).catch(() => {});
+    await page.getByTestId("param-save").click({ force: true }).catch(() => {});
+    await page.waitForTimeout(200);
+    expect(putCount).toBe(1);                          // 断线重试零新增（禁用守门）
+    abortMode = false;                                 // ② 恢复联网
+    await page.getByTestId("local-reverify").click();  // 重新核对（只读）
+    await expect(page.getByTestId("local-verify-banner")).toContainText("未变化");
+    expect(putCount).toBe(1);                          // 核对不自动重发
+    await expect(page.getByTestId("param-save")).toBeEnabled();
+    await page.getByTestId("param-save").click();      // ③ 手动再保存
+    await expect(page.getByTestId("param-save-note")).toContainText("已保存");
+    expect(putCount).toBe(2);                          // 恰 +1
   });
 });

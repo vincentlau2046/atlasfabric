@@ -680,7 +680,11 @@ describe("S7j-2 凭据轮转代际 CAS（以 fp 代代际）", () => {
     await user.click(screen.getByTestId("cloud-save-prov-a"));
     await waitFor(() => expect(posts.filter((p) => p.path === "/admin/cloud/provider-update").length).toBe(1));
     expect(screen.getByTestId("cloud-save-note-prov-a").textContent).toContain("冲突");
-    // 重试（合并后重锚）→ 新 fp → 200
+    // A5 修订：冲突未处置期间保存禁用；重锚=用户动作（按钮）→ 新 fp
+    expect(screen.getByTestId("cloud-save-prov-a")).toBeDisabled();
+    await user.click(screen.getByTestId("cloud-conflict-reanchor-prov-a"));
+    await waitFor(() => expect(screen.getByTestId("cloud-save-prov-a")).not.toBeDisabled());
+    // 重试（重锚后）→ 新 fp → 200
     await user.click(screen.getByTestId("cloud-save-prov-a"));
     await waitFor(() => expect(posts.filter((p) => p.path === "/admin/cloud/provider-update").length).toBe(2));
     const second = posts.filter((p) => p.path === "/admin/cloud/provider-update")[1].body as Record<string, unknown>;

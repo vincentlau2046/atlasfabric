@@ -19,7 +19,8 @@ import { apiErrorMessage } from "../api/client";
 import { setTelemetryKey } from "./telemetryKey";
 import { useConfigDraftGuard, useConfigSync } from "../lib/configSync";
 import { resolveConfigState } from "../lib/configEffectState";
-import { useSaveGuard } from "../lib/useSaveGuard";
+import { useSaveGuard, withWriteTimeout } from "../lib/useSaveGuard";
+import { setRouteDirty } from "../lib/dirtyForm";
 import { ConfigDiffPreview, ConfigStateBadge } from "../lib/configDiffPreview";
 import {
   fetchConfigExport, fetchConfigSnapshots, postConfigDiff, postConfigRestore,
@@ -45,6 +46,7 @@ export function SettingsWorkbench() {
   const [issued, setIssued] = useState<string | null>(null);
   // Q05（0.1.42 T1b）：#/settings?import=1 深链 → 高级诊断折叠自动展开
   //（引导卡/池空态三入口的「导入配置」落点）
+  const opsGuard = useSaveGuard();       // W3（B2）：reconcile/reset 写互斥
   const [advancedOpen, setAdvancedOpen] = useState(() => {
     try {
       return new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("import") === "1";
@@ -188,13 +190,23 @@ export function SettingsWorkbench() {
               <Card title="手动维护（写操作——reconcile/reset 显式隔离区）">
                 <div className="af-conn__row">
                   <Button data-testid="settings-ops-reconcile"
-                    onClick={() => void fetch("/admin/ops/reconcile", { method: "POST" }).catch(() => undefined)}>
-                    reconcile（一致性校准）
+                    onClick={() => void (async () => {
+                      if (!opsGuard.acquire("settings-config:write")) return;   // W3（B2）
+                      try { await fetch("/admin/ops/reconcile", { method: "POST" }); }
+                      catch { /* 呈现面走既有错误处理 */ }
+                      finally { opsGuard.release("settings-config:write"); }
+                    })()}
+                    >reconcile（一致性校准）
                   </Button>
                   <Button variant="danger" data-testid="settings-ops-reset"
                     onClick={() => {
                       if (window.confirm("确认 reset？降级语义 = 停全部自有引擎 + 清账本。")) {
-                        void fetch("/admin/ops/reset", { method: "POST" }).catch(() => undefined);
+                        void (async () => {
+                          if (!opsGuard.acquire("settings-config:write")) return;
+                          try { await fetch("/admin/ops/reset", { method: "POST" }); }
+                          catch { /* 同上 */ }
+                          finally { opsGuard.release("settings-config:write"); }
+                        })();
                       }
                     }}>
                     reset（重置引擎域）
@@ -234,6 +246,11 @@ function ConfigBackupCard() {
   const snapsQ = useQuery({ queryKey: ["af-config-snapshots"], queryFn: fetchConfigSnapshots });
 
   const state = resolveConfigState({ localDirty: draft != null, remoteChanged: guard.conflict });
+  // A1（实现评审）：Settings 脏注册（上传草稿在场=脏——含待比对差异）
+  useEffect(() => {
+    setRouteDirty("settings", "draft", draft != null);
+    return () => setRouteDirty("settings", "draft", false);
+  }, [draft != null]);
 
   // 版本晚到补登记：上传瞬间版本查询未就绪（本地端点常态毫秒级，竞态仅
   // 理论）——到位后立即补基线（同一渲染代），草稿基线绝不缺锚。
@@ -758,7 +775,8 @@ function UpgradeFlow({ target }: { target: string }) {
         return;
       }
       setSubmitting(true);
-      const snap = await submitJob(sheet);
+      // W3（A4）：显式写超时——挂起申请超时进 catch 如实浮出，不静默不重发
+      const snap = await withWriteTimeout(submitJob(sheet));
       storeJob(snap.job_id);
       setJobId(snap.job_id);
       setSheet(null);
