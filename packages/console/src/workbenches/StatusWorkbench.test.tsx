@@ -57,7 +57,8 @@ const METRICS_WITH_MODEL = {
 
 /** 按宿主形态 stub 全部端点。 */
 function stubGateway(opts: { host: unknown; pools?: unknown; metricsDay?: unknown; runtime?: unknown;
-                            catalog?: unknown; daily?: unknown; metrics1h?: unknown; metricsFail?: boolean }) {
+                            catalog?: unknown; daily?: unknown; metrics1h?: unknown; metricsFail?: boolean;
+                            status?: unknown; anomalies?: unknown[] }) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
     const path = url.pathname;
@@ -65,6 +66,8 @@ function stubGateway(opts: { host: unknown; pools?: unknown; metricsDay?: unknow
     if (path === "/api/status") return jsonResponse({ name: "af", version: "0.1.2", started_at: "", upstreams: 0, requests_total: 0 });
     if (path === "/admin/pools") return jsonResponse(opts.pools ?? EMPTY_POOLS);
     if (path === "/admin/pools/catalog") return jsonResponse(opts.catalog ?? { local: [], cloud: [] });
+    if (path === "/admin/pools/status") return jsonResponse(opts.status ?? { pools: {} });
+    if (path === "/api/anomalies") return jsonResponse({ events: opts.anomalies ?? [], count: (opts.anomalies ?? []).length });
     if (path === "/api/metrics/daily") {
       return jsonResponse(opts.daily ?? { days: Array.from({ length: 7 }, (_v, i) => {
         const d = new Date(Date.now() - (6 - i) * 86400000).toISOString().slice(0, 10);
@@ -363,5 +366,38 @@ describe("Q08 双趋势分离", () => {
     const zeroCol = within(daily).getAllByTestId(/^trend-daily-\d{4}-\d{2}-\d{2}$/)
       .find((el) => el.textContent?.includes("0"));
     expect(zeroCol).toBeDefined();
+  });
+});
+
+// W2 补件①（整体层 pins）：下钻本体——白名单映射键、无死链、裸链收编。
+describe("W2 补件 下钻入口", () => {
+  const STATUS_WITH_HEALTH = {
+    pools: { "fabric-a": { openai: { error: null, chosen: { id: "c2" }, decisions: [] },
+      health: { observed_at: 1766620800000, candidates: { c2: { state: "cooling" } }, summary: { openai: { available: 0, total: 2 } } } } },
+  };
+  const ANOMALIES = [
+    { id: "e1", ts: "2026-12-25T00:00:00Z", category: "model", severity: "error",
+      model: "lm-1", message: "engine health failing", status_code: null,
+      possible_cause: "引擎进程失联", detail: null },
+    { id: "e2", ts: "2026-12-25T00:01:00Z", category: "auth", severity: "warning",
+      model: null, message: "upstream 401", status_code: 401,
+      possible_cause: "凭据失效", detail: null },
+  ];
+
+  it("健康卡链携带 health=cooling（裸链 #/pools 收编）", async () => {
+    stubGateway({ host: LINUX_HOST, pools: STATUS_WITH_HEALTH.pools,
+      status: STATUS_WITH_HEALTH });
+    renderBench();
+    const go = await screen.findByTestId("status-health-go-fabric-a");
+    expect(go.getAttribute("href")).toBe("#/pools?health=cooling");
+  });
+
+  it("model/routing 异常 → usage?outcome=failed；auth 显式无下钻", async () => {
+    stubGateway({ host: LINUX_HOST, anomalies: ANOMALIES });
+    renderBench();
+    const goUsage = await screen.findByTestId("status-anomaly-go-usage-e1");
+    expect(goUsage.getAttribute("href")).toBe("#/usage?outcome=failed");
+    expect(screen.queryByTestId("status-anomaly-go-usage-e2")).toBeNull();
+    expect(screen.getByText("（auth 域无下钻）")).toBeInTheDocument();
   });
 });

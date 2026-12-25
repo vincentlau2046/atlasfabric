@@ -26,6 +26,8 @@ import {
   fetchPoolsStatus,
 } from "../api/pools";
 import { fetchMetricsDaily } from "../api/af/metrics";
+import { fetchAnomalies } from "../api/af/anomalies";
+
 import { fetchMetricsWithKey } from "../api/af/metrics";
 import {
   buildConnectSnippet,
@@ -81,6 +83,12 @@ export function StatusWorkbench() {
   });
   const poolsQ = useQuery({ queryKey: ["af-pools"], queryFn: fetchPoolsView });
   // R1 · T-11：健康投影异常入口（与 PoolsWorkbench 同 key 共享缓存，5s 轮询）
+  const anomaliesQ = useQuery({
+    queryKey: ["af-status-anomalies", key ?? ""],
+    queryFn: () => fetchAnomalies(5, { key: key }),
+    refetchInterval: 15000,
+    retry: 1,
+  });
   const healthQ = useQuery({
     queryKey: ["af-pools-status"],
     queryFn: fetchPoolsStatus,
@@ -240,6 +248,30 @@ export function StatusWorkbench() {
         </Card>
         </div>
       )}
+      {anomaliesQ.data && anomaliesQ.data.length > 0 && (
+        <Card title="异常事件（最近）">
+          <div data-testid="status-anomaly-entry">
+          <ul className="af-sb__hint">
+            {anomaliesQ.data.slice(0, 5).map((e) => (
+              <li key={e.id}>
+                {e.model ?? e.category}{" — "}{e.message}
+                {/* 裁①白名单映射键：model/routing→usage outcome=failed；
+                    auth/cloud/config 无对应域=显式无下钻（不产死链） */}
+                {(e.category === "model" || e.category === "routing") && (
+                  <a href="#/usage?outcome=failed"
+                     data-testid={`status-anomaly-go-usage-${e.id}`}>
+                    用量（仅失败）
+                  </a>
+                )}
+                {!(e.category === "model" || e.category === "routing") && (
+                  <span className="af-product__muted">（{e.category} 域无下钻）</span>
+                )}
+              </li>
+            ))}
+          </ul>
+          </div>
+        </Card>
+      )}
       {healthQ.isError && (
         <Card title="候选健康">
           <p className="af-product__muted" role="status" data-testid="status-health-readfail">
@@ -256,7 +288,7 @@ export function StatusWorkbench() {
           <ul className="af-sb__hint">
             {unhealthyPools.map((p) => (
               <li key={p.name}>
-                <a href="#/pools" data-testid={`status-health-go-${p.name}`}>{p.name}</a>
+                <a href="#/pools?health=cooling" data-testid={`status-health-go-${p.name}`}>{p.name}</a>
                 {" — "}{p.abnormal.map(([cid, c]) =>
                   `${cid} ${c.state === "cooling" ? "冷却" : "异常"}${c.scope === "endpoint" ? "（端点级）" : c.scope === "target" ? "（仅该模型）" : ""}`).join("；")}
               </li>
