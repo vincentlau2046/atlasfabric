@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.64] - 2026-12-26
+
+- 产品包 0.1.64（S1 profile 导出 T-24/FR-24/AC-24，#236；SDD 2026-12-20-upgrade-and-routing 阶段五首项）。Settings 高级区新增「导出模型 profiles」卡：导出文件形 `atlasfabric_profile_export` v1（五顶层键 atlasfabric_profile_export/schema_version/source_version/exported_at/profiles+条目码元排序；排除键 credential_ref/ingress/enabled/source/note/default_route 及地址形键不入导出、固定文案不回显值）；单读 GET /admin/profiles 快照同源（导出零二次 fetch，e2e 页级零写取证）；TextEncoder UTF-8 字节限 1 MiB/500 条目（超限 alert 不派发下载；对象 URL 用后延时回收）；导入校验器严格拒分向（组装器跳过 vs 校验器拒：五顶层键白名单/ID 规则+重复 ID 大小写折叠/条目级白名单/models 非空+同条目重复拒+fabric- 保留前缀拒/空集拒/旧名互斥；同名模型同条目 models 数组合法）。e2e 真下载链（download 事件落盘字节过自家校验器+排除标记不泄）+pools 写链移专属写池 fabric-edit（fabric-web 全程只读，F03a 原严格序断言复原）。D7 跨机配置可移植裁决落台账（手动文件交换+部署事实单向 Mac→Linux+收窄边界三条款）。gateway 零改动（导出走既有只读端点）；console vitest 496+tsc/lint 净、e2e 248/248（冷空 root 两轮复跑）；两端评审（整体层方案 v1.1 六钉+实现票 M1-M4+终核通过；Mac 交接面终审+终头票+新 head 双快核放行，均同意合入）。
+
 ## [0.1.63] - 2026-12-25
 
 - 产品包 0.1.63（W3 配置与操作 FR-23/AC-23/T-23，#233；SDD 2026-12-20-upgrade-and-routing 阶段四收束件）。**五态独立反馈**：useSaveGuard 共享件（模块级注册表同步锁——双击恰一次写+九键锁表覆盖 engine/cloud×4/probe 互斥/settings-config 三写口/upgrade；待核验四分类读回=已应用/未变化/其他更改/无法确认，触发=reject/5xx/显式超时；断线恢复禁止自动重放）+ Local 生效徽章（ownership/spec_match 口径+重新查询）/Cloud 凭据仅设置态+409 清 apiKey（改现行保留行为）/Settings upgrade D1 三校验（重拉 plan 比 plan_id+sha256+expires_at 过期作废）。**脏表单三径守卫**：Shell displayedRoute 与地址解耦（全量派生防高亮/正文分裂）+nav 与站内深链预拦截（零地址取消）+Back/Forward 按 navIdx 差 history.go 撤销+dirty-only beforeunload；HashRouter 两处 replaceState 保 history.state（afEntry 不再被筛选擦除）。**冲突处置**：409 保留非敏感草稿+清秘密输入+三动作（重锚/弃稿/展差异）均不自动重发。gateway 零改动（D2）；console vitest 476+tsc/lint 净、e2e 240/240×8 矩阵（含断线三段写计数/冲突链/守卫三径）；两端评审（整体层方案 v1.1 八钉+实现票两轮+终核通过；Mac 交接面 v1.1+终头票，均同意合入）。
