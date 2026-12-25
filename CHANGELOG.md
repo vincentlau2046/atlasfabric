@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.61] - 2026-12-25
+
+- 产品包 0.1.61（W2 观测与诊断 T-22 首件，#227；SDD 2026-12-20-upgrade-and-routing 阶段四）：UsageWorkbench outcome 筛选实际尝试区（face 白名单 outcome=all|failed，:41 首批示例值域，gateway 零改动）+ entryState 按历史项内存态（goBack 保选中行/reload 只恢复白名单筛选——AC-22 与 :42 各自钉住）+ useFaceQuery 重复键差一钉（重复键回默认并清理地址）+ SourceBadge 数据来源三源徽章（live=实时快照/estimate 必带「按当前价目」/history=attempt ts）+ DryRunPreview 零增量证据钉（连续预览零推理路径）+「清除筛选（本页）」钮。**移除注记（O2，版本史留痕）**：0.1.60 曾列交付面的 sequenceGate 序号闸于本版**清退**（W2-3 无消费方死代码；迟到写隔离由 keyed query 结构天然承担，W1-M1 终态=清退非消费入台账）。gateway 零改动（D2）。两端评审（整体层简报同意开工+首件通过；Mac 交接面前审同意开工+终审同意合入，O1–O3+续件清单五项入台账）。
+
 ## [0.1.60] - 2026-12-25
 
 - 产品包 0.1.60（W1 shell T-21，#223/#224；SDD 2026-12-20-upgrade-and-routing 阶段四，D6=保留六工作台+深链用户裁决）：HashRouter 参数化（path/params 拆分，带参深链直达/刷新/前进后退保参）+ useHashQuery/useFaceQuery 独立筛选读写（face 白名单+非法值清理地址+replaceState 不刷后退栈）+ URL 筛选首批（usage window/cost_window 双维分名、pools health=all|available|cooling）+ AsyncSection 公共数据视图六态（staleness 唯一源=块2 config_version 令牌）+ sequenceGate 序号闸 + theme.css 语义刻度（间距/排版/状态色/聚焦环）+ Drawer 焦点恢复修复（条件卸载 cleanup 汇）+ AC-21 参数化深链走查 8 project 80/80。gateway 零改动（D2 纯控制台面）。两端评审（整体层同意开工+收口通过；Mac 交接面同意实施+两件终审通过，钉全收）；console vitest 440、tsc/lint 净。
