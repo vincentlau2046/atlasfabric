@@ -19,6 +19,7 @@ import { apiErrorMessage } from "../api/client";
 import { setTelemetryKey } from "./telemetryKey";
 import { useConfigDraftGuard, useConfigSync } from "../lib/configSync";
 import { resolveConfigState } from "../lib/configEffectState";
+import { useSaveGuard } from "../lib/useSaveGuard";
 import { ConfigDiffPreview, ConfigStateBadge } from "../lib/configDiffPreview";
 import {
   fetchConfigExport, fetchConfigSnapshots, postConfigDiff, postConfigRestore,
@@ -224,6 +225,7 @@ export function SettingsWorkbench() {
 function ConfigBackupCard() {
   const qc = useQueryClient();
   const guard = useConfigDraftGuard();
+  const restoreGuard = useSaveGuard();   // W3：settings-config:write 锁
   useConfigSync();   // 版本轮询驱动（App 级单一版本源——页面不自建定时器）
   const [draft, setDraft] = useState<{ name: string; body: ConfigExport } | null>(null);
   const [diffLines, setDiffLines] = useState<string[] | null>(null);
@@ -317,6 +319,7 @@ function ConfigBackupCard() {
       + "（CAS：当前代不一致则拒绝落盘；keys 明文不在快照内，恢复后需重签密钥）。";
     if (!window.confirm(first)) return;
     if (!window.confirm("再次确认：恢复会覆盖当前 profiles/bindings/keys 声明面。继续？")) return;
+    if (!restoreGuard.acquire("settings-config:write")) return;   // W3（P3）锁键表
     setBusy(true); setMsg(null);
     try {
       const v = await postConfigRestore(snap.name, expected);
@@ -335,6 +338,7 @@ function ConfigBackupCard() {
       }
     } finally {
       setBusy(false);
+      restoreGuard.release("settings-config:write");
     }
   };
 
@@ -702,6 +706,7 @@ async function fetchJob(id: string): Promise<JobSnapshot> {
 }
 
 function UpgradeFlow({ target }: { target: string }) {
+  const guard = useSaveGuard();   // W3：upgrade:submit 同步锁（双击恰一次申请）
   const [sheet, setSheet] = useState<PlanSheet | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -725,14 +730,42 @@ function UpgradeFlow({ target }: { target: string }) {
   }
   async function confirm() {
     if (!sheet) return;
-    setSubmitting(true);
+    if (!guard.acquire("upgrade:submit")) return;   // W3（P3）：同 tick 双击恰一次申请
     setPlanError(null);
     try {
+      // W3（D1，评审口径②）：提交前重拉 plan 比对（plan_id/target.sha256/
+      // version）——目标或基线推进 → 确认页失效重出，绝不提交陈旧计划。
+      let fresh: PlanSheet;
+      try {
+        fresh = await fetchPlanSheet(target);
+      } catch (e) {
+        setPlanError(`确认校验失败（未提交）：${String((e as Error).message)}——请重新查看升级计划。`);
+        return;
+      }
+      if (fresh.plan_id !== sheet.plan_id
+          || fresh.target?.sha256 !== sheet.target?.sha256
+          || fresh.target?.version !== sheet.target?.version
+          || sheet.target.version !== target) {
+        setSheet(null);
+        setPlanError("升级计划已变化（目标或基线推进）——本次提交已取消，请重新查看升级计划再确认（D1）。");
+        return;
+      }
+      // W3（D1）：确认单过期作废（expires_at 秒/毫秒双单位容忍）
+      const expMs = sheet.expires_at > 1e12 ? sheet.expires_at : sheet.expires_at * 1000;
+      if (expMs < Date.now()) {
+        setSheet(null);
+        setPlanError("确认页已过期——请重新查看升级计划再确认（D1）。");
+        return;
+      }
+      setSubmitting(true);
       const snap = await submitJob(sheet);
       storeJob(snap.job_id);
       setJobId(snap.job_id);
       setSheet(null);
-    } catch (e) { setPlanError(String((e as Error).message)); } finally { setSubmitting(false); }
+    } catch (e) { setPlanError(String((e as Error).message)); } finally {
+      setSubmitting(false);
+      guard.release("upgrade:submit");
+    }
   }
 
   if (jobId != null) {

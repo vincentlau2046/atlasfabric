@@ -445,7 +445,8 @@ describe("postProviderUpdate（编辑连接——变更字段 + 指纹 CAS）", 
       { match: "/admin/cloud/provider-update", handle: () => new Response("nope", { status: 500 }) },
     ]);
     const r = await postProviderUpdate("p", "f", {});
-    expect(r).toEqual({ kind: "error", message: "HTTP 500" });
+    // W3（P4）：error 附 status（5xx=已抵网关可能已写入 → 待核验分流）
+    expect(r).toEqual({ kind: "error", status: 500, message: "HTTP 500" });
   });
 });
 
