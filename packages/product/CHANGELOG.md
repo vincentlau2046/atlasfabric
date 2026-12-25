@@ -2,6 +2,37 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.65（2026-12-26）（S2 差异预览）
+
+### 新增
+- **导入预览端点（`POST /admin/config/import/preview`，#239）**：
+  - 受保护零写：服务端原始校验先行（重复对象键拒/`fabric-` 保留前缀拒/
+    bool 冒充 type 级拒/413 按解析后 UTF-8 字节），锁内读基线+分组+标识；
+    409 仅 corrupted/external_unversioned（unknown=正常态）；基线漂移返
+    200 新代（409 留给 S3 apply 锁内重验）。
+  - 五组静态归属：added/identical/conflict/blocked/local_only（仅比
+    id/kind/models）；行级可行性与悬空依赖阻断（pools 启用候选 `model`
+    引用被删模型→禁替换并列引用清单）。
+  - 本地补全：新增/改名合成完整候选（source=user/enabled=false/双 ingress
+    =false/无凭据）过 `_validate_profiles`+合并图命名空间互斥；显式替换
+    只变 models 且内存权威保留本机真实 credential_ref（UI 投影层不回显）。
+  - 预览标识：15 分钟 TTL 内存表（惰性清理/容量 256/monotonic），绑定完整
+    四域基线+完整变更集——S3 apply 仅凭标识取用，禁信前端回传。
+  - AC-25a 幂等：rename_to 本机已存在同内容（非 builtin）→
+    `skipped_identical` 不入变更集，全跳过=无差异禁提交。
+- **导入向导（Settings 高级区）**：文件选择→客户端预检（S1 校验器复用，
+  失败不触网）→五组处置渲染→逐条选择（递增 seq 序号闸丢弃迟到响应；
+  空 rename_to 不派发预览）→对账四元组确认行（file_meta SHA256 与标识
+  绑定同源+来源勾认）；失效三语义（换文件重置自动重预览/revision 漂移
+  轮询/15 分钟过期）；离开经 dirtyForm 守卫；全程零写零上游请求。
+
+### 兼容
+- console vitest 513、tsc/lint 净、e2e 288/288（含导入五链 40 例：零写取证
+  =除 preview 自身 POST 外非 GET=0）；网关 preview 30 例+契约 4 例、全量
+  pytest 1935 无回归；两端评审（整体层方案 v1.2 六钉+实现票 R1-R4 修复轮
+  +放行；Mac 交接面 J4-J7+终头票，均同意合入）。
+- S3（应用与恢复）后置：提交按钮=differs+来源勾认门，本版仅预览与选择。
+
 ## 0.1.64（2026-12-26）（S1 profile 导出）
 
 ### 新增
