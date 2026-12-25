@@ -65,3 +65,38 @@ test.describe("Q10 异常态与受限态", () => {
     await expect(copied.or(manual.first())).toBeVisible({ timeout: 5_000 });
   });
 });
+
+// W1 · AC-21（0.1.60）：参数化深链矩阵——带参直达/刷新保参/后退保参
+//（FR-21 浏览器前进后退刷新可恢复可分享筛选；8 project 全矩阵）。
+test.describe("W1 参数化深链", () => {
+  test("带参深链直达：#/usage?window=day 渲染且 day 段激活", async ({ page }) => {
+    await page.goto("#/usage?window=day");
+    await expect(page.getByTestId("workbench-usage")).toBeVisible();
+    await expect(page.getByTestId("usage-win-day")).toHaveClass(/is-active/);
+    expect(await page.evaluate(() =>
+      document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
+  test("刷新保参：reload 后 window=day 仍在且生效", async ({ page }) => {
+    await page.goto("#/usage?window=day");
+    await expect(page.getByTestId("usage-win-day")).toBeVisible();
+    await page.reload();
+    await expect(page.getByTestId("usage-win-day")).toHaveClass(/is-active/);
+  });
+
+  test("前进后退保参：usage(带参)→pools→后退回 usage 且参数在", async ({ page }) => {
+    await page.goto("#/usage?window=day");
+    await expect(page.getByTestId("workbench-usage")).toBeVisible();
+    await page.getByTestId("nav-pools").click();
+    await expect(page.getByTestId("workbench-pools")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByTestId("workbench-usage")).toBeVisible();
+    await expect(page).toHaveURL(/window=day/);
+  });
+
+  test("成本维深链：#/usage?cost_window=7d 独立生效（两族分名）", async ({ page }) => {
+    await page.goto("#/usage?cost_window=7d");
+    await expect(page.getByTestId("usage-cost-win-7d")).toHaveClass(/is-active/);
+    await expect(page.getByTestId("usage-win-24h")).toHaveClass(/is-active/);
+  });
+});

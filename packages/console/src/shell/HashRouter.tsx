@@ -68,42 +68,42 @@ export function useHashQuery(): [URLSearchParams,
 }
 
 /** face 作用域筛选读写（Mac 终审钉 N1）：在 useHashQuery 之上固化「写侧
- * 键白名单 + 读侧未知键忽略/非法值回默认并清理地址」。非法值清理=检测到
- * 非法即 replaceState 重写合法形态（地址不留残渣——phase-4「清理地址」句
- * 落地）；读出值恒属 allowed 枚举（调用方免二次校验）。 */
+ * 键白名单 + 读侧未知键忽略/非法值回默认并清理地址」。地址清理在 **effect**
+ * 中执行（渲染纯性——渲染期只算不写；replaceState 不触发 hashchange，外部
+ * 变更仍走 hashchange 监听）。读出值恒属 allowed 枚举（调用方免二次校验）。 */
 export function useFaceQuery(
   allowed: Record<string, readonly string[]>,
 ): [Record<string, string>, (patch: Record<string, string | undefined>) => void] {
   const [query, patchQuery] = useHashQuery();
   const values: Record<string, string> = {};
+  const cleanup = new URLSearchParams(query);
   let dirty = false;
-  const next = new URLSearchParams(query);
   for (const [key, enums] of Object.entries(allowed)) {
     const raw = query.get(key);
     if (raw === null) {
-      dirty = true;                       // 缺省键也不回写（保持地址干净）
-      next.delete(key);
+      cleanup.delete(key);                 // 缺省键不回写（保持地址干净）
       continue;
     }
     if (!enums.includes(raw)) {
-      values[key] = enums[0];             // 非法 → 静默回默认
-      next.delete(key);                   // 清理地址（不残留非法值）
+      values[key] = enums[0];              // 非法 → 静默回默认
+      cleanup.delete(key);                 // 清理地址（不残留非法值）
       dirty = true;
     } else {
       values[key] = raw;
     }
   }
-  for (const key of [...next.keys()]) {
+  for (const key of [...cleanup.keys()]) {
     if (!(key in allowed)) {
-      next.delete(key);                   // 未知键忽略并清理（本 face 作用域外）
+      cleanup.delete(key);                 // 未知键忽略并清理（本 face 作用域外）
       dirty = true;
     }
   }
-  if (dirty) {
-    const { route } = splitHash();
-    const qs = next.toString();
-    history.replaceState(null, "", qs ? `#/${route}?${qs}` : `#/${route}`);
-  }
+  const { route } = splitHash();
+  const cleanQs = cleanup.toString();
+  const cleanUrl = cleanQs ? `#/${route}?${cleanQs}` : `#/${route}`;
+  useEffect(() => {
+    if (dirty) history.replaceState(null, "", cleanUrl);
+  });
   const patch = useCallback((changes: Record<string, string | undefined>) => {
     const scoped: Record<string, string | undefined> = {};
     for (const [key, value] of Object.entries(changes)) {
