@@ -2,6 +2,37 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.60（2026-12-25）（W1 shell 导航与公共状态）
+
+### 新增
+- **W1 六工作台 shell（#223/#224，SDD docs/sdd/2026-12-20-upgrade-and-routing
+  T-21/FR-21/AC-21；D6 用户裁决=保留六工作台+深链）**：
+  - HashRouter 参数化：path/params 拆分（带参深链 `#/usage?window=day`
+    直达/刷新保参/前进后退保参）；useHashRoute 二元返回与既有调用方零改动；
+    navigate 同路由保留 query（防误清）、跨路由裸 hash（query 按 face 作用域）。
+  - useHashQuery/useFaceQuery 独立筛选读写：face 白名单（写侧越界拒写、
+    读侧未知键/非法值静默回默认并**清理地址**）、patch 走 replaceState
+    （筛选不刷爆后退栈）+ 同步 setState；URL 筛选首批=usage `window`
+    （24h|day|month 主用量窗维）/`cost_window`（24h|7d|30d 成本滚动窗维，
+    两族分名）+ pools `health`（all|available|cooling）；密码/查询原文/
+    草稿禁入 URL。
+  - AsyncSection 公共数据视图六态（首次载入/空/刷新中/旧数据/无权限/失败）：
+    刷新失败保留最近成功时间；staleness 唯一判定源=块2 config_version 令牌
+    （经入参消费，禁第二套过期判定）；no-permission 消费 restricted_sections。
+  - sequenceGate 序号闸（phase-4 页面状态契约：只有当前序号可更新页面，
+    含错误与 finally）；theme.css 语义刻度（间距/排版/状态色/聚焦环，全绑定
+    ui-kit 令牌零新字面量）；Drawer 焦点恢复修复（条件卸载形态恢复移入
+    effect cleanup——Esc 关闭焦点回触发钮，AC-21 键盘可达）。
+  - AC-21 参数化深链走查：带参直达/刷新保参/前进后退保参/成本维独立
+    × 8 project（4 视口×双主题）= 80 passed。
+- 两端评审：整体层同意开工+收口通过（W1-1~W1-4 钉全收）；Mac 交接面同意
+  实施+两件终审通过（N1 face hook/N2 spec 修订/n1 aria/续件钉全落）。
+
+### 兼容
+- **gateway 零改动**（D2 判定：纯控制台面）——旧版深链 `#/zone` 行为不变；
+  新增参数段对旧书签无影响（无参数=缺省筛选）；console vitest 440、
+  tsc/lint 净、e2e zones 80/80。
+
 ## 0.1.59（2026-12-23）（C3 预算）
 
 ### 新增

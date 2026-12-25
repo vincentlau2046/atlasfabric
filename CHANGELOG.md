@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.60] - 2026-12-25
+
+- 产品包 0.1.60（W1 shell T-21，#223/#224；SDD 2026-12-20-upgrade-and-routing 阶段四，D6=保留六工作台+深链用户裁决）：HashRouter 参数化（path/params 拆分，带参深链直达/刷新/前进后退保参）+ useHashQuery/useFaceQuery 独立筛选读写（face 白名单+非法值清理地址+replaceState 不刷后退栈）+ URL 筛选首批（usage window/cost_window 双维分名、pools health=all|available|cooling）+ AsyncSection 公共数据视图六态（staleness 唯一源=块2 config_version 令牌）+ sequenceGate 序号闸 + theme.css 语义刻度（间距/排版/状态色/聚焦环）+ Drawer 焦点恢复修复（条件卸载 cleanup 汇）+ AC-21 参数化深链走查 8 project 80/80。gateway 零改动（D2 纯控制台面）。两端评审（整体层同意开工+收口通过；Mac 交接面同意实施+两件终审通过，钉全收）；console vitest 440、tsc/lint 净。
+
 ## [0.1.59] - 2026-12-23
 
 - 产品包 0.1.59（C3 预算 T-20，#218；SDD 2026-12-20-upgrade-and-routing 阶段三）：`config/budgets.json` 金额阈值域（(provider,currency,window) 独立 CAS，threshold 字符串形 Decimal，display_enabled 仅展示开关，提示不参与选路——D5 裁决）+ GET/PUT /admin/costs/budgets（400/409 语义）+ GET /api/metrics/costs（读时直和聚合：四态 reached/incomplete/unset/ok、分原因计数两级口径（组级币种视图/顶层尝试级唯一分类）、供应方级证据缺口传播、legacy 旧行不归属、coverage_incomplete 日志覆盖语义；窗口 {24h,7d,30d} 独立枚举未知值 400、as_of 显式共用截止时点；受限态=providers 面先例骨架）+ UsageWorkbench 成本核对卡（独立滚动窗三段，编辑面仍 CLI/API）。零 schema 变更。两端评审（整体层通过 2 Minor 收口；Mac 交接面同意合入 Important T20-X2 路线 a 收口）；gateway +27 测试全量 1908、console vitest +4 全量 414。
