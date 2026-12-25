@@ -233,3 +233,7 @@ C3 聚合直和：EUR 0.00098（unset）；USD 0.002、unknown=1、阈值 0.003 
 ### 0.1.61 发布回执（vince-pc，2026-12-25）
 
 实现 PR #227（W2 首件；双票=整体层通过+Mac 终审同意合入，合入前义务 O3+台账 W2 节已落）→ 发版 PR #228（`60eef94`→合并 `1ea7d52`；四位版本位+双 CHANGELOG **含 O2 sequenceGate 移除注记**——0.1.60 曾列交付面，删除版本史留痕）。tag `v0.1.61`@`1ea7d52`；GitHub Release（isDraft=false；asset 60674141B）；**合并点重建三值逐字一致**（full `78d93966…4f9a` / tar 层 `7cc598fb…9cf25` / 60674141B）。publish.yml run `51730661990` success（显式 dispatch+钉 run id）。RELEASE-PROBE：①②④实质过；③=**integrity 对账形态**（registry dist.integrity 与本地构建件 sha512-base64 逐字比对成立；直连 tarball CDN 噪声复现不再单独取证——0.1.60 起以 integrity 对账为字节等价判据）+ 隔离装机 doctor `installed_version: 0.1.61`。**流程坑复现与处置**：gh release create 中断留 draft（release-draft-pitfall 既有预案）——edit --draft=false 转正后必验 isDraft=false，再 dispatch。vince-pc 生产随升 0.1.60→0.1.61 全验：installed=running=0.1.61、healthz ok、console 200。**W2 首件收束**——W2 续件五项义务（O1 行为钉/AC-22 e2e/回返焦点兜底/SourceBadge 消费落位/滚动保形）随即开工，完成后 0.1.62 与 W3 衔接。
+
+### W2 续件收口（2026-12-25，vince-pc；五项义务全落）
+
+O1 迟到覆盖不变量**行为钉**（慢 day 响应迟到 resolve→视图仍 24h 数据；keyed query 结构保证的行为级取证）✓；②回返焦点兜底（原行消失聚焦列表标题——sr-only 可聚焦锚+行为测试）✓；③SourceBadge 消费落位（at 取**响应体时间戳**：pool=observed_at/usage=to_ts/costs=as_of/requests=attempt ts）✓；⑤refetch 保形走查（滚动位置与展开队列跨 5s 轮询保留，真浏览器滚动断言；规格勘误：池队列折叠态=持久偏好带重载记忆，:42 reload 边界只约束历史项选择态）✓；④已并 O1/⑤。e2e pools+zones 162/162、console 446+tsc 净。
