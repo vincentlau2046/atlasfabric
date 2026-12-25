@@ -84,7 +84,8 @@ export function useFaceQuery(
       cleanup.delete(key);                 // 缺省键不回写（保持地址干净）
       continue;
     }
-    if (!enums.includes(raw)) {
+    // M-1（:41「重复键回到默认值并清理」）：同键多值=非法形态，回默认+删键
+    if (query.getAll(key).length > 1 || !enums.includes(raw)) {
       values[key] = enums[0];              // 非法 → 静默回默认
       cleanup.delete(key);                 // 清理地址（不残留非法值）
       dirty = true;
