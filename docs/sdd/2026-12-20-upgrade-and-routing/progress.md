@@ -216,3 +216,7 @@ C3 聚合直和：EUR 0.00098（unset）；USD 0.002、unknown=1、阈值 0.003 
 | [三](phase-3.md) | T-18–20 | 规格待审 | 核对 R3 尝试级用量与 D5 |
 | [四](phase-4.md) | T-21–23 | 规格待审 | 确认 D6 和六工作台交互基线 |
 | [五](phase-5.md) | T-24–26 | 规格待审 | 确认 D7 和两端字段可移植性 |
+
+### 0.1.60 发布回执（vince-pc，2026-12-25）
+
+实现 PR #223（W1 第一件）→ 续件 PR #224（五提交：usage 六态采用+sequenceGate/pools health 接 URL/useFaceQuery effect 化/theme 语义刻度/Drawer 焦点恢复修复+AC-21 走查 80/80；双票=整体层通过+Mac 终审通过）→ 发版 PR #225（`df99f09`→合并 `ed96e17`）。tag `v0.1.60`@`ed96e17`；GitHub Release 公开（isDraft=false；asset 60673551B）；**合并点重建三值逐字一致**（full `1ab91f76…caaf6a` / tar 层 `35c70dbd…2fa3d1` / 60673551B）。publish.yml run `51720523875` success（显式 dispatch+钉 run id）。RELEASE-PROBE：①②④实质过；③本首次出现**新形态**——直连 tarball URL 持续 404（5 试）而 npm 客户端安装路径通（隔离装机 doctor 0.1.60），字节等价改证=**registry dist.integrity 与本地构建件 sha512-base64 逐字比对成立**（npm 客户端装包即按 integrity 校验，等价于原件验收；404=CDN 边缘缓存噪声）。vince-pc 生产随升 0.1.59→0.1.60 全验：installed=running=0.1.60、healthz ok、console 200。**W1 收束**——W2（0.1.61 · console-observe 观测与诊断）按用户指示随即开工。
