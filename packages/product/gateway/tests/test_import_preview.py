@@ -218,10 +218,14 @@ class PreviewFileValidationTest(PreviewBase):
         self.assertTrue(any("fabric-" in i for i in out["issues"]))
 
     def test_bool_marker_rejected_r1(self):
-        # 顺手项：bool 是 int 子类——True 冒充 1 须 type 级拒
+        # 顺手项：bool 是 int 子类——True 冒充 1 须 type 级拒（marker+schema 双钉）
         raw = _export_file([_entry("synth-p1")]).replace(
             '"atlasfabric_profile_export": 1', '"atlasfabric_profile_export": true')
         code, out = _preview(self.gw, raw)
+        self.assertEqual(code, 400, out)
+        raw2 = _export_file([_entry("synth-p1")]).replace(
+            '"schema_version": 1', '"schema_version": true')
+        code, out = _preview(self.gw, raw2)
         self.assertEqual(code, 400, out)
 
 

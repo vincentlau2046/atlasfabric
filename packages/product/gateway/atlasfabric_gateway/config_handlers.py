@@ -806,7 +806,9 @@ def preview_parse(payload):
         return 400, {"error": "invalid_file",
                      "issues": ["atlasfabric_profile_export 必须为 1"
                                 "（旧名 atlasfabric_export 不受支持）"]}, None
-    if data.get("schema_version") != 1:
+    sv = data.get("schema_version")
+    if type(sv) is not int or sv != 1:
+        # 同 marker：bool 是 int 子类，type 级拒（整体层放行票顺手项①）
         return 400, {"error": "invalid_file",
                      "issues": ["未知 schema_version（本版仅支持 1）"]}, None
     for k in ("source_version", "exported_at"):
