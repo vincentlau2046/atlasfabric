@@ -263,3 +263,7 @@ v1.1 八钉全落：`lib/useSaveGuard.ts`（模块级注册表同步锁+待核�
 ### 0.1.63 发布回执（vince-pc，2026-12-25）——W3 收束、阶段四（全站重设计）全收束
 
 实现 PR #233 合入 `20b9689`（双票：整体层终核通过 8062569425——独立复跑 476/476+240/240 全吻合；Mac 交接面终头票——C1/C2/C3 全清核+A3 简化模型序列实测钉齐；CI 四项绿）。发版 PR #234 合入 `9a57a4e`（Mac release-review 票=同意发布，候选三值预登核过）。**候选三值**（head）：full `6c7e520760937477cfd605c986013c802e32e6f2f8fbe4c93b3081a7ebdba92c` / tar 层 `17839abfbee9764e60435d0ac93471e3939114b1047eb3a3c64bb6ec6cff8fd0` / 60678906B。**合并点重建三值逐字一致**（`9a57a4e` 重建=候选）。tag `v0.1.63`@`9a57a4e`；GitHub Release（isDraft=false；asset 60678906B）。publish.yml run `51768583107` success（显式 dispatch+钉 run id+expected_sha256 入参）。**RELEASE-PROBE 四态实质过**：①registry 0.1.63；②integrity 对账逐字一致（`sha512-pdqV3KMXT4wXR6zV2T67AMREcR2/kezf9ge0yY5iOn6h3S0OAkzZQp56JY8/GNjzEl0I4EnKqkF65Lz4R+qSDw==`==本地）；③隔离装机 doctor installed_version=0.1.63；④隔离起服 healthz ok+console 200+/api/status 0.1.63。**生产随升 0.1.62→0.1.63 全验**：installed=running=0.1.63、healthz ok、console 200（`~/.atlasfabric` root，port 9200）。**W3 配置与操作收束；SDD 阶段四（全站重设计 W1/W2/W3）全收束——下一阶段=阶段五 S1（profile-export，D7 用户裁决前置）**。
+
+### D7 裁决（2026-12-25，用户弹窗原文；阶段五首 PR 前置已满足）
+
+裁决原文：「你从mac端同步到linux端进行就可以，mac端已经生产使用，linux端暂时还没有。」（背景补明后裁决：跨机配置可移植 S1–S3 的传输形态）。**解析**：同步方式=手动文件交换（计划推荐项采纳）+部署事实单向 **Mac→Linux**（源=Mac 生产机，目标=Linux 机）；Linux→Mac 回向保留为后续按需扩展，不阻塞 S1–S3。影响：S1（0.1.64 profile-export）按 phase-5 设计推进，导出文件形与脱敏域不变；S2/S3 预览与应用以 Mac→Linux 为主向验证（原双向验证条款按部署事实收窄为单向+回向扩展项注记）。
