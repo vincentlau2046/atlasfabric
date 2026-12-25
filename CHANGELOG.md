@@ -4,6 +4,10 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.62] - 2026-12-25
+
+- 产品包 0.1.62（W2 观测与诊断续件+收口补件，#230；SDD 2026-12-20-upgrade-and-routing 阶段四）。**续件五项**：O1 迟到覆盖不变量行为钉（慢 day 响应迟到 resolve→视图仍 24h，keyed query 行为级取证）+ 回返焦点兜底（原行消失聚焦列表标题锚，去 aria-hidden 读屏可宣告）+ SourceBadge 消费落位（at 取响应体时间戳：pool=observed_at/usage=to_ts/costs=as_of/requests=attempt ts）+ refetch 保形（滚动位置与展开队列跨轮询保留；规格勘误：池队列折叠态=持久偏好带重载记忆）+ pools/zones e2e。**收口补件（两席票文 pins）**：StatusWorkbench 下钻入口本体（健康卡裸链收编 `#/pools?health=cooling`；异常事件卡 category model/routing→`#/usage?outcome=failed`，其余域显式「无下钻」不产死链，id 不入 URL）+ AC-22 全路径 e2e（异常卡点击→URL 带筛选键→列表只显示筛后行→清除筛选 replaceState 移除键+history.length 不增长→未知 outcome 白名单清理不白屏）。**Mac 终审三互补 Minor 清账**（O1 resolveDay 守门前移防场景空转/焦点锚去 aria-hidden/refetch e2e waitForResponse 取代定长等待）；refetch 保形 e2e flake 根治（body minHeight 注桩解耦天然高度+overflow-anchor:none 关浏览器代偿）。gateway 零改动（D2）；console vitest 450+tsc/lint 净、e2e 192/192×8 矩阵稳定；两端评审（整体层续件复核票+补件票+终头增量确认；Mac 交接面终审票+三 Minor+终头票，均同意合入）。**W2 收束随本版发布回执落账。**
+
 ## [0.1.61] - 2026-12-25
 
 - 产品包 0.1.61（W2 观测与诊断 T-22 首件，#227；SDD 2026-12-20-upgrade-and-routing 阶段四）：UsageWorkbench outcome 筛选实际尝试区（face 白名单 outcome=all|failed，:41 首批示例值域，gateway 零改动）+ entryState 按历史项内存态（goBack 保选中行/reload 只恢复白名单筛选——AC-22 与 :42 各自钉住）+ useFaceQuery 重复键差一钉（重复键回默认并清理地址）+ SourceBadge 数据来源三源徽章（live=实时快照/estimate 必带「按当前价目」/history=attempt ts）+ DryRunPreview 零增量证据钉（连续预览零推理路径）+「清除筛选（本页）」钮。**移除注记（O2，版本史留痕）**：0.1.60 曾列交付面的 sequenceGate 序号闸于本版**清退**（W2-3 无消费方死代码；迟到写隔离由 keyed query 结构天然承担，W1-M1 终态=清退非消费入台账）。gateway 零改动（D2）。两端评审（整体层简报同意开工+首件通过；Mac 交接面前审同意开工+终审同意合入，O1–O3+续件清单五项入台账）。
