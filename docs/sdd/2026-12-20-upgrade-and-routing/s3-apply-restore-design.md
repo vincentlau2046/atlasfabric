@@ -19,22 +19,22 @@
 
 - **apply** 请求体：`{"preview_id": "<S2 标识>", "request_id": "<客户端幂等键>"}`；`request_id` 落盘前严格正则 `fullmatch`（`^[A-Za-z0-9._-]{8,64}$`——拒 `/`、`..` 路径穿越，M5③，`_SNAP_NAME_RE` 先例+穿越 pytest）。鉴权 `_guard_local`；`useSaveGuard()`+`guard.acquire("import-apply")`+`withWriteTimeout`（M7②——双击恰一次写）。
 - **锁内重验序**（全部在 `_ADMIN_WRITE_LOCK` 内；**M1：幂等第一步**）：
-  1. **幂等回执**：任务记录存在且 `state∈{applied,restored}` 且持久化 `preview_id`+`intent_digest` 与请求一致→**直接返原回执零新写**（S3-1「相同键相同意图优先查已有回执」——成功后丢响应重试唯一通路）；记录存在且意图不同→409 `intent_mismatch_request`（与下述 store 自洽核对的 `intent_mismatch` 区分命名）。
-  2. `store.peek(preview_id)`→None=预览过期/重启失效→409 `preview_expired`（重做预览）；消费标记已置→409 `preview_consumed`（重做预览；**消费标记在 apply 成功或消费类 409 时置位**——store 扩展，M1）。
-  3. 四元组核对：instance+`config_version`+digests 与当前实读一致→漂移 409 `baseline_changed`（重做预览语义）；重建 target_map 核对摘要→不符 409 `intent_mismatch`。
+  1. **幂等回执（N1）**：任务记录存在且 `state∈{applied,restored}` 且持久化 `preview_id`+`intent_digest` 与请求一致→**直接返原回执零新写**（S3-1「相同键相同意图优先查已有回执」——成功后丢响应重试唯一通路）；记录存在且意图不同→409 `intent_mismatch_request`（与下述 store 自洽核对的 `intent_mismatch` 区分命名）；**同 request_id 非终态记录（pending/written_unverified/failed_no_write）→409 `request_in_flight`（换新 request_id 重试——J10）**。
+  2. `store.peek(preview_id)`→None=预览过期/重启失效→409 `preview_expired`（重做预览）；消费标记已置→409 `preview_consumed`（重做预览）。**消费标记置位收紧（N1）：只在 CAS 已执行后（applied/post_write_drift）置位——写前 409/503（revision_conflict/maintenance/backup_unavailable 等）不置位，preview_id 保持可复用（P4「失败可复用」承诺）**。
+  3. 四元组核对：instance+`config_version`+digests 与当前实读一致→漂移 409 `baseline_changed`（重做预览语义）；**实读域体现算 `config._content_digest`（不读 `.integrity.json` 缓存——N4①：`_cas_write` 只比数字 revision 不看内容，外部同 revision 改内容的唯一防线在此现算比对）**；重建 target_map 核对摘要（`intent_digest = config._content_digest({"preview_id":..., "changeset":...})`——N1 定义）→不符 409 `intent_mismatch`。
   4. `_validate_profiles`+`case_collisions`+`_fabric_namespace_conflicts` 终验→400 `invalid_config`。
-  5. 门禁（M7①）：**维护判据=`<root>/upgrade-jobs/job-*.json` 存在非终态任务（terminal≠true）**（可代码定位锚点；pytest 注入=写假 job 文件）→503 `maintenance`；**快照捕获（M3）**：锁内调一次 `snapshot_last_good(root)` 并**显式校验**——返 None **一律 503 `backup_unavailable` 零写**（无「已有 profiles 放行」洞）+三域文件齐全+`metadata.json` 存在+其内 revisions 与实读吻合（检 AC-26a「少一域」）——任一不符 503 `backup_unavailable` 零写。
+  5. 门禁（M7①）：**维护判据=`<root>/upgrade-jobs/job-*.json` 存在非终态任务（terminal≠true）**（可代码定位锚点；pytest 注入=写假 job 文件）→503 `maintenance`；**快照捕获（M3）**：锁内调一次 `snapshot_last_good(root)` 并**显式校验**——返 None **一律 503 `backup_unavailable` 零写**（无「已有 profiles 放行」洞）+三域文件齐全+`metadata.json` 存在+其内 revisions 与实读吻合（检 AC-26a「少一域」）——任一不符 503 `backup_unavailable` 零写；**空 root 判据（N2）：`profiles.json` 未部署或（profiles 空 map 且 `profiles.revision==0`）→503 `backup_unavailable` 零写**（`snapshot_last_good` 对已初始化 config/ 目录会生成快照，三域齐全+metadata 吻合挡不住空 profiles rev0——显式拒，pytest 用例）。
   6. **恢复点固化（M3）**：应用前 profiles 单域内容+revision 持久化到任务记录旁 `<root>/config/import-jobs/<request_id>.before.json`（`config._atomic_write(mode=0o600)`——非导入文件、无密钥明文、A07 只引用边界），**恢复从该固定文件读，不押滚动快照存活**（KEEP=5 淘汰免疫）；回执内 `recoverable: true`（不再回 snapshot 名）。
   7. **CAS 只写 profiles（M2）**：锁内直调 `config.write_profiles(root, target_profiles, expected=<基线 revision>)`（该函数不持锁——绝不可调 `_handle_put_config`）；CAS 冲突→409 `revision_conflict` 零写。
   8. **写后读回（M2）**：profiles 内容 digest+revision 读回与预期核对；**bindings/keys revision+digest 与基线核对**（pools 不入写后 409 集——对齐 S3-4「确认 bindings 与 keys 未变」）；任一漂移→**不标 409 零写、不落 failed_no_write**（profiles 已落盘）——落 `written_unverified` 任务态+409 `post_write_drift` fail-visible（UI 引导人工核对，status 端点可查）。
   9. 任务记录终态落盘→响应。
 - 响应体：`{"request_id", "result": "applied", "revisions": {profiles: <新>, bindings, keys, pools（未变）}, "applied_count", "skipped_identical_count", "recoverable": true, "integrity": {...}, "note": "导入条目均为禁用态（enabled=false），待本机配置 ingress/凭据/启用后再启用——本端点不自动启用"}`（J9）。
-- 错误码：400 `invalid_request|invalid_config`；409 `intent_mismatch_request|preview_expired|preview_consumed|baseline_changed|intent_mismatch|revision_conflict|post_write_drift`；503 `maintenance|backup_unavailable`。**409/503 中仅 `post_write_drift` 发生在落盘后**（其余一律零写——AC-26「冲突无覆盖」）。
+- 错误码：400 `invalid_request|invalid_config`；409 `intent_mismatch_request|request_in_flight|preview_expired|preview_consumed|baseline_changed|intent_mismatch|revision_conflict|post_write_drift`；503 `maintenance|backup_unavailable`。**409/503 中仅 `post_write_drift`（apply）与 `post_restore_drift`（restore——P3 步骤 8，漂移时记录 state 落 `written_unverified`）发生在落盘后**（其余一律零写——AC-26「冲突无覆盖」；N3①③：`written_unverified` 是任务 state 不是 error 码）。
 - **status**：`GET /admin/config/import/status?request_id=<...>`——`_guard_local`+`no-store`（M5④）；记录不存在→200 `{"state": "unknown"}`（前端按引导处理——M5④定死）；盘上 `pending` 记录按**断线判定规则现算**（P2）；枚举 `applied|restored|failed_no_write|written_unverified|pending_reconcile|unknown`。**禁止暴露原文件内容**（记录只含摘要与计数）。
 
 ### P2 任务记录（持久化准备记录；断线判定核）
 
-- 落点：`<root>/config/import-jobs/<request_id>.json`（产品可写根内；A07）。**两段式**（M5①）：CAS 写 profiles **前** `config._atomic_write(..., mode=0o600)` 写 `{"state": "pending", request_id, preview_id, intent_digest, before: {profiles_digest, profiles_revision}, expected: {profiles_digest, profiles_revision}, applied_count, skipped_count, created_at}`；写后读回核验完成后终态改写（`applied`/`written_unverified`/`failed_no_write`）。
+- 落点：`<root>/config/import-jobs/<request_id>.json`（产品可写根内；A07）。**两段式**（M5①）：CAS 写 profiles **前** `config._atomic_write(..., mode=0o600)` 写 `{"state": "pending", request_id, preview_id, intent_digest, before: {profiles_digest, profiles_revision}, expected: {profiles_digest, profiles_revision}, after: {profiles/bindings/keys 的 revision+digest——pending 先填预期值、终态落实测值（N1：P3 步骤 5/6 比对源）}, applied_count, skipped_count, created_at}`；写后读回核验完成后终态改写（`applied`/`written_unverified`/`failed_no_write`）。
 - **断线判定（M5②——只比 profiles 域）**：读当前 profiles `content digest`+`revision` 对照记录：=before（旧内容旧代）→`failed_no_write`（未写入）；=expected（预期新内容新代）→`applied`；其他→`pending_reconcile`（待人工核对，**禁止自动重放**）。**不用含 pools/keys 的四域 config_version**（他人改池不得把未写入误判 pending_reconcile）。
 - 审计口径（FR-26）：仅时间、变更数量、结果、本机版本标识与摘要——**不含文件内容**。
 
@@ -53,8 +53,8 @@
 
 ### P4 前端：向导提交激活+断线恢复 UI
 
-- S2 向导提交按钮接 apply（`useSaveGuard()`+`guard.acquire("import-apply")`+`withWriteTimeout`；J6 勾认前置）：成功→`role=status` 回执（applied/skipped 计数+revisions+J9「导入条目均为禁用态，待本机配置」明示）；409 分文案（`baseline_changed|preview_expired|preview_consumed|intent_mismatch*`→「重新预览」按钮；`revision_conflict`→并发编辑提示+预览可重试；`post_write_drift|written_unverified`→人工核对警示）；503→维护/备份文案。
-- **断线恢复**：挂载查最近任务（localStorage 存最近 request_id）；`pending_reconcile`→警示横幅「上次应用状态不明——请人工核对后重试或恢复」**禁自动重放**；`applied`→回执摘要+「恢复到应用前」按钮（接 restore）。
+- S2 向导提交按钮接 apply（`useSaveGuard()`+`guard.acquire("import-apply")`+`withWriteTimeout`；J6 勾认前置）：成功→`role=status` 回执（applied/skipped 计数+revisions+J9「导入条目均为禁用态，待本机配置」明示）；409 分文案（`baseline_changed|preview_expired|preview_consumed|intent_mismatch*`→「重新预览」按钮；`revision_conflict`→并发编辑提示+预览可重试；`post_write_drift`→人工核对警示——N3③）；503→维护/备份文案。
+- **断线恢复**：挂载查最近任务（localStorage 存最近 request_id）；`pending_reconcile`→警示横幅「上次应用状态不明——请人工核对配置实况后，重新预览生成新任务」（**不提供恢复入口、不自动重放**——N3②：该态下 P3 恢复本就 400 禁止，文案须自洽）；`applied`→回执摘要+「恢复到应用前」按钮（接 restore）。
 - **重试语义（J10）**：失败后重试**一律换新 request_id**（UI 生成新 UUID 键）；preview_id 仍有效可复用（免重选），过期回 S2 重预览。
 - skipped_identical 文案修正保留；dirtyForm 守卫沿用；apply 成功清 dirty。
 
@@ -82,11 +82,12 @@
 | 快照 None | pytest | 503 backup_unavailable，写 0 次 |
 | 少一域（快照校验） | pytest | 503 backup_unavailable，写 0 次 |
 | 写完未回执（断线） | pytest | pending 记录+内容态判定→applied/failed_no_write/pending_reconcile 三态各例 |
+| 外部同 revision 改写（apply 前——`_cas_write` 只比数字不看内容，防线=步骤 3 实读现算 `_content_digest`） | pytest | 409 baseline_changed，写 0 次（N4①） |
 | 外部同 revision 改写（恢复前） | pytest | 409 edited_since_apply，恢复写 0 次 |
 | 恢复前其他域更新 | pytest+e2e | 409 edited_since_apply，恢复写 0 次 |
 | 预览后并发写（冲突无覆盖） | pytest+e2e | 409 revision_conflict，写 0 次 |
 | 成功后丢响应（幂等回执） | pytest | 同 request_id 复用原回执，写 1 次后 0 次 |
-| 重复操作无额外变化 | e2e | 幂等恢复，revision 单调 |
+| 重复操作无额外变化 | e2e | 幂等返回原回执零新写；revision 保持 9 不回退也不新增（N4②） |
 | AC-26a 7→8→9 序列 | pytest+e2e | 应用+1/恢复内容=7 版本=9；旧客户端持 7/8 均冲突 |
 | AC-26a apply 后再预览无差异 | pytest+e2e | **带同一 rename 映射 selections**→skipped_identical+空 changeset+differs=false |
 
