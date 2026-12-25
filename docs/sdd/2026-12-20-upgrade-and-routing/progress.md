@@ -264,6 +264,10 @@ v1.1 八钉全落：`lib/useSaveGuard.ts`（模块级注册表同步锁+待核�
 
 实现 PR #233 合入 `20b9689`（双票：整体层终核通过 8062569425——独立复跑 476/476+240/240 全吻合；Mac 交接面终头票——C1/C2/C3 全清核+A3 简化模型序列实测钉齐；CI 四项绿）。发版 PR #234 合入 `9a57a4e`（Mac release-review 票=同意发布，候选三值预登核过）。**候选三值**（head）：full `6c7e520760937477cfd605c986013c802e32e6f2f8fbe4c93b3081a7ebdba92c` / tar 层 `17839abfbee9764e60435d0ac93471e3939114b1047eb3a3c64bb6ec6cff8fd0` / 60678906B。**合并点重建三值逐字一致**（`9a57a4e` 重建=候选）。tag `v0.1.63`@`9a57a4e`；GitHub Release（isDraft=false；asset 60678906B）。publish.yml run `51768583107` success（显式 dispatch+钉 run id+expected_sha256 入参）。**RELEASE-PROBE 四态实质过**：①registry 0.1.63；②integrity 对账逐字一致（`sha512-pdqV3KMXT4wXR6zV2T67AMREcR2/kezf9ge0yY5iOn6h3S0OAkzZQp56JY8/GNjzEl0I4EnKqkF65Lz4R+qSDw==`==本地）；③隔离装机 doctor installed_version=0.1.63；④隔离起服 healthz ok+console 200+/api/status 0.1.63。**生产随升 0.1.62→0.1.63 全验**：installed=running=0.1.63、healthz ok、console 200（`~/.atlasfabric` root，port 9200）。**W3 配置与操作收束；SDD 阶段四（全站重设计 W1/W2/W3）全收束——下一阶段=阶段五 S1（profile-export，D7 用户裁决前置）**。
 
-### D7 裁决（2026-12-25，用户弹窗原文；阶段五首 PR 前置已满足）
+### D7 裁决（2026-12-25，用户弹窗原文；阶段五首 PR 前置；本行为合并去重后的唯一权威记录）
 
-裁决原文：「你从mac端同步到linux端进行就可以，mac端已经生产使用，linux端暂时还没有。」（背景补明后裁决：跨机配置可移植 S1–S3 的传输形态）。**解析**：同步方式=手动文件交换（计划推荐项采纳）+部署事实单向 **Mac→Linux**（源=Mac 生产机，目标=Linux 机）；Linux→Mac 回向保留为后续按需扩展，不阻塞 S1–S3。影响：S1（0.1.64 profile-export）按 phase-5 设计推进，导出文件形与脱敏域不变；S2/S3 预览与应用以 Mac→Linux 为主向验证（原双向验证条款按部署事实收窄为单向+回向扩展项注记）。
+裁决原文：「你从mac端同步到linux端进行就可以，mac端已经生产使用，linux端暂时还没有。」（背景补明后裁决：跨机配置可移植 S1–S3 的传输形态）。**解析与两条结论**：① 同步方式=手动文件交换（计划推荐项采纳）；② 部署事实单向 **Mac→Linux**（源=Mac 生产机，目标=Linux 机；Linux→Mac 回向保留为后续按需扩展，不阻塞 S1–S3）。**影响面**：S1（0.1.64 profile-export）按 phase-5 设计推进，导出文件形与脱敏域不变；S2/S3 预览与应用以 Mac→Linux 为主向验证（原双向验证条款按部署事实收窄为单向+回向扩展项注记）。**收窄边界三条款**：① 真实跨机生产同步验收只跑 Mac→Linux；② 本地合成夹具/临时 root 的双向代码路径注入用例保留（不涉生产数据，防导入实现按方向硬编码——AC-26 合成环境照常）；③ phase-5.md 双向表述按此注记收窄（同 PR 落盘）。
+
+### S1 实施落码（2026-12-26，vince-pc；profile-export 终头随本轮，0.1.64 发版位）
+
+v1.1 六钉全落：`lib/profileExport.ts`（组装器+校验器纯函数核——五顶层键/条目级三键白名单/ID 正则+重复+小写折叠/kind 分向（组装器跳过 vs 校验器严格拒）/models 非空+条目内重复拒+fabric- 保留前缀/TextEncoder UTF-8 字节限检+恰好限值）+ SettingsWorkbench 导出卡（单读 GET /admin/profiles 快照同源/勾选→模型清单/排除说明不回显值/双禁用/超限 role=alert 不派发下载/revokeObjectURL 延时回收）+ e2e 真下载链（download 事件读落盘字节过自家校验器+排除标记不泄+**本页零写**计数取证——并行 worker 全局 revision 会被种子合法推进，不变量收敛为页级零写）。**pools e2e 结构修复（S1 实测显形）**：种子单写者化（种子 PUT 归 light-desktop，他项目只读轮询 ≤25s——多 worker 条件 PUT 撞写用例 CAS 窗为 F03/F03a 间歇败根因）+F03 写用例 CAS 自愈重试（重开编辑重做；10s 耐心防慢成功误判）+F03a 断序改断内容完整（序确定性归单写者用例，跨 worker 断序撞合法中窗态）。门禁：vitest 496/496+tsc 净+e2e 5×248/248+lint 0 errors。待双票合入（0.1.64 发版位）。
