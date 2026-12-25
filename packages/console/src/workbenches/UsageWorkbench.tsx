@@ -89,6 +89,7 @@ export function UsageWorkbench() {
   const [face, patchFace] = useFaceQuery({
     window: ["24h", "day", "month"],
     cost_window: ["24h", "7d", "30d"],
+    outcome: ["all", "failed"],   // W2-1（:41 首批示例值域；failed=既有 error 面）
   });
   const win: UsageWindow = (face.window ?? "24h") as UsageWindow;
   const costWin: CostWindowName = (face.cost_window ?? "24h") as CostWindowName;
@@ -165,7 +166,16 @@ export function UsageWorkbench() {
     error: "请求失败", restricted: "权限不足（明细段需钥匙）",
     empty: "空数据", ok: "正常有数", loading: "首次载入中…",
     refreshing: "刷新中…", stale: "旧数据（上次刷新失败）" } as const;
-  const requests: RequestRow[] = requestsQ.data?.requests ?? [];
+  const requestsAll: RequestRow[] = requestsQ.data?.requests ?? [];
+  const outcomeFilter = face.outcome ?? "all";
+  const rowFailed = (r: RequestRow): boolean =>
+    r.error != null || r.status >= 400
+    || (r as unknown as { pool_summary?: { outcome?: string } }).pool_summary?.outcome === "failed";
+  // W2-1（FR-22）：实际尝试区 outcome 筛选（:41 示例 outcome=failed 的落点；
+  // 无 pool_summary 旧行按既有 error 列/状态码归 failed，不引入新值域）
+  const requests = outcomeFilter === "failed"
+    ? requestsAll.filter(rowFailed) : requestsAll;
+  const setOutcome = (o: "all" | "failed") => patchFace({ outcome: o === "all" ? undefined : o });
   const requestRestricted = requestsQ.data?.restricted_sections?.includes("requests.detail") ?? false;
   const costs = costsQ.data;
   const costsRestricted = (costs?.restricted_sections ?? []).includes("by_currency");
@@ -409,6 +419,27 @@ export function UsageWorkbench() {
       )}
 
       <Card title="最近请求（展开看池路由轨迹）">
+        {/* W2-1（FR-22）：实际尝试区 outcome 筛选段控（URL 可分享；
+            清除筛选=回 all 并从地址移除键，:41/:42 纪律）。 */}
+        <div className="af-conn__row" data-testid="usage-outcome-seg"
+             role="tablist" aria-label="结果筛选">
+          {(["all", "failed"] as const).map((o) => (
+            <button key={o} type="button" role="tab"
+              aria-selected={outcomeFilter === o}
+              className={`af-seg__btn${outcomeFilter === o ? " is-active" : ""}`}
+              data-testid={`usage-outcome-${o}`}
+              onClick={() => setOutcome(o)}>
+              {o === "all" ? "全部" : "仅失败"}
+            </button>
+          ))}
+          {outcomeFilter === "failed" && (
+            <button type="button" className="af-btn"
+              data-testid="usage-outcome-clear"
+              onClick={() => setOutcome("all")}>
+              清除筛选（本页）
+            </button>
+          )}
+        </div>
         {requestRestricted && (
           <p className="af-product__muted" data-testid="requests-degraded">
             行骨架计数面（ts/route/status/耗时/tokens）——逐跳轨迹与身份列接入钥匙后可见。
