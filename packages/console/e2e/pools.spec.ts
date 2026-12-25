@@ -167,3 +167,25 @@ test.describe("0.1.34 池页 F03 语义修（默认态/记忆/布局三独立）
     expect(injectedOverlap).toBe(true);
   });
 });
+
+// W2 续件⑤（FR-22 刷新保形，0.1.61）：refetch 重渲染后滚动位置与展开态
+// 保留（真浏览器滚动断言）。池队列默认展开（F03）且折叠态带重载记忆
+//（持久偏好）——:42 的 reload 边界只约束历史项选择态（entryState 面）。
+test.describe("W2 refetch 保形", () => {
+  test("后台轮询重渲染：scrollY 与展开队列保留", async ({ page }) => {
+    await page.goto("#/pools");
+    const row = page.getByTestId("sb-row-fabric-web");
+    await expect(row).toBeVisible();
+    await expect(page.getByTestId("sb-queue-out-fabric-web")).toBeVisible(); // 默认展开
+    const y = await page.evaluate(() => {
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      const target = Math.min(400, Math.max(max, 0));
+      window.scrollTo(0, target);
+      return window.scrollY;
+    });
+    expect(y).toBeGreaterThan(0);      // 页面可滚动（移动视口内容溢出）
+    await page.waitForTimeout(6000);   // 跨 5s status 轮询重渲染
+    expect(await page.evaluate(() => window.scrollY)).toBe(y);
+    await expect(page.getByTestId("sb-queue-out-fabric-web")).toBeVisible();
+  });
+});
