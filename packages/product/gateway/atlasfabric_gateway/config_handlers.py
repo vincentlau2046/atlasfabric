@@ -12,7 +12,10 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import secrets
+import time
 from datetime import datetime, timezone  # 随迁助手引用面（_parse_expires_at/_key_effective）
 
 from . import config
@@ -689,3 +692,393 @@ def _validate_keys(keys) -> list[str]:
         if enabled is not None and not isinstance(enabled, bool):
             issues.append(f"keys[{i}]: enabled must be a boolean")
     return issues
+
+
+# ---------------------------------------------------------------------------
+# S2 跨机配置导入差异预览（FR-25/AC-25；s2-diff-preview-design.md v1.2 六钉
+# +两链实现期澄清）。受保护零写端点的纯函数核+内存标识表；HTTP 壳在
+# server.py do_POST（契约提取只扫该处路由字面，S2-P4）。锁外解析校验
+# （S2-P3：413 按解析后 file_raw UTF-8 字节判，不按 Content-Length——
+# JSON 转义膨胀不可作准），锁内读基线+分组+标识。
+
+IMPORT_PREVIEW_LIMITS = {
+    "max_bytes": 1_048_576,   # 与 S1 导出限值同源
+    "max_entries": 500,
+    "ttl_seconds": 900,       # 15 分钟；重启失效=进程内表随实例生灭
+    "capacity": 256,          # 标识表容量上限（惰性清理+逐最旧，S2-P4）
+}
+_IMPORT_FILE_TOP_KEYS = {"atlasfabric_profile_export", "schema_version",
+                         "source_version", "exported_at", "profiles"}
+_IMPORT_ENTRY_KEYS = {"id", "kind", "models"}
+_PREVIEW_GROUPS = ("added", "identical", "conflict", "blocked", "local_only")
+# 组×允许 action 小表（S2-P2：静态归属+行级可行性；keep=显式保留本机）
+_PREVIEW_ACTION_GROUPS = {
+    "add": {"added"},
+    "keep": {"conflict", "blocked"},
+    "rename": {"added", "conflict", "blocked"},
+    "replace": {"conflict"},
+}
+
+
+class ImportPreviewStore:
+    """preview_id → 权威对账记录（仅内存；重启即失效=新实例新表）。
+    值存完整服务端最终变更集+四域基线——S3 apply 仅凭 preview_id 取用，
+    禁信前端回传 changeset（整体层实现期澄清③）。config_version 字符串
+    只含四域 revision 数字，内容摘要分字段存（同澄清③）。"""
+
+    def __init__(self, ttl_seconds: float = IMPORT_PREVIEW_LIMITS["ttl_seconds"],
+                 capacity: int = IMPORT_PREVIEW_LIMITS["capacity"]):
+        self._ttl = float(ttl_seconds)
+        self._cap = int(capacity)
+        self._data: dict[str, tuple[float, dict]] = {}
+
+    @property
+    def ttl_seconds(self) -> float:
+        return self._ttl
+
+    def _prune(self, now: float) -> None:
+        stale = [k for k, (exp, _) in self._data.items() if exp <= now]
+        for k in stale:
+            del self._data[k]
+
+    def put(self, value: dict) -> str:
+        now = time.monotonic()
+        self._prune(now)
+        while len(self._data) >= self._cap:
+            oldest = min(self._data, key=lambda k: self._data[k][0])
+            del self._data[oldest]
+        pid = "pv-" + secrets.token_hex(12)
+        self._data[pid] = (now + self._ttl, value)
+        return pid
+
+    def peek(self, pid: str):
+        now = time.monotonic()
+        self._prune(now)
+        rec = self._data.get(pid)
+        return rec[1] if rec is not None else None
+
+    def __len__(self) -> int:
+        self._prune(time.monotonic())
+        return len(self._data)
+
+
+def _reject_dup_keys(pairs):
+    """object_pairs_hook：重复对象键 fail-closed（浏览器 JSON.parse 会静默
+    覆盖，服务端必须对原始文本执行相同校验——phase-5 §S1 文件定形）。"""
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"重复对象键 {k!r}（fail-closed 拒收）")
+        out[k] = v
+    return out
+
+
+def preview_parse(payload):
+    """锁外解析+文件校验（S2-P3：先于任何本机配置读取/取锁）。
+    返回 (code, value, file_sha256)：code=200 时 value=parsed 文件对象；
+    否则 value=错误体。J7 钉：400 首错格式={"error":"invalid_file",
+    "issues":[<首错带字段路径>,...]}（沿用仓内 invalid_config+issues 惯例，
+    UI 取 issues[0]）。"""
+    if not isinstance(payload, dict):
+        return 400, {"error": "invalid_file", "issues": ["请求体必须为对象"]}, None
+    file_raw = payload.get("file_raw")
+    if not isinstance(file_raw, str) or not file_raw:
+        return 400, {"error": "invalid_file",
+                     "issues": ["file_raw 必须为非空字符串"]}, None
+    # ① 413 按解析后 file_raw 的 UTF-8 字节判（锁外）
+    if len(file_raw.encode("utf-8")) > IMPORT_PREVIEW_LIMITS["max_bytes"]:
+        return 413, {"error": "file_too_large",
+                     "issues": [f"文件超过 {IMPORT_PREVIEW_LIMITS['max_bytes']} 字节上限"]}, None
+    # ② 原始解析（重复对象键拒）+结构/字段/条目校验
+    try:
+        data = json.loads(file_raw, object_pairs_hook=_reject_dup_keys)
+    except ValueError as exc:
+        return 400, {"error": "invalid_file", "issues": [str(exc)]}, None
+    if not isinstance(data, dict):
+        return 400, {"error": "invalid_file", "issues": ["顶层必须为对象"]}, None
+    unknown = set(data) - _IMPORT_FILE_TOP_KEYS
+    if unknown:
+        return 400, {"error": "invalid_file",
+                     "issues": [f"未知顶层键 {sorted(unknown)}（fail-closed 拒收）"]}, None
+    marker = data.get("atlasfabric_profile_export")
+    if type(marker) is not int or marker != 1:
+        # bool 是 int 子类——True 冒充 1 必须 type 级拒（整体层实现票顺手项）
+        return 400, {"error": "invalid_file",
+                     "issues": ["atlasfabric_profile_export 必须为 1"
+                                "（旧名 atlasfabric_export 不受支持）"]}, None
+    sv = data.get("schema_version")
+    if type(sv) is not int or sv != 1:
+        # 同 marker：bool 是 int 子类，type 级拒（整体层放行票顺手项①）
+        return 400, {"error": "invalid_file",
+                     "issues": ["未知 schema_version（本版仅支持 1）"]}, None
+    for k in ("source_version", "exported_at"):
+        if not isinstance(data.get(k), str) or not data[k]:
+            return 400, {"error": "invalid_file",
+                         "issues": [f"{k}: 必须为非空字符串（诊断字段）"]}, None
+    profiles = data.get("profiles")
+    if not isinstance(profiles, list) or not profiles:
+        return 400, {"error": "invalid_file",
+                     "issues": ["profiles: 必须为非空数组（空集拒）"]}, None
+    if len(profiles) > IMPORT_PREVIEW_LIMITS["max_entries"]:
+        return 400, {"error": "invalid_file",
+                     "issues": [f"profiles: 条目数 {len(profiles)} 超上限 "
+                                f"{IMPORT_PREVIEW_LIMITS['max_entries']}"]}, None
+    seen: dict[str, int] = {}
+    for i, entry in enumerate(profiles):
+        if not isinstance(entry, dict):
+            return 400, {"error": "invalid_file",
+                         "issues": [f"profiles[{i}]: 必须为对象"]}, None
+        unknown = set(entry) - _IMPORT_ENTRY_KEYS
+        if unknown:
+            return 400, {"error": "invalid_file",
+                         "issues": [f"profiles[{i}]: 未知字段 {sorted(unknown)}"
+                                    "（fail-closed 拒收）"]}, None
+        pid = entry.get("id")
+        if not isinstance(pid, str) or not config.profile_id_valid(pid):
+            return 400, {"error": "invalid_file",
+                         "issues": [f"profiles[{i}].id: 非法（安全段：字母数字开头，"
+                                    "限 [A-Za-z0-9._-]）"]}, None
+        folded = pid.lower()
+        if folded in seen:
+            return 400, {"error": "invalid_file",
+                         "issues": [f"profiles[{i}].id: 与 profiles[{seen[folded]}].id "
+                                    "大小写折叠重复"]}, None
+        seen[folded] = i
+        if entry.get("kind") not in _PROFILE_KINDS:
+            return 400, {"error": "invalid_file",
+                         "issues": [f"profiles[{i}].kind: must be one of "
+                                    f"{list(_PROFILE_KINDS)}"]}, None
+        models = entry.get("models")
+        if not isinstance(models, list) or not models or \
+                not all(isinstance(m, str) and m for m in models):
+            return 400, {"error": "invalid_file",
+                         "issues": [f"profiles[{i}].models: must be a non-empty "
+                                    "list of strings"]}, None
+        if len(set(models)) != len(models):
+            return 400, {"error": "invalid_file",
+                         "issues": [f"profiles[{i}].models: 条目内重复"
+                                    "（S1 对齐 fail-closed）"]}, None
+        if any(m.startswith("fabric-") for m in models):
+            # R1（整体层实现票）：模型标识禁 fabric- 前缀——与 S1 客户端
+            # 校验器同源（池命名空间保留，fail-closed）。
+            return 400, {"error": "invalid_file",
+                         "issues": [f"profiles[{i}].models: 模型标识禁 fabric- 前缀"
+                                    "（池命名空间保留）"]}, None
+    return 200, data, hashlib.sha256(file_raw.encode("utf-8")).hexdigest()
+
+
+def _pool_refs(pools_view, pid: str, removed_models: set) -> list:
+    """悬空依赖源（S2-P2 硬纠偏）：bindings 只绑 URL→profile ID（无 models
+    字段，不引用模型）；真正引用模型的是 pools 中 kind=="profile" 候选
+    （字段名 model，config.py 候选规范化同源）。启用中池（enabled）内启用中
+    候选（cand.enabled 缺省 True=继承池）引用被删模型 → 阻断替换。"""
+    refs = []
+    for name, pool in (pools_view or {}).items():
+        if not isinstance(pool, dict) or not pool.get("enabled"):
+            continue
+        for cand in pool.get("candidates") or []:
+            if not isinstance(cand, dict):
+                continue
+            if cand.get("kind") == "profile" and cand.get("profile") == pid \
+                    and cand.get("model") in removed_models \
+                    and cand.get("enabled", True):
+                refs.append({"pool": name, "candidate": cand.get("id"),
+                             "model": cand.get("model")})
+    return refs
+
+
+def _completed_candidate(entry, local_spec=None):
+    """本地补全（P3）：新增/改名=缺省合成（source=user/enabled=False/
+    default_route=False/双 ingress=False/无凭据引用——J5 字段缺省不设键）；
+    显式替换=本机对象浅拷贝只换 models——内存权威保留本机真实
+    credential_ref（整体层澄清①：J5 不回显仅 UI 投影层，防 S3 apply
+    覆盖丢凭据引用）。"""
+    if local_spec is None:
+        return {"kind": entry["kind"], "models": list(entry["models"]),
+                "ingress": {"openai": False, "anthropic": False},
+                "enabled": False, "source": "user", "default_route": False}
+    spec = dict(local_spec)
+    spec["models"] = list(entry["models"])
+    return spec
+
+
+def preview_compute(parsed, file_sha256, *, meta, integrity, local_profiles,
+                    pools_view, bindings_view, keys_view, selections, store,
+                    instance):
+    """锁内计算（S2-P3）：409 完整性门→五组静态归属→selections 校验与
+    处置→changeset+基线校验→标识落表。返回 (code, body)。基线漂移返回
+    200+新代（S2-P5：preview 是只读重算，409 留给 S3 apply 锁内重验）。"""
+    # 409 门：仅相关域（本实现读 profiles+bindings+pools）corrupted/
+    # external_unversioned；unknown=文件未部署/无基线的正常态（S2-P1：不得
+    # 挡死新实例）。（R4 顺手项：bindings 入门——changeset 核对引用面）
+    gate_domains = ("profiles", "bindings", "pools")
+    bad = {d: integrity.get(d) for d in gate_domains
+           if integrity.get(d) in ("corrupted", "external_unversioned")}
+    if bad:
+        return 409, {"error": "integrity_degraded", "integrity": integrity}
+
+    file_entries = {e["id"]: e for e in parsed["profiles"]}
+    file_ids = set(file_entries)
+    local_ids = set(local_profiles)
+
+    # 五组静态唯一归属（S2-P2：条目落组与用户点击无关；仅比 id/kind/models）
+    # R3①（整体层实现票）：identical 判定先于 builtin——受保护内置对象与本机
+    # 同 kind/models 时属「无差异」而非 blocked（重复导入无差异语义优先）。
+    groups = {g: [] for g in _PREVIEW_GROUPS}
+    for pid in file_ids:
+        entry = file_entries[pid]
+        if pid not in local_ids:
+            groups["added"].append(pid)
+            continue
+        spec = local_profiles[pid]
+        if not isinstance(spec, dict):
+            groups["blocked"].append(pid)
+        elif spec.get("kind") == entry["kind"] \
+                and list(spec.get("models") or []) == list(entry["models"]):
+            groups["identical"].append(pid)   # 本机字段差异不计入（P2 口径）
+        elif spec.get("source") == "builtin" or spec.get("kind") != entry["kind"]:
+            groups["blocked"].append(pid)     # kind 不同/受保护内置=禁原位替换
+        else:
+            groups["conflict"].append(pid)
+    groups["local_only"] = sorted(local_ids - file_ids)  # 不构成删除指令
+    for g in _PREVIEW_GROUPS:
+        groups[g].sort()
+
+    # 行级影响与可行性（替换=只变 models，被删模型=本机有文件无）
+    impacts: dict[str, dict] = {}
+    for pid in groups["conflict"]:
+        entry = file_entries[pid]
+        removed = set(local_profiles[pid].get("models") or []) - set(entry["models"])
+        refs = _pool_refs(pools_view, pid, removed) if removed else []
+        impacts[pid] = {"default_action": "keep", "replace_allowed": not refs,
+                        "pools_refs": refs}
+    for pid in groups["blocked"]:
+        impacts[pid] = {"default_action": "keep", "replace_allowed": False,
+                        "pools_refs": []}
+
+    # selections 校验（S2-P5 400 矩阵）+处置
+    if selections is None:
+        selections = []
+    if not isinstance(selections, list):
+        return 400, {"error": "invalid_file", "issues": ["selections: 必须为数组"]}
+    seen_sel: set = set()
+    rename_targets: set = set()
+    renames: dict[str, str] = {}
+    skipped_identical: list[str] = []
+    for sel in selections:
+        if not isinstance(sel, dict):
+            return 400, {"error": "invalid_file",
+                         "issues": ["selections[i]: 必须为对象"]}
+        pid = sel.get("id")
+        action = sel.get("action")
+        if pid not in file_entries:
+            return 400, {"error": "invalid_file",
+                         "issues": [f"selections.id {pid!r}: 不在文件内"]}
+        if pid in seen_sel:
+            return 400, {"error": "invalid_file",
+                         "issues": [f"selections: 重复选择 {pid}"]}
+        seen_sel.add(pid)
+        group = next((g for g in _PREVIEW_GROUPS if pid in groups[g]), None)
+        if action not in _PREVIEW_ACTION_GROUPS or group not in _PREVIEW_ACTION_GROUPS[action]:
+            return 400, {"error": "invalid_file",
+                         "issues": [f"selections[{pid}].action {action!r}: "
+                                    f"组 {group} 不允许该动作"]}
+        if action == "replace" and not impacts[pid]["replace_allowed"]:
+            return 400, {"error": "invalid_file",
+                         "issues": [f"selections[{pid}].action replace: 存在启用中的"
+                                    "池候选引用将被删除的模型（悬空依赖阻断）"]}
+        if action == "rename":
+            rid = sel.get("rename_to")
+            if not isinstance(rid, str) or not config.profile_id_valid(rid):
+                return 400, {"error": "invalid_file",
+                             "issues": [f"selections[{pid}].rename_to: 非法 profile id"]}
+            # R2（整体层实现票，AC-25a 尾段幂等规则）：rename_to 本机已存在且
+            # kind/models 与源条目一致（非 builtin）→ 跳过不入 changeset
+            # （重复预览幂等=无差异；撞不同内容才冲突）。phase-5 §AC-25a
+            # 「使用已存在改名后对象的夹具按同一映射再次预览，应无差异」。
+            hit = local_profiles.get(rid)
+            if isinstance(hit, dict) and hit.get("source") != "builtin" \
+                    and hit.get("kind") == file_entries[pid]["kind"] \
+                    and list(hit.get("models") or []) == list(file_entries[pid]["models"]):
+                skipped_identical.append(pid)
+                rename_targets.add(rid)
+                continue
+            if rid.lower() in ({p.lower() for p in file_ids}
+                               | {p.lower() for p in local_ids}
+                               | {r.lower() for r in rename_targets}):
+                return 400, {"error": "invalid_file",
+                             "issues": [f"selections[{pid}].rename_to {rid}: "
+                                        "与既有 id 大小写折叠冲突"]}
+            rename_targets.add(rid)
+            renames[pid] = rid
+        elif sel.get("rename_to") is not None:
+            return 400, {"error": "invalid_file",
+                         "issues": [f"selections[{pid}]: 仅 rename 动作可带 rename_to"]}
+
+    # changeset（内存权威对象：替换条目保留本机真实 credential_ref）
+    changeset: dict[str, dict] = {}
+    skipped_set = set(skipped_identical)
+    for sel in selections:
+        pid = sel["id"]
+        if pid in skipped_set:
+            continue   # R2：rename 幂等命中——目标已存在同内容，不入变更集
+        action = sel["action"]
+        entry = file_entries[pid]
+        if action == "add":
+            changeset[pid] = _completed_candidate(entry)
+        elif action == "rename":
+            changeset[renames[pid]] = _completed_candidate(entry)
+        elif action == "replace":
+            changeset[pid] = _completed_candidate(entry, local_profiles[pid])
+        # keep → 显式保留本机，零变更
+    target_map = dict(local_profiles)
+    target_map.update(changeset)
+    issues = _validate_profiles(target_map)
+    if not issues:
+        # R1（整体层实现票）：合并后全量图过命名空间/大小写互斥（fabric- 保留
+        # 前缀+case collisions）——_validate_profiles 管不到跨条目歧义。
+        amb = config.case_collisions(list(target_map))
+        if amb:
+            issues = [f"case collision: {a}" for a in amb]
+        ns = _fabric_namespace_conflicts(target_map, "profile")
+        if ns:
+            issues = issues + list(ns)
+    if issues:
+        # 组装后过基线校验器 fail-closed（补全不得产出非法候选）
+        return 400, {"error": "invalid_config", "issues": issues}
+    differs = bool(changeset)
+
+    # 标识落表（绑定完整四域基线；config_version 与内容摘要分字段存——澄清③）
+    digests = {
+        "profiles": config._content_digest(local_profiles),
+        "bindings": config._content_digest(bindings_view),
+        "keys": config._content_digest(keys_view),
+        "pools": config._content_digest(pools_view),
+    }
+    preview_id = store.put({
+        "file_sha256": file_sha256,
+        "instance": instance,
+        "config_version": meta["config_version"],
+        "revisions": dict(meta["revisions"]),
+        "digests": digests,
+        "selections": selections,
+        "changeset": changeset,
+        "target_profiles": target_map,
+    })
+    body = {
+        "preview_id": preview_id,
+        "expires_in": int(store.ttl_seconds),
+        "file_meta": {"file_sha256": file_sha256,
+                      "exported_at": parsed["exported_at"],
+                      "source_version": parsed["source_version"],
+                      "entry_count": len(parsed["profiles"])},
+        "target": {"instance": instance, "revisions": dict(meta["revisions"]),
+                   "integrity": dict(integrity)},
+        "groups": groups,
+        "impacts": impacts,
+        "changeset": changeset,
+        "changeset_issues": [],
+        "skipped_identical": sorted(skipped_identical),
+        "differs": differs,
+    }
+    return 200, body
