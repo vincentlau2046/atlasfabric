@@ -177,13 +177,19 @@ test.describe("W2 refetch 保形", () => {
     const row = page.getByTestId("sb-row-fabric-web");
     await expect(row).toBeVisible();
     await expect(page.getByTestId("sb-queue-out-fabric-web")).toBeVisible(); // 默认展开
+    // 保形不变量与页面天然高度解耦：注桩 body 最小高度保证各视口可滚动
+    // （body 样式非 React 管理，refetch 重渲染不影响），消除「桌面视口 +
+    // 网关无冷却态时内容不足」导致的 y=0 数据态前置（2026-12-25 实发 flake）。
+    // 另关 Chrome scroll anchoring：轮询重渲染使视口上方内容高度抖动 ±4px 时
+    // 浏览器会代偿滚动（400→396），属浏览器纠偏非应用丢位——关闭后代偿归零，
+    // 数值等式断言保持锐利（应用级丢位=remount/clamp 仍会被抓）。
+    await page.addStyleTag({ content: "html { overflow-anchor: none !important; }" });
+    await page.evaluate(() => { document.body.style.minHeight = "3000px"; });
     const y = await page.evaluate(() => {
-      const max = document.documentElement.scrollHeight - window.innerHeight;
-      const target = Math.min(400, Math.max(max, 0));
-      window.scrollTo(0, target);
+      window.scrollTo(0, 400);
       return window.scrollY;
     });
-    expect(y).toBeGreaterThan(0);      // 页面可滚动（移动视口内容溢出）
+    expect(y).toBe(400);               // 注桩保证可滚达（各视口确定性）
     await page.waitForTimeout(6000);   // 跨 5s status 轮询重渲染
     expect(await page.evaluate(() => window.scrollY)).toBe(y);
     await expect(page.getByTestId("sb-queue-out-fabric-web")).toBeVisible();
