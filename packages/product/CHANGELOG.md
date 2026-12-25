@@ -2,6 +2,39 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.62（2026-12-25）（W2 观测与诊断续件+收口补件）
+
+### 新增
+- **W2 续件五项（#230，SDD T-22 续）**：
+  - O1 迟到覆盖不变量**行为钉**：慢 window=day 响应在用户切回 24h 后 resolve，
+    视图仍显 24h 数据（keyed query 结构行为级取证；resolveDay 守门前移防场景空转）。
+  - 回返焦点兜底：回返后原行消失时聚焦列表标题锚（离屏 h3，去 aria-hidden
+    ——焦点落点对读屏可宣告）。
+  - SourceBadge 消费落位：at 取**响应体时间戳**（pool=observed_at/usage=to_ts/
+    costs=as_of/requests=attempt ts）。
+  - refetch 保形：滚动位置与展开队列跨 5s 轮询保留（真浏览器断言；规格勘误：
+    池队列折叠态=持久偏好带重载记忆，:42 reload 边界只约束历史项选择态）。
+- **W2 收口补件（两席票文 pins）**：
+  - StatusWorkbench 下钻入口本体：健康卡裸链 `#/pools` 收编
+    `#/pools?health=cooling`（白名单筛选键直达）；异常事件卡（/api/anomalies
+    近 5 条）category model/routing→`#/usage?outcome=failed`，其余域显式
+    「（X 域无下钻）」不产死链，id 不入 URL。
+  - AC-22 全路径 e2e：异常卡点击→URL 带筛选键→列表只显示筛后行→清除筛选
+    （replaceState 移除键+history.length 不增长）→未知 outcome 值白名单清理
+    不白屏（anomalies/requests 按需注桩余走真服，8 project 矩阵）。
+
+### 修复
+- refetch 保形 e2e flake 根治：body minHeight 注桩解耦页面天然高度（桌面视口
+  +网关无冷却态时 y=0 数据态前置）+ `overflow-anchor:none` 关闭 Chrome 对
+  重渲染 ±4px 的滚动代偿（数值等式断言保持锐利）。
+- Mac 终审三互补 Minor：O1 waitFor 守门前移/焦点锚去 aria-hidden/refetch e2e
+  waitForResponse 取代定长 6s 等待。
+
+### 兼容
+- gateway 零改动（D2）；console vitest 450、tsc/lint 净、e2e 192/192×8 稳定；
+  两端评审（整体层续件复核票+补件票+终头增量确认；Mac 交接面终审票+三 Minor+
+  终头票，均同意合入）。W2 收束随本版发布回执落账。
+
 ## 0.1.61（2026-12-25）（W2 观测与诊断首件）
 
 ### 新增
