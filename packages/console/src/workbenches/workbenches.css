@@ -392,7 +392,7 @@
 
 /* ===== #/cloud 精修（工作单 39cc）：模型区精密行列表 + 控件微质感 =====
    纪律：不新增颜色字面量（tokens.css L1/L2 单一源）——三态着色全走
-   --ok/--ok-ink/--ink-*/--accent + color-mix；.af-quota__* 归还用量观测独用。 */
+   --ok、--ok-ink、文字令牌与 --accent 混色。余量样式由用量观测使用。 */
 .af-model-filter { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 10px 0 2px; }
 .af-model-filter__pills { display: inline-flex; gap: 6px; }
 .af-pill { border: 1px solid var(--border); background: transparent; color: var(--ink-2); border-radius: var(--radius-pill, 999px); padding: 2px 11px; font-size: 12px; line-height: 1.6; cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }

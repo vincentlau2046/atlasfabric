@@ -132,7 +132,7 @@ describe("S7-③ Master-Detail", () => {
     expect(master.textContent).toContain("lm-1");
     expect(master.textContent).toContain("9301");
     expect(master.textContent).toContain("8192");
-    expect(screen.getByTestId("engine-health-e1")).toHaveTextContent("healthy");
+    expect(screen.getByTestId("engine-health-e1")).toHaveTextContent("运行正常");
     // 选择实例 → 右侧生命周期
     await user.click(screen.getByTestId("engine-item-e1"));
     expect(screen.getByTestId("engine-detail-e1")).toBeInTheDocument();

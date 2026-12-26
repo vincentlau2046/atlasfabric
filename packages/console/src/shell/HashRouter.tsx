@@ -36,18 +36,25 @@ function currentRoute(): string {
 
 /** 当前 hash 的筛选查询串（route 后 `?` 段）；hashchange 驱动刷新——同路径
  * 仅参数变化也产出新 URLSearchParams（引用不变性由调用方按需比较）。 */
-export function useHashQuery(): [URLSearchParams,
+export function useHashQuery(scope?: string): [URLSearchParams,
                                  (patch: Record<string, string | undefined>) => void] {
-  const [query, setQuery] = useState(() => splitHash().query);
+  const [query, setQuery] = useState(() => {
+    const location = splitHash();
+    return scope === undefined || scope === location.route ? location.query : new URLSearchParams();
+  });
 
   useEffect(() => {
-    const onChange = () => setQuery(splitHash().query);
+    const onChange = () => {
+      const location = splitHash();
+      if (scope === undefined || scope === location.route) setQuery(location.query);
+    };
     window.addEventListener("hashchange", onChange);
     return () => window.removeEventListener("hashchange", onChange);
-  }, []);
+  }, [scope]);
 
   const patch = useCallback((changes: Record<string, string | undefined>) => {
     const { route, query: cur } = splitHash();
+    if (scope !== undefined && scope !== route) return;
     const next = new URLSearchParams(cur);
     for (const [key, value] of Object.entries(changes)) {
       if (value === undefined) {
@@ -65,7 +72,7 @@ export function useHashQuery(): [URLSearchParams,
     // entryState 依赖的 afEntry 身份（筛选操作后 goBack 丢选中态）。
     history.replaceState(history.state, "", url);
     setQuery(splitHash().query);
-  }, []);
+  }, [scope]);
 
   return [query, patch];
 }
@@ -76,8 +83,9 @@ export function useHashQuery(): [URLSearchParams,
  * 变更仍走 hashchange 监听）。读出值恒属 allowed 枚举（调用方免二次校验）。 */
 export function useFaceQuery(
   allowed: Record<string, readonly string[]>,
+  scope?: string,
 ): [Record<string, string>, (patch: Record<string, string | undefined>) => void] {
-  const [query, patchQuery] = useHashQuery();
+  const [query, patchQuery] = useHashQuery(scope);
   const values: Record<string, string> = {};
   const cleanup = new URLSearchParams(query);
   let dirty = false;
@@ -107,7 +115,11 @@ export function useFaceQuery(
   const cleanUrl = cleanQs ? `#/${route}?${cleanQs}` : `#/${route}`;
   useEffect(() => {
     // W3（评审交互口径①）：透传 history.state——null 会擦 entryState 的 afEntry
-    if (dirty) history.replaceState(history.state, "", cleanUrl);
+    // Back can change the address while the dirty source workbench stays mounted.
+    const activeRoute = currentRoute();
+    if (dirty && route === activeRoute && (scope === undefined || scope === activeRoute)) {
+      history.replaceState(history.state, "", cleanUrl);
+    }
   });
   const patch = useCallback((changes: Record<string, string | undefined>) => {
     const scoped: Record<string, string | undefined> = {};

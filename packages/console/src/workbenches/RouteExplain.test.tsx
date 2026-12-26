@@ -97,6 +97,7 @@ describe("R3 · UsageWorkbench 轨迹详情（FR-15）", () => {
     stubUsage();
     const user = userEvent.setup();
     renderUsage();
+    await user.click(screen.getByRole("button", { name: "请求排查" }));
     await screen.findByTestId("requests-table");
     await user.click(await screen.findByTestId("request-row-expand-0"));
     const traj = screen.getByTestId("request-trajectory-0");
@@ -104,17 +105,18 @@ describe("R3 · UsageWorkbench 轨迹详情（FR-15）", () => {
     expect(traj.textContent).toContain("当时代次 3");
     expect(traj.textContent).toContain("总耗时 123ms");
     // 候选顺序：A 跳过（冷却）/ B、C 已尝试
-    expect(screen.getByTestId("request-cand-0-0").textContent).toContain("c1=跳过");
+    expect(screen.getByTestId("request-cand-0-0").textContent).toContain("c1 · 跳过");
     expect(screen.getByTestId("request-cand-0-0").textContent).toContain("cooldown");
-    expect(screen.getByTestId("request-cand-0-1").textContent).toContain("c2=已尝试");
+    expect(screen.getByTestId("request-cand-0-1").textContent).toContain("c2 · 已尝试");
     // 切换原因固定码 → 人话
-    expect(traj.textContent).toContain("切换=前候选限流切换");
+    expect(traj.textContent).toContain("切换原因 前候选限流切换");
   });
 
   it("代次差异如实标注（当前 revision 与摘要当时代次不一致）", async () => {
     stubUsage({ poolsRevision: 9 });
     const user = userEvent.setup();
     renderUsage();
+    await user.click(screen.getByRole("button", { name: "请求排查" }));
     await screen.findByTestId("requests-table");
     await user.click(await screen.findByTestId("request-row-expand-0"));
     const traj = screen.getByTestId("request-trajectory-0");
@@ -125,14 +127,15 @@ describe("R3 · UsageWorkbench 轨迹详情（FR-15）", () => {
     stubUsage({ rows: [LEGACY_ROW] });
     const user = userEvent.setup();
     renderUsage();
+    await user.click(screen.getByRole("button", { name: "请求排查" }));
     await screen.findByTestId("requests-table");
     await user.click(await screen.findByTestId("request-row-expand-0"));
     const traj = screen.getByTestId("request-trajectory-0");
     expect(traj.textContent).toContain("关联号 #历史未记录");
     expect(traj.textContent).toContain("当时代次 历史未记录");
-    expect(traj.textContent).toContain("候选顺序（当时）：历史未记录");
-    expect(traj.textContent).toContain("等待=历史未记录");
-    expect(traj.textContent).toContain("切换=历史未记录");
+    expect(traj.textContent).toContain("候选顺序（当时）历史未记录");
+    expect(traj.textContent).toContain("等待 历史未记录");
+    expect(traj.textContent).toContain("切换原因 历史未记录");
   });
 
   it("截断标志：truncated 行如实标注记录前跳数", async () => {
@@ -145,6 +148,7 @@ describe("R3 · UsageWorkbench 轨迹详情（FR-15）", () => {
     stubUsage({ rows: [truncated] });
     const user = userEvent.setup();
     renderUsage();
+    await user.click(screen.getByRole("button", { name: "请求排查" }));
     await screen.findByTestId("requests-table");
     await user.click(await screen.findByTestId("request-row-expand-0"));
     expect(screen.getByTestId("request-trajectory-0").textContent)

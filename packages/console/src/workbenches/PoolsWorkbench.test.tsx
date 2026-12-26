@@ -5,8 +5,10 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PoolsWorkbench } from "./PoolsWorkbench";
+
+beforeEach(() => window.history.replaceState(null, "", "#/pools"));
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -284,7 +286,7 @@ describe("S7-② Switchboard 高密度表", () => {
     expect(screen.queryByTestId("sb-row-fabric-a")).toBeNull();
     expect(screen.getByTestId("sb-row-fabric-b")).toBeInTheDocument();
     await user.clear(screen.getByTestId("sb-search"));
-    await user.click(screen.getByTestId("sb-filter-degraded"));
+    await user.selectOptions(screen.getByTestId("sb-health-filter"), "cooling");
     expect(screen.queryByTestId("sb-row-fabric-a")).toBeNull();
     expect(screen.getByTestId("sb-row-fabric-b")).toBeInTheDocument();
   });

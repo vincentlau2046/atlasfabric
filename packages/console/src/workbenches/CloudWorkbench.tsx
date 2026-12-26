@@ -32,7 +32,9 @@ import { fetchUpstreamsLayered } from "../api/af/upstreams";
 import { apiErrorMessage } from "../api/client";
 import { useSaveGuard, withWriteTimeout, WRITE_CONFIG, type VerifyOutcome } from "../lib/useSaveGuard";
 import { setRouteDirty } from "../lib/dirtyForm";
+import { SectionLinks } from "./WorkbenchSections";
 import "./workbenches.css";
+import "./workbenchLayout.css";
 
 interface OAuthAccount {
   account_id: string;
@@ -71,8 +73,8 @@ export function CloudWorkbench() {
   const providers = providersQ.data?.providers ?? [];
   const oauthAccounts = oauthQ.data ?? [];
   const oauthProviders = useMemo(
-    () => [...new Set(oauthAccounts.map((a) => a.provider || "(unknown)"))].sort(),
-    [oauthAccounts]);
+    () => [...new Set((oauthQ.data ?? []).map((a) => a.provider || "(unknown)"))].sort(),
+    [oauthQ.data]);
 
   // 选中缺省 = 第一家厂商
   const active = selected
@@ -82,9 +84,9 @@ export function CloudWorkbench() {
   const activeProvider: CloudProvider | undefined = providers.find((p) => p.name === activeProviderName);
 
   return (
-    <div className="af-product" style={{ maxWidth: "none" }} data-testid="workbench-cloud">
+    <div className="af-product wb-wide" data-testid="workbench-cloud">
       <Card
-        title="云端接入"
+        title="接入源与授权"
         actions={
           <button type="button" className="af-btn af-btn--primary" data-testid="cloud-add-source"
             onClick={() => setAddOpen(true)}>
@@ -92,9 +94,19 @@ export function CloudWorkbench() {
           </button>
         }
       >
-        <div className="af-md">
+        <div className="wb-status-actions">
+          <p className="wb-note">选择接入源查看连接和可路由模型，或查看 OAuth 账号授权和配额。</p>
+          <SectionLinks label="云端接入分区" sections={[
+            { id: "cloud-providers-title", label: "接入源" },
+            { id: "cloud-oauth-title", label: "授权与配额" },
+          ]} />
+        </div>
+        <div className="af-md wb-master">
           <div className="af-md__list" data-testid="cloud-list">
-            <p className="af-sb__hint af-product__muted">服务商（按接入源统一）</p>
+            <h4 className="wb-detail-heading" id="cloud-providers-title" tabIndex={-1}>接入源</h4>
+            {providersQ.isError ? <p className="wb-note" role="alert">接入源读取失败。</p>
+              : providersQ.isPending ? <p className="wb-note">正在读取接入源…</p>
+              : providers.length === 0 && <p className="wb-note">暂无 API 密钥接入源。</p>}
             {providers.map((p) => {
               // Q38/v0.1.40 面板重构：状态灯（启停）+ 认证徽章（API Key/OAuth
               // 可并存——双凭据设计）+ 可路由模型数
@@ -103,6 +115,7 @@ export function CloudWorkbench() {
               return (
               <button key={p.name} type="button"
                 className={`af-md__item${active === `provider:${p.name}` ? " is-active" : ""}`}
+                aria-pressed={active === `provider:${p.name}`}
                 data-testid={`cloud-item-${p.name}`}
                 onClick={(event) => {
                       setSelected(`provider:${p.name}`);
@@ -110,20 +123,25 @@ export function CloudWorkbench() {
                       if (window.innerWidth <= 900) requestAnimationFrame(() => detail?.scrollIntoView?.({ block: "start" }));
                     }}>
                 <span className="af-md__title">
-                  <span aria-hidden style={{ color: p.enabled === false ? "#a8a29e" : "#16a34a", marginRight: 6 }}>●</span>
                   {p.display_name || p.name}
-                  {p.enabled === false && <Badge tone="neutral">停用</Badge>}
-                  <Badge tone="info">API Key</Badge>
-                  {oauthCount > 0 && <Badge tone="ok">OAuth ×{oauthCount}</Badge>}
+                </span>
+                <span className="wb-badges">
+                  <Badge tone={p.enabled === false ? "neutral" : "ok"}>{p.enabled === false ? "已停用" : "已启用"}</Badge>
+                  <Badge tone="info">API 密钥</Badge>
+                  {oauthCount > 0 && <Badge tone="info">OAuth ×{oauthCount}</Badge>}
                 </span>
                 <span className="af-md__meta">{p.routable_count ?? 0} 可路由 · {p.preset_id ?? "手填"}</span>
               </button>
               );
             })}
-            <p className="af-sb__hint af-product__muted">OAuth 账号池（掩码）</p>
+            <h4 className="wb-detail-heading" id="cloud-oauth-title" tabIndex={-1}>授权与配额</h4>
+            {oauthQ.isError ? <p className="wb-note" role="alert">授权账号读取失败。</p>
+              : oauthQ.isPending ? <p className="wb-note">正在读取授权账号…</p>
+              : oauthProviders.length === 0 && <p className="wb-note">暂无 OAuth 账号。</p>}
             {oauthProviders.map((prov) => (
               <button key={prov} type="button"
                 className={`af-md__item${active === `oauth:${prov}` ? " is-active" : ""}`}
+                aria-pressed={active === `oauth:${prov}`}
                 data-testid={`cloud-oauth-${prov}`}
                 onClick={(event) => {
                       setSelected(`oauth:${prov}`);
@@ -149,7 +167,15 @@ export function CloudWorkbench() {
             </details>
           </div>
 
-          <div>
+          <div className="wb-master-detail">
+            {activeProvider && <div className="wb-detail-heading">
+              <h4>{activeProvider.display_name || activeProvider.name}</h4>
+              <span className="wb-note">连接设置与可路由模型</span>
+            </div>}
+            {activeOAuthProvider && <div className="wb-detail-heading">
+              <h4>{activeOAuthProvider}</h4>
+              <span className="wb-note">OAuth 账号与配额窗口</span>
+            </div>}
             {activeProvider && activeProviderName && (
               <ProviderDetail key={activeProviderName} provider={activeProvider} quota={quotaQ.data}
                 onDeleted={() => setSelected(null)} />
@@ -159,7 +185,7 @@ export function CloudWorkbench() {
                 accounts={oauthAccounts.filter((a) => (a.provider || "(unknown)") === activeOAuthProvider)}
                 quota={quotaQ.data} />
             )}
-            {!activeProvider && !activeOAuthProvider && (
+            {!activeProvider && !activeOAuthProvider && providersQ.isSuccess && oauthQ.isSuccess && (
               <p className="af-product__muted">尚无接入源——点右上角「+ 添加接入源」。</p>
             )}
           </div>

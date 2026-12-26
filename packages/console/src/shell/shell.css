@@ -246,3 +246,122 @@
   .af-product .af-seg { flex-wrap: wrap; }
   .af-product .af-conn__row { row-gap: 10px; }
 }
+
+.af-shell__identity {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin: 0 8px 24px;
+}
+
+.af-shell__logo {
+  width: 34px;
+  height: 34px;
+  flex: none;
+}
+
+.af-shell__logo rect {
+  fill: var(--accent);
+}
+
+.af-shell__logo path {
+  fill: var(--accent-ink);
+}
+
+.af-shell__wordmark .af-shell__brand {
+  margin: 0;
+  font-size: 19px;
+  line-height: 1.15;
+  letter-spacing: -.035em;
+}
+
+.af-shell__wordmark span {
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .04em;
+}
+
+.af-shell__nav {
+  gap: 16px;
+}
+
+.af-shell__group {
+  display: grid;
+  gap: 4px;
+}
+
+.af-shell__group-label {
+  color: var(--ink-2);
+  font-size: 12px;
+  margin: 0 14px 3px;
+}
+
+.af-shell__navbtn.is-active {
+  color: var(--accent-strong);
+  box-shadow: inset 2px 0 var(--accent);
+}
+
+@media (max-width: 900px) {
+  .af-shell__identity {
+    margin: 0 0 6px;
+  }
+
+  .af-shell__logo {
+    width: 30px;
+    height: 30px;
+  }
+
+  .af-shell__wordmark .af-shell__brand {
+    font-size: 17px;
+  }
+
+  .af-shell__group {
+    display: contents;
+  }
+
+  .af-shell__group-label {
+    display: none;
+  }
+
+  .af-shell__nav {
+    gap: 4px;
+  }
+
+  .af-shell__navbtn.is-active {
+    box-shadow: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .af-shell__navbtn, .af-shell__theme {
+    min-height: 44px;
+  }
+}
+
+.af-leave-dialog {
+  width: min(460px, calc(100vw - 32px));
+  padding: 24px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.af-leave-dialog::backdrop {
+  background: var(--overlay);
+}
+
+.af-leave-dialog h3 {
+  margin-top: 0;
+}
+
+.af-leave-dialog .af-conn__row {
+  justify-content: flex-end;
+}
+
+@media (min-width: 901px) {
+  .af-shell__side {
+    overflow: auto;
+  }
+}

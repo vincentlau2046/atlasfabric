@@ -1,0 +1,194 @@
+.af-product.wb-wide {
+  max-width: none;
+}
+
+.wb-note {
+  color: var(--ink-2);
+  font-size: var(--af-fs-caption);
+  margin-block: var(--af-space-1);
+}
+
+.wb-section {
+  display: grid;
+  gap: var(--af-space-4);
+  min-width: 0;
+}
+
+.wb-section-title,
+.wb-detail-heading h4 {
+  margin: 0;
+  font-size: var(--af-fs-title);
+}
+
+.wb-section-links,
+.wb-status-actions,
+.wb-badges,
+.wb-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--af-space-2);
+}
+
+.wb-status-actions {
+  justify-content: space-between;
+  gap: var(--af-space-2) var(--af-space-4);
+}
+
+.wb-section,
+.wb-pool-row,
+#status-connect,
+#status-routes,
+#cloud-providers-title,
+#cloud-oauth-title {
+  scroll-margin-block-start: var(--af-space-4);
+}
+
+.wb-kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: var(--af-space-3) 0 0;
+}
+
+.wb-kpis > div {
+  padding: var(--af-space-3) var(--af-space-4);
+  background: var(--surface-2);
+}
+
+.wb-kpis > div + div {
+  border-inline-start: 1px solid var(--border);
+}
+
+.wb-kpis dt {
+  color: var(--ink-2);
+  font-size: var(--af-fs-caption);
+}
+
+.wb-kpis dd {
+  margin: var(--af-space-2) 0 0;
+  font-size: clamp(15px, 1.5vw, 23px);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-status-grid,
+.wb-pool-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  gap: var(--af-space-4);
+}
+
+.wb-pool-grid {
+  grid-template-columns: minmax(160px, .35fr) minmax(0, 1fr);
+  align-items: start;
+}
+
+.wb-pool-index {
+  display: grid;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  padding: var(--af-space-1);
+  gap: var(--af-space-1);
+}
+
+.wb-pool-index button[aria-current],
+.wb-pool-row[data-focused="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 2px 0 var(--accent);
+}
+
+.wb-route-preview {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--af-space-2) var(--af-space-4);
+  padding: var(--af-space-2) var(--af-space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.wb-route-preview strong {
+  font-size: var(--af-fs-caption);
+}
+
+.wb-status-routes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.wb-status-routes a {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .65fr) minmax(0, 1.2fr) auto;
+  align-items: baseline;
+  gap: var(--af-space-2);
+  padding: var(--af-space-2);
+  border-block-start: 1px solid var(--border);
+  text-decoration: none;
+  color: var(--ink);
+}
+
+.wb-status-routes a:hover {
+  background: var(--surface-2);
+}
+
+.wb-master {
+  gap: var(--af-space-4);
+}
+
+.wb-master .af-md__list {
+  align-self: start;
+  padding: var(--af-space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.wb-master-detail {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--af-space-3);
+}
+
+.wb-detail-heading {
+  margin: 0 0 var(--af-space-2);
+  padding: var(--af-space-2);
+  border-block-end: 1px solid var(--border);
+  font-weight: 650;
+}
+
+@media (max-width: 760px) {
+  .wb-status-grid,
+  .wb-pool-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wb-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .wb-kpis > div:nth-child(odd) {
+    border-inline-start: 0;
+  }
+
+  .wb-kpis > div:nth-child(n+3) {
+    border-block-start: 1px solid var(--border);
+  }
+
+  .wb-kpis > div:last-child {
+    grid-column: span 2;
+  }
+
+  .wb-status-routes a {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+
+@media (pointer: coarse) {
+  .wb-section-links .af-btn,
+  .wb-pool-index button,
+  .wb-status-routes a {
+    min-height: 44px;
+  }
+}

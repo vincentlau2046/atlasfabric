@@ -4,12 +4,15 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTelemetryKey } from "./telemetryKey";
 import { UsageWorkbench } from "./UsageWorkbench";
 
+beforeEach(() => window.history.replaceState(null, "", "#/usage"));
+
 afterEach(() => {
   vi.unstubAllGlobals();
+  window.history.replaceState(null, "", "#/usage");
   setTelemetryKey(null);
 });
 
@@ -133,6 +136,28 @@ function renderBench() {
   return render(<QueryClientProvider client={qc}><UsageWorkbench /></QueryClientProvider>);
 }
 
+describe("用量首页与排查", () => {
+  it("受限时仍展示请求概况，并可从失败数下钻到最近请求", async () => {
+    stubAll({
+      metrics: METRICS("24h", false),
+      requests: { requests: [...REQUEST_ROWS.requests, {
+        ...REQUEST_ROWS.requests[0], status: 502, error: "upstream_error",
+      }] },
+    });
+    const user = userEvent.setup();
+    renderBench();
+    const overview = await screen.findByRole("region", { name: "用量概况" });
+    await waitFor(() => expect(overview).toHaveTextContent("90%"));
+    expect(overview).toHaveTextContent("25%");
+    expect(screen.getByTestId("requests-table")).not.toBeVisible();
+    await user.click(screen.getByRole("button", { name: "查看最近失败请求" }));
+    await waitFor(() => expect(window.location.hash).toContain("outcome=failed"));
+    expect(screen.getByTestId("requests-table")).toBeVisible();
+    expect(screen.getByTestId("requests-table")).toHaveTextContent("502");
+    expect(screen.getByTestId("requests-table")).not.toHaveTextContent("200");
+  });
+});
+
 describe("S7-⑤ 三窗联动", () => {
   it("24H/今日/本月分段切换（day/month 本地自然窗语义注明）", async () => {
     const windows: string[] = [];
@@ -193,6 +218,7 @@ describe("S7-⑤ 双独立表（R-O5-6）", () => {
     const degraded = await screen.findByTestId("usage-degraded");
     expect(degraded.textContent).toContain("接入钥匙后可见");
     // 钥匙面：内存会话输入
+    await user.click(screen.getByRole("button", { name: "输入会话钥匙" }));
     await user.type(screen.getByTestId("usage-key-input"), "sk-af-session");
     await user.click(screen.getByTestId("usage-key-apply"));
     await waitFor(() => expect(auth).toBe("Bearer sk-af-session"));
@@ -225,6 +251,7 @@ describe("S7-⑤ 余量卡片矩阵", () => {
       expect(cards.textContent).toContain("42");      // OAuth 5h 窗已用
     });
     expect(screen.getByTestId("quota-refresh")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "成本与余量" }));
     await user.click(screen.getByTestId("quota-refresh"));
     await waitFor(() => expect(posts).toContain("/admin/quota/refresh"));
   });
@@ -238,11 +265,13 @@ describe("S7-⑤ 异常与请求轨迹", () => {
     renderBench();
     const table = await screen.findByTestId("requests-table");
     await waitFor(() => expect(table.textContent).toContain("/v1/chat/completions"));
+    await user.click(screen.getByRole("button", { name: "请求排查" }));
     await user.click(screen.getByTestId("request-row-expand-0"));
     const traj = await screen.findByTestId("request-trajectory-0");
     expect(traj.textContent).toContain("fabric-a");
     expect(traj.textContent).toContain("c1");
     expect(traj.textContent).toContain("c2");
+    expect(screen.getByRole("list", { name: "实际尝试" }).children).toHaveLength(2);
     expect(traj.textContent).toContain("兜底 1");   // 兜底轨迹
   });
 
@@ -267,13 +296,13 @@ describe("S7-⑤ 异常与请求轨迹", () => {
 
 /* ── Q08 T2：四态+归属核对呈现（0.1.43） ── */
 describe("Q08 UsageWorkbench 四态", () => {
-  it("正常有数：phase=正常有数；请求表带 direction 与物理模型列", async () => {
+  it("统计已就绪：phase=统计已就绪；请求表带 direction 与物理模型列", async () => {
     stubAll();
     renderBench();
     await screen.findByTestId("usage-phase");
-    await waitFor(() => expect(screen.getByTestId("usage-phase")).toHaveTextContent("正常有数"));
+    await waitFor(() => expect(screen.getByTestId("usage-phase")).toHaveTextContent("统计已就绪"));
     const table = screen.getByTestId("requests-table");
-    expect(table.textContent).toContain("responses_native");
+    expect(table.textContent).toContain("Responses 原生");
     expect(table.textContent).toContain("lm-1");
     expect(table.textContent).toContain("方向");
   });
@@ -309,13 +338,20 @@ describe("Q08 UsageWorkbench 四态", () => {
     renderBench();
     const cards = await screen.findByTestId("quota-cards");
     await waitFor(() => expect(cards.textContent).toContain("依据=上游探针"));   // 等 quota 数据稳态
-    // 脚注在 phase 行（quota-cards 外）——无单价依据不折算实付金额
-    expect(screen.getByTestId("usage-phase").parentElement?.textContent ?? "")
-      .toContain("不折算实付金额");
+    expect(screen.getByText(/不折算实付金额/)).toBeInTheDocument();
   });
 });
 
 describe("C3 成本核对（FR-20，0.1.59）", () => {
+  it("成本深链打开对应可见分区", async () => {
+    window.history.replaceState(null, "", "#/usage?cost_window=7d");
+    stubAll({ costs: COSTS_FULL });
+    renderBench();
+    const week = await screen.findByTestId("usage-cost-win-7d");
+    expect(week).toBeVisible();
+    expect(week).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("display_enabled=true 渲染分币种金额/四态/分原因计数（合成数据）", async () => {
     stubAll({ costs: COSTS_FULL });
     renderBench();
@@ -362,6 +398,7 @@ describe("C3 成本核对（FR-20，0.1.59）", () => {
     const user = userEvent.setup();
     renderBench();
     await screen.findByTestId("usage-cost-window-seg");
+    await user.click(screen.getByRole("button", { name: "成本与余量" }));
     await user.click(screen.getByTestId("usage-cost-win-7d"));
     await waitFor(() => expect(seen).toContain("7d"));
     expect(seen).toContain("24h");
@@ -375,11 +412,12 @@ describe("W2 outcome 筛选", () => {
     const user = userEvent.setup();
     renderBench();
     await screen.findByTestId("usage-outcome-seg");
+    await user.click(screen.getByRole("button", { name: "请求排查" }));
     await user.click(screen.getByTestId("usage-outcome-failed"));
     await waitFor(() =>
       expect(window.location.hash).toContain("outcome=failed"));
     // REQUEST_ROWS 单行 status=200 无 error → 全部被滤掉 → 空表提示
-    expect(screen.getByText("窗口内暂无请求。")).toBeInTheDocument();
+    expect(screen.getByText("最近记录中没有失败请求。")).toBeInTheDocument();
     await user.click(screen.getByTestId("usage-outcome-clear"));
     await waitFor(() =>
       expect(window.location.hash).not.toContain("outcome"));
@@ -412,15 +450,15 @@ describe("W2 续件 O1 迟到覆盖不变量", () => {
     }));
     const user = userEvent.setup();
     renderBench();
-    await screen.findByText("12345");            // 24h 数据在位
+    await screen.findAllByText("12,345");            // 24h 数据在位
     await user.click(screen.getByTestId("usage-win-day"));   // 切 day（慢挂起）
     await waitFor(() => expect(resolveDay).not.toBeNull());  // day 请求确已挂起（resolver 已捕获）——防迟到场景空转（Mac 终审 Minor：原在 actDayResolve 后恒真）
     await user.click(screen.getByTestId("usage-win-24h"));   // 切回 24h
-    await screen.findByText("12345");            // 24h 数据恢复在位
+    await screen.findAllByText("12,345");            // 24h 数据恢复在位
     actDayResolve();                              // 迟到的 day 响应此刻 resolve
     function actDayResolve() { resolveDay?.(undefined); }
     await new Promise((r) => setTimeout(r, 50));  // 让迟到响应写缓存
-    expect(screen.getByText("12345")).toBeInTheDocument();   // 视图仍 24h 数据
-    expect(screen.queryByText("99999")).toBeNull();          // 未被迟到响应覆盖
+    expect(screen.getAllByText("12,345").length).toBeGreaterThan(0);   // 视图仍 24h 数据
+    expect(screen.queryByText("99,999")).toBeNull();          // 未被迟到响应覆盖
   });
 });
