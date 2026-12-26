@@ -77,6 +77,10 @@
   gap: var(--af-space-4);
 }
 
+.wb-pool-toolbar {
+  margin-block: var(--af-space-2) var(--af-space-3);
+}
+
 .wb-pool-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 44px;

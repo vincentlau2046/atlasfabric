@@ -81,6 +81,7 @@ test.describe("0.1.29 池页 Playwright（首页队列与异常态）", () => {
     const queue = row.getByTestId("sb-queue-out-fabric-web");
     await expect(queue.locator("li").first()).toContainText("dead-model");
     await expect(queue.locator("li").first()).toContainText("云端 · ghost-provider · 首选");
+    await expect(queue.locator("li").first()).toContainText("协议不可服务");
     await expect(queue.locator("li").last()).toContainText("dead-two");
     await expect(queue.locator("li").last()).toContainText("ghost-two");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

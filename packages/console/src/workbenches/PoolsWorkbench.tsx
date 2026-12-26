@@ -91,16 +91,14 @@ export function PoolHealthStrip({ name, health, statusError, dataUpdatedAt }: {
   }
   const elapsed = Math.max(0, Date.now() - dataUpdatedAt);
   const entries = Object.entries(health.candidates);
+  const observedAt = new Date(health.observed_at * 1000);
   return (
     <div className="af-sb__hint" data-testid={`pool-health-strip-${name}`}
       aria-label={`池 ${name} 候选健康状态`}>
       {/* W2 续件③：live 徽章——at 取**响应体 observed_at**（非本地时钟） */}
-      <SourceBadge source="live"
-        at={new Date(health.observed_at).toISOString()} />
-      <span className="af-product__muted">
-        健康（可选 {health.summary?.openai?.available ?? "?"}/
-        {health.summary?.openai?.total ?? "?"} · 观察于{" "}
-        {new Date(health.observed_at).toLocaleString()}）
+      <SourceBadge source="live" at={Number.isFinite(observedAt.getTime()) ? observedAt.toLocaleString() : null} />
+      {" "}<span className="af-product__muted">
+        健康（可选 {health.summary?.openai?.available ?? "?"}/{health.summary?.openai?.total ?? "?"}）
       </span>
       <ul style={{ listStyle: "none", margin: "2px 0 0", padding: 0, display: "flex", flexWrap: "wrap", gap: 6 }}>
         {entries.map(([cid, c]) => {
@@ -464,7 +462,7 @@ export function PoolsWorkbench() {
         {isDegraded(name) && sel && (
           <p className="af-product__warn af-sb__hint" data-testid={`sb-fallback-hint-${name}`}>
             {hit >= 0 ? `OpenAI 预计命中第 ${hit + 1} 位` : "预计命中其他候选"}
-            {sel.decisions.filter((d) => !d.included).map((d) => " · " + d.reason).join("")}
+            {sel.decisions.filter((d) => !d.included).map((d) => " · " + routeReasonLabel(d.reason)).join("")}
           </p>
         )}
         <p className="wb-note">
@@ -501,7 +499,7 @@ export function PoolsWorkbench() {
                           {index === 0 && " · 首选"}</small>
                       </div>
                       <span className="pool-state" data-hit={pool.enabled && c.enabled !== false && hit === index}>
-                        {c.enabled === false ? "候选已关闭" : !pool.enabled ? "暂停路由" : hit === index ? "预计命中" : d?.included ? "就绪" : d?.reason || "待确认"}
+                        {c.enabled === false ? "候选已关闭" : !pool.enabled ? "暂停路由" : hit === index ? "预计命中" : d?.included ? "就绪" : d?.reason ? routeReasonLabel(d.reason) : "待确认"}
                       </span>
                       <div className="pool-moves" hidden={ordered.length < 2}>
                         <button type="button" className="af-btn" aria-label={`上移 ${candidateLabel(c)}`}
@@ -580,7 +578,7 @@ export function PoolsWorkbench() {
           <h4 className="wb-pool-list-anchor" ref={listTitleRef} tabIndex={-1} data-testid="pools-list-title">模型池</h4>
         )}
         <p className="wb-note">选择模型池查看候选队列和路由预估。勾选多个池可批量切换来源。</p>
-        <div className="af-sb__toolbar">
+        <div className="af-sb__toolbar wb-pool-toolbar">
           <input aria-label="搜索池名或模型"
             className="af-input"
             style={{ width: 220 }}
@@ -830,7 +828,7 @@ function describeRun(r: DryRunResult | null): string {
 
 /** R3（0.1.56）dry-run 预览面：候选排序/排除理由人话 + 预览时间/当时代次。
  * 旧网关缺 previewed_at/config_revision（可选字段兼容，显示 —）。 */
-const DRYRUN_REASON_LABELS: Record<string, string> = {
+const ROUTE_REASON_LABELS: Record<string, string> = {
   ok: "就绪",
   cooldown: "冷却中",
   local_not_ready: "本地未就绪",
@@ -842,6 +840,10 @@ const DRYRUN_REASON_LABELS: Record<string, string> = {
   vision_unsupported: "不支持视觉请求",
   no_evidence: "协议不可服务",
 };
+
+function routeReasonLabel(reason: string) {
+  return ROUTE_REASON_LABELS[reason] ?? reason;
+}
 
 function DryRunPreview({ r }: { r: DryRunResult | null }) {
   if (!r) return null;
@@ -856,7 +858,7 @@ function DryRunPreview({ r }: { r: DryRunResult | null }) {
           {r.decisions.map((d) => (
             <li key={d.candidate_id} data-testid={`dryrun-cand-${d.candidate_id}`}>
               {d.candidate_id}：{d.included ? "入选" : "排除"}
-              （{DRYRUN_REASON_LABELS[d.reason] ?? d.reason}）
+              （{routeReasonLabel(d.reason)}）
             </li>
           ))}
         </ol>
