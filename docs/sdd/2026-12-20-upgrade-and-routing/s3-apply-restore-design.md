@@ -84,7 +84,7 @@
 | 写完未回执（断线） | pytest | pending 记录+内容态判定→applied/failed_no_write/pending_reconcile 三态各例 |
 | 外部同 revision 改写（apply 前——`_cas_write` 只比数字不看内容，防线=步骤 3 实读现算 `_content_digest`） | pytest | 409 baseline_changed，写 0 次（N4①） |
 | 外部同 revision 改写（恢复前） | pytest | 409 edited_since_apply，恢复写 0 次 |
-| 恢复前其他域更新 | pytest+e2e | 409 edited_since_apply，恢复写 0 次 |
+| 恢复前其他域更新（bindings/keys） | pytest | 409 edited_since_apply，恢复写 0 次（e2e 只演绎 profiles 编辑） |
 | 预览后并发写（冲突无覆盖） | pytest+e2e | 409 revision_conflict，写 0 次 |
 | 成功后丢响应（幂等回执） | pytest | 同 request_id 复用原回执，写 1 次后 0 次 |
 | 重复操作无额外变化 | e2e | 幂等返回原回执零新写；revision 保持 9 不回退也不新增（N4②） |

@@ -253,10 +253,16 @@ export function ProfileImportCard() {
             try {
               const s = await apiFetch<import("../lib/importPreview").StatusResponse>(
                 `/admin/config/import/status?request_id=${encodeURIComponent(request_id)}`);
+              setAlertMsg(null);   // 核验已出结论——「正在核验」警报退场（非阻断③）
               if (s.data.state === "applied") {
                 setReconcileBanner(null);
-                setApplyResult({ request_id, result: "applied", revisions: {},
-                  applied_count: -1, skipped_identical_count: -1, recoverable: true });
+                // 核验找回：status 回执填真实计数（不假造——非阻断③整体层票）
+                const rec = s.data.receipt;
+                setApplyResult({ request_id, result: "applied",
+                  revisions: rec?.revisions ?? {},
+                  applied_count: rec?.applied_count ?? -1,
+                  skipped_identical_count: rec?.skipped_identical_count ?? -1,
+                  recoverable: true });
                 setNote("核验确认：任务已应用。");
               } else if (s.data.state === "failed_no_write") {
                 setNote("核验确认：任务未写入（可安全重试——重试将换新 request_id）。");
@@ -264,8 +270,15 @@ export function ProfileImportCard() {
                 setReconcileBanner("应用状态不明（待人工核对）——禁止自动重放，请人工核对配置实况。");
               } else if (s.data.state === "written_unverified") {
                 setReconcileBanner("写入后核对漂移——请人工核对配置实况。");
+              } else {
+                // unknown：status 无法定性——落人工核对横幅（禁自动重放）
+                setReconcileBanner("应用状态不明（status 无法定性）——请人工核对配置实况，禁止自动重放。");
               }
-            } catch { /* status 也不可达——横幅保持 */ }
+            } catch {
+              // status 也不可达——无法核验，落人工核对横幅（非阻断③）
+              setAlertMsg(null);
+              setReconcileBanner("应用状态不明（诊断面不可达，无法核验）——请人工核对配置实况，禁止自动重放。");
+            }
           })();
         }
       } finally {

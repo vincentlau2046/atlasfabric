@@ -1142,7 +1142,9 @@ def _maintenance_pending(root) -> bool:
             data = config._read_json(jf)
         except Exception:  # noqa: BLE001
             continue
-        if isinstance(data, dict) and data.get("state") not in _UPGRADE_JOB_TERMINAL:
+        # 非阻断③（整体层票）：缺 state/非字符串 state 的脏文件不判维护
+        if (isinstance(data, dict) and isinstance(data.get("state"), str)
+                and data["state"] not in _UPGRADE_JOB_TERMINAL):
             return True
     return False
 

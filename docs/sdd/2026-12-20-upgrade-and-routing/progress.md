@@ -299,3 +299,7 @@ v1.1 六钉全落：`lib/profileExport.ts`（组装器+校验器纯函数核—�
 **诚实化 e2e 挖出真组件 bug**：apply/restore 成功后的刷新重预览带过期 selections（任务已消费 N1）→服务端按新分组校验旧动作（add→identical 必拒）→成功回执旁挂「预览失败」假警报——修=写成功后清空行选择（rows/ack）再以空 selections 预览+主链「成功后无错误警报」回归守卫。**e2e 共享 root 两契约坑**：①并发写者固定 ID 在持久 root 上为内容零变化 PUT（revision/digest 不动→无基线漂移→409 假阴性）→run 内唯一 ID+等选择变更预览响应落定再写（时序钉死）；②import 侧 pools 种与 pools.spec「内容严格相等+单写者」契约互振（替换式 PUT 抹 fabric-e2e→import 又加回→永不停振；且 UI 编辑链保存会规范化条目 enabled=false）→import 只在池表为空时种（R1 形态只需 pools.json 存在且非空，不绑定具体条目）。
 
 **门禁**：S3 套件 **20/20**（+5：R1 有池 fixture/R2 五终态逐一放行+非终态拒/R3 三端点 corrupt）+全量 pytest **1960 passed** 零回归（720s）+console vitest **517/517**（+4 R4）+tsc/lint 净+e2e **312/312 × 2 连**（39 测试 × 8 项目=4 视口×双主题）。待双席增量复核终票。
+
+### S3 顺手项收口（2026-12-26，vince-pc；整体层放行票三非阻断项随小 commit）
+
+整体层放行票（#242 comment-8079918455，通过同意合入 804a28b，独立复跑 54 pytest+517 Vitest+312 e2e 零 5xx）留三非阻断项，同轮小 commit 收口：①e2e 第三链标题改准「恢复前编辑（profiles）409」+方案 AC 表「恢复前其他域更新」归属改回 pytest（bindings 编辑 409 服务端已有 test_restore_blocked_when_bindings_changed_after_apply_m4）；②corrupt-status 测试占位恒真句改真 before/after 字节对比；③_maintenance_pending 加 isinstance(state,str) 守卫（缺 state 脏文件不误判维护，+1 pytest）+前端 status 核验 unknown/诊断面不可达落人工核对横幅、applied 核验清「正在核验」警报并用 receipt 填真实计数（StatusResponse 补 receipt 类型；R4 核验测试钉真实计数「应用 2 条/跳过 1 条」）。门禁：S3 套件 55/55+vitest 12/12+tsc/lint 净+import e2e 64/64。

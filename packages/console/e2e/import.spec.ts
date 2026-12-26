@@ -372,7 +372,7 @@ test.describe("S3 应用与恢复（AC-26/26a 链）", () => {
     expect(counters.writes()).toBe(0);
   });
 
-  test("AC-26：恢复前其他域更新/恢复前编辑 409", async ({ page, request }) => {
+  test("AC-26：恢复前编辑（profiles）409——恢复零写", async ({ page, request }) => {
     test.setTimeout(90_000);
     const counters = wireCounters(page);
     const errs = wireImportErrors(page);

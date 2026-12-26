@@ -46,6 +46,8 @@ export interface StatusResponse {
   state: "applied" | "restored" | "failed_no_write" | "written_unverified"
     | "pending_reconcile" | "unknown";
   applied: boolean;
+  /** applied/restored 态回执（核验找回时填真实计数——非阻断③整体层票） */
+  receipt?: ApplyResponse | null;
 }
 
 export interface RowState { action: RowAction; renameTo: string }

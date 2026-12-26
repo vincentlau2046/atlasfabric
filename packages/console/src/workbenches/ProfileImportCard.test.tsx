@@ -217,7 +217,11 @@ describe("ProfileImportCard", () => {
     apiFetchMock.mockImplementation(async (path: string) => {
       if (path === "/admin/config/import/apply") throw applyErr;
       if (path.includes("/admin/config/import/status")) {
-        return { data: { request_id: "req-x-00000001", state: "applied", applied: true } };
+        // 非阻断③：status 回执带真实计数——核验找回呈现真实计数（不假造 -1）
+        return { data: { request_id: "req-x-00000001", state: "applied", applied: true,
+          receipt: { request_id: "req-x-00000001", result: "applied",
+            revisions: { profiles: 8 }, applied_count: 2,
+            skipped_identical_count: 1, recoverable: true } } };
       }
       return { data: previewPayload({ differs: true }) };   // preview/重预览/刷新
     });
@@ -226,6 +230,11 @@ describe("ProfileImportCard", () => {
     await page_drive_add_and_submit();
     await waitFor(() => expect(
       screen.getByTestId("profile-import-receipt").textContent).toContain("applied"));
+    // 真实计数（来自 status receipt）而非占位 -1
+    await waitFor(() => expect(
+      screen.getByTestId("profile-import-receipt").textContent).toContain("应用 2 条"));
+    await waitFor(() => expect(
+      screen.getByTestId("profile-import-receipt").textContent).toContain("跳过 1 条"));
   });
 
   it("R4：status=pending_reconcile——横幅警示且禁自动重放", async () => {

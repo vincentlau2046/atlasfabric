@@ -342,6 +342,15 @@ class GateTerminalAndCorruptTest(ApplyBase):
         self.assertNotEqual(code, 503, out)
         self.assertNotEqual(out.get("error"), "maintenance")
 
+    def test_maintenance_dirty_file_without_state_not_maintenance(self):
+        # 非阻断③（整体层票）：缺 state/非 str state 的脏文件不误判维护中
+        jobs = self.gw.root / "upgrade-jobs"
+        jobs.mkdir(parents=True, exist_ok=True)
+        (jobs / "job-dirty.json").write_text(json.dumps({"foo": 1}))
+        code, out = _apply(self.gw, self.pv["preview_id"])
+        self.assertNotEqual(code, 503, out)
+        self.assertNotEqual(out.get("error"), "maintenance")
+
     def test_r2_nonterminal_is_maintenance(self):
         jobs = self.gw.root / "upgrade-jobs"
         jobs.mkdir(parents=True, exist_ok=True)
@@ -354,12 +363,12 @@ class GateTerminalAndCorruptTest(ApplyBase):
               / "req-synth-00000001.json")
         jp.parent.mkdir(parents=True, exist_ok=True)
         jp.write_text("{corrupt json")
+        before = _domain_bytes(self.gw)["profiles"]
         code, out = http_call(self.gw.base_url, "GET",
                               f"{STATUS}?request_id=req-synth-00000001")
         self.assertEqual((code, out["state"]), (200, "pending_reconcile"))
-        self.assertEqual(_domain_bytes(self.gw)["profiles"],
-                         _domain_bytes(self.gw)["profiles"])  # 占位恒真——实断言在下
-        # GET 无写盘副作用：文件仍损坏
+        # GET 无写盘副作用：profiles 域字节不变+文件仍损坏（非阻断②整体层票）
+        self.assertEqual(_domain_bytes(self.gw)["profiles"], before)
         self.assertEqual(jp.read_text(), "{corrupt json")
 
     def test_r3_corrupt_job_apply_409_zero_write(self):
