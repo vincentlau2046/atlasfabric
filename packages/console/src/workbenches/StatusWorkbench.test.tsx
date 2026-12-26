@@ -237,7 +237,7 @@ describe("S7-① 流量与趋势", () => {
     const one = await screen.findByTestId("traffic-1h");
     await waitFor(() => {
       expect(one.textContent).toContain("5");        // 近 1h 请求
-      expect(one.textContent).toContain("TTFT p50");
+      expect(one.textContent).toContain("首字延迟中位数");
       // Q08 T2：TTFT= totals 全局分位直算（无凭据门；by_model 加权废止）——
       // METRICS fixture ttft_p50_ms=90 × ttft_samples=5
       expect(one.textContent).toContain("90ms（5 样本）");
@@ -384,12 +384,12 @@ describe("W2 补件 下钻入口", () => {
       possible_cause: "凭据失效", detail: null },
   ];
 
-  it("健康卡链携带 health=cooling（裸链 #/pools 收编）", async () => {
+  it("健康卡链定位具体池", async () => {
     stubGateway({ host: LINUX_HOST, pools: STATUS_WITH_HEALTH.pools,
       status: STATUS_WITH_HEALTH });
     renderBench();
     const go = await screen.findByTestId("status-health-go-fabric-a");
-    expect(go.getAttribute("href")).toBe("#/pools?health=cooling");
+    expect(go.getAttribute("href")).toBe("#/pools?pool=fabric-a");
   });
 
   it("model/routing 异常 → usage?outcome=failed；auth 显式无下钻", async () => {

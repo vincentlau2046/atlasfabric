@@ -39,7 +39,7 @@ describe("App", () => {
   it("renders shell with heading and dist version footer", () => {
     stubGateway();
     renderWithProviders(<App />);
-    expect(screen.getByRole("heading", { name: "AtlasFabric Console" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "AtlasFabric" })).toBeInTheDocument();
     expect(screen.getByTestId("dist-version")).toHaveTextContent(/dist \d+\.\d+\.\d+/);
   });
 

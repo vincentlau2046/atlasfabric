@@ -2,7 +2,7 @@
 // 优先级（MP03 排序口+MP04 选择器）+路由策略（字段级；六预设 MP06 契约后接）
 // +接入与测试宿主。写契约（D8）：面板内变更只进草稿，保存一次 CAS PUT；
 // 取消零写入且草稿保留；409 冲突保留草稿交父面横幅。空池新建=无来源引导接入。
-import { useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import {
   candidateFromCatalogKey,
   candidateLabel,
@@ -10,6 +10,7 @@ import {
   type PoolDef,
   type PoolsCatalog,
 } from "../../api/pools";
+import { setRouteDirty } from "../../lib/dirtyForm";
 import { displayOrder, moveIfChanged, type MoveOp } from "./reorder";
 import { CandidatePicker, type PickerInsert } from "./CandidatePicker";
 
@@ -35,6 +36,13 @@ export function PoolEditorPanel(props: {
   const [def, setDef] = useState<PoolDef>(() => structuredClone(props.draft.def));
   const [name, setName] = useState(props.draft.name);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const dirtyKey = useId();
+  const dirty = props.saving || name !== props.draft.name
+    || JSON.stringify(def) !== JSON.stringify(props.draft.def);
+  useEffect(() => {
+    setRouteDirty("pools", dirtyKey, Boolean(dirty));
+    return () => setRouteDirty("pools", dirtyKey, false);
+  }, [dirty, dirtyKey]);
 
   const existingKeys = useMemo(() => new Set(displayOrder(def.candidates).map(candidateLabel)), [def.candidates]);
 

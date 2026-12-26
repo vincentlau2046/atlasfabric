@@ -180,7 +180,11 @@ export function UsageWorkbench() {
     refreshing: "刷新中…", stale: "旧数据（上次刷新失败）" } as const;
   const requestsAll: RequestRow[] = requestsQ.data?.requests ?? [];
   const outcomeFilter = face.outcome ?? "all";
-  const [section, setSection] = useState<UsageSection>(outcomeFilter === "failed" ? "requests" : "breakdown");
+  const [section, setSection] = useState<UsageSection>(() =>
+    outcomeFilter === "failed" ? "requests" : face.cost_window ? "billing" : "breakdown");
+  useEffect(() => {
+    if (face.cost_window) setSection("billing");
+  }, [face.cost_window]);
   useEffect(() => {
     if (outcomeFilter === "failed") setSection("requests");
   }, [outcomeFilter]);

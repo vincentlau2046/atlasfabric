@@ -60,6 +60,9 @@ export function Drawer({ open, onClose, title, children, ariaLabel }: DrawerProp
       panel.focus();
     }
     const onKey = (e: KeyboardEvent) => {
+      // A native confirmation dialog can be opened above this drawer.
+      const activeDialog = document.activeElement?.closest("dialog[open]");
+      if (activeDialog && !panel.contains(activeDialog)) return;
       if (e.key === "Escape") {
         e.stopPropagation();
         onClose();

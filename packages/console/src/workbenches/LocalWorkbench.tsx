@@ -26,7 +26,9 @@ import { fetchPacksCatalog } from "../api/packs";
 import { apiErrorMessage } from "../api/client";
 import { useSaveGuard, withWriteTimeout, WRITE_CONFIG, type VerifyOutcome } from "../lib/useSaveGuard";
 import { setRouteDirty } from "../lib/dirtyForm";
+import { SectionLinks, WorkbenchSection } from "./WorkbenchSections";
 import "./workbenches.css";
+import "./workbenchLayout.css";
 
 type PacksCatalogEntry = {
   pack_id: string;
@@ -93,9 +95,10 @@ export function LocalWorkbench() {
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [installNote, setInstallNote] = useState<string | null>(null);
 
-  const specs = configQ.data?.engines ?? {};
+  const engineSpecs = configQ.data?.engines;
+  const specs = engineSpecs ?? {};
   const runtime = runtimeQ.data?.engines ?? {};
-  const ids = useMemo(() => Object.keys(specs).sort(), [specs]);
+  const ids = useMemo(() => Object.keys(engineSpecs ?? {}).sort(), [engineSpecs]);
   const activeId = selected && specs[selected] ? selected : ids[0] ?? null;
 
   // W3（FR-23）：保存守卫（模块级注册表锁+待核验四分类）+ 冲突态 + 脏注册
@@ -392,247 +395,270 @@ export function LocalWorkbench() {
   const visiblePacks = entries.filter((e) => showOtherPlatforms || compatible(e));
 
   return (
-    <div className="af-product" style={{ maxWidth: "none" }} data-testid="workbench-local">
-      <Card title="本机引擎实例" actions={<Badge tone="neutral">{ids.length} 实例</Badge>}>
-        {configQ.isError ? (
-          <p className="af-product__muted" role="alert">读取引擎配置失败：{apiErrorMessage(configQ.error)}</p>
-        ) : ids.length === 0 ? (
-          <p className="af-product__muted">
-            尚无引擎声明。请在下方选择适配本机的能力包，安装后即可配置模型。
-          </p>
-        ) : (
-          <div className="af-md" data-testid="local-master">
-            <div className="af-md__list">
-              {ids.map((id) => {
-                const s = specs[id];
-                const r = runtime[id];
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    className={`af-md__item${activeId === id ? " is-active" : ""}`}
-                    data-testid={`engine-item-${id}`}
-                    onClick={(event) => {
-                      setSelected(id);
-                      const detail = event.currentTarget.closest(".af-md")?.lastElementChild;
-                      if (window.innerWidth <= 900) requestAnimationFrame(() => detail?.scrollIntoView?.({ block: "start" }));
-                    }}
-                  >
-                    <span className="af-md__title">
-                      {id}
-                      {restartFlags[id] && <Badge tone="warn">需重启</Badge>}
-                    </span>
-                    <span className="af-md__meta">
-                      {(s.models ?? []).join(", ") || "—"} · 端口 {s.port}
-                      {s.params?.ctx_size ? ` · ctx ${s.params.ctx_size}` : ""}
-                    </span>
-                    <span data-testid={`engine-health-${id}`}>
-                      <HealthBadge runtime={r} />
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            {spec && activeId && (
-              <div data-testid={`engine-detail-${activeId}`}>
-                <div className="af-sb__toolbar">
-                  <button type="button" className="af-btn af-btn--primary" data-testid="engine-action-start" onClick={() => void act("start")}>启动</button>
-                  <button type="button" className="af-btn" data-testid="engine-action-stop" onClick={() => void act("stop")}>停止</button>
-                  {rt?.sleep_supported && (
-                    <button type="button" className="af-btn" data-testid="engine-action-sleep" onClick={() => void act("sleep")}>休眠释放</button>
-                  )}
-                  <button type="button" className="af-btn" data-testid="engine-action-restart" onClick={() => void restart()}>重启生效</button>
-                  {restartFlags[activeId] && <Badge tone="warn" title="声明已改，运行值待重启接管">需重启</Badge>}
-                  {/* W3（P1）：生效态徽章——ownership/spec_match 口径（运行态无实例
-                      revision，禁止拿配置 revision 自比伪造「已生效」） */}
-                  <span data-testid={`engine-effective-${activeId}`}>
-                    <EffectiveBadge runtime={rt} restartFlag={!!restartFlags[activeId]} />
-                  </span>
-                  <button type="button" className="af-btn" data-testid="engine-requery"
-                    onClick={() => {
-                      // W3（P1）：phase-4 local 行「允许重新查询」——只读刷新
-                      void qc.invalidateQueries({ queryKey: ["af-engines-runtime"] });
-                      void qc.invalidateQueries({ queryKey: ["af-engines-config"] });
-                    }}>重新查询</button>
-                </div>
-                <span data-testid={`engine-restart-flag-${activeId}`} style={{ display: restartFlags[activeId] ? undefined : "none" }} />
-                <div className="af-product__form">
-                  <label>
-                    监听端口 (port)
-                    <input className="af-input" data-testid="param-port" type="number" value={draft?.port ?? ""}
-                      onChange={(e) => setDraft((d) => d ? { ...d, port: e.target.value } : d)} />
-                  </label>
-                  <label>
-                    上下文长度 (ctx / max_model_len)
-                    <input className="af-input" data-testid="param-ctx" type="number"
-                      disabled={spec.type === "docker"}
-                      value={draft?.ctx ?? ""}
-                      onChange={(e) => setDraft((d) => d ? { ...d, ctx: e.target.value } : d)} />
-                  </label>
-                  <label>
-                    批处理大小 (batch_size)
-                    <input className="af-input" data-testid="param-batch" type="number"
-                      disabled={spec.type === "docker"}
-                      value={draft?.batch ?? ""}
-                      onChange={(e) => setDraft((d) => d ? { ...d, batch: e.target.value } : d)} />
-                  </label>
-                  <label>
-                    资源角色 (gpu_role)
-                    <select className="af-select" data-testid="param-gpu-role" value={draft?.gpuRole ?? "none"}
-                      onChange={(e) => setDraft((d) => d ? { ...d, gpuRole: e.target.value } : d)}>
-                      <option value="exclusive">exclusive（独占）</option>
-                      <option value="shared">shared（共享）</option>
-                      <option value="none">none（无 GPU）</option>
-                    </select>
-                  </label>
-                  <label>
-                    空闲自动释放 (idle_timeout_s)
-                    <input className="af-input" data-testid="param-idle" type="number" value={draft?.idle ?? ""}
-                      onChange={(e) => setDraft((d) => d ? { ...d, idle: e.target.value } : d)} />
-                  </label>
-                  <label className="af-conn__check af-conn__row">
-                    <input type="checkbox" data-testid="param-anthropic-native"
-                      checked={draft?.anthropicNative ?? false}
-                      onChange={(e) => setDraft((d) => d ? { ...d, anthropicNative: e.target.checked } : d)} />
-                    anthropic_native（/v1/messages verbatim 直通）
-                  </label>
-                  <p className="af-sb__hint af-product__muted">
-                    模型库（只读）：{(spec.models ?? []).join("、") || "—"}
-                    {spec.type === "docker" && spec.image ? ` · 镜像 ${spec.image}` : ""}
-                  </p>
-                  {spec.type === "docker" && (
-                    <p className="af-sb__hint af-product__muted" data-testid="param-lazy-note">
-                      docker 形引擎推理参数为惰性字段（本版本容器发射参数由 image/env 表达）——ctx/batch 编辑禁用。
-                    </p>
-                  )}
-                  {spec.type !== "docker" && spec.params
-                    && ((spec.params.ctx_size != null && argvHasHardFlag(spec.launch?.argv ?? [], CTX_HARD_FLAGS))
-                        || (spec.params.batch_size != null && argvHasHardFlag(spec.launch?.argv ?? [], BATCH_HARD_FLAGS))) && (
-                    <p className="af-product__warn af-sb__hint" data-testid={`param-hardvalue-flag-${activeId}`}>
-                      需检查：launch.argv 含硬值旗标，与 params 双源并存（占位符替换不碰硬值，P-O5-4）。
-                    </p>
-                  )}
-                  <button type="button" className="af-fold__toggle" data-testid="param-advanced"
-                    aria-expanded={advancedOpen}
-                    onClick={() => setAdvancedOpen((v) => !v)}>
-                    {advancedOpen ? "▾" : "▸"} 高级：launch.argv / Docker 环境变量
-                  </button>
-                  {advancedOpen && (
-                    <div className="af-fold__body">
-                      <label>
-                        launch.argv（JSON 字符串数组——结构化真值无损编辑；{"{port}/{ctx}/{batch_size}"} 占位符在发射沿替换）
-                        <textarea className="af-input" data-testid="param-argv" rows={5} value={draft?.argvJson ?? ""}
-                          onChange={(e) => setDraft((d) => d ? { ...d, argvJson: e.target.value } : d)} />
-                      </label>
-                      <label>
-                        Docker 环境变量（JSON 对象 KEY→VALUE）
-                        <textarea className="af-input" data-testid="param-env" rows={3} value={draft?.envJson ?? ""}
-                          onChange={(e) => setDraft((d) => d ? { ...d, envJson: e.target.value } : d)} />
-                      </label>
-                    </div>
-                  )}
-                  {draft && (
-                    <p className="af-sb__hint af-product__muted" data-testid="local-confirm-row">
-                      将写入 engine {draft.engineId}（基线 revision {draft.revision}）——保存后需重启生效；
-                      换选引擎将重载草稿并重出本行（D1）。
-                    </p>
-                  )}
-                  <div className="af-conn__row">
-                    <button type="button" className="af-btn af-btn--primary" data-testid="param-save"
-                      disabled={!draft || conflict != null || guard.isLocked(saveKey)
-                        || guard.verifyOf(saveKey)?.outcome === "unconfirmed"}
-                      onClick={() => void save()}>保存配置</button>
-                    <span className="af-sb__hint af-product__muted" data-testid="param-save-note">{saveNote ?? ""}</span>
-                    <span className="af-sb__hint af-product__muted" data-testid="engine-restart-note">{restartNote ?? ""}</span>
-                  </div>
-                  {guard.verifyOf(saveKey) && (
-                    <div className="af-conn__row" data-testid="local-verify-banner">
-                      <span className={`af-sb__hint ${guard.verifyOf(saveKey)!.outcome === "unconfirmed" ? "af-product__warn" : "af-product__muted"}`}>
-                        {guard.verifyOf(saveKey)!.detail}：{verifyNote(guard.verifyOf(saveKey)!.outcome)}
+    <div className="af-product wb-wide" data-testid="workbench-local">
+      <SectionLinks label="本地推理分区" sections={[
+        { id: "local-engines", label: "引擎实例" },
+        { id: "local-packs", label: "能力包目录" },
+      ]} />
+      <WorkbenchSection id="local-engines" title="引擎实例">
+        <Card actions={configQ.isSuccess && <Badge tone="neutral">{ids.length} 个引擎</Badge>}>
+          <p className="wb-note">选择引擎，查看运行状态、操作实例或编辑启动配置。</p>
+          {runtimeQ.isError && <p className="wb-note" role="status">运行状态读取失败，暂无法确认实例状态。</p>}
+          {configQ.isError ? (
+            <p className="af-product__muted" role="alert">读取引擎配置失败：{apiErrorMessage(configQ.error)}</p>
+          ) : configQ.isPending ? (
+            <p className="wb-note">正在读取引擎…</p>
+          ) : ids.length === 0 ? (
+            <p className="af-product__muted">
+              尚无引擎声明。请在下方选择适配本机的能力包，安装后即可配置模型。
+            </p>
+          ) : (
+            <div className="af-md wb-master" data-testid="local-master">
+              <div className="af-md__list">
+                {ids.map((id) => {
+                  const s = specs[id];
+                  const r = runtime[id];
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`af-md__item${activeId === id ? " is-active" : ""}`}
+                      aria-pressed={activeId === id}
+                      data-testid={`engine-item-${id}`}
+                      onClick={(event) => {
+                        setSelected(id);
+                        const detail = event.currentTarget.closest(".af-md")?.lastElementChild;
+                        if (window.innerWidth <= 900) requestAnimationFrame(() => detail?.scrollIntoView?.({ block: "start" }));
+                      }}
+                    >
+                      <span className="af-md__title">
+                        {id}
+                        {restartFlags[id] && <Badge tone="warn">需重启</Badge>}
                       </span>
-                      {guard.verifyOf(saveKey)!.outcome === "unconfirmed" && (
-                        <button type="button" className="af-btn" data-testid="local-reverify"
-                          onClick={() => void reverify()}>重新核对</button>
-                      )}
-                    </div>
-                  )}
-                  {conflict && draft && (
-                    <div className="af-product__form" data-testid="local-conflict-panel">
-                      <p className="af-product__warn">冲突处置（三选一，均不自动重发写请求——重提请手动点保存）：</p>
-                      <div className="af-conn__row">
-                        <button type="button" className="af-btn" data-testid="local-conflict-reanchor"
-                          onClick={reanchorConflict}>重锚到新版本并保留草稿</button>
-                        <button type="button" className="af-btn" data-testid="local-conflict-discard"
-                          onClick={discardDraft}>放弃草稿，载入最新</button>
-                        <button type="button" className="af-btn" data-testid="local-conflict-diff"
-                          aria-expanded={showConflictDiff}
-                          onClick={() => setShowConflictDiff((v) => !v)}>对比差异</button>
-                      </div>
-                      {showConflictDiff && (
-                        <div className="af-fold__body" data-testid="local-conflict-diff-body">
-                          <LocalConflictDiff draft={draft} spec={spec} />
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
+                      <span className="af-md__meta">
+                        {(s.models ?? []).join(", ") || "—"} · 端口 {s.port}
+                        {s.params?.ctx_size ? ` · ctx ${s.params.ctx_size}` : ""}
+                      </span>
+                      <span className="wb-badges" data-testid={`engine-health-${id}`}>
+                        <HealthBadge runtime={runtimeQ.isError ? undefined : r} />
+                        {r?.ownership === "foreign" && !runtimeQ.isError && <Badge tone="info">外部托管</Badge>}
+                        {r?.ownership === "owned" && !runtimeQ.isError && <Badge tone="info">AtlasFabric 管理</Badge>}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
-            )}
-          </div>
-        )}
-      </Card>
-
-      <Card title="能力包目录">
-        {deployQ.data?.platform_note && (
-          <p className="af-sb__hint af-product__muted" data-testid="platform-note">{deployQ.data.platform_note}</p>
-        )}
-        <label className="af-conn__check af-conn__row">
-          <input type="checkbox" data-testid="packs-show-other-platforms"
-            checked={showOtherPlatforms}
-            onChange={(e) => setShowOtherPlatforms(e.target.checked)} />
-          显示非当前平台条目（{hostOs || "—"}）
-        </label>
-        <div className="af-sb" data-testid="packs-panel">
-          {visiblePacks.length === 0 ? (
-            <p className="af-product__muted">目录为空。</p>
-          ) : visiblePacks.map((e) => (
-            <div key={e.pack_id} className="af-sb__row" data-testid={`pack-entry-${e.pack_id}`}>
-              <div>
-                <div className="af-sb__name">
-                  {e.display_name ?? e.pack_id}
-                  {nativePacks.has(e.pack_id) && (
-                    <span data-testid={`pack-native-flag-${e.pack_id}`}>
-                      <Badge tone="info">原生推荐</Badge>
+              {spec && activeId && (
+                <div className="wb-master-detail" data-testid={`engine-detail-${activeId}`}>
+                  <div className="wb-detail-heading">
+                    <h4>{activeId}</h4>
+                    <span className="wb-note">{spec.models?.length ? spec.models.join("、") : "暂无声明模型"}</span>
+                  </div>
+                  <div className="af-sb__toolbar">
+                    <button type="button" className="af-btn af-btn--primary" data-testid="engine-action-start" onClick={() => void act("start")}>启动</button>
+                    <button type="button" className="af-btn" data-testid="engine-action-stop" onClick={() => void act("stop")}>停止</button>
+                    {rt?.sleep_supported && (
+                      <button type="button" className="af-btn" data-testid="engine-action-sleep" onClick={() => void act("sleep")}>休眠释放</button>
+                    )}
+                    <button type="button" className="af-btn" data-testid="engine-action-restart" onClick={() => void restart()}>重启生效</button>
+                    {restartFlags[activeId] && <Badge tone="warn" title="声明已改，运行值待重启接管">需重启</Badge>}
+                    {/* W3（P1）：生效态徽章——ownership/spec_match 口径（运行态无实例
+                        revision，禁止拿配置 revision 自比伪造「已生效」） */}
+                    <span data-testid={`engine-effective-${activeId}`}>
+                      <EffectiveBadge runtime={rt} restartFlag={!!restartFlags[activeId]} />
                     </span>
-                  )}
-                  {e.synthetic_placeholder && <Badge tone="warn">需指定镜像</Badge>}
+                    <button type="button" className="af-btn" data-testid="engine-requery"
+                      onClick={() => {
+                        // W3（P1）：phase-4 local 行「允许重新查询」——只读刷新
+                        void qc.invalidateQueries({ queryKey: ["af-engines-runtime"] });
+                        void qc.invalidateQueries({ queryKey: ["af-engines-config"] });
+                      }}>重新查询</button>
+                  </div>
+                  <span data-testid={`engine-restart-flag-${activeId}`} style={{ display: restartFlags[activeId] ? undefined : "none" }} />
+                  <div className="af-product__form">
+                    <label>
+                      监听端口 (port)
+                      <input className="af-input" data-testid="param-port" type="number" value={draft?.port ?? ""}
+                        onChange={(e) => setDraft((d) => d ? { ...d, port: e.target.value } : d)} />
+                    </label>
+                    <label>
+                      上下文长度 (ctx / max_model_len)
+                      <input className="af-input" data-testid="param-ctx" type="number"
+                        disabled={spec.type === "docker"}
+                        value={draft?.ctx ?? ""}
+                        onChange={(e) => setDraft((d) => d ? { ...d, ctx: e.target.value } : d)} />
+                    </label>
+                    <label>
+                      批处理大小 (batch_size)
+                      <input className="af-input" data-testid="param-batch" type="number"
+                        disabled={spec.type === "docker"}
+                        value={draft?.batch ?? ""}
+                        onChange={(e) => setDraft((d) => d ? { ...d, batch: e.target.value } : d)} />
+                    </label>
+                    <label>
+                      资源角色 (gpu_role)
+                      <select className="af-select" data-testid="param-gpu-role" value={draft?.gpuRole ?? "none"}
+                        onChange={(e) => setDraft((d) => d ? { ...d, gpuRole: e.target.value } : d)}>
+                        <option value="exclusive">exclusive（独占）</option>
+                        <option value="shared">shared（共享）</option>
+                        <option value="none">none（无 GPU）</option>
+                      </select>
+                    </label>
+                    <label>
+                      空闲自动释放 (idle_timeout_s)
+                      <input className="af-input" data-testid="param-idle" type="number" value={draft?.idle ?? ""}
+                        onChange={(e) => setDraft((d) => d ? { ...d, idle: e.target.value } : d)} />
+                    </label>
+                    <label className="af-conn__check af-conn__row">
+                      <input type="checkbox" data-testid="param-anthropic-native"
+                        checked={draft?.anthropicNative ?? false}
+                        onChange={(e) => setDraft((d) => d ? { ...d, anthropicNative: e.target.checked } : d)} />
+                      anthropic_native（/v1/messages verbatim 直通）
+                    </label>
+                    <p className="af-sb__hint af-product__muted">
+                      模型库（只读）：{(spec.models ?? []).join("、") || "—"}
+                      {spec.type === "docker" && spec.image ? ` · 镜像 ${spec.image}` : ""}
+                    </p>
+                    {spec.type === "docker" && (
+                      <p className="af-sb__hint af-product__muted" data-testid="param-lazy-note">
+                        docker 形引擎推理参数为惰性字段（本版本容器发射参数由 image/env 表达）——ctx/batch 编辑禁用。
+                      </p>
+                    )}
+                    {spec.type !== "docker" && spec.params
+                      && ((spec.params.ctx_size != null && argvHasHardFlag(spec.launch?.argv ?? [], CTX_HARD_FLAGS))
+                          || (spec.params.batch_size != null && argvHasHardFlag(spec.launch?.argv ?? [], BATCH_HARD_FLAGS))) && (
+                      <p className="af-product__warn af-sb__hint" data-testid={`param-hardvalue-flag-${activeId}`}>
+                        需检查：launch.argv 含硬值旗标，与 params 双源并存（占位符替换不碰硬值，P-O5-4）。
+                      </p>
+                    )}
+                    <button type="button" className="af-fold__toggle" data-testid="param-advanced"
+                      aria-expanded={advancedOpen}
+                      onClick={() => setAdvancedOpen((v) => !v)}>
+                      {advancedOpen ? "▾" : "▸"} 高级：launch.argv / Docker 环境变量
+                    </button>
+                    {advancedOpen && (
+                      <div className="af-fold__body">
+                        <label>
+                          launch.argv（JSON 字符串数组——结构化真值无损编辑；{"{port}/{ctx}/{batch_size}"} 占位符在发射沿替换）
+                          <textarea className="af-input" data-testid="param-argv" rows={5} value={draft?.argvJson ?? ""}
+                            onChange={(e) => setDraft((d) => d ? { ...d, argvJson: e.target.value } : d)} />
+                        </label>
+                        <label>
+                          Docker 环境变量（JSON 对象 KEY→VALUE）
+                          <textarea className="af-input" data-testid="param-env" rows={3} value={draft?.envJson ?? ""}
+                            onChange={(e) => setDraft((d) => d ? { ...d, envJson: e.target.value } : d)} />
+                        </label>
+                      </div>
+                    )}
+                    {draft && (
+                      <p className="af-sb__hint af-product__muted" data-testid="local-confirm-row">
+                        将写入 engine {draft.engineId}（基线 revision {draft.revision}）——保存后需重启生效；
+                        换选引擎将重载草稿并重出本行（D1）。
+                      </p>
+                    )}
+                    <div className="af-conn__row">
+                      <button type="button" className="af-btn af-btn--primary" data-testid="param-save"
+                        disabled={!draft || conflict != null || guard.isLocked(saveKey)
+                          || guard.verifyOf(saveKey)?.outcome === "unconfirmed"}
+                        onClick={() => void save()}>保存配置</button>
+                      <span className="af-sb__hint af-product__muted" data-testid="param-save-note">{saveNote ?? ""}</span>
+                      <span className="af-sb__hint af-product__muted" data-testid="engine-restart-note">{restartNote ?? ""}</span>
+                    </div>
+                    {guard.verifyOf(saveKey) && (
+                      <div className="af-conn__row" data-testid="local-verify-banner">
+                        <span className={`af-sb__hint ${guard.verifyOf(saveKey)!.outcome === "unconfirmed" ? "af-product__warn" : "af-product__muted"}`}>
+                          {guard.verifyOf(saveKey)!.detail}：{verifyNote(guard.verifyOf(saveKey)!.outcome)}
+                        </span>
+                        {guard.verifyOf(saveKey)!.outcome === "unconfirmed" && (
+                          <button type="button" className="af-btn" data-testid="local-reverify"
+                            onClick={() => void reverify()}>重新核对</button>
+                        )}
+                      </div>
+                    )}
+                    {conflict && draft && (
+                      <div className="af-product__form" data-testid="local-conflict-panel">
+                        <p className="af-product__warn">冲突处置（三选一，均不自动重发写请求——重提请手动点保存）：</p>
+                        <div className="af-conn__row">
+                          <button type="button" className="af-btn" data-testid="local-conflict-reanchor"
+                            onClick={reanchorConflict}>重锚到新版本并保留草稿</button>
+                          <button type="button" className="af-btn" data-testid="local-conflict-discard"
+                            onClick={discardDraft}>放弃草稿，载入最新</button>
+                          <button type="button" className="af-btn" data-testid="local-conflict-diff"
+                            aria-expanded={showConflictDiff}
+                            onClick={() => setShowConflictDiff((v) => !v)}>对比差异</button>
+                        </div>
+                        {showConflictDiff && (
+                          <div className="af-fold__body" data-testid="local-conflict-diff-body">
+                            <LocalConflictDiff draft={draft} spec={spec} />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
-                <div className="af-sb__hint af-product__muted">
-                  {e.pack_id} · 平台 {(e.platforms ?? ["全平台"]).join("/")} · {e.summary ?? ""}
-                </div>
-              </div>
-              <input
-                className="af-input"
-                style={{ width: 200 }}
-                placeholder="镜像地址（按需填写）"
-                aria-label={`image_override ${e.pack_id}`}
-                data-testid={`pack-override-${e.pack_id}`}
-                value={overrides[e.pack_id] ?? ""}
-                onChange={(ev) => setOverrides((prev) => ({ ...prev, [e.pack_id]: ev.target.value }))}
-              />
-              <button
-                type="button"
-                className="af-btn af-btn--primary"
-                data-testid={`pack-install-${e.pack_id}`}
-                onClick={() => void installPack(e)}
-              >
-                安装
-              </button>
+              )}
             </div>
-          ))}
-        </div>
-        {installNote && <p className="af-sb__hint af-product__muted" role="alert">{installNote}</p>}
-      </Card>
+          )}
+        </Card>
+
+      </WorkbenchSection>
+
+      <WorkbenchSection id="local-packs" title="能力包目录">
+        <Card>
+          <p className="wb-note">选择适配本机平台的能力包。需要自定义镜像时可在安装前填写。</p>
+          {deployQ.data?.platform_note && (
+            <p className="af-sb__hint af-product__muted" data-testid="platform-note">{deployQ.data.platform_note}</p>
+          )}
+          <label className="af-conn__check af-conn__row">
+            <input type="checkbox" data-testid="packs-show-other-platforms"
+              checked={showOtherPlatforms}
+              onChange={(e) => setShowOtherPlatforms(e.target.checked)} />
+            显示非当前平台条目（{hostOs || "—"}）
+          </label>
+          <div className="af-sb" data-testid="packs-panel">
+            {packsQ.isPending ? <p className="wb-note">正在读取能力包目录…</p>
+              : packsQ.isError ? <p className="wb-note" role="alert">能力包目录读取失败。</p>
+              : visiblePacks.length === 0 ? (
+              <p className="af-product__muted">目录为空。</p>
+            ) : visiblePacks.map((e) => (
+              <div key={e.pack_id} className="af-sb__row" data-testid={`pack-entry-${e.pack_id}`}>
+                <div>
+                  <div className="af-sb__name">
+                    {e.display_name ?? e.pack_id}
+                    {nativePacks.has(e.pack_id) && (
+                      <span data-testid={`pack-native-flag-${e.pack_id}`}>
+                        <Badge tone="info">原生推荐</Badge>
+                      </span>
+                    )}
+                    {e.synthetic_placeholder && <Badge tone="warn">需指定镜像</Badge>}
+                  </div>
+                  <div className="af-sb__hint af-product__muted">
+                    {e.pack_id} · 平台 {(e.platforms ?? ["全平台"]).join("/")} · {e.summary ?? ""}
+                  </div>
+                </div>
+                <input
+                  className="af-input"
+                  style={{ width: 200 }}
+                  placeholder="镜像地址（按需填写）"
+                  aria-label={`image_override ${e.pack_id}`}
+                  data-testid={`pack-override-${e.pack_id}`}
+                  value={overrides[e.pack_id] ?? ""}
+                  onChange={(ev) => setOverrides((prev) => ({ ...prev, [e.pack_id]: ev.target.value }))}
+                />
+                <button
+                  type="button"
+                  className="af-btn af-btn--primary"
+                  data-testid={`pack-install-${e.pack_id}`}
+                  onClick={() => void installPack(e)}
+                >
+                  安装
+                </button>
+              </div>
+            ))}
+          </div>
+          {installNote && <p className="af-sb__hint af-product__muted" role="alert">{installNote}</p>}
+        </Card>
+      </WorkbenchSection>
     </div>
   );
 
@@ -701,11 +727,11 @@ function LocalConflictDiff({ draft, spec }: {
 }
 
 function HealthBadge({ runtime }: { runtime?: EngineRuntime }) {
-  if (!runtime || runtime.ownership === "stopped") return <Badge tone="neutral">stopped</Badge>;
-  if (runtime.ownership === "unknown") return <Badge tone="neutral">unknown</Badge>;
-  if (runtime.sleeping) return <Badge tone="info">sleeping</Badge>;
-  if (runtime.health === "healthy") return <Badge tone="ok">healthy</Badge>;
-  if (runtime.health === "starting") return <Badge tone="info">starting</Badge>;
-  if (runtime.health === "unreachable") return <Badge tone="crit">unreachable</Badge>;
-  return <Badge tone="neutral">{runtime.ownership}</Badge>;
+  if (!runtime || runtime.ownership === "unknown") return <Badge tone="neutral">状态未知</Badge>;
+  if (runtime.ownership === "stopped") return <Badge tone="neutral">已停止</Badge>;
+  if (runtime.sleeping) return <Badge tone="info">休眠中</Badge>;
+  if (runtime.health === "healthy") return <Badge tone="ok">运行正常</Badge>;
+  if (runtime.health === "starting") return <Badge tone="info">启动中</Badge>;
+  if (runtime.health === "unreachable") return <Badge tone="crit">无法访问</Badge>;
+  return <Badge tone="neutral">运行状态待确认</Badge>;
 }

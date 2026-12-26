@@ -110,7 +110,7 @@ describe("R1 StatusWorkbench 异常入口", () => {
     const entry = await screen.findByTestId("status-health-entry");
     expect(entry.textContent).toContain("fabric-h");
     const go = screen.getByTestId("status-health-go-fabric-h");
-    expect(go.getAttribute("href")).toBe("#/pools?health=cooling");
+    expect(go.getAttribute("href")).toBe("#/pools?pool=fabric-h");
     expect(entry.textContent).toContain("端点级");
   });
 

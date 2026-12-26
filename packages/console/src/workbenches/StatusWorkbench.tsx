@@ -38,7 +38,10 @@ import {
   subscribeTelemetryKey,
 } from "./telemetryKey";
 import { copyTextWithFallback } from "../lib/clipboard";
+import { poolDetailsHref } from "./pools/poolLinks";
+import { SectionLinks } from "./WorkbenchSections";
 import "./workbenches.css";
+import "./workbenchLayout.css";
 
 const GIB = 1024 ** 3;
 
@@ -143,6 +146,8 @@ export function StatusWorkbench() {
   // Q10 T2（0.1.45，F07）：复制三形 verdict——clipboard/exec 回落/手动；
   // navigator.clipboard 缺失时旧实现 await undefined 假报「已复制」，本钉消除。
   const [copyState, setCopyState] = useState<"idle" | "copied" | "manual">("idle");
+  const [trafficWindow, setTrafficWindow] = useState<(typeof TREND_WINDOWS)[number]["window"]>("1h");
+  const [dailyMeasure, setDailyMeasure] = useState<"requests" | "errors">("requests");
   const [releaseNote, setReleaseNote] = useState<string | null>(null);
 
   const poolNames = Object.keys(poolsQ.data?.pools ?? {}).sort();
@@ -187,26 +192,28 @@ export function StatusWorkbench() {
     await qc.invalidateQueries({ queryKey: ["af-engines-runtime"] });
   };
 
-  const one = trendQs["1h"].data;
+  const selectedTraffic = trendQs[trafficWindow];
+  const one = selectedTraffic.data;
   const today = trendQs["day"].data;
   // restricted_sections 键缺省 = 特权响应（全脸）；仅显式标注受限才降级。
   const todayRestricted = today?.restricted_sections?.includes("by_model") ?? false;
   const cacheHit = one && one.totals.tokens_in > 0
     ? Math.round((one.totals.tokens_in_cached / one.totals.tokens_in) * 100)
     : null;
-  const successRate = one ? Math.round((1 - one.totals.error_rate) * 100) : null;
+  const successRate = one?.totals.requests ? Math.round((1 - one.totals.error_rate) * 100) : null;
   // Q08 T2（F05-a 收口）：TTFT p50 直消费 totals 全局分位（0.1.43 起后端
   // 全样本直算；by_model 加权平均的统计错误废止）。四态严格区分：
   // 请求失败（isError）/权限不足（restricted_sections 显式）/空数据
   // （requests===0 或无有效 ttft 样本 → 「—」绝不显示「需钥匙」）/正常有数。
-  const metricsPhase: "error" | "restricted" | "empty" | "ok"
-    = m1h.isError ? "error"
+  const metricsPhase: "error" | "restricted" | "empty" | "ok" | "loading" | "stale"
+    = selectedTraffic.isPending ? "loading"
+    : selectedTraffic.isError ? (one ? "stale" : "error")
     : (one?.restricted_sections?.length ?? 0) > 0 ? "restricted"
     : !one || one.totals.requests === 0 ? "empty"
     : "ok";
   const PHASE_TEXT: Record<typeof metricsPhase, string> = {
     error: "请求失败", restricted: "权限不足（部分段需钥匙）",
-    empty: "空数据", ok: "正常有数" };
+    empty: "空数据", ok: "正常有数", loading: "正在读取统计", stale: "刷新失败 · 上次统计" };
   const ttftLabel = useMemo(() => {
     if (metricsPhase === "error") return "请求失败";
     const t = one?.totals;
@@ -215,6 +222,7 @@ export function StatusWorkbench() {
     }
     return `${Math.round(t.ttft_p50_ms)}ms（${t.ttft_samples} 样本）`;
   }, [one, metricsPhase]);
+  const dailyMax = Math.max(1, ...(dailyQ.data?.days ?? []).map((day) => day[dailyMeasure]));
   const trendMax = Math.max(1, ...TREND_WINDOWS.map(({ window }) => trendQs[window].data?.totals.requests ?? 0));
 
   // Q05 引导卡：空目录（无已配置模型）且空池才出现；跳过后本浏览器不再出现
@@ -231,7 +239,14 @@ export function StatusWorkbench() {
   };
 
   return (
-    <div className="af-product" style={{ maxWidth: "none" }} data-testid="workbench-status">
+    <div className="af-product wb-wide" data-testid="workbench-status">
+      <div className="wb-status-actions">
+        <span className="wb-note">查看网关的请求表现、宿主资源和路由状态。</span>
+        <SectionLinks label="总览快捷入口" sections={[
+          { id: "status-routes", label: "路由状态" },
+          { id: "status-connect", label: "一键接入" },
+        ]} />
+      </div>
       {showOnboarding && (
         <div data-testid="onboarding-card">
         <Card title="首次接入">
@@ -288,7 +303,7 @@ export function StatusWorkbench() {
           <ul className="af-sb__hint">
             {unhealthyPools.map((p) => (
               <li key={p.name}>
-                <a href="#/pools?health=cooling" data-testid={`status-health-go-${p.name}`}>{p.name}</a>
+                <a href={poolDetailsHref(p.name)} data-testid={`status-health-go-${p.name}`}>{p.name}</a>
                 {" — "}{p.abnormal.map(([cid, c]) =>
                   `${cid} ${c.state === "cooling" ? "冷却" : "异常"}${c.scope === "endpoint" ? "（端点级）" : c.scope === "target" ? "（仅该模型）" : ""}`).join("；")}
               </li>
@@ -297,136 +312,182 @@ export function StatusWorkbench() {
           </div>
         </Card>
       )}
-      <Card title="宿主硬件" actions={<Badge tone="neutral">{gpuQ.data?.source ?? "—"}</Badge>}>
-        <HardwareStrip host={host} mode={modeLabel}
-          externalHint={host?.external_hint === true || gpuQ.data?.external_hint === true}
-          releaseNote={releaseNote}
-          onRelease={() => void releaseAf()}
-          releasePending={runtimeQ.isFetching} />
+      <Card title="流量概况" actions={
+        <div className="af-seg" role="group" aria-label="流量窗口">
+          {TREND_WINDOWS.map(({ window, label }) => (
+            <button key={window} type="button" aria-pressed={trafficWindow === window}
+              className={`af-seg__btn${trafficWindow === window ? " is-active" : ""}`}
+              onClick={() => setTrafficWindow(window)}>{label}</button>
+          ))}
+        </div>
+      }>
+        <span data-testid="metrics-phase">
+          <Badge tone={metricsPhase === "error" ? "crit" : metricsPhase === "empty" ? "neutral" : "info"}>
+            {PHASE_TEXT[metricsPhase]}
+          </Badge>
+        </span>
+        {one ? (
+          <dl className="wb-kpis" data-testid="traffic-1h">
+            <div><dt>请求</dt><dd className="af-num">{one.totals.requests}</dd></div>
+            <div><dt>成功率</dt><dd className="af-num">{successRate == null ? "—" : `${successRate}%`}</dd></div>
+            <div><dt>Token 缓存命中率</dt><dd className="af-num">{cacheHit === null ? "—" : `${cacheHit}%`}</dd></div>
+            <div><dt>首字延迟中位数</dt><dd className="af-num" data-testid="ttft-p50">{ttftLabel}</dd></div>
+            <div><dt>错误率</dt><dd className="af-num">{one.totals.requests ? `${(one.totals.error_rate * 100).toFixed(1)}%` : "—"}</dd></div>
+          </dl>
+        ) : (
+          <p className="af-product__muted">{metricsPhase === "error" ? "暂时无法读取流量。" : "正在读取流量…"}</p>
+        )}
       </Card>
 
-
-
-      <div className="af-grid2">
-        <Card title="近 1h 流量" actions={
-          <span data-testid="metrics-phase">
-            <Badge tone={metricsPhase === "error" ? "crit" : metricsPhase === "empty" ? "neutral" : "info"}>
-              {PHASE_TEXT[metricsPhase]}
-            </Badge>
-          </span>
+      <div className="wb-status-grid">
+        <Card title="近 7 日逐日趋势" actions={
+          <label className="wb-field">
+            <span className="wb-note">趋势指标</span>
+            <select className="af-input" value={dailyMeasure}
+              onChange={(event) => setDailyMeasure(event.target.value === "errors" ? "errors" : "requests")}>
+              <option value="requests">请求量</option>
+              <option value="errors">失败数</option>
+            </select>
+          </label>
         }>
-          {one ? (
-            <dl className="af-product__kv" data-testid="traffic-1h">
-              <div><dt>请求</dt><dd className="af-num">{one.totals.requests}</dd></div>
-              <div><dt>成功率</dt><dd className="af-num">{successRate}%</dd></div>
-              <div><dt>Token 缓存命中率</dt><dd className="af-num">{cacheHit === null ? "—" : `${cacheHit}%`}</dd></div>
-              <div><dt>TTFT p50</dt><dd className="af-num" data-testid="ttft-p50">{ttftLabel}</dd></div>
-              <div><dt>错误率</dt><dd className="af-num">{(one.totals.error_rate * 100).toFixed(1)}%</dd></div>
-            </dl>
-          ) : (
-            <p className="af-product__muted">加载中…</p>
-          )}
-        </Card>
-
-        <Card title="多窗口累计对比（1h/24h/今日/7d）">
-          <div className="af-trend" data-testid="trend-strip">
-            {TREND_WINDOWS.map(({ window, label }) => {
-              const n = trendQs[window].data?.totals.requests ?? 0;
-              return (
-                <div key={window} className="af-trend__col">
-                  <div className="af-trend__barbox">
-                    <div className="af-trend__bar" style={{ height: `${Math.max(4, (n / trendMax) * 100)}%` }} />
-                  </div>
-                  <span className="af-num af-trend__n">{n}</span>
-                  <span className="af-trend__label">{label}</span>
-                </div>
-              );
-            })}
-          </div>
-          <p className="af-product__muted">口径 = 网关窗口聚合（各窗独立累计；非逐日序列）。</p>
-        </Card>
-
-        <Card title="近 7 日逐日趋势" data-testid="trend-daily-wrap">
-          {dailyQ.isError ? (
-            <p className="af-product__muted" role="alert">逐日趋势请求失败（/api/metrics/daily）。</p>
-          ) : (dailyQ.data?.days ?? []).length === 0 ? (
-            <p className="af-product__muted">空数据。</p>
-          ) : (
-            <div className="af-trend" data-testid="trend-daily">
-              {(dailyQ.data?.days ?? []).map((d) => {
-                const maxReq = Math.max(1, ...(dailyQ.data?.days ?? []).map((x) => x.requests));
-                return (
-                  <div key={d.date} className="af-trend__col"
-                    data-testid={`trend-daily-${d.date}`}>
-                    <div className="af-trend__barbox">
-                      <div className="af-trend__bar"
-                        style={{ height: `${Math.max(4, (d.requests / maxReq) * 100)}%` }} />
+          <div data-testid="trend-daily-wrap">
+            {dailyQ.isPending ? <p className="wb-note">正在读取逐日统计…</p> : dailyQ.isError ? (
+              <p className="af-product__muted" role="alert">逐日趋势请求失败（/api/metrics/daily）。</p>
+            ) : (dailyQ.data?.days ?? []).length === 0 ? (
+              <p className="af-product__muted">空数据。</p>
+            ) : (
+              <div className="af-trend" data-testid="trend-daily">
+                {(dailyQ.data?.days ?? []).map((d) => {
+                  const value = d[dailyMeasure];
+                  return (
+                    <div key={d.date} className="af-trend__col"
+                      data-testid={`trend-daily-${d.date}`}>
+                      <div className="af-trend__barbox">
+                        <div className="af-trend__bar"
+                          style={{ height: `${(value / dailyMax) * 100}%` }} />
+                      </div>
+                      <span className="af-num af-trend__n">{value}</span>
+                      <span className="af-trend__label">{d.date.slice(5)}</span>
                     </div>
-                    <span className="af-num af-trend__n">{d.requests}</span>
-                    <span className="af-trend__label">{d.date.slice(5)}</span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          <p className="af-product__muted">口径 = /api/metrics/daily（本地自然日桶，空日补 0；#1 收口）。</p>
+                  );
+                })}
+              </div>
+            )}
+            <p className="wb-note">按网关本地时间逐日统计。今天的数据累计至当前。</p>
+          </div>
+        </Card>
+        <Card title="宿主硬件" actions={<Badge tone="neutral">{gpuQ.data?.source ?? "—"}</Badge>}>
+          <HardwareStrip host={host} mode={modeLabel}
+            externalHint={host?.external_hint === true || gpuQ.data?.external_hint === true}
+            releaseNote={releaseNote}
+            onRelease={() => void releaseAf()}
+            releasePending={runtimeQ.isFetching} />
         </Card>
       </div>
 
-      <Card title="一键接入">
-        <div className="af-conn__targets" role="tablist" aria-label="接入目标">
-          {CONNECT_TARGETS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              data-testid={`connect-target-${t.id}`}
-              className={`af-btn${target === t.id ? " af-btn--primary" : ""}`}
-              aria-pressed={target === t.id}
-              onClick={() => setTarget(t.id)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-        <label className="af-conn__row">
-          绑定目标池
-          <select
-            className="af-select"
-            data-testid="connect-pool-select"
-            value={poolName}
-            onChange={(e) => { setPoolName(e.target.value); setPoolPrefix(false); }}
-          >
-            <option value="">统一 /v1 面（全池路由）</option>
-            {poolNames.map((n) => <option key={n} value={n}>{n}</option>)}
-          </select>
-        </label>
-        <label className="af-conn__row af-conn__check">
-          <input
-            type="checkbox"
-            data-testid="connect-pool-prefix"
-            disabled={!poolName}
-            checked={poolPrefix && !!poolName}
-            onChange={(e) => setPoolPrefix(e.target.checked)}
-          />
-          使用 /pool/{poolName || "<name>"}/v1 独立路径前缀（池锁定路由）
-        </label>
-        <pre className="af-try-output" data-testid="connect-snippet">{snippet.text}</pre>
-        {copyState === "manual" && (
-          <div className="af-product__warn" role="alert" data-testid="connect-copy-manual">
-            剪贴板不可用（权限或浏览器限制）——请在下方框内手动复制（内容已全选）：
-            <textarea readOnly className="af-input" style={{ width: "100%", minHeight: 120 }}
-              value={snippet.text} data-testid="connect-copy-manual-text"
-              autoFocus onFocus={(e) => e.currentTarget.select()} />
+      <section id="status-routes" tabIndex={-1} aria-label="路由状态">
+        <Card title="路由状态" actions={<a href="#/pools" className="af-btn">查看全部路由池</a>}>
+          {poolsQ.isPending ? <p className="wb-note">正在读取路由池…</p>
+            : poolsQ.isError && !poolsQ.data ? <p className="wb-note">无法读取路由池。</p>
+            : poolNames.length === 0 ? <p className="wb-note">尚未创建路由池。</p>
+            : <ul className="wb-status-routes">{poolNames.map((name) => {
+              const pool = poolsQ.data?.pools[name];
+              const snapshot = healthQ.data?.pools[name];
+              const primary = pool?.candidates?.slice().sort((a, b) => a.priority - b.priority)[0];
+              const chosen = healthQ.isError || pool?.enabled === false || snapshot?.openai?.error ? undefined
+                : pool?.candidates?.find((candidate) => candidate.id === snapshot?.openai?.chosen?.id);
+              const candidate = chosen?.model_name || chosen?.model_id || chosen?.model || chosen?.id;
+              const status = pool?.enabled === false ? "已停用" : healthQ.isError ? "读取失败"
+                : snapshot?.openai?.error ? "不可用" : chosen ? chosen.id === primary?.id ? "首选直达" : "自动兜底" : "暂无预估";
+              return (
+                <li key={name}>
+                  <a href={poolDetailsHref(name)}>
+                    <strong>{name}</strong>
+                    <span className="wb-note">{status}</span>
+                    <span>{candidate ? `预计命中 ${candidate}` : "—"}</span>
+                    <span aria-hidden="true">→</span>
+                  </a>
+                </li>
+              );
+            })}</ul>}
+        </Card>
+      </section>
+
+      <section id="status-connect" tabIndex={-1} aria-label="一键接入">
+        <Card title="一键接入">
+          <div className="af-conn__targets" role="tablist" aria-label="接入目标">
+            {CONNECT_TARGETS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                data-testid={`connect-target-${t.id}`}
+                className={`af-btn${target === t.id ? " af-btn--primary" : ""}`}
+                aria-pressed={target === t.id}
+                onClick={() => setTarget(t.id)}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
-        )}
-        <div className="af-conn__row">
-          <button type="button" className="af-btn af-btn--primary" data-testid="connect-copy" onClick={() => void copy()}>
-            {copyState === "copied" ? "已复制" : copyState === "manual" ? "重试复制" : "复制片段"}
-          </button>
-          <span className="af-product__muted">
-            只读生成，凭据为占位符（真实 key 请自行填入）；不改宿主任何配置文件。
-          </span>
+          <label className="af-conn__row">
+            绑定目标池
+            <select
+              className="af-select"
+              data-testid="connect-pool-select"
+              value={poolName}
+              onChange={(e) => { setPoolName(e.target.value); setPoolPrefix(false); }}
+            >
+              <option value="">统一 /v1 面（全池路由）</option>
+              {poolNames.map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>
+          <label className="af-conn__row af-conn__check">
+            <input
+              type="checkbox"
+              data-testid="connect-pool-prefix"
+              disabled={!poolName}
+              checked={poolPrefix && !!poolName}
+              onChange={(e) => setPoolPrefix(e.target.checked)}
+            />
+            使用 /pool/{poolName || "<name>"}/v1 独立路径前缀（池锁定路由）
+          </label>
+          <pre className="af-try-output" data-testid="connect-snippet">{snippet.text}</pre>
+          {copyState === "manual" && (
+            <div className="af-product__warn" role="alert" data-testid="connect-copy-manual">
+              剪贴板不可用（权限或浏览器限制）——请在下方框内手动复制（内容已全选）：
+              <textarea readOnly className="af-input" style={{ width: "100%", minHeight: 120 }}
+                value={snippet.text} data-testid="connect-copy-manual-text"
+                autoFocus onFocus={(e) => e.currentTarget.select()} />
+            </div>
+          )}
+          <div className="af-conn__row">
+            <button type="button" className="af-btn af-btn--primary" data-testid="connect-copy" onClick={() => void copy()}>
+              {copyState === "copied" ? "已复制" : copyState === "manual" ? "重试复制" : "复制片段"}
+            </button>
+            <span className="af-product__muted">
+              只读生成，凭据为占位符（真实 key 请自行填入）；不改宿主任何配置文件。
+            </span>
+          </div>
+        </Card>
+
+      </section>
+
+      <Card title="各时间窗请求总数">
+        <div className="af-trend" data-testid="trend-strip">
+          {TREND_WINDOWS.map(({ window, label }) => {
+            const n = trendQs[window].data?.totals.requests;
+            return (
+              <div key={window} className="af-trend__col">
+                <div className="af-trend__barbox">
+                  <div className="af-trend__bar" style={{ height: `${((n ?? 0) / trendMax) * 100}%` }} />
+                </div>
+                <span className="af-num af-trend__n">{n ?? "—"}</span>
+                <span className="af-trend__label">{label}</span>
+              </div>
+            );
+          })}
         </div>
+        <p className="af-product__muted">每栏为独立时间窗的累计请求数。</p>
       </Card>
 
       <Card title="今日活跃模型分布">

@@ -14,14 +14,19 @@ import "./shell.css";
 /** S6 六区 IA（O5 设计 §1，R-O5-1）：六个等长四字任务工作台。
  * 主壳只挂六工作台；旧 src/islands/* 已于 0.1.41 随 A04 尾/A10 收口下线
  * （R-O5-2 兼容期结束，IF 宿主岛面收敛——工作单 39cc 裁决）。 */
-const ZONES: { route: string; label: string }[] = [
-  { route: "status", label: "网关总览" },
-  { route: "pools", label: "路由池组" },
-  { route: "local", label: "本地推理" },
-  { route: "cloud", label: "云端接入" },
-  { route: "usage", label: "用量观测" },
-  { route: "settings", label: "系统设置" },
+const NAV_GROUPS = [
+  { label: "运行监控", items: [
+    { route: "status", label: "网关总览" },
+    { route: "pools", label: "路由池组" },
+    { route: "usage", label: "用量观测" },
+  ] },
+  { label: "模型资源", items: [
+    { route: "local", label: "本地推理" },
+    { route: "cloud", label: "云端接入" },
+  ] },
+  { label: "管理", items: [{ route: "settings", label: "系统设置" }] },
 ];
+const ZONES = NAV_GROUPS.flatMap(({ items }) => items);
 
 const icons: Record<string, string> = {
   status: "M2 12h5l3-8 4 16 3-8h5",
@@ -68,7 +73,15 @@ export function Shell() {
   // moved=Back/Forward 已触发（地址在目标项）：留=history.go(delta) 回原项；
   // 离=直接切 displayed（地址已在目标项，零 push——不污染历史栈）。
   const [pending, setPending] = useState<{ to: string; source: "soft" | "moved"; delta: number } | null>(null);
+  const leaveDialog = useRef<HTMLDialogElement>(null);
   const displayedRef = useRef(displayed);
+  useEffect(() => {
+    const dialog = leaveDialog.current;
+    if (pending && dialog && !dialog.open) {
+      if (typeof dialog.showModal === "function") dialog.showModal();
+      else dialog.open = true;
+    }
+  }, [pending]);
   displayedRef.current = displayed;
   const lastNavIdxRef = useRef<number>(currentNavIdx());
   const dirtyV = useSyncExternalStore(subscribeDirty, dirtyVersion, dirtyVersion);
@@ -118,8 +131,15 @@ export function Shell() {
       const routePart = (a.getAttribute("href") ?? "").slice(2).split("?")[0];
       const to = WORKBENCHES[routePart] ? routePart : null;
       if (!to || to === displayedRef.current) return;
-      if (!isRouteDirty(displayedRef.current)) return;
-      e.preventDefault();                        // 地址未写（零地址操作）
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (a.getAttribute("target") && a.getAttribute("target") !== "_self") return;
+      e.preventDefault();
+      if (!isRouteDirty(displayedRef.current)) {
+        window.location.hash = a.getAttribute("href") ?? "";
+        tagNewHistoryEntry();
+        return;
+      }
+      // Keep the original location until the user confirms leaving.
       setPending({ to, source: "soft", delta: 0 });
     };
     document.addEventListener("click", onClick, true);
@@ -163,29 +183,49 @@ export function Shell() {
     navigate(to);                                   // soft：地址未动，正常 push
   };
 
+  const stay = () => {
+    if (!pending) return;
+    if (pending.source === "moved" && pending.delta !== 0) history.go(pending.delta);
+    setPending(null);
+  };
+
   const active = displayed;
   const Workbench = WORKBENCHES[active];
 
   return (
     <div className="af-shell">
       <aside className="af-shell__side">
-        <h1 className="af-shell__brand">AtlasFabric Console</h1>
+        <div className="af-shell__identity">
+          <svg data-testid="atlasfabric-logo" aria-hidden="true" viewBox="0 0 32 32" className="af-shell__logo">
+            <rect width="32" height="32" rx="7" />
+            <path d="M9 23 16 9l7 14h-4l-3-6.5L13 23z" />
+          </svg>
+          <div className="af-shell__wordmark">
+            <h1 className="af-shell__brand">AtlasFabric</h1>
+            <span>@AtlasWork</span>
+          </div>
+        </div>
         <nav className="af-shell__nav" aria-label="主导航">
-          {ZONES.map((z) => (
-            <button
-              key={z.route}
-              aria-current={active === z.route ? "page" : undefined}
-              type="button"
-              data-testid={`nav-${z.route}`}
-              className={`af-shell__navbtn${active === z.route ? " is-active" : ""}`}
-              onClick={() => guardedNavigate(z.route)}
-            >
-              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
-                stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
-                <path d={icons[z.route]} />
-              </svg>
-              {z.label}
-            </button>
+          {NAV_GROUPS.map(({ label, items }) => (
+            <div className="af-shell__group" key={label} role="group" aria-label={label}>
+              <span className="af-shell__group-label" aria-hidden="true">{label}</span>
+              {items.map((z) => (
+                <button
+                  key={z.route}
+                  aria-current={active === z.route ? "page" : undefined}
+                  type="button"
+                  data-testid={`nav-${z.route}`}
+                  className={`af-shell__navbtn${active === z.route ? " is-active" : ""}`}
+                  onClick={() => guardedNavigate(z.route)}
+                >
+                  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
+                    <path d={icons[z.route]} />
+                  </svg>
+                  {z.label}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
         <button
@@ -204,20 +244,16 @@ export function Shell() {
       <main className="af-shell__main">
         <h2 className="page-title">{ZONES.find((z) => z.route === active)?.label}</h2>
         {pending && (
-          <div className="af-conn__row" role="alertdialog" aria-label="未保存更改"
-            data-testid="shell-leave-guard">
-            <span className="af-product__warn">
-              有未保存更改（含结果待核验未决——后台只核对不重发写请求）：离开将丢弃当前非敏感草稿。
-            </span>
-            <button type="button" className="af-btn" data-testid="shell-leave-stay"
-              onClick={() => {
-                if (!pending) return;
-                if (pending.source === "moved") history.go(pending.delta);   // 回原项（不产生新项）
-                setPending(null);
-              }}>留在此页</button>
-            <button type="button" className="af-btn af-btn--danger" data-testid="shell-leave-go"
-              onClick={leaveConfirmed}>离开</button>
-          </div>
+          <dialog ref={leaveDialog} className="af-leave-dialog" role="alertdialog" aria-label="未保存更改"
+            data-testid="shell-leave-guard" onCancel={(event) => { event.preventDefault(); stay(); }}>
+            <h3>有未保存的更改</h3>
+            <p>离开此页会丢弃当前草稿。仍在核验的操作会继续核对结果。</p>
+            <div className="af-conn__row">
+              <button type="button" className="af-btn" data-testid="shell-leave-stay" onClick={stay}>留在此页</button>
+              <button type="button" className="af-btn af-btn--danger" data-testid="shell-leave-go"
+                onClick={leaveConfirmed}>离开</button>
+            </div>
+          </dialog>
         )}
         <Workbench />
       </main>

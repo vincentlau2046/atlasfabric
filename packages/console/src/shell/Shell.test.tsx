@@ -93,15 +93,17 @@ describe("Shell（S6 六区工作台骨架）", () => {
     expect(screen.getByTestId("dist-version")).toHaveTextContent(`dist ${productPkg.version}`);
   });
 
-  it("heading 契约保留：AtlasFabric Console", () => {
+  it("heading 契约保留：AtlasFabric", () => {
     stubGateway();
     renderWithProviders(<Shell />);
-    expect(screen.getByRole("heading", { name: "AtlasFabric Console" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "AtlasFabric" })).toBeInTheDocument();
+    expect(screen.getByText("@AtlasWork")).toBeInTheDocument();
+    expect(screen.getByTestId("atlasfabric-logo")).toBeInTheDocument();
   });
 
-  it("index.html <title> = AtlasFabric Console（产品自命名不残留 IF）", () => {
+  it("index.html <title> = AtlasFabric（产品自命名不残留 IF）", () => {
     const html = readFileSync("index.html", "utf-8");
-    expect(html).toContain("<title>AtlasFabric Console</title>");
+    expect(html).toContain("<title>AtlasFabric</title>");
     expect(html).not.toContain("InferFabric Console");
   });
 });

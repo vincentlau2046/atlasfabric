@@ -96,6 +96,7 @@ test.describe("W1 参数化深链", () => {
 
   test("成本维深链：#/usage?cost_window=7d 独立生效（两族分名）", async ({ page }) => {
     await page.goto("#/usage?cost_window=7d");
+    await expect(page.getByTestId("usage-cost-win-7d")).toBeVisible();
     await expect(page.getByTestId("usage-cost-win-7d")).toHaveClass(/is-active/);
     await expect(page.getByTestId("usage-win-24h")).toHaveClass(/is-active/);
   });
@@ -151,4 +152,53 @@ test.describe("W2 收口 AC-22 全路径", () => {
     await expect(page).not.toHaveURL(/outcome=bogus/);
     await expect(page.getByTestId("workbench-usage")).toBeVisible();
   });
+});
+
+test("总览从备选冷却定位具体池，主力直达与候选异常可同时成立", async ({ page }) => {
+  const modelPool = {
+    enabled: true, strategy: "priority_failover", allowed_locations: ["cloud"], max_attempts: 2,
+    allow_cross_location: false, deadline_ms: 60000,
+    candidates: [
+      { id: "first", priority: 1, kind: "cloud", provider: "synth-a", model_id: "synth-primary" },
+      { id: "second", priority: 2, kind: "cloud", provider: "synth-b", model_id: "synth-backup" },
+    ],
+  };
+  await page.addInitScript(() => localStorage.setItem("atlasfabric.pools.collapsed.v1", '["fabric-focus"]'));
+  await page.route("**/admin/pools", (route) => route.fulfill({
+    json: { pools: { "fabric-focus": modelPool, "fabric-other": modelPool }, revision: 1 },
+  }));
+  await page.route("**/admin/pools/status", (route) => route.fulfill({
+    json: { pools: { "fabric-focus": {
+      openai: { chosen: { id: "first" }, error: null, decisions: [], compatible_count: 1 },
+      health: {
+        observed_at: Date.now(),
+        summary: { openai: { available: 1, total: 2, exclusions: { cooldown: 1 } } },
+        candidates: {
+          second: { state: "cooling", scope: "target", remaining_ms: 60000, probe_in_flight: false },
+        },
+      },
+    } } },
+  }));
+  await page.goto("#/status");
+  await expect(page).toHaveTitle("AtlasFabric");
+  await expect(page.getByTestId("atlasfabric-logo")).toBeVisible();
+  await expect(page.getByText("@AtlasWork")).toBeVisible();
+  await page.getByTestId("status-health-go-fabric-focus").click();
+  await expect(page).toHaveURL(/#\/pools\?pool=fabric-focus$/);
+  const row = page.getByTestId("sb-row-fabric-focus");
+  await expect(row).toHaveAttribute("data-focused", "true");
+  await expect(row).toContainText("预计命中第 1 位");
+  await expect(page.getByTestId("sb-queue-out-fabric-focus")).toBeVisible();
+  await page.getByTestId("sb-health-filter").selectOption("candidate_issue");
+  await expect(row).toBeVisible();
+  await expect(page.getByTestId("sb-row-fabric-other")).toHaveCount(0);
+  await page.getByTestId("sb-health-filter").selectOption("all");
+  await page.getByRole("navigation", { name: "可见路由池" }).getByRole("button", { name: /fabric-other/ }).click();
+  await expect(page.getByTestId("sb-row-fabric-other")).toHaveAttribute("data-focused", "true");
+  await row.getByRole("button", { name: "编辑模型池" }).click();
+  await page.getByTestId("poledit-enabled").uncheck();
+  await page.goBack();
+  await page.getByTestId("shell-leave-stay").click();
+  await expect(page).toHaveURL(/#\/pools\?pool=fabric-other$/);
+  await expect(page.getByTestId("poledit-enabled")).not.toBeChecked();
 });
