@@ -4,6 +4,18 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.66] - 2026-12-26
+
+### 新增
+- **导入应用与恢复端点（`POST /admin/config/import/apply|restore` + `GET /admin/config/import/status`，#242）**：
+  S3 收束——预览消费式应用（锁内幂等回执/维护与快照活域双向门禁/写后核对漂移
+  `written_unverified` 任务态非零写）、固定恢复点 `<id>.before.json`（0600）与
+  恢复零写拒绝（应用后编辑 409 `edited_since_apply`）、断线 status 只读核验
+  三分支（applied/failed_no_write/pending_reconcile，GET 无写盘副作用）、损坏
+  任务记录 fail-safe（`job_corrupt` 409 不绕幂等闸）。控制台导入向导提交激活：
+  request_id 发前落 localStorage、未知结局 status 核验找回（回执真实计数）、
+  写成功后过期 selections 不重放（假警报根治）。
+
 ## [0.1.65] - 2026-12-26
 
 - 产品包 0.1.65（S2 差异预览 FR-25/AC-25/AC-25a，#239；SDD 2026-12-20-upgrade-and-routing 阶段五第二项）。**导入预览端点**：受保护零写 `POST /admin/config/import/preview`（af-native 契约登载）——服务端原始校验先行（重复对象键 `object_pairs_hook` 拒/`fabric-` 保留前缀拒/bool 冒充 type 级拒/413 按解析后 file_raw UTF-8 字节/409 仅 corrupted+external_unversioned，unknown=正常态）；五组静态归属（added/identical/conflict/blocked/local_only，仅比 id/kind/models）+行级可行性与 pools 启用候选 `model` 引用悬空阻断；本地补全（source=user/enabled=false/双 ingress=false/无凭据）后过 `_validate_profiles`+合并图命名空间互斥；**内存预览标识**（15min TTL 惰性清理/容量 256/绑定完整四域基线+完整变更集，S3 apply 仅凭标识取用）；基线漂移返 200 新代；**AC-25a 幂等**：rename_to 本机已存在同内容→`skipped_identical` 不入变更集。**导入向导**（Settings 高级区）：客户端预检复用 S1 校验器不触网、递增 seq 序号闸（迟到响应丢弃）、对账四元组确认行（file_meta SHA256 与标识绑定同源+J6 勾认）、失效三语义（换文件/revision 漂移/过期）、离开守卫 dirtyForm 注册；空 rename_to 不派发预览（全量并行闪败根治）。e2e 五链 40 例（零写=除 preview 自身 POST 外非 GET=0）；两端评审（整体层方案 v1.2 六钉+实现票 R1-R4 修复轮+放行；Mac 交接面 J4-J7+终头票，均同意合入）。
