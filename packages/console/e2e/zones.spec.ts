@@ -146,6 +146,7 @@ test.describe("W2 收口 AC-22 全路径", () => {
 
     // ⑥ 未知 outcome 值：白名单清理回默认，页面正常渲染不白屏
     await page.goto("#/usage?outcome=bogus");
+    await page.getByRole("button", { name: "请求排查" }).click();
     await expect(page.getByTestId("usage-outcome-seg")).toBeVisible();
     await expect(page).not.toHaveURL(/outcome=bogus/);
     await expect(page.getByTestId("workbench-usage")).toBeVisible();

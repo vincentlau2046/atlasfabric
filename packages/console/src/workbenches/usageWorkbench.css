@@ -1,0 +1,335 @@
+.af-product.usage-workbench {
+  max-width: none;
+}
+
+.usage-overview,
+.usage-section:not([hidden]) {
+  display: grid;
+  gap: var(--af-space-4);
+  min-width: 0;
+}
+
+.usage-heading,
+.usage-status,
+.usage-message,
+.usage-sections {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--af-space-2) var(--af-space-4);
+}
+
+.usage-heading {
+  justify-content: space-between;
+}
+
+.usage-heading h2,
+.usage-stat h3 {
+  margin: 0;
+  font-size: var(--af-fs-title);
+}
+
+.usage-status:has(.usage-sr-only:only-child) {
+  position: absolute;
+}
+
+.usage-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.usage-note {
+  color: var(--ink-2);
+  font-size: var(--af-fs-caption);
+  margin: var(--af-space-1) 0;
+}
+
+.usage-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.usage-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--af-space-2);
+  padding: clamp(12px, 2vw, 24px);
+  min-width: 0;
+}
+
+.usage-stat + .usage-stat {
+  border-inline-start: 1px solid var(--border);
+}
+
+.usage-stat h3 {
+  color: var(--ink-2);
+  font-size: var(--af-fs-body);
+  font-weight: 600;
+}
+
+.usage-number {
+  font-size: clamp(20px, 2.5vw, 32px);
+  line-height: 1.2;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-number small {
+  font-size: var(--af-fs-caption);
+  margin-inline-start: var(--af-space-2);
+  color: var(--ink-2);
+}
+
+.usage-token-counts {
+  display: grid;
+  gap: var(--af-space-1);
+  margin: 0;
+  width: 100%;
+}
+
+.usage-token-counts > div,
+.usage-quota-fields > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--af-space-2);
+}
+
+.usage-token-counts dt,
+.usage-quota-fields dt {
+  color: var(--ink-2);
+}
+
+.usage-token-counts dd,
+.usage-quota-fields dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-share {
+  width: 100%;
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+}
+
+.usage-share--success {
+  background: var(--crit);
+}
+
+.usage-share span {
+  display: block;
+  height: 100%;
+  background: var(--series-1);
+}
+
+.usage-share--success span {
+  background: var(--ok);
+}
+
+.usage-workbench .usage-link {
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent-strong);
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+}
+
+.usage-session {
+  border-block-end: 1px solid var(--border);
+  padding-block-end: var(--af-space-2);
+}
+
+.usage-session summary {
+  cursor: pointer;
+  width: fit-content;
+  padding-block: var(--af-space-3);
+  color: var(--accent-strong);
+}
+
+.usage-session form {
+  margin-block: var(--af-space-2);
+  align-items: end;
+}
+
+.usage-field {
+  display: grid;
+  gap: var(--af-space-1);
+}
+
+.usage-field input {
+  width: min(100%, 260px);
+}
+
+.usage-sections {
+  gap: var(--af-space-2);
+}
+
+.usage-workbench .usage-sections button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-color: var(--accent);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.usage-quota-fields {
+  display: grid;
+  gap: var(--af-space-2);
+  margin: var(--af-space-2) 0;
+  font-size: var(--af-fs-caption);
+}
+
+.usage-quota-fields .usage-quota-group {
+  display: block;
+  border-inline-start: 2px solid var(--border);
+  padding-inline-start: var(--af-space-2);
+}
+
+.usage-workbench .af-quota__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+}
+
+.usage-record-name {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.usage-section .usage-scroll {
+  margin-top: var(--af-space-2);
+}
+
+.usage-failed {
+  color: var(--crit-ink);
+  font-weight: 600;
+}
+
+@media (max-width: 760px) {
+  .usage-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .usage-stat:nth-child(3) {
+    border-inline-start: 0;
+  }
+
+  .usage-stat:nth-child(n+3) {
+    border-block-start: 1px solid var(--border);
+  }
+
+  .usage-workbench .usage-scroll .usage-records {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .usage-records thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .usage-records,
+  .usage-records tbody,
+  .usage-records tbody tr {
+    display: block;
+  }
+
+  .usage-records .usage-record {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--af-space-2);
+    padding-block: var(--af-space-3);
+    border-block-start: 1px solid var(--border);
+  }
+
+  .usage-records .usage-record :is(td, th) {
+    display: block;
+    padding: 0;
+    text-align: start;
+    white-space: normal;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    border: 0;
+  }
+
+  .usage-records .usage-record td::before {
+    display: block;
+    color: var(--ink-2);
+    content: attr(data-label);
+    font-size: var(--af-fs-caption);
+  }
+
+  .usage-records .usage-record-name {
+    position: static;
+    grid-column: 1 / -1;
+    font-weight: 650;
+  }
+
+  .usage-records .usage-record .usage-request-action {
+    position: static;
+    grid-column: 1 / -1;
+    order: 1;
+  }
+
+  .usage-request-action:empty {
+    display: none !important;
+  }
+
+  .usage-trajectory-row td[colspan] {
+    display: block;
+  }
+}
+
+@media (pointer: coarse) {
+  .usage-workbench :is(.af-btn, .af-seg__btn) {
+    min-height: 44px;
+  }
+}
+
+.usage-trajectory {
+  background: var(--surface-2);
+  border-radius: var(--radius-md);
+  padding: var(--af-space-4);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.usage-trajectory h4,
+.usage-trajectory h5 {
+  font-size: var(--af-fs-body);
+}
+
+.usage-trajectory h4 {
+  margin: 0;
+}
+
+.usage-trajectory h5 {
+  margin: var(--af-space-3) 0 var(--af-space-1);
+}
+
+.usage-candidate-order,
+.usage-attempt-list {
+  margin: 0;
+  padding-inline-start: var(--af-space-6);
+}
+
+.usage-attempt-list li + li {
+  margin-block-start: var(--af-space-2);
+}
+
+.usage-workbench .af-quota__card {
+  align-content: start;
+}

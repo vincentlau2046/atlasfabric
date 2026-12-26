@@ -40,6 +40,7 @@ test.describe("R3 用量页请求轨迹", () => {
     });
     await page.goto("#/usage");
     await expect(page.getByTestId("workbench-usage")).toBeVisible();
+    await page.getByRole("button", { name: "请求排查" }).click();
     const expand = page.getByTestId(/^request-row-expand-\d+$/).first();
     const hasDetail = await expand.count();
     if (!hasDetail) {
