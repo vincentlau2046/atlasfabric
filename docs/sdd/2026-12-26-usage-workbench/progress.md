@@ -32,3 +32,7 @@ Mac 主写 · 基点 `0a8477f`。用户授权直接实施，首个落地界面�
 Mac fresh-context 交叉评审核出成本深链隐藏面板、池编辑草稿离开保护、候选筛选异步焦点和矮视口侧栏。均已修复。成本深链可见性与总览下钻后浏览器返回保草稿经过 RED→GREEN，合计 16 项覆盖四视口双主题。工作区单测通过。
 
 第二轮交叉复核补齐浏览器返回时的参数归属。离开确认期间来源工作台保留自己的筛选，也不会清理目标历史项的参数。新增路由 Hook 及成本窗可见性单测，并扩展浏览器链覆盖丢弃池草稿后回到 `#/usage?cost_window=7d`。24 项相关浏览器回归均通过。
+
+### 0.1.67 发布收尾（2026-12-26，Mac 发版主责 fabric-main）
+
+PR #245 合入 `59e8031`（双门：Mac 交接面终审 8088175858+8088518021+8088572222；Linux 整体层终票代贴 8089008275——R1 闭环+草稿 dialog 保护+参数归属全落实，独立核验 exit 0）。**版本位并入实现 PR 首例**（0.1.66→0.1.67 四处+双 CHANGELOG 随 #245）。发版链：Mac darwin 重建@`59e8031` 一轮即绿（候选预登 8089119342：full `fe5c5392…0d3e`/tar 层 `3d61d455…4da9`/60740090B/sri `sha512-ofeqXk0z…`）→ Linux 同提交对拍**四值逐字一致**（含 full 跨平台同值）→ tag `v0.1.67`@`59e8031` → publish run `51954692895` success → registry `dist.integrity` vs Mac 验收原件 **VERBATIM_MATCH**（0.1.60-67 八连）→ GitHub Release draft:false assets:1。隔离 e2e ALL GREEN（port 18967）。**Mac 生产随升 0.1.66→0.1.67**（备份 `.bak-before-up0167-20261226` 96M；stop M1 token 拒三例实录→kill→手动 start --tray；doctor marker 0.1.67 pid 46535+五面 200）。vince-pc 生产随升全验（回执 8094630777：registry sri 逐字一致+doctor installed=running=0.1.67）。2 非阻断小注遗留（产品 CHANGELOG 括号标题「用量观测改版」待正名/无 afEntry 外部历史项 delta=0 STAY 兜底边界）随下轮顺手处理。
