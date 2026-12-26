@@ -13,6 +13,7 @@ test.describe("R3 池页 dry-run 预览面", () => {
   test("接入与测试抽屉：预览标注 + 候选排序与排除理由（真网关决策）", async ({ page }) => {
     await page.goto("/");
     await page.getByTestId("nav-pools").click();
+    await page.getByTestId("pools-item-fabric-web").click();
     await page.getByTestId("sb-orchestrate-fabric-web").click();
     await page.getByTestId("orch-dryrun-fabric-web").click();
     const out = page.getByTestId("orch-dryrun-out-fabric-web");

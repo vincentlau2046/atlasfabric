@@ -36,7 +36,7 @@
 }
 
 .wb-section,
-.wb-pool-row,
+.wb-pool-detail,
 #status-connect,
 #status-routes,
 #cloud-providers-title,
@@ -71,31 +71,56 @@
   font-variant-numeric: tabular-nums;
 }
 
-.wb-status-grid,
-.wb-pool-grid {
+.wb-status-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
   gap: var(--af-space-4);
 }
 
-.wb-pool-grid {
-  grid-template-columns: minmax(160px, .35fr) minmax(0, 1fr);
-  align-items: start;
+.wb-pool-toolbar {
+  margin-block: var(--af-space-2) var(--af-space-3);
 }
 
-.wb-pool-index {
+.wb-pool-item {
   display: grid;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  padding: var(--af-space-1);
-  gap: var(--af-space-1);
+  grid-template-columns: minmax(0, 1fr) 44px;
+  align-items: center;
 }
 
-.wb-pool-index button[aria-current],
-.wb-pool-row[data-focused="true"] {
-  border-color: var(--accent);
-  box-shadow: inset 2px 0 var(--accent);
+.wb-pool-item .af-md__item {
+  overflow-wrap: anywhere;
+}
+
+.wb-pool-check {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  cursor: pointer;
+}
+
+.wb-pool-check input {
+  margin: 0;
+}
+
+.wb-pool-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--af-space-3);
+  overflow-wrap: anywhere;
+}
+
+.wb-pool-heading .af-switch {
+  flex: none;
+}
+
+.wb-pool-list-anchor:not(:focus) {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
 }
 
 .wb-route-preview {
@@ -159,8 +184,7 @@
 }
 
 @media (max-width: 760px) {
-  .wb-status-grid,
-  .wb-pool-grid {
+  .wb-status-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -187,7 +211,7 @@
 
 @media (pointer: coarse) {
   .wb-section-links .af-btn,
-  .wb-pool-index button,
+  .wb-pool-item button,
   .wb-status-routes a {
     min-height: 44px;
   }

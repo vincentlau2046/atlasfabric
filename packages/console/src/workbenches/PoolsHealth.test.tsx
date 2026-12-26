@@ -23,9 +23,11 @@ const POOL = {
   },
 };
 
+const OBSERVED_AT = 1_798_300_000;
+
 function healthView() {
   return {
-    observed_at: Date.now(),
+    observed_at: OBSERVED_AT,
     candidates: {
       c1: { state: "cooling", scope: "endpoint", reason_code: "cooldown_active",
             evidence: null, observed_at: Date.now(), last_success_at: null,
@@ -85,7 +87,9 @@ describe("R1 池行健康条", () => {
     expect(c1.getAttribute("aria-label")).toContain("冷却");
     const c2 = screen.getByTestId("ph-fabric-h-c2");
     expect(c2.textContent).toContain("健康");
-    expect(strip.textContent).toContain("观察于");
+    expect(screen.getByTestId("source-badge-live")).toHaveTextContent(
+      new Date(OBSERVED_AT * 1000).toLocaleString(),
+    );
   });
 
   it("旧服务缺 health 字段：显示「暂无健康数据」", async () => {

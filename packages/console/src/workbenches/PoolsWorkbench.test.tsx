@@ -2,7 +2,7 @@
  * 批量切本地云端/行内启停）+ 行内 1 次点击切主力（候选=池内∪全量目录，CAS
  * PUT）+ 降级琥珀提示 + 右侧编排抽屉（双入口复制/预设/调序增删/三协议
  * dry-run）。 */
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -93,7 +93,7 @@ function poolsStatus(degradedB = true) {
 
 function renderBench() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={qc}><PoolsWorkbench /></QueryClientProvider>);
+  return { ...render(<QueryClientProvider client={qc}><PoolsWorkbench /></QueryClientProvider>), qc };
 }
 
 describe("Q10 T1 空池删除（工作台流）", () => {
@@ -221,6 +221,7 @@ describe("S7-② Switchboard 高密度表", () => {
   it("0.1.29 F01：缺失候选显式标注（绝不渲染 undefined 字面量）", async () => {
     stubBase();
     renderBench();
+    await userEvent.click(await screen.findByTestId("pools-item-fabric-m"));
     const row = await screen.findByTestId("sb-row-fabric-m");
     expect(row.textContent).toContain("候选缺失");
     expect(row.textContent).not.toContain("undefined");
@@ -229,11 +230,11 @@ describe("S7-② Switchboard 高密度表", () => {
   it("0.1.29 F04：五态健康面（主力直达/自动兜底/已停用/不可用/加载）", async () => {
     stubBase();
     renderBench();
-    const rowA = await screen.findByTestId("sb-row-fabric-a");
-    expect(within(rowA).getByText("主力直达")).toBeInTheDocument();
-    const rowB = await screen.findByTestId("sb-row-fabric-b");
-    expect(within(rowB).getByText("自动兜底")).toBeInTheDocument();   // 首选冷却≠主力直达
-    const rowC = await screen.findByTestId("sb-row-fabric-c");
+    const rowA = await screen.findByTestId("pools-item-fabric-a");
+    expect(await within(rowA).findByText("主力直达")).toBeInTheDocument();
+    const rowB = screen.getByTestId("pools-item-fabric-b");
+    expect(await within(rowB).findByText("自动兜底")).toBeInTheDocument();   // 首选冷却≠主力直达
+    const rowC = screen.getByTestId("pools-item-fabric-c");
     expect(within(rowC).getByText("已停用")).toBeInTheDocument();
   });
 
@@ -271,10 +272,10 @@ describe("S7-② Switchboard 高密度表", () => {
   it("降级琥珀提示：首选未就绪 → 当前由 #2/无就绪目标具体原因", async () => {
     stubBase();
     renderBench();
-    const hint = await screen.findByTestId("sb-fallback-hint-fabric-b");
-    expect(hint.textContent).toContain("首选未启动");
-    const rowA = screen.getByTestId("sb-row-fabric-a");
+    const rowA = await screen.findByTestId("sb-row-fabric-a");
     expect(within(rowA).queryByTestId("sb-fallback-hint-fabric-a")).toBeNull();
+    await userEvent.click(screen.getByTestId("pools-item-fabric-b"));
+    expect(await screen.findByTestId("sb-fallback-hint-fabric-b")).toHaveTextContent("首选未启动");
   });
 
   it("搜索过滤（池名/模型）+ 降级中筛选", async () => {
@@ -475,7 +476,73 @@ it("正式工作台可新建、取消和编辑，调序在保存时只提交一�
   } } });
 });
 
-it("标题折叠保留首选，重载记忆，支持全部收放", async () => {
+it("目录默认选中第一个池，切换时只显示选中池的详情，批量勾选独立", async () => {
+  stubBase();
+  const user = userEvent.setup();
+  renderBench();
+  const a = await screen.findByTestId("pools-item-fabric-a");
+  const b = screen.getByTestId("pools-item-fabric-b");
+  expect(a).toHaveAttribute("aria-pressed", "true");
+  expect(b).toHaveAttribute("aria-pressed", "false");
+  expect(screen.getByTestId("sb-row-fabric-a")).toBeVisible();
+  expect(screen.queryByTestId("sb-row-fabric-b")).not.toBeInTheDocument();
+
+  await user.click(screen.getByTestId("sb-check-fabric-b"));
+  expect(a).toHaveAttribute("aria-pressed", "true");
+  await user.click(b);
+  expect(a).toHaveAttribute("aria-pressed", "false");
+  expect(b).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByTestId("sb-check-fabric-b")).toBeChecked();
+  expect(screen.getByTestId("sb-row-fabric-b")).toBeVisible();
+  expect(screen.queryByTestId("sb-row-fabric-a")).not.toBeInTheDocument();
+});
+
+it("保存非首个池时保留详情选择，并将焦点还给该池的编辑按钮", async () => {
+  stubBase();
+  const user = userEvent.setup();
+  renderBench();
+  await user.click(await screen.findByTestId("pools-item-fabric-b"));
+  const edit = within(screen.getByTestId("sb-row-fabric-b")).getByRole("button", { name: "编辑模型池" });
+  await user.click(edit);
+  await user.click(screen.getByTestId("poledit-enabled"));
+  await user.click(screen.getByTestId("poledit-save"));
+  await waitFor(() => expect(screen.queryByTestId("poledit-save")).not.toBeInTheDocument());
+  expect(screen.getByTestId("pools-item-fabric-b")).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByTestId("sb-row-fabric-b")).toBeVisible();
+  expect(edit).toHaveFocus();
+});
+
+it("轮询筛掉原池后，关闭测试抽屉会把焦点还给池目录", async () => {
+  stubBase({ status: poolsStatus(false) });
+  const user = userEvent.setup();
+  const { qc } = renderBench();
+  await screen.findByTestId("pools-item-fabric-a");
+  await user.selectOptions(screen.getByTestId("sb-health-filter"), "available");
+  await user.click(await screen.findByTestId("pools-item-fabric-b"));
+  const trigger = screen.getByTestId("sb-orchestrate-fabric-b");
+  await user.click(trigger);
+
+  act(() => qc.setQueryData(["af-pools-status"], poolsStatus(true)));
+  await waitFor(() => expect(screen.queryByTestId("pools-item-fabric-b")).not.toBeInTheDocument());
+  expect(screen.getByTestId("sb-row-fabric-a")).toBeVisible();
+  await user.keyboard("{Escape}");
+  expect(screen.getByTestId("pools-list-title")).toHaveFocus();
+});
+
+it("刷新显式选中的池时保留候选队列折叠偏好", async () => {
+  stubBase();
+  const user = userEvent.setup();
+  const view = renderBench();
+  await user.click(await screen.findByTestId("pools-item-fabric-b"));
+  await user.click(screen.getByTestId("sb-queue-fabric-b"));
+  expect(screen.getByTestId("sb-queue-fabric-b")).toHaveAttribute("aria-expanded", "false");
+  view.unmount();
+  renderBench();
+  expect(await screen.findByTestId("sb-queue-fabric-b")).toHaveAttribute("aria-expanded", "false");
+  await user.click(screen.getByTestId("sb-queue-fabric-b"));
+});
+
+it("当前池的候选队列可折叠并保留首选，重载记忆", async () => {
   stubBase();
   const user = userEvent.setup();
   const view = renderBench();
@@ -483,13 +550,10 @@ it("标题折叠保留首选，重载记忆，支持全部收放", async () => {
   await user.click(within(row).getByRole("button", { name: "收起 fabric-a" }));
   expect(row).toHaveTextContent("首选：lm-1");
   expect(within(row).queryByRole("list")).toBeNull();
-  expect(screen.getByTestId("sb-queue-out-fabric-b")).toBeVisible();
   view.unmount();
   renderBench();
   expect(await screen.findByTestId("sb-queue-fabric-a")).toHaveAttribute("aria-expanded", "false");
-  await user.click(screen.getByText("全部收起"));
-  expect(screen.queryByTestId("sb-queue-out-fabric-b")).toBeNull();
-  await user.click(screen.getByText("全部展开"));
+  await user.click(screen.getByRole("button", { name: "展开 fabric-a" }));
   expect(screen.getByTestId("sb-queue-out-fabric-a")).toBeVisible();
 });
 
