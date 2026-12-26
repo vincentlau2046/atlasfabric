@@ -182,15 +182,19 @@ export function PoolsWorkbench() {
   const [search, setSearch] = useState("");
   const pools = poolsQ.data?.pools;
   const names = useMemo(() => Object.keys(pools ?? {}).sort(), [pools]);
-  const requestedPool = new URLSearchParams(window.location.hash.split("?")[1]).get("pool");
+  const [hashPath, hashQuery] = window.location.hash.split("?");
+  const requestedPool = new URLSearchParams(hashQuery).get("pool");
   // Keep a direct link intact while the pool directory is loading. Only known pools can be opened.
   const [face, patchFace] = useFaceQuery({
     health: ["all", "available", "cooling", "candidate_issue", "disabled"],
     pool: pools ? names : requestedPool ? [requestedPool] : [],
   }, "pools");
   const healthFilter = face.health ?? "all";
-  const focusedPool = pools && requestedPool === face.pool && names.includes(face.pool) ? face.pool : null;
-  const poolRows = useRef(new Map<string, HTMLDivElement>());
+  // A pending navigation can change the hash while the current editor is still mounted.
+  const focusedPool = names.includes(face.pool) && (hashPath !== "#/pools" || requestedPool === face.pool)
+    ? face.pool : null;
+  const detailRef = useRef<HTMLDivElement>(null);
+  const directoryPick = useRef<string | null>(null);
   const openedLink = useRef<string | null>(null);
 
 
@@ -225,11 +229,9 @@ export function PoolsWorkbench() {
     });
   };
 
-  const setExpanded = (targets: string[], open: boolean) => {
+  const setExpanded = (name: string, open: boolean) => {
     const next = new Set(queueClosed);
-    for (const name of targets) {
-      if (open) next.delete(name); else next.add(name);
-    }
+    if (open) next.delete(name); else next.add(name);
     setQueueClosed(next);
     try { localStorage.setItem(collapsedKey, JSON.stringify([...next])); }
     catch { /* Keep in-memory state when storage is blocked. */ }
@@ -267,22 +269,28 @@ export function PoolsWorkbench() {
   });
 
   const focusVisible = focusedPool !== null && visibleNames.includes(focusedPool);
+  const activePool = focusVisible ? focusedPool : visibleNames[0];
+  const activeDefinition = activePool ? pools?.[activePool] : undefined;
   useEffect(() => {
     if (!focusedPool || !focusVisible) {
       openedLink.current = null;
       return;
     }
     if (openedLink.current === focusedPool) return;
-    const element = poolRows.current.get(focusedPool);
+    const element = detailRef.current;
     if (!element) return;
     openedLink.current = focusedPool;
-    setQueueClosed((previous) => {
-      if (!previous.has(focusedPool)) return previous;
-      const next = new Set(previous);
-      next.delete(focusedPool);
-      return next;
-    });
-    element.focus();
+    const fromDirectory = directoryPick.current === focusedPool;
+    directoryPick.current = null;
+    if (!fromDirectory) {
+      setQueueClosed((previous) => {
+        if (!previous.has(focusedPool)) return previous;
+        const next = new Set(previous);
+        next.delete(focusedPool);
+        return next;
+      });
+    }
+    if (!fromDirectory || window.innerWidth <= 900) element.focus();
   }, [focusedPool, focusVisible]);
 
   const refresh = () => {
@@ -422,20 +430,156 @@ export function PoolsWorkbench() {
   const origin = window.location.origin;
   const catalogKeys = useMemo(() => catalogKeysOf(catalogQ.data), [catalogQ.data]);
 
+  function renderDetail(name: string, pool: PoolDef) {
+    const sel = statusQ.isError ? undefined : statusQ.data?.pools[name]?.openai;
+    const ordered = primarySorted(pool);
+    const first = ordered[0];
+    const expanded = queueOpen(name);
+    const hit = ordered.findIndex((item) => item.id === sel?.chosen?.id);
+    const existingKeys = new Set(pool.candidates.map(candidateLabel));
+
+    return (
+      <div className="wb-master-detail wb-pool-detail" id="pools-detail" role="region"
+        aria-labelledby="pools-detail-title" tabIndex={-1} ref={detailRef}
+        data-focused={focusedPool === name} data-testid={`sb-row-${name}`}>
+        <header className="wb-detail-heading wb-pool-heading">
+          <div>
+            <h4 id="pools-detail-title">{name}</h4>
+            <span className="wb-note">候选队列与路由设置</span>
+          </div>
+          <label className="af-switch">
+            <input type="checkbox" aria-label={`启停 ${name}`} data-testid={`sb-toggle-${name}`} checked={pool.enabled}
+              onChange={() => void apply((next) => { next[name].enabled = !next[name].enabled; })} />
+            <span className="af-switch__track"><span className="af-switch__thumb" /></span>
+          </label>
+        </header>
+        <div className="wb-route-preview">
+          <strong>OpenAI 路由预估</strong>
+          <span>{!pool.enabled ? "暂停路由" : statusQ.isError ? "读取失败"
+            : sel?.error ? "不可用 · 无可用候选"
+            : hit >= 0 ? `预计命中第 ${hit + 1} 位 · ${candidateLabel(ordered[hit])}` : "暂无结果"}</span>
+        </div>
+        <PoolHealthStrip name={name} health={statusQ.data?.pools[name]?.health}
+          statusError={statusQ.isError} dataUpdatedAt={statusQ.dataUpdatedAt} />
+        {isDegraded(name) && sel && (
+          <p className="af-product__warn af-sb__hint" data-testid={`sb-fallback-hint-${name}`}>
+            {hit >= 0 ? `OpenAI 预计命中第 ${hit + 1} 位` : "预计命中其他候选"}
+            {sel.decisions.filter((d) => !d.included).map((d) => " · " + d.reason).join("")}
+          </p>
+        )}
+        <p className="wb-note">
+          {pool.strategy === "first_only" ? "固定首选" : "按顺序回退"} · 最多 {pool.max_attempts} 次
+          {" · "}{(pool.deadline_ms ?? 60000) / 1000} 秒
+          {" · "}{pool.allowed_locations.map((location) => location === "local" ? "本地" : location === "cloud" ? "云端" : location).join(" / ")}
+          {pool.allow_cross_location && " · 允许跨来源"}
+        </p>
+        <button type="button" className="pool-disclosure" aria-expanded={expanded}
+          aria-controls="pools-candidates" aria-label={(expanded ? "收起 " : "展开 ") + name}
+          data-testid={`sb-queue-${name}`} onClick={() => setExpanded(name, !expanded)}>
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none">
+            <path d="M6.5 4l5 5-5 5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span>
+            <strong>候选队列</strong> · {ordered.length} 个候选
+            {!expanded && first && <> · 首选：{first.model_name || first.model_id || first.model || candidateLabel(first)}</>}
+          </span>
+        </button>
+        <div id="pools-candidates" hidden={!expanded}>
+          {expanded && (
+            <>
+              <p className="wb-note">调整候选顺序后立即生效。</p>
+              <ol className="pool-list" data-testid={`sb-queue-out-${name}`}>
+                {ordered.map((c, index) => {
+                  const d = sel?.decisions.find((x) => x.candidate_id === c.id);
+                  return (
+                    <li key={c.id}>
+                      <span className="pool-rank">{String(index + 1).padStart(2, "0")}</span>
+                      <div className="pool-model" title={candidateLabel(c)}>
+                        <strong>{c.model_name || c.model_id || c.model || candidateLabel(c)}</strong>
+                        <small>{c.kind === "local" ? "本地" : c.kind === "cloud" ? "云端" : "配置源"}
+                          {c.provider || c.profile ? ` · ${c.provider || c.profile}` : ""}
+                          {index === 0 && " · 首选"}</small>
+                      </div>
+                      <span className="pool-state" data-hit={pool.enabled && c.enabled !== false && hit === index}>
+                        {c.enabled === false ? "候选已关闭" : !pool.enabled ? "暂停路由" : hit === index ? "预计命中" : d?.included ? "就绪" : d?.reason || "待确认"}
+                      </span>
+                      <div className="pool-moves" hidden={ordered.length < 2}>
+                        <button type="button" className="af-btn" aria-label={`上移 ${candidateLabel(c)}`}
+                          disabled={index === 0} data-testid={`sb-cand-up-${name}-${c.id}`}
+                          onClick={() => reorderCand(name, { kind: "up", id: c.id })}>↑</button>
+                        <button type="button" className="af-btn" aria-label={`下移 ${candidateLabel(c)}`}
+                          disabled={index === ordered.length - 1} data-testid={`sb-cand-down-${name}-${c.id}`}
+                          onClick={() => reorderCand(name, { kind: "down", id: c.id })}>↓</button>
+                        <button type="button" className="af-btn" aria-label={`置首 ${candidateLabel(c)}`}
+                          disabled={index === 0} data-testid={`sb-cand-top-${name}-${c.id}`}
+                          onClick={() => reorderCand(name, { kind: "top", id: c.id })}>置首</button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            </>
+          )}
+        </div>
+        {servable[name] && (
+          <p className="af-sb__hint" data-testid={`sb-servable-out-${name}`}>
+            可服务模型：{servable[name]}
+          </p>
+        )}
+        <footer className="pool-tools">
+          <label className="af-sb__hint">
+            <select
+              className="af-select"
+              aria-label={`切换首选 ${name}`} data-testid={`sb-primary-${name}`}
+              value=""
+              onChange={(e) => promotePrimary(name, e.target.value)}
+            >
+              <option value="">切换首选…</option>
+              {ordered.map((c) => (
+                <option key={c.id} value={`cand:${c.id}`}>
+                  {candidateLabel(c)}（现 p{c.priority}）
+                </option>
+              ))}
+              {catalogKeys.filter((k) => !existingKeys.has(k)).map((k) => (
+                <option key={k} value={`cat:${k}`}>{k}（目录新增）</option>
+              ))}
+            </select>
+          </label>
+
+          <button
+            type="button"
+            className="af-btn"
+            data-testid={`sb-servable-${name}`}
+            onClick={() => void loadServable(name)}
+          >
+            可服务模型
+          </button>
+          <button
+            type="button"
+            className="af-btn"
+            data-testid={`sb-orchestrate-${name}`}
+            onClick={() => { setDrawerPool(name); setDryruns(null); }}
+          >
+            接入与测试
+          </button>
+          <button type="button" className="af-btn" onClick={() => beginEdit(name)}>编辑模型池</button>
+        </footer>
+      </div>
+    );
+  }
+
   return (
-    <div className="af-product" style={{ maxWidth: "none" }} data-testid="workbench-pools">
+    <div className="af-product wb-wide" data-testid="workbench-pools">
       <Card
-        title="池目录与候选队列"
+        title="模型池与候选队列"
         actions={<><span className="af-product__muted">{visibleNames.length} / {names.length} 个池</span>
           <button type="button" className="af-btn af-btn--primary" disabled={!poolsQ.data}
-            onClick={() => beginEdit()}>新建模型池</button></>}
+            onClick={() => beginEdit()}><span aria-hidden="true">+ </span>新建模型池</button></>}
       >
-        {/* W2 续件②：列表标题锚——抽屉关闭焦点兜底目标（原行消失时聚焦此处） */}
-        <h3 ref={listTitleRef} tabIndex={-1} data-testid="pools-list-title"
-          style={{ position: "absolute", left: -9999, margin: 0 }}>
-          池列表
-        </h3>
-        <p className="wb-note">候选健康来自观测。OpenAI 预计命中来自路由决策。调整候选顺序后立即生效。</p>
+        {!activePool && (
+          <h4 className="wb-pool-list-anchor" ref={listTitleRef} tabIndex={-1} data-testid="pools-list-title">模型池</h4>
+        )}
+        <p className="wb-note">选择模型池查看候选队列和路由预估。勾选多个池可批量切换来源。</p>
         <div className="af-sb__toolbar">
           <input aria-label="搜索池名或模型"
             className="af-input"
@@ -456,12 +600,6 @@ export function PoolsWorkbench() {
               <option value="disabled">已停用</option>
             </select>
           </label>
-          <div className="pool-fold-tools">
-            <button type="button" className="af-btn" disabled={visibleNames.every(queueOpen)}
-              onClick={() => setExpanded(visibleNames, true)}>全部展开</button>
-            <button type="button" className="af-btn" disabled={!visibleNames.some(queueOpen)}
-              onClick={() => setExpanded(visibleNames, false)}>全部收起</button>
-          </div>
           <span className="af-sb__toolbar" hidden={checked.size === 0} style={{ marginLeft: "auto" }}>
             <button type="button" className="af-btn" data-testid="sb-batch-local" disabled={checked.size === 0}
               onClick={() => setBatchPending({ location: "local" })}>批量切本地</button>
@@ -539,169 +677,47 @@ export function PoolsWorkbench() {
             <p className="af-product__muted">无匹配行（调整搜索/筛选）。</p>
           )
         ) : (
-          <div className="wb-pool-grid">
-            <nav className="wb-pool-index" aria-label="可见路由池">
-              {visibleNames.map((name) => (
-                <button key={name} type="button" className="af-md__item"
-                  aria-current={name === focusedPool ? "true" : undefined}
-                  onClick={() => {
-                    patchFace({ pool: name });
-                    setExpanded([name], true);
-                    poolRows.current.get(name)?.focus();
-                  }}>
-                  <strong>{name}</strong>
-                  <FallbackCell pool={pools?.[name]} sel={statusQ.isError ? undefined : statusQ.data?.pools[name]?.openai} />
-                </button>
-              ))}
-            </nav>
-            <div className="af-sb">
+          <div className="af-md wb-master">
+            <nav className="af-md__list" aria-label="可见路由池">
+              <h4 className="wb-detail-heading" ref={listTitleRef} tabIndex={-1} data-testid="pools-list-title">
+                模型池
+              </h4>
               {visibleNames.map((name) => {
                 const pool = pools?.[name];
                 if (!pool) return null;
-                const sel = statusQ.isError ? undefined : statusQ.data?.pools[name]?.openai;
-                const ordered = primarySorted(pool);
-                const first = ordered[0];
-                const expanded = queueOpen(name);
-                const hit = ordered.findIndex((item) => item.id === sel?.chosen?.id);
-                const degraded = isDegraded(name);
-                const existingKeys = new Set(pool.candidates.map(candidateLabel));
                 return (
-                  <div key={name} className="af-sb__row wb-pool-row" data-focused={focusedPool === name}
-                    tabIndex={-1} ref={(element) => {
-                      if (element) poolRows.current.set(name, element);
-                      else poolRows.current.delete(name);
-                    }} data-testid={`sb-row-${name}`}>
-                    <header className="pool-head">
-                    <input
-                      type="checkbox"
-                      aria-label={`勾选 ${name}`}
-                      data-testid={`sb-check-${name}`}
-                      checked={checked.has(name)}
-                      onChange={() => setChecked((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(name)) next.delete(name); else next.add(name);
-                        return next;
-                      })}
-                    />
-                    <button type="button" className="pool-disclosure" aria-expanded={expanded}
-                      aria-label={(expanded ? "收起 " : "展开 ") + name} data-testid={`sb-queue-${name}`}
-                      onClick={() => setExpanded([name], !expanded)}>
-                      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none">
-                        <path d="M6.5 4l5 5-5 5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
-                      <span>
-                        <span className="af-sb__name">{name}<FallbackCell pool={pool} sel={sel} /></span>
-                        <span className="af-sb__hint af-product__muted">
-                          {ordered.length} 个模型
-                          {expanded ? <> · {pool.strategy === "first_only" ? "固定首选" : "按顺序回退"} · 最多 {pool.max_attempts} 次 · {(pool.deadline_ms ?? 60000) / 1000} 秒 · {pool.allowed_locations.map((l) => l === "local" ? "本地" : l === "cloud" ? "云端" : l).join(" / ")}
-                        {pool.allow_cross_location && " · 允许跨来源"}</> : first && <> · 首选：{first.model_name || first.model_id || first.model || candidateLabel(first)}</>}
-                        </span>
+                  <div key={name} className="wb-pool-item">
+                    <button type="button" className={`af-md__item${name === activePool ? " is-active" : ""}`}
+                      aria-pressed={name === activePool} aria-controls="pools-detail"
+                      data-testid={`pools-item-${name}`}
+                      onClick={() => {
+                        if (focusedPool === name) {
+                          if (window.innerWidth <= 900) detailRef.current?.focus();
+                          return;
+                        }
+                        directoryPick.current = name;
+                        patchFace({ pool: name });
+                      }}>
+                      <span className="af-md__title">{name}</span>
+                      <span className="wb-badges">
+                        <FallbackCell pool={pool} sel={statusQ.isError ? undefined : statusQ.data?.pools[name]?.openai} />
                       </span>
+                      <span className="af-md__meta">{pool.candidates.length} 个候选</span>
                     </button>
-
-                    <label className="af-switch" aria-label={`启停 ${name}`}>
-                      <input
-                        type="checkbox"
-                        data-testid={`sb-toggle-${name}`}
-                        checked={pool.enabled}
-                        onChange={() => void apply((next) => { next[name].enabled = !next[name].enabled; })}
-                      />
-                      <span className="af-switch__track"><span className="af-switch__thumb" /></span>
+                    <label className="wb-pool-check">
+                      <input type="checkbox" aria-label={`勾选 ${name}`} data-testid={`sb-check-${name}`}
+                        checked={checked.has(name)}
+                        onChange={() => setChecked((previous) => {
+                          const next = new Set(previous);
+                          if (next.has(name)) next.delete(name); else next.add(name);
+                          return next;
+                        })} />
                     </label>
-                    </header>
-                    <div className="wb-route-preview">
-                      <strong>OpenAI 路由预估</strong>
-                      <span>{!pool.enabled ? "暂停路由" : statusQ.isError ? "读取失败"
-                        : sel?.error ? "无可用候选"
-                        : hit >= 0 ? `预计命中第 ${hit + 1} 位 · ${candidateLabel(ordered[hit])}` : "暂无结果"}</span>
-                    </div>
-                    <PoolHealthStrip name={name} health={statusQ.data?.pools[name]?.health}
-                      statusError={statusQ.isError} dataUpdatedAt={statusQ.dataUpdatedAt} />
-                    {expanded && <>
-                    {degraded && sel && (
-                      <p className="af-product__warn af-sb__hint" data-testid={`sb-fallback-hint-${name}`}>
-                        {hit >= 0 ? `OpenAI 预计命中第 ${hit + 1} 位` : "预计命中其他候选"}
-                        {sel.decisions.filter((d) => !d.included).map((d) => " · " + d.reason).join("")}
-                      </p>
-                    )}
-                      <ol className="pool-list" data-testid={`sb-queue-out-${name}`}>
-                        {ordered.map((c, index) => {
-                          const d = sel?.decisions.find((x) => x.candidate_id === c.id);
-                          return (
-                            <li key={c.id}>
-                              <span className="pool-rank">{String(index + 1).padStart(2, "0")}</span>
-                              <div className="pool-model" title={candidateLabel(c)}>
-                                <strong>{c.model_name || c.model_id || c.model || candidateLabel(c)}</strong>
-                                <small>{c.kind === "local" ? "本地" : c.kind === "cloud" ? "云端" : "配置源"}
-                                  {c.provider || c.profile ? ` · ${c.provider || c.profile}` : ""}
-                                  {index === 0 && " · 首选"}</small>
-                              </div>
-                              <span className="pool-state" data-hit={pool.enabled && c.enabled !== false && hit === index}>
-                                {c.enabled === false ? "候选已关闭" : !pool.enabled ? "暂停路由" : hit === index ? "预计命中" : d?.included ? "就绪" : d?.reason || "待确认"}
-                              </span>
-                              <div className="pool-moves" hidden={ordered.length < 2}>
-                              <button type="button" className="af-btn" aria-label={`上移 ${candidateLabel(c)}`}
-                                disabled={index === 0} data-testid={`sb-cand-up-${name}-${c.id}`}
-                                onClick={() => reorderCand(name, { kind: "up", id: c.id })}>↑</button>
-                              <button type="button" className="af-btn" aria-label={`下移 ${candidateLabel(c)}`}
-                                disabled={index === ordered.length - 1} data-testid={`sb-cand-down-${name}-${c.id}`}
-                                onClick={() => reorderCand(name, { kind: "down", id: c.id })}>↓</button>
-                              <button type="button" className="af-btn" aria-label={`置首 ${candidateLabel(c)}`}
-                                disabled={index === 0} data-testid={`sb-cand-top-${name}-${c.id}`}
-                                onClick={() => reorderCand(name, { kind: "top", id: c.id })}>置首</button>
-                              </div>
-                            </li>
-                          );
-                        })}
-                      </ol>
-                    {servable[name] && (
-                      <p className="af-sb__hint" data-testid={`sb-servable-out-${name}`}>
-                        可服务模型：{servable[name]}
-                      </p>
-                    )}
-                    <footer className="pool-tools">
-                    <label className="af-sb__hint">
-                      <select
-                        className="af-select"
-                        aria-label={`切换首选 ${name}`} data-testid={`sb-primary-${name}`}
-                        value=""
-                        onChange={(e) => promotePrimary(name, e.target.value)}
-                      >
-                        <option value="">切换首选…</option>
-                        {primarySorted(pool).map((c) => (
-                          <option key={c.id} value={`cand:${c.id}`}>
-                            {candidateLabel(c)}（现 p{c.priority}）
-                          </option>
-                        ))}
-                        {catalogKeys.filter((k) => !existingKeys.has(k)).map((k) => (
-                          <option key={k} value={`cat:${k}`}>{k}（目录新增）</option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <button
-                      type="button"
-                      className="af-btn"
-                      data-testid={`sb-servable-${name}`}
-                      onClick={() => void loadServable(name)}
-                    >
-                      可服务模型
-                    </button>
-                    <button
-                      type="button"
-                      className="af-btn"
-                      data-testid={`sb-orchestrate-${name}`}
-                      onClick={() => { setDrawerPool(name); setDryruns(null); }}
-                    >
-                      接入与测试
-                    </button>
-                    <button type="button" className="af-btn" onClick={() => beginEdit(name)}>编辑模型池</button>
-                    </footer>
-                    </>}
                   </div>
                 );
               })}
-            </div>
+            </nav>
+            {activePool && activeDefinition && renderDetail(activePool, activeDefinition)}
           </div>
         )}
       </Card>

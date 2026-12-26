@@ -194,8 +194,10 @@ test("总览从备选冷却定位具体池，主力直达与候选异常可同�
   await expect(page.getByTestId("sb-row-fabric-other")).toHaveCount(0);
   await page.getByTestId("sb-health-filter").selectOption("all");
   await page.getByRole("navigation", { name: "可见路由池" }).getByRole("button", { name: /fabric-other/ }).click();
-  await expect(page.getByTestId("sb-row-fabric-other")).toHaveAttribute("data-focused", "true");
-  await row.getByRole("button", { name: "编辑模型池" }).click();
+  const otherRow = page.getByTestId("sb-row-fabric-other");
+  await expect(otherRow).toHaveAttribute("data-focused", "true");
+  await expect(row).toHaveCount(0);
+  await otherRow.getByRole("button", { name: "编辑模型池" }).click();
   await page.getByTestId("poledit-enabled").uncheck();
   await page.goBack();
   await page.getByTestId("shell-leave-stay").click();
