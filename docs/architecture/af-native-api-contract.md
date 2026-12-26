@@ -75,6 +75,9 @@
 | `/admin/config/snapshots` | GET | 回环绑定；no-store | 最近有效配置快照清单（Q09：提交成功钩子滚动保留 5 份，mtime 降序） | `config_snapshots.list_snapshots` |
 | `/admin/config/diff` | POST | _guard_local | 两份脱敏导出的差异预览（Q09）：body `{local, other}` → 差异行数组（纯函数面，服务端不落盘）；新增=local 独有、移除=other 独有 | `config_diff.diff_export` |
 | `/admin/config/import/preview` | POST | _guard_local | S2 跨机配置导入差异预览（FR-25/AC-25）：body `{file_raw, selections?}` → 五组静态归属（added/identical/conflict/blocked/local_only）+行级影响+权威预览标识（15min 仅内存、重启失效）；服务端原始校验先行（重复对象键 object_pairs_hook 拒/413 按解析后 file_raw UTF-8 字节/409 仅 corrupted+external_unversioned，unknown=正常态）；零写入零上游请求；基线漂移返 200 新代 | `config_handlers.preview_parse/preview_compute` |
+| `/admin/config/import/apply` | POST | _guard_local | S3 导入应用（FR-26）：body `{preview_id, request_id}`——锁内第一步幂等回执（M1）/消费标记仅 CAS 后置位/维护+快照覆盖+空 root 门禁 503/CAS 只写 profiles/写后 bindings-keys 核对 drift→written_unverified；AC-26a 幂等语义 | `config_handlers.apply_request` |
+| `/admin/config/import/status` | GET | _guard_local | S3 导入任务状态：断线三分支只比 profiles 域（M5②）；不暴露原文件内容；无记录 200 unknown；no-store | `config_handlers.status_request` |
+| `/admin/config/import/restore` | POST | _guard_local | S3 导入恢复（独立语义，不复用整代 restore）：restored 幂等第一分支/bindings-keys 先比 409 零写/只对 profiles 以新 revision 提交旧内容（AC-26a 7→8→9） | `config_handlers.restore_request` |
 | `/admin/config/restore` | POST | _guard_local | 最近有效配置恢复（Q09）：CAS 预检（current revisions vs expected）→ 快照三域覆盖 + 重建 `.integrity.json` 基线；冲突 409 如实回执；快照无 secrets（零明文不涉及） | `config_snapshots.restore_snapshot` |
 
 ## /api/metrics（Q08 指标可信度 + provider 归属）
