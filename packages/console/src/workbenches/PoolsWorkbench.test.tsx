@@ -523,7 +523,7 @@ it("轮询筛掉原池后，关闭测试抽屉会把焦点还给池目录", asyn
   await user.click(trigger);
 
   act(() => qc.setQueryData(["af-pools-status"], poolsStatus(true)));
-  expect(screen.queryByTestId("pools-item-fabric-b")).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByTestId("pools-item-fabric-b")).not.toBeInTheDocument());
   expect(screen.getByTestId("sb-row-fabric-a")).toBeVisible();
   await user.keyboard("{Escape}");
   expect(screen.getByTestId("pools-list-title")).toHaveFocus();
