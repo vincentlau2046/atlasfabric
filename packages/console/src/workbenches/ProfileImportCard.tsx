@@ -187,8 +187,11 @@ export function ProfileImportCard() {
         if (r.data.state === "pending_reconcile") {
           setReconcileBanner("上次应用状态不明——请人工核对配置实况后，重新预览生成新任务（不提供自动恢复/重放）。");
         } else if (r.data.state === "applied" || r.data.state === "restored") {
+          // 非阻断③：找回态不假造 applied_count——回执计数仅来自真实 apply 响应
           setApplyResult((prev) => prev ?? { request_id: rid!, result: r.data.state,
-            revisions: {}, applied_count: 0, skipped_identical_count: 0, recoverable: true });
+            revisions: (r.data as { receipt?: { revisions?: Record<string, number | null> } })
+              .receipt?.revisions ?? {},
+            applied_count: -1, skipped_identical_count: -1, recoverable: true });
         }
       } catch { /* 诊断面不可达不打断 */ }
     })();
@@ -198,9 +201,12 @@ export function ProfileImportCard() {
     if (preview == null || submitDisabled) return;
     if (!guard.acquire("import-apply")) return;   // 双击恰一次（S3 真写取锁）
     void (async () => {
+      const request_id = (crypto?.randomUUID?.() ??
+        `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+      // R4①：request_id 在发 POST **之前**持久化——真断网/超时也能 status 找回
+      try { localStorage.setItem("af-import-last-request", request_id); } catch { /* 忽略 */ }
+      setLastRequestId(request_id);
       try {
-        const request_id = (crypto?.randomUUID?.() ??
-          `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
         const r = await withWriteTimeout(
           apiFetch<ApplyResponse>("/admin/config/import/apply", {
             method: "POST",
@@ -208,9 +214,13 @@ export function ProfileImportCard() {
           }));
         setApplyResult(r.data);
         setNote(null);
-        try { localStorage.setItem("af-import-last-request", request_id); } catch { /* 忽略 */ }
-        setLastRequestId(request_id);
-        if (lastFileText != null) await runPreview(lastFileText, rowsRef.current);  // 应用后刷新
+        // 应用后刷新：任务已消费（N1），过期 selections 不得随重预览重放——
+        // 否则服务端按新分组校验旧动作（add→identical 必拒），
+        // 成功回执旁挂「预览失败」假警报（2026-12-26 e2e 实发）
+        setRows({});
+        rowsRef.current = {};
+        setAckSource(false);
+        if (lastFileText != null) await runPreview(lastFileText, {});
       } catch (e) {
         let code = "";
         let first = "";
@@ -224,6 +234,8 @@ export function ProfileImportCard() {
         const msg = apiErrorMessage(e);
         if (code === "post_write_drift") {
           setReconcileBanner("写入后核对漂移——请人工核对配置实况（status 状态可查），不要直接重试。");
+        } else if (code === "request_in_flight") {
+          setAlertMsg(`该 request_id 有在途/未收口任务（${first || code}）——请换新任务重试（重试按钮自动换键）。`);
         } else if (code === "maintenance") {
           setAlertMsg("升级维护期，禁止写入——待维护结束后重试。");
         } else if (code === "backup_unavailable") {
@@ -231,11 +243,30 @@ export function ProfileImportCard() {
         } else if (code === "revision_conflict") {
           setAlertMsg("基线已被并发编辑（revision 冲突，零写入）——预览可重试。");
         } else if (code.startsWith("preview_") || code === "baseline_changed"
-          || code.startsWith("intent_mismatch")) {
-          setAlertMsg(`预览已失效（${first || code}）——请重新预览。`);
+          || code.startsWith("intent_mismatch") || code === "job_corrupt") {
+          setAlertMsg(`应用被拒（${first || code}）——请重新预览生成新任务。`);
           setStale("应用被拒：预览状态不再有效。");
         } else {
-          setAlertMsg(`应用失败：${first || msg}`);
+          // R4①：网络/超时/5xx=结局未知——status 只读核验三分支呈现，不自动重放
+          setAlertMsg(`应用结局未知（${first || msg}）——正在核验任务状态…`);
+          void (async () => {
+            try {
+              const s = await apiFetch<import("../lib/importPreview").StatusResponse>(
+                `/admin/config/import/status?request_id=${encodeURIComponent(request_id)}`);
+              if (s.data.state === "applied") {
+                setReconcileBanner(null);
+                setApplyResult({ request_id, result: "applied", revisions: {},
+                  applied_count: -1, skipped_identical_count: -1, recoverable: true });
+                setNote("核验确认：任务已应用。");
+              } else if (s.data.state === "failed_no_write") {
+                setNote("核验确认：任务未写入（可安全重试——重试将换新 request_id）。");
+              } else if (s.data.state === "pending_reconcile") {
+                setReconcileBanner("应用状态不明（待人工核对）——禁止自动重放，请人工核对配置实况。");
+              } else if (s.data.state === "written_unverified") {
+                setReconcileBanner("写入后核对漂移——请人工核对配置实况。");
+              }
+            } catch { /* status 也不可达——横幅保持 */ }
+          })();
         }
       } finally {
         guard.release("import-apply");
@@ -254,15 +285,25 @@ export function ProfileImportCard() {
           }));
         setApplyResult(r.data);
         setNote("已恢复到应用前内容（revision 单调推进，未回退）。");
-        if (lastFileText != null) await runPreview(lastFileText, rowsRef.current);
+        // 恢复后刷新：同 apply——过期 selections 不随重预览重放
+        setRows({});
+        rowsRef.current = {};
+        setAckSource(false);
+        if (lastFileText != null) await runPreview(lastFileText, {});
       } catch (e) {
         let code = "";
         if (e instanceof ApiError) {
           try { code = (JSON.parse(e.body ?? "") as { error?: string }).error ?? ""; } catch { /* 忽略 */ }
         }
-        setAlertMsg(code === "edited_since_apply"
-          ? "应用后配置已被编辑——自动恢复被拒（零写入），请人工处置差异。"
-          : `恢复失败：${apiErrorMessage(e)}`);
+        if (code === "edited_since_apply") {
+          setAlertMsg("应用后配置已被编辑——自动恢复被拒（零写入），请人工处置差异。");
+        } else if (code === "post_restore_drift") {
+          setReconcileBanner("恢复后核对漂移——请人工核对配置实况（state=written_unverified）。");
+        } else if (code === "job_corrupt") {
+          setAlertMsg("任务记录损坏——禁止自动恢复，请人工核对 config/import-jobs/。");
+        } else {
+          setAlertMsg(`恢复失败：${apiErrorMessage(e)}`);
+        }
       } finally {
         guard.release("import-restore");
       }
@@ -301,7 +342,7 @@ export function ProfileImportCard() {
       {applyResult != null && (
         <div role="status" className="af-sb__hint" data-testid="profile-import-receipt">
           上次导入任务 {applyResult.request_id.slice(0, 13)}…：{applyResult.result}
-          （应用 {applyResult.applied_count} 条/跳过 {applyResult.skipped_identical_count} 条）
+          {applyResult.applied_count >= 0 && (<>（应用 {applyResult.applied_count} 条/跳过 {applyResult.skipped_identical_count} 条）</>)}
           {applyResult.note != null && <>——{applyResult.note}</>}
         </div>
       )}

@@ -2,9 +2,11 @@
 // 渲染/added 默认不勾选+勾选后 differs=true/seq 序号闸（迟到响应丢弃）/换
 // 文件重置空选择。apiFetch 全 mock（零真实网络）；File.text 用原型桩（jsdom
 // 缺口，S1 同款）。
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api/client";
+import { resetGuardsForTest } from "../lib/useSaveGuard";
+import { resetDirtyForTest } from "../lib/dirtyForm";
 import { ProfileImportCard } from "./ProfileImportCard";
 
 const apiFetchMock = vi.fn();
@@ -53,6 +55,9 @@ function pickFile(text: string): void {
 }
 
 beforeEach(() => {
+  cleanup();                 // 模块态污染根治：挂载/guard/dirty 跨测残留
+  resetGuardsForTest();
+  resetDirtyForTest();
   apiFetchMock.mockReset();
   // jsdom File 无 text()（S1 缺口）——原型桩
   Object.defineProperty(File.prototype, "text", {
@@ -61,9 +66,26 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  cleanup();
   vi.restoreAllMocks();
   delete (File.prototype as unknown as { text?: unknown }).text;
 });
+
+  async function page_drive_add_and_submit(): Promise<void> {
+    await waitFor(() => expect(screen.getByTestId("profile-import-groups")).toBeTruthy());
+    fireEvent.change(screen.getByTestId("profile-import-action-synth-add"),
+      { target: { value: "add" } });
+    await waitFor(() => {
+      if (screen.queryByTestId("profile-import-alert") != null) {
+        throw new Error("ALERT=" + screen.getByTestId("profile-import-alert").textContent);
+      }
+      expect(screen.getByTestId("profile-import-ack")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId("profile-import-ack"));
+    const submit = screen.getByTestId("profile-import-submit") as HTMLButtonElement;
+    await waitFor(() => expect(submit).not.toBeDisabled());
+    fireEvent.click(submit);
+  }
 
 describe("ProfileImportCard", () => {
   it("预检失败不触网（客户端校验器短路）", async () => {
@@ -186,6 +208,73 @@ describe("ProfileImportCard", () => {
     await waitFor(() => expect(screen.getByTestId("profile-import-alert")).toBeTruthy());
     expect(screen.getByTestId("profile-import-alert").textContent)
       .toContain("rename_to");
+  });
+
+  it("R4：断网后 status=applied——核验确认呈现回执（不自动重放）", async () => {
+    // 路由式 mock：按 URL 确定性应答（无队列偏移脆弱性）
+    const applyErr = new (await import("../api/client")).ApiError(
+      500, "server error", JSON.stringify({ error: "internal" }));
+    apiFetchMock.mockImplementation(async (path: string) => {
+      if (path === "/admin/config/import/apply") throw applyErr;
+      if (path.includes("/admin/config/import/status")) {
+        return { data: { request_id: "req-x-00000001", state: "applied", applied: true } };
+      }
+      return { data: previewPayload({ differs: true }) };   // preview/重预览/刷新
+    });
+    render(<ProfileImportCard />);
+    pickFile(VALID_FILE);
+    await page_drive_add_and_submit();
+    await waitFor(() => expect(
+      screen.getByTestId("profile-import-receipt").textContent).toContain("applied"));
+  });
+
+  it("R4：status=pending_reconcile——横幅警示且禁自动重放", async () => {
+    const applyErr2 = new (await import("../api/client")).ApiError(
+      500, "server error", JSON.stringify({ error: "internal" }));
+    apiFetchMock.mockImplementation(async (path: string) => {
+      if (path === "/admin/config/import/apply") throw applyErr2;
+      if (path.includes("/admin/config/import/status")) {
+        return { data: { request_id: "req-x-00000001", state: "pending_reconcile",
+          applied: false } };
+      }
+      return { data: previewPayload({ differs: true }) };
+    });
+    render(<ProfileImportCard />);
+    pickFile(VALID_FILE);
+    await page_drive_add_and_submit();
+    await waitFor(() => expect(
+      screen.getByTestId("profile-import-reconcile").textContent)
+      .toContain("待人工核对"));
+  });
+
+  it("R4：request_in_flight——专属文案引导换键", async () => {
+    const flightErr = new (await import("../api/client")).ApiError(
+      409, "conflict", JSON.stringify({ error: "request_in_flight",
+        issues: ["任务非终态"] }));
+    apiFetchMock.mockImplementation(async (path: string) => {
+      if (path === "/admin/config/import/apply") throw flightErr;
+      return { data: previewPayload({ differs: true }) };
+    });
+    render(<ProfileImportCard />);
+    pickFile(VALID_FILE);
+    await page_drive_add_and_submit();
+    await waitFor(() => expect(
+      screen.getByTestId("profile-import-alert").textContent)
+      .toContain("换新任务"));
+  });
+
+  it("R4：重挂载找回——localStorage 有键则挂载查 status 显回执", async () => {
+    apiFetchMock.mockResolvedValue({ data: { request_id: "req-keep-0000001",
+      state: "applied", applied: true } });
+    const { render: r2 } = await import("@testing-library/react");
+    try { localStorage.setItem("af-import-last-request", "req-keep-0000001"); } catch { /* 忽略 */ }
+    r2(<ProfileImportCard />);
+    await waitFor(() => expect(
+      screen.getByTestId("profile-import-receipt").textContent).toContain("applied"));
+    // 找回态不假造计数（非阻断③）
+    expect(screen.getByTestId("profile-import-receipt").textContent)
+      .not.toContain("应用 0 条");
+    try { localStorage.removeItem("af-import-last-request"); } catch { /* 忽略 */ }
   });
 
   it("换文件重置选择并自动重预览（selections 回空）", async () => {

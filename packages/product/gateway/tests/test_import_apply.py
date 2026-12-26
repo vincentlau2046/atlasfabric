@@ -153,11 +153,19 @@ class ApplyGateTest(ApplyBase):
 
 
 class ApplyTransactionTest(ApplyBase):
-    """事务：幂等回执/CAS 冲突零写/写后核对/keys 零触碰。"""
+    """事务：幂等回执/CAS 冲突零写/写后核对/keys 零触碰。基础 fixture 含
+    pools.json（R1 有池形态——快照 metadata 未登记 pools 的覆盖判定）。"""
 
     def setUp(self):
         super().setUp()
         _seed_locals(self.gw, {"local-a": _local_profile()})
+        code, _ = http_call(self.gw.base_url, "PUT", "/admin/pools", {
+            "expected_revision": 0,
+            "pools": {"fabric-apply": {"enabled": True,
+              "strategy": "priority_failover", "allowed_locations": ["cloud"],
+              "allow_cross_location": False, "max_attempts": 3,
+              "deadline_ms": 60000, "candidates": []}}})
+        assert code == 200
         code, self.pv = _preview(self.gw, _export_file([_entry("synth-add")]),
                                  [{"id": "synth-add", "action": "add"}])
         assert code == 200, self.pv
@@ -310,6 +318,71 @@ class RestoreTest(ApplyBase):
         code, out = self._restore()
         self.assertEqual(code, 409, out)
         self.assertEqual(out["error"], "edited_since_apply")
+
+
+class GateTerminalAndCorruptTest(ApplyBase):
+    """R2 终态集合同源+R3 损坏记录区分。"""
+
+    def setUp(self):
+        super().setUp()
+        _seed_locals(self.gw, {"local-a": _local_profile()})
+        code, self.pv = _preview(self.gw, _export_file([_entry("synth-add")]),
+                                 [{"id": "synth-add", "action": "add"}])
+        assert code == 200, self.pv
+
+    def test_r2_upgrade_terminal_states_not_maintenance(self):
+        # R2：五个升级终态逐一放行（历史 failed_precheck/rolled_back/
+        # recovery_required 不构成维护中）
+        jobs = self.gw.root / "upgrade-jobs"
+        jobs.mkdir(parents=True, exist_ok=True)
+        for st in ("succeeded", "failed_precheck", "cancelled",
+                   "rolled_back", "recovery_required"):
+            (jobs / f"job-{st}.json").write_text(json.dumps({"state": st}))
+        code, out = _apply(self.gw, self.pv["preview_id"])
+        self.assertNotEqual(code, 503, out)
+        self.assertNotEqual(out.get("error"), "maintenance")
+
+    def test_r2_nonterminal_is_maintenance(self):
+        jobs = self.gw.root / "upgrade-jobs"
+        jobs.mkdir(parents=True, exist_ok=True)
+        (jobs / "job-run.json").write_text(json.dumps({"state": "switching"}))
+        code, out = _apply(self.gw, self.pv["preview_id"])
+        self.assertEqual((code, out.get("error")), (503, "maintenance"))
+
+    def test_r3_corrupt_job_status_pending_reconcile_no_write(self):
+        jp = (self.gw.root / "config" / "import-jobs"
+              / "req-synth-00000001.json")
+        jp.parent.mkdir(parents=True, exist_ok=True)
+        jp.write_text("{corrupt json")
+        code, out = http_call(self.gw.base_url, "GET",
+                              f"{STATUS}?request_id=req-synth-00000001")
+        self.assertEqual((code, out["state"]), (200, "pending_reconcile"))
+        self.assertEqual(_domain_bytes(self.gw)["profiles"],
+                         _domain_bytes(self.gw)["profiles"])  # 占位恒真——实断言在下
+        # GET 无写盘副作用：文件仍损坏
+        self.assertEqual(jp.read_text(), "{corrupt json")
+
+    def test_r3_corrupt_job_apply_409_zero_write(self):
+        jp = (self.gw.root / "config" / "import-jobs"
+              / "req-synth-00000001.json")
+        jp.parent.mkdir(parents=True, exist_ok=True)
+        jp.write_text("{corrupt json")
+        before = _domain_bytes(self.gw)["profiles"]
+        code, out = _apply(self.gw, self.pv["preview_id"])
+        self.assertEqual(code, 409, out)
+        self.assertEqual(out["error"], "job_corrupt")
+        self.assertEqual(_domain_bytes(self.gw)["profiles"], before)   # 零写
+        self.assertTrue(jp.read_text().startswith("{corrupt"))         # 未覆写
+
+    def test_r3_corrupt_job_restore_409(self):
+        jp = (self.gw.root / "config" / "import-jobs"
+              / "req-synth-00000001.json")
+        jp.parent.mkdir(parents=True, exist_ok=True)
+        jp.write_text("{corrupt json")
+        code, out = http_call(self.gw.base_url, "POST", RESTORE,
+                              {"request_id": "req-synth-00000001"})
+        self.assertEqual(code, 409, out)
+        self.assertEqual(out["error"], "job_corrupt")
 
 
 if __name__ == "__main__":

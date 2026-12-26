@@ -1103,8 +1103,11 @@ def preview_compute(parsed, file_sha256, *, meta, integrity, local_profiles,
 # （_atomic_write 0600，M5①）；断线判定只比 profiles 域（M5②）。
 
 _IMPORT_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
-_IMPORT_JOB_TERMINAL = {"succeeded", "failed", "cancelled", "done",
-                        "applied", "restored", "failed_no_write"}
+# R2（整体层实现票）：维护判据终态集合与 upgrade_jobs_view._TERMINAL 同源
+#（自造集合缺 failed_precheck/recovery_required/rolled_back → 历史终态 job
+# 被误判维护中=永久 503）。导入任务自身态（applied/restored/failed_no_write/
+# written_unverified/pending_reconcile）不在 upgrade-jobs 目录，不进本集合。
+from .upgrade_jobs_view import _TERMINAL as _UPGRADE_JOB_TERMINAL  # noqa: E402
 
 
 def _import_jobs_dir(root) -> "object":
@@ -1116,14 +1119,17 @@ def _job_path(root, request_id: str):
     return _import_jobs_dir(root) / f"{request_id}.json"
 
 
-def _read_job(root, request_id: str):
+def _read_job(root, request_id: str) -> tuple[dict | None, bool]:
+    """读任务记录。返回 (record, corrupt)——R3（整体层实现票）：文件存在但
+    解析失败=corrupt（≠不存在）：status 报 pending_reconcile（fail-safe 不
+    覆写）、apply/restore 409 零写（幂等闸不得被坏记录绕过）。"""
     p = _job_path(root, request_id)
     if not p.exists():
-        return None
+        return None, False
     try:
-        return config._read_json(p)
-    except Exception:  # noqa: BLE001 — 损坏记录按 unknown 处理不炸端点
-        return None
+        return config._read_json(p), False
+    except Exception:  # noqa: BLE001 — 损坏可诊断不炸端点
+        return None, True
 
 
 def _maintenance_pending(root) -> bool:
@@ -1136,7 +1142,7 @@ def _maintenance_pending(root) -> bool:
             data = config._read_json(jf)
         except Exception:  # noqa: BLE001
             continue
-        if isinstance(data, dict) and data.get("state") not in _IMPORT_JOB_TERMINAL:
+        if isinstance(data, dict) and data.get("state") not in _UPGRADE_JOB_TERMINAL:
             return True
     return False
 
@@ -1174,7 +1180,10 @@ def check_snapshot_coverage(root, name: str) -> tuple[bool, str]:
     except Exception:  # noqa: BLE001
         return False, "backup_unavailable"
     for d in sorted(live):
-        if meta.get("revisions", {}).get(d) != config_read_rev(root, d):
+        meta_rev = meta.get("revisions", {}).get(d)
+        # 快照器 _READERS 未登记的域（如 pools）metadata 无条目——不据此拒
+        #（该域基线一致性由 apply 四元组 digest 实读核对兜底）；有条目则必须吻合。
+        if meta_rev is not None and meta_rev != config_read_rev(root, d):
             return False, "backup_unavailable"
     view = config.read_profiles(root)
     profiles = view.get("profiles") or {}
@@ -1235,8 +1244,11 @@ def apply_request(root, payload, *, store):
     if not isinstance(preview_id, str) or not preview_id:
         return 400, {"error": "invalid_request", "issues": ["preview_id 缺失"]}
 
-    # ---- 锁内第一步：幂等回执（M1/N1）----
-    job = _read_job(root, request_id)
+    # ---- 锁内第一步：幂等回执（M1/N1；R3 损坏记录先拦）----
+    job, corrupt = _read_job(root, request_id)
+    if corrupt:
+        return 409, {"error": "job_corrupt",
+                     "issues": ["任务记录损坏——换新 request_id 并人工核对 config/import-jobs/"]}
     if job is not None:
         state = job.get("state")
         if state in ("applied", "restored"):
@@ -1312,7 +1324,7 @@ def apply_request(root, payload, *, store):
     try:
         new_rev = config.write_profiles(root, target_profiles, expected_revision=before_rev)
     except config.RevisionConflict:
-        _write_job(root, request_id, {**_read_job(root, request_id),
+        _write_job(root, request_id, {**(_read_job(root, request_id)[0] or {}),
                                       "state": "failed_no_write"})
         return 409, {"error": "revision_conflict",
                      "issues": ["基线 revision 已变化（并发写）——请重新预览"]}
@@ -1333,13 +1345,13 @@ def apply_request(root, payload, *, store):
         "note": "导入条目均为禁用态（enabled=false），待本机配置 ingress/凭据/启用后再启用——本端点不自动启用",
     }
     if drift:
-        _write_job(root, request_id, {**_read_job(root, request_id),
+        _write_job(root, request_id, {**(_read_job(root, request_id)[0] or {}),
                                       "state": "written_unverified", "receipt": receipt})
         store.consume(preview_id)   # CAS 已执行——消费标记置位（N1）
         return 409, {"error": "post_write_drift",
                      "issues": ["写入后核对漂移——请人工核对（status 端点可查）"]}
 
-    final = _read_job(root, request_id)
+    final = _read_job(root, request_id)[0] or {}
     final["state"] = "applied"
     final["after"] = {"profiles": {"revision": new_rev,
                                    "digest": after["digests"]["profiles"]},
@@ -1357,7 +1369,11 @@ def status_request(root, request_id: str):
     """断线判定（M5②只比 profiles 域）：盘上 pending 按规则现算。"""
     if not isinstance(request_id, str) or not _IMPORT_REQUEST_ID_RE.fullmatch(request_id):
         return 400, {"error": "invalid_request", "issues": ["request_id 非法"]}
-    job = _read_job(root, request_id)
+    job, corrupt = _read_job(root, request_id)
+    if corrupt:
+        # R3：损坏记录 fail-safe——报 pending_reconcile 且**不覆写盘**（GET 无副作用）
+        return 200, {"request_id": request_id, "state": "pending_reconcile",
+                     "applied": False}
     if job is None:
         return 200, {"request_id": request_id, "state": "unknown", "applied": False}
     state = job.get("state")
@@ -1372,14 +1388,10 @@ def status_request(root, request_id: str):
             state = "applied"
         else:
             state = "pending_reconcile"   # 禁自动重放——人工核对
-        if state != "pending":
-            job = {**job, "state": state}
-            _write_job(root, request_id, job)
+        # 现算结果仅在响应中呈现，GET 不写盘（非阻断②：写盘语义归 apply/restore）
     return 200, {"request_id": request_id, "state": state,
                  "applied": state in ("applied", "restored"),
-                 "revisions": (job.get("receipt") or {}).get("revisions")
-                 or job.get("after") and {k: v.get("revision") if isinstance(v, dict) else v
-                                          for k, v in job["after"].items()}}
+                 "receipt": job.get("receipt")}
 
 
 def restore_request(root, payload):
@@ -1389,7 +1401,10 @@ def restore_request(root, payload):
     request_id = payload.get("request_id")
     if not isinstance(request_id, str) or not _IMPORT_REQUEST_ID_RE.fullmatch(request_id):
         return 400, {"error": "invalid_request", "issues": ["request_id 非法"]}
-    job = _read_job(root, request_id)
+    job, corrupt = _read_job(root, request_id)
+    if corrupt:
+        return 409, {"error": "job_corrupt",
+                     "issues": ["任务记录损坏——禁止自动恢复，请人工核对"]}
     if job is None:
         return 404, {"error": "not_found", "issues": ["无此导入任务记录"]}
     # M4①：restored 幂等短路第一分支
@@ -1419,7 +1434,11 @@ def restore_request(root, payload):
     if not before_p.exists():
         return 409, {"error": "recoverable_missing",
                      "issues": ["应用前恢复点文件缺失——请人工核对"]}
-    before = config._read_json(before_p)
+    try:
+        before = config._read_json(before_p)
+    except Exception:  # noqa: BLE001 — 非阻断④：恢复点文件损坏兜 409 零写
+        return 409, {"error": "recoverable_missing",
+                     "issues": ["应用前恢复点文件损坏——请人工核对"]}
     try:
         new_rev = config.write_profiles(root, before["profiles"],
                                         expected_revision=cur["revisions"]["profiles"])

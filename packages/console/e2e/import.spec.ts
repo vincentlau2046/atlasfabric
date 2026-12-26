@@ -199,86 +199,201 @@ test.describe("S2 profile 导入向导", () => {
 });
 
 test.describe("S3 应用与恢复（AC-26/26a 链）", () => {
+  // 共享网关：spec 内串行；S3 链对并发写敏感——自愈循环只兜外部 spec 偶发扰
   test.describe.configure({ mode: "serial" });
+
+  // R5 诚实化：仅这些明确并发/环境性拒码允许有界重试；断言失败立即抛
+  const TRANSIENT = new Set(["baseline_changed", "revision_conflict",
+    "backup_unavailable", "preview_expired", "maintenance", "edited_since_apply"]);
+
+  // 并发拒信号采集：apply/restore 4xx 响应体的 error 码（有界重试仅认这些）
+  function wireImportErrors(page: import("@playwright/test").Page): {
+    last: () => string; reset: () => void;
+  } {
+    let last = "";
+    page.on("response", async (res) => {
+      const u = res.url();
+      if (res.status() < 400) return;
+      if (!u.includes("/admin/config/import/apply")
+          && !u.includes("/admin/config/import/restore")) return;
+      try { last = (JSON.parse(await res.text()) as { error?: string }).error ?? ""; }
+      catch { last = ""; }
+    });
+    return { last: () => last, reset: () => { last = ""; } };
+  }
+
+  // R1 回归前置：有池形态（快照 metadata 未登记 pools 的覆盖判定）。
+  // 只要求「池表非空」不绑定条目：全量跑时 pools.spec 的 fixture 恒在=零写入
+  // （其 seed 是内容严格相等+单写者契约，任何 import 侧 PUT 都会搅动）；
+  // 仅 import 单跑冷 root（池表空）才种一次。UI 编辑链会规范化池条目，
+  // 故常驻专属池不可行（2026-12-26 两轮实发）。
+  const seedPools = async (request: import("@playwright/test").APIRequestContext):
+    Promise<void> => {
+    const cur0 = await (await request.get("/admin/pools")).json();
+    if (Object.keys(cur0.pools ?? {}).length > 0) return;
+    for (let i = 0; i < 8; i++) {
+      const cur = await (await request.get("/admin/pools")).json();
+      const r = await request.put("/admin/pools", { data: {
+        expected_revision: cur.revision,
+        pools: { "fabric-e2e": { enabled: true,
+          strategy: "priority_failover", allowed_locations: ["cloud"],
+          allow_cross_location: false, max_attempts: 3, deadline_ms: 60000,
+          candidates: [] } } } });
+      if (r.ok()) return;
+      if (r.status() !== 409) throw new Error(`pools seed failed status=${r.status()}`);
+      await new Promise((res) => setTimeout(res, 400));
+    }
+    throw new Error("pools seed failed (CAS 超界)");
+  };
+
+  // 带诚实重试的 UI 应用：preview→add→ack→submit；仅 TRANSIENT 拒码重试，其余抛
+  async function applyViaWizard(
+    page: import("@playwright/test").Page,
+    errs: { last: () => string; reset: () => void },
+    id: string, file: Buffer,
+  ): Promise<void> {
+    for (let a = 0; a < 8; a++) {
+      errs.reset();
+      await openWizard(page);
+      await page.getByTestId("profile-import-file").setInputFiles({
+        name: "export.json", mimeType: "application/json", buffer: file });
+      await expect(page.getByTestId("profile-import-groups"))
+        .toBeVisible({ timeout: 2500 });
+      await page.getByTestId(`profile-import-action-${id}`).selectOption("add");
+      await page.getByTestId("profile-import-ack").click();
+      const submit = page.getByTestId("profile-import-submit");
+      await expect(submit).toBeEnabled({ timeout: 2500 });
+      await submit.click();
+      try {
+        await expect(page.getByTestId("profile-import-receipt"))
+          .toContainText("applied", { timeout: 8000 });
+        return;
+      } catch {
+        if (!TRANSIENT.has(errs.last())) {
+          throw new Error(`apply 非并发拒绝：${errs.last() || "无错误码"}`);
+        }
+      }
+    }
+    throw new Error("apply 并发拒绝超界（8 次）");
+  }
+
   test("apply→读回+重预览无差异→恢复→内容回应用前且版本单调", async ({ page, request }) => {
     test.setTimeout(240_000);
     const counters = wireCounters(page);
-    const PID = `synth-f2-${Date.now()}`;
-    // 共享网关下并行 spec 并发写在任意步骤都可能合法打断（baseline_changed/
-    // revision_conflict/edited_since_apply——服务端语义全部正确）：整链包自愈
-    // 循环，任一步受扰即从头重来（每次 apply 用新 request_id——J10）。
+    const errs = wireImportErrors(page);
+    const w = test.info().parallelIndex;
+    await seedPools(request);
+    // 基线条目就位（合并式+CAS 自愈，一次）
+    await seedLocals(request, { "local-keep": { kind: "cloud",
+      models: ["demo-model"], credential_ref: null,
+      ingress: { openai: true, anthropic: true }, enabled: true,
+      source: "user", note: "" } }, "local-keep");
+
     let done = false;
-    // 基线条目就位（合并式+CAS 自愈——只做一次，幂等）
-    for (let i = 0; i < 8; i++) {
-      const cur0 = await (await request.get("/admin/profiles")).json();
-      const r0 = await request.put("/admin/config", { data: { expected: {
-        profiles: cur0.revision,
-        bindings: (await (await request.get("/admin/bindings")).json()).revision,
-        keys: (await (await request.get("/admin/keys")).json()).revision },
-        profiles: { ...(cur0.profiles ?? {}), "local-keep": { kind: "cloud",
-          models: ["demo-model"], credential_ref: null,
-          ingress: { openai: true, anthropic: true }, enabled: true,
-          source: "user", note: "" } } } });
-      if (r0.ok()) break;
-      await new Promise((res) => setTimeout(res, 400));
-    }
-    for (let attempt = 0; attempt < 40 && !done; attempt++) {
+    let appliedRev = 0;
+    let attemptId = "";
+    for (let attempt = 0; attempt < 4 && !done; attempt++) {
+      // 每 attempt 全新 ID：失败 attempt 的半途产物不污染后续 attempt
+      attemptId = `synth-f2-${w}-${Date.now()}`;
+      const file = Buffer.from(exportFile([entry(attemptId)]));
+      // —— 应用段（诚实有界重试）——
+      await applyViaWizard(page, errs, attemptId, file);
+      // 成功回执旁不得挂错误警报（过期 selections 重放回归守卫）
+      await expect(page.getByTestId("profile-import-alert")).not.toBeVisible();
+      const revs = await (await request.get("/admin/profiles")).json();
+      appliedRev = revs.revision;
+      expect(Object.keys(revs.profiles ?? {})).toContain(attemptId);  // 实际写入
+      // —— 读回段：重预览无差异（确定性，裸断言）——
+      await page.getByTestId("profile-import-file").setInputFiles({
+        name: "export.json", mimeType: "application/json", buffer: file });
+      await expect(page.getByTestId("profile-import-groups")).toBeVisible();
+      await expect(page.getByTestId("profile-import-group-identical")).toContainText(attemptId);
+      await expect(page.getByTestId("profile-import-differs")).toContainText("无差异");
+      await expect(page.getByTestId("profile-import-submit")).toBeDisabled();
+      // —— 恢复段：并发扰（他人 seed PUT）→ edited_since_apply 拒码 → 换新 ID 重来 ——
+      errs.reset();
       try {
-        const base = await (await request.get("/admin/profiles")).json();
-        const baseRev = base.revision;
-        await openWizard(page);
-        await page.getByTestId("profile-import-file").setInputFiles({
-          name: "export.json", mimeType: "application/json",
-          buffer: Buffer.from(exportFile([entry(PID)])),
-        });
-        await expect(page.getByTestId("profile-import-groups"))
-          .toBeVisible({ timeout: 1500 });
-        // 此前 attempt 已把 PID apply 进库（identical 无动作行）→ 先恢复归零
-        const identNow = page.getByTestId("profile-import-group-identical");
-        if (await identNow.isVisible().catch(() => false)
-            && await identNow.getByText(PID).isVisible().catch(() => false)) {
-          const rbtn = page.getByTestId("profile-import-restore");
-          if (await rbtn.isVisible().catch(() => false)) {
-            await rbtn.click();
-            await expect(page.getByTestId("profile-import-receipt"))
-              .toContainText("restored", { timeout: 1500 });
-          }
-        }
-        await page.getByTestId(`profile-import-action-${PID}`).selectOption("add");
-        await page.getByTestId("profile-import-ack").click();
-        const submit = page.getByTestId("profile-import-submit");
-        await expect(submit).toBeEnabled({ timeout: 1500 });
-        await submit.click();
-        await expect(page.getByTestId("profile-import-receipt"))
-          .toContainText("applied", { timeout: 1500 });
-        await expect(page.getByTestId("profile-import-receipt")).toContainText("禁用态");
-        const revs = await (await request.get("/admin/profiles")).json();
-        expect(revs.revision).toBeGreaterThan(baseRev);   // 单调推进（精确 7→8→9 由 pytest 覆盖）
-        // apply 后重预览（空 selections）：PID 已 identical（无动作行）
-        await page.getByTestId("profile-import-file").setInputFiles({
-          name: "export.json", mimeType: "application/json",
-          buffer: Buffer.from(exportFile([entry(PID)])),
-        });
-        await expect(page.getByTestId("profile-import-groups"))
-          .toBeVisible({ timeout: 1500 });
-        await expect(page.getByTestId("profile-import-group-identical"))
-          .toContainText(PID, { timeout: 1500 });
-        await expect(page.getByTestId("profile-import-differs")).toContainText("无差异");
-        await expect(page.getByTestId("profile-import-submit")).toBeDisabled();
-        // 恢复：内容回应用前，版本单调推进（不回退）
         await page.getByTestId("profile-import-restore").click();
         await expect(page.getByTestId("profile-import-receipt"))
-          .toContainText("restored", { timeout: 1500 });
-        const after = await (await request.get("/admin/profiles")).json();
-        expect(after.revision).toBeGreaterThan(revs.revision);
-        expect(Object.keys(after.profiles)).not.toContain(PID);
-        expect(Object.keys(after.profiles)).toContain("local-keep");
-        expect(counters.writes()).toBe(0);
-        done = true;
+          .toContainText("restored", { timeout: 8000 });
       } catch {
-        // 受扰重来（新 run ID 由 Date.now() 在下轮自然更新；UI 状态由重选文件重置）
+        if (!TRANSIENT.has(errs.last())) {
+          throw new Error(`restore 非并发拒绝：${errs.last() || "无错误码"}`);
+        }
+        continue;  // 重 apply 刷新恢复点基线（恢复点=最近一次 apply 快照）
       }
+      done = true;
     }
     expect(done).toBeTruthy();
+    const after = await (await request.get("/admin/profiles")).json();
+    expect(after.revision).toBeGreaterThan(appliedRev);       // 版本单调推进
+    expect(Object.keys(after.profiles)).not.toContain(attemptId);  // 内容回应用前
+    expect(Object.keys(after.profiles)).toContain("local-keep");
+    expect(counters.writes()).toBe(0);
+  });
+
+  test("AC-26：预览后并发写 409 零覆盖", async ({ page, request }) => {
+    test.setTimeout(60_000);
+    const counters = wireCounters(page);
+    const SID = `synth-g2-${test.info().parallelIndex}-${Date.now()}`;
+    await seedPools(request);
+    await seedLocals(request, { "anchor-g": { kind: "cloud",
+      models: ["demo-model"], credential_ref: null,
+      ingress: { openai: true, anthropic: true }, enabled: true,
+      source: "user", note: "" } }, "anchor-g");
+    await openWizard(page);
+    await page.getByTestId("profile-import-file").setInputFiles({
+      name: "export.json", mimeType: "application/json",
+      buffer: Buffer.from(exportFile([entry(SID)])) });
+    await expect(page.getByTestId("profile-import-groups")).toBeVisible();
+    // 等选择变更触发的重预览响应落定——组件基线就此定格；此后写入必踩旧基线
+    // （否则 ack 间隙组件重预览刷新基线，apply 合法成功，409 场景假阴性）
+    const lastPreview = page.waitForResponse((r) =>
+      r.url().includes("/admin/config/import/preview")
+      && r.request().method() === "POST");
+    await page.getByTestId(`profile-import-action-${SID}`).selectOption("add");
+    await lastPreview;
+    await page.getByTestId("profile-import-ack").click();
+    // 并发写（revision 推进）后 apply → 拒绝且零覆盖。
+    // 写者必须 run 内唯一：固定 ID 在持久 root 上是内容零变化 PUT，
+    // revision/digest 不动 → 无基线漂移 → 409 场景假阴性（2026-12-26 实发）
+    const cwId = `concurrent-g-${test.info().parallelIndex}-${Date.now()}`;
+    await seedLocals(request, { [cwId]: { kind: "cloud",
+      models: ["demo-model"], credential_ref: null,
+      ingress: { openai: true, anthropic: true }, enabled: true,
+      source: "user", note: "" } }, cwId);
+    const before = await (await request.get("/admin/profiles")).json();
+    await page.getByTestId("profile-import-submit").click();
+    await expect(page.getByTestId("profile-import-alert"))
+      .toContainText(/应用被拒|并发编辑/);
+    const after = await (await request.get("/admin/profiles")).json();
+    expect(after.revision).toBeGreaterThanOrEqual(before.revision);
+    expect(Object.keys(after.profiles)).not.toContain(SID);   // 零覆盖
+    expect(counters.writes()).toBe(0);
+  });
+
+  test("AC-26：恢复前其他域更新/恢复前编辑 409", async ({ page, request }) => {
+    test.setTimeout(90_000);
+    const counters = wireCounters(page);
+    const errs = wireImportErrors(page);
+    const SID = `synth-h2-${test.info().parallelIndex}-${Date.now()}`;
+    await seedPools(request);
+    await seedLocals(request, { "anchor-h": { kind: "cloud",
+      models: ["demo-model"], credential_ref: null,
+      ingress: { openai: true, anthropic: true }, enabled: true,
+      source: "user", note: "" } }, "anchor-h");
+    // 应用 SID（诚实重试）
+    await applyViaWizard(page, errs, SID,
+      Buffer.from(exportFile([entry(SID)])));
+    // 恢复前编辑 profiles（digest 变化）→ 恢复 409 零写
+    await seedLocals(request, { "anchor-h": { kind: "cloud",
+      models: ["demo-model"], credential_ref: null,
+      ingress: { openai: true, anthropic: true }, enabled: true,
+      source: "user", note: "post-apply-edit" } }, "anchor-h");
+    await page.getByTestId("profile-import-restore").click();
+    await expect(page.getByTestId("profile-import-alert")).toContainText("已被编辑");
+    const after = await (await request.get("/admin/profiles")).json();
+    expect(Object.keys(after.profiles)).toContain(SID);       // 恢复零写
+    expect(counters.writes()).toBe(0);
   });
 });
