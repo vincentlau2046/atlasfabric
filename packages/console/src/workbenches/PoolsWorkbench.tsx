@@ -195,16 +195,17 @@ export function PoolsWorkbench() {
   const directoryPick = useRef<string | null>(null);
   const openedLink = useRef<string | null>(null);
 
-
   const [drawerPool, setDrawerPool] = useState<string | null>(null);
   const listTitleRef = useRef<HTMLHeadingElement | null>(null);
-  // W2 续件②（判据表 status 行）：抽屉关闭后焦点回触发钮；原行消失（被筛
-  // 选/删除）时恢复落空 → 兜底聚焦列表标题（不落 body）。
+  const drawerOpen = drawerPool !== null || editing !== null;
+  const wasDrawerOpen = useRef(false);
+  // If the original trigger disappears while the drawer is open, return focus to the directory.
   useEffect(() => {
-    if (drawerPool === null && document.activeElement === document.body) {
+    if (wasDrawerOpen.current && !drawerOpen && document.activeElement === document.body) {
       listTitleRef.current?.focus();
     }
-  }, [drawerPool]);
+    wasDrawerOpen.current = drawerOpen;
+  }, [drawerOpen]);
   const [verdict, setVerdict] = useState<PoolsMutationVerdict | null>(null);
   const [dryruns, setDryruns] = useState<Record<string, (DryRunResult | null)[]> | null>(null);
   // 0.1.29 F03：默认展开完整配置队列 + 一键可服务清单（发现接口不替代队列）
@@ -280,16 +281,8 @@ export function PoolsWorkbench() {
     openedLink.current = focusedPool;
     const fromDirectory = directoryPick.current === focusedPool;
     directoryPick.current = null;
-    if (!fromDirectory) {
-      setQueueClosed((previous) => {
-        if (!previous.has(focusedPool)) return previous;
-        const next = new Set(previous);
-        next.delete(focusedPool);
-        return next;
-      });
-    }
-    if (!fromDirectory || window.innerWidth <= 900) element.focus();
-  }, [focusedPool, focusVisible]);
+    if (!drawerOpen && (!fromDirectory || window.innerWidth <= 900)) element.focus();
+  }, [drawerOpen, focusedPool, focusVisible]);
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["af-pools"] });
@@ -313,7 +306,11 @@ export function PoolsWorkbench() {
         setEditing(null);
         setVerdict(null);
         setSearch("");
-        patchFace({ health: undefined, pool: undefined });
+        // Saving may clear filters that hide the edited pool. Keep its detail and let the
+        // drawer restore focus to the original edit button.
+        const editedPool = editing.draft.isNew ? undefined : name;
+        if (editedPool) openedLink.current = editedPool;
+        patchFace({ health: undefined, pool: editedPool });
         refresh();
       } else if (result.kind === "conflict") {
         setEditError("其他设备更新了配置。请记录当前修改，关闭后重新编辑。");
@@ -437,7 +434,7 @@ export function PoolsWorkbench() {
     const existingKeys = new Set(pool.candidates.map(candidateLabel));
 
     return (
-      <div className="wb-master-detail wb-pool-detail" id="pools-detail" role="region"
+      <div key={name} className="wb-master-detail wb-pool-detail" id="pools-detail" role="region"
         aria-labelledby="pools-detail-title" tabIndex={-1} ref={detailRef}
         data-focused={focusedPool === name} data-testid={`sb-row-${name}`}>
         <header className="wb-detail-heading wb-pool-heading">

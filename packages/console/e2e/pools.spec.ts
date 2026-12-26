@@ -163,16 +163,17 @@ test.describe("0.1.34 池页 F03 语义修（默认态/记忆/布局三独立）
   test("F03b 记忆：折叠 → 刷新 → 记忆保持（warm 态红转特性回归钉）", async ({ page }) => {
     await page.goto("/");
     await page.getByTestId("nav-pools").click();
-    const disc = page.getByTestId("sb-queue-fabric-edit");
+    await page.getByTestId("pools-item-fabric-web").click();
+    const disc = page.getByTestId("sb-queue-fabric-web");
     await expect(disc).toHaveAttribute("aria-expanded", "true");
     await disc.click();
     await expect(disc).toHaveAttribute("aria-expanded", "false");
     await page.reload();
-    await expect(page.getByTestId("sb-queue-fabric-edit")).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("sb-queue-out-fabric-edit")).toBeHidden();
+    await expect(page.getByTestId("sb-queue-fabric-web")).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("sb-queue-out-fabric-web")).toBeHidden();
     // 再展开一次：用户操作即时生效（记忆覆盖写回）
-    await page.getByTestId("sb-queue-fabric-edit").click();
-    await expect(page.getByTestId("sb-queue-out-fabric-edit")).toBeVisible();
+    await page.getByTestId("sb-queue-fabric-web").click();
+    await expect(page.getByTestId("sb-queue-out-fabric-web")).toBeVisible();
   });
 
   test("F03c 布局：目录与详情桌面并栏、窄屏堆叠，勾选独立", async ({ page }) => {

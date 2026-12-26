@@ -2,7 +2,7 @@
  * 批量切本地云端/行内启停）+ 行内 1 次点击切主力（候选=池内∪全量目录，CAS
  * PUT）+ 降级琥珀提示 + 右侧编排抽屉（双入口复制/预设/调序增删/三协议
  * dry-run）。 */
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -93,7 +93,7 @@ function poolsStatus(degradedB = true) {
 
 function renderBench() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={qc}><PoolsWorkbench /></QueryClientProvider>);
+  return { ...render(<QueryClientProvider client={qc}><PoolsWorkbench /></QueryClientProvider>), qc };
 }
 
 describe("Q10 T1 空池删除（工作台流）", () => {
@@ -495,6 +495,51 @@ it("目录默认选中第一个池，切换时只显示选中池的详情，批�
   expect(screen.getByTestId("sb-check-fabric-b")).toBeChecked();
   expect(screen.getByTestId("sb-row-fabric-b")).toBeVisible();
   expect(screen.queryByTestId("sb-row-fabric-a")).not.toBeInTheDocument();
+});
+
+it("保存非首个池时保留详情选择，并将焦点还给该池的编辑按钮", async () => {
+  stubBase();
+  const user = userEvent.setup();
+  renderBench();
+  await user.click(await screen.findByTestId("pools-item-fabric-b"));
+  const edit = within(screen.getByTestId("sb-row-fabric-b")).getByRole("button", { name: "编辑模型池" });
+  await user.click(edit);
+  await user.click(screen.getByTestId("poledit-enabled"));
+  await user.click(screen.getByTestId("poledit-save"));
+  await waitFor(() => expect(screen.queryByTestId("poledit-save")).not.toBeInTheDocument());
+  expect(screen.getByTestId("pools-item-fabric-b")).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByTestId("sb-row-fabric-b")).toBeVisible();
+  expect(edit).toHaveFocus();
+});
+
+it("轮询筛掉原池后，关闭测试抽屉会把焦点还给池目录", async () => {
+  stubBase({ status: poolsStatus(false) });
+  const user = userEvent.setup();
+  const { qc } = renderBench();
+  await screen.findByTestId("pools-item-fabric-a");
+  await user.selectOptions(screen.getByTestId("sb-health-filter"), "available");
+  await user.click(await screen.findByTestId("pools-item-fabric-b"));
+  const trigger = screen.getByTestId("sb-orchestrate-fabric-b");
+  await user.click(trigger);
+
+  act(() => qc.setQueryData(["af-pools-status"], poolsStatus(true)));
+  expect(screen.queryByTestId("pools-item-fabric-b")).not.toBeInTheDocument();
+  expect(screen.getByTestId("sb-row-fabric-a")).toBeVisible();
+  await user.keyboard("{Escape}");
+  expect(screen.getByTestId("pools-list-title")).toHaveFocus();
+});
+
+it("刷新显式选中的池时保留候选队列折叠偏好", async () => {
+  stubBase();
+  const user = userEvent.setup();
+  const view = renderBench();
+  await user.click(await screen.findByTestId("pools-item-fabric-b"));
+  await user.click(screen.getByTestId("sb-queue-fabric-b"));
+  expect(screen.getByTestId("sb-queue-fabric-b")).toHaveAttribute("aria-expanded", "false");
+  view.unmount();
+  renderBench();
+  expect(await screen.findByTestId("sb-queue-fabric-b")).toHaveAttribute("aria-expanded", "false");
+  await user.click(screen.getByTestId("sb-queue-fabric-b"));
 });
 
 it("当前池的候选队列可折叠并保留首选，重载记忆", async () => {

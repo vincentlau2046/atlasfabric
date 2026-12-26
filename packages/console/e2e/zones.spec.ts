@@ -171,7 +171,7 @@ test("总览从备选冷却定位具体池，主力直达与候选异常可同�
     json: { pools: { "fabric-focus": {
       openai: { chosen: { id: "first" }, error: null, decisions: [], compatible_count: 1 },
       health: {
-        observed_at: Date.now(),
+        observed_at: Math.floor(Date.now() / 1000),
         summary: { openai: { available: 1, total: 2, exclusions: { cooldown: 1 } } },
         candidates: {
           second: { state: "cooling", scope: "target", remaining_ms: 60000, probe_in_flight: false },
