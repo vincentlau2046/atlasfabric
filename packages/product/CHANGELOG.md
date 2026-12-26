@@ -2,6 +2,16 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.66（2026-12-26）（S3 应用与恢复）
+
+### 新增
+- **导入应用/恢复/状态端点（`POST /admin/config/import/apply|restore`、
+  `GET /admin/config/import/status`，#242）**：预览消费式应用（幂等回执/
+  维护与快照门禁/写后核对）、`<id>.before.json` 固定恢复点（0600）、恢复
+  前编辑 409 零写、断线 status 核验、损坏记录 `job_corrupt` fail-safe。
+- 控制台导入向导应用链：request_id 发前持久化、status 核验找回（真实计数）、
+  写后过期 selections 清空（无假警报）。
+
 ## 0.1.65（2026-12-26）（S2 差异预览）
 
 ### 新增
