@@ -127,6 +127,12 @@ export function PoolHealthStrip({ name, health, statusError, dataUpdatedAt }: {
 }
 
 const collapsedKey = "atlasfabric.pools.collapsed.v1";
+// A status link should reveal the queue. A history entry where the user has
+// already selected a pool or changed its queue should honor the saved view.
+function rememberPoolView(name: string) {
+  history.replaceState({ ...history.state, afPoolView: name }, "");
+}
+
 function readCollapsed(): Set<string> {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(collapsedKey) ?? "[]");
@@ -232,6 +238,7 @@ export function PoolsWorkbench() {
     const next = new Set(queueClosed);
     if (open) next.delete(name); else next.add(name);
     setQueueClosed(next);
+    if (focusedPool === name && hashPath === "#/pools") rememberPoolView(name);
     try { localStorage.setItem(collapsedKey, JSON.stringify([...next])); }
     catch { /* Keep in-memory state when storage is blocked. */ }
   };
@@ -281,6 +288,14 @@ export function PoolsWorkbench() {
     openedLink.current = focusedPool;
     const fromDirectory = directoryPick.current === focusedPool;
     directoryPick.current = null;
+    if (!fromDirectory && history.state?.afPoolView !== focusedPool) {
+      setQueueClosed((previous) => {
+        if (!previous.has(focusedPool)) return previous;
+        const next = new Set(previous);
+        next.delete(focusedPool);
+        return next;
+      });
+    }
     if (!drawerOpen && (!fromDirectory || window.innerWidth <= 900)) element.focus();
   }, [drawerOpen, focusedPool, focusVisible]);
 
@@ -311,6 +326,7 @@ export function PoolsWorkbench() {
         const editedPool = editing.draft.isNew ? undefined : name;
         if (editedPool) openedLink.current = editedPool;
         patchFace({ health: undefined, pool: editedPool });
+        if (editedPool && window.location.hash.split("?")[0] === "#/pools") rememberPoolView(editedPool);
         refresh();
       } else if (result.kind === "conflict") {
         setEditError("其他设备更新了配置。请记录当前修改，关闭后重新编辑。");
@@ -692,6 +708,7 @@ export function PoolsWorkbench() {
                         }
                         directoryPick.current = name;
                         patchFace({ pool: name });
+                        rememberPoolView(name);
                       }}>
                       <span className="af-md__title">{name}</span>
                       <span className="wb-badges">
