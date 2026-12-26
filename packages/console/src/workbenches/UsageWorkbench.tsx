@@ -103,7 +103,7 @@ export function UsageWorkbench() {
     window: ["24h", "day", "month"],
     cost_window: ["24h", "7d", "30d"],
     outcome: ["all", "failed"],   // W2-1（:41 首批示例值域；failed=既有 error 面）
-  });
+  }, "usage");
   const win: UsageWindow = (face.window ?? "24h") as UsageWindow;
   const costWin: CostWindowName = (face.cost_window ?? "24h") as CostWindowName;
   const setWin = (w: UsageWindow) => patchFace({ window: w });

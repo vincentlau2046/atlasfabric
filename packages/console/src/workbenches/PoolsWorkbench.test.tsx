@@ -5,8 +5,10 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PoolsWorkbench } from "./PoolsWorkbench";
+
+beforeEach(() => window.history.replaceState(null, "", "#/pools"));
 
 afterEach(() => {
   vi.unstubAllGlobals();

@@ -162,6 +162,18 @@ describe("W1 useFaceQuery（Mac 终审钉 N1）", () => {
   const FACE = { window: ["24h", "day", "month"] as const,
                  cost_window: ["24h", "7d", "30d"] as const };
 
+  it("守卫等待期间保留来源筛选，且不改写目标历史项", () => {
+    window.history.replaceState(null, "", "#/usage?cost_window=7d");
+    const { result } = renderHook(() => useFaceQuery(FACE, "usage"));
+    act(() => {
+      window.history.replaceState(null, "", "#/pools?pool=fabric-a");
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      result.current[1]({ cost_window: "30d" });
+    });
+    expect(window.location.hash).toBe("#/pools?pool=fabric-a");
+    expect(result.current[0].cost_window).toBe("7d");
+  });
+
   it("非法值回默认并清理地址（不残留）", () => {
     window.location.hash = "#/usage?window=bogus";
     const { result } = renderHook(() => useFaceQuery(FACE));

@@ -201,4 +201,17 @@ test("总览从备选冷却定位具体池，主力直达与候选异常可同�
   await page.getByTestId("shell-leave-stay").click();
   await expect(page).toHaveURL(/#\/pools\?pool=fabric-other$/);
   await expect(page.getByTestId("poledit-enabled")).not.toBeChecked();
+
+  await page.getByTestId("poledit-cancel").click();
+  await page.goto("#/usage?cost_window=7d");
+  await expect(page.getByTestId("usage-cost-win-7d")).toBeVisible();
+  await page.getByTestId("nav-pools").click();
+  await row.getByRole("button", { name: "编辑模型池" }).click();
+  await page.getByTestId("poledit-enabled").uncheck();
+  await page.goBack();
+  await expect(page.getByTestId("shell-leave-guard")).toBeVisible();
+  await expect(page).toHaveURL(/#\/usage\?cost_window=7d$/);
+  await page.getByTestId("shell-leave-go").click();
+  await expect(page.getByTestId("usage-cost-win-7d")).toBeVisible();
+  await expect(page.getByTestId("usage-cost-win-7d")).toHaveAttribute("aria-pressed", "true");
 });

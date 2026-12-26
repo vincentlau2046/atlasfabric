@@ -4,9 +4,11 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTelemetryKey } from "./telemetryKey";
 import { UsageWorkbench } from "./UsageWorkbench";
+
+beforeEach(() => window.history.replaceState(null, "", "#/usage"));
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -341,6 +343,15 @@ describe("Q08 UsageWorkbench 四态", () => {
 });
 
 describe("C3 成本核对（FR-20，0.1.59）", () => {
+  it("成本深链打开对应可见分区", async () => {
+    window.history.replaceState(null, "", "#/usage?cost_window=7d");
+    stubAll({ costs: COSTS_FULL });
+    renderBench();
+    const week = await screen.findByTestId("usage-cost-win-7d");
+    expect(week).toBeVisible();
+    expect(week).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("display_enabled=true 渲染分币种金额/四态/分原因计数（合成数据）", async () => {
     stubAll({ costs: COSTS_FULL });
     renderBench();

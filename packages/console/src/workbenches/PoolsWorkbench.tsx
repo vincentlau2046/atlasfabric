@@ -187,7 +187,7 @@ export function PoolsWorkbench() {
   const [face, patchFace] = useFaceQuery({
     health: ["all", "available", "cooling", "candidate_issue", "disabled"],
     pool: pools ? names : requestedPool ? [requestedPool] : [],
-  });
+  }, "pools");
   const healthFilter = face.health ?? "all";
   const focusedPool = pools && requestedPool === face.pool && names.includes(face.pool) ? face.pool : null;
   const poolRows = useRef(new Map<string, HTMLDivElement>());
