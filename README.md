@@ -1,26 +1,43 @@
 # AtlasFabric
 
-**AtlasFabric — AI inference fabric frontend product line**（Atlas 家族前端产品：AI 推理底座的控制台与组件库）。
+AtlasFabric 是面向 Mac 和 Linux 的**有状态推理网关与控制台**。一个 npm 产品提供统一模型入口，连接本机模型、外部推理服务和云端模型。控制台包含网关总览、路由池组、本地推理、云端接入、用量观测和系统设置。
 
-Atlas 家族：[AtlasCode](https://www.npmjs.com/package/@atlaswork/atlascode)（Coding Agent）· AtlasWeb（统一 Web 平台）· **AtlasFabric**（AI 推理底座前端）· AtlasOffice（规划中）。
+AtlasFabric 在 [InferFabric](https://github.com/vincentlau2046/InferFabric) 的推理能力和使用习惯上演进，作为独立产品安装和运行。
 
-AtlasFabric 承接 [InferFabric](https://github.com/vincentlau2046/InferFabric)（本地 AI 工作站推理平台 + 有状态网关，NVIDIA Blackwell GPU）的控制台前端与可复用 UI 件：
+## 安装与启动
 
-- **console** — AtlasFabric 控制台（六区：网关总览 / 路由池组 / 本地推理 / 云端接入 / 用量观测 / 系统设置；npm 产品形态：网关+控制台一次安装启动），构建产物由网关静态伺服；
-- **@atlaswork/atlasfabric** — 设计 token、基础组件、数据层 hooks（发布到 npmjs，`0.1.x` patch-only）。
+使用 Node.js 22 或更新版本。当前产品支持 macOS Apple Silicon 和 Linux x86_64。
 
-## 状态
+```sh
+npm install -g @atlaswork/atlasfabric
+atlasfabric start
+atlasfabric status
+atlasfabric doctor
+```
 
-🚧 **bootstrap 阶段**：产品规划见 [InferFabric/steering/atlasfabric-plan.md](https://github.com/vincentlau2046/InferFabric/blob/main/steering/atlasfabric-plan.md)；P0 脚手架进行中。
+控制台默认在 [127.0.0.1:9200](http://127.0.0.1:9200/)，推理 API 的默认基址为 [127.0.0.1:9200/v1](http://127.0.0.1:9200/v1)。配置、凭据和运行记录默认位于 `~/.atlasfabric/`。Mac 和 Linux 各自管理本机资源。连接云端、外部端点或配置本机引擎后，可从控制台核对模型是否可用及请求的实际落点。
 
-## 工程约定（摘要）
+## 架构
 
-- npm workspaces monorepo；Vite + React + TypeScript（P0 落地，随 D1 裁决生效）；
-- 版本：`@atlaswork/*` 固定 `0.1.x` 只升 patch 位；
-- 发布：PR 内 bump + CHANGELOG → 合入 → 打 tag → CI build + test + publish；
-- 测试：Vitest 单测 + Playwright 门禁（多视口 × 双主题）；
-- 一切经 PR；token 红线：凭证只走本地 600 文件 / CI secrets，永不入库。
+[项目架构方案](docs/architecture/overview.md)按六层展开。自底向上是宿主与资产、平台与隔离、引擎与上游适配、模型与路由、网关应用服务、接口与体验。
 
-## License
+平台差异在平台层展开，当前分为 **Mac** 与 **Linux**。Windows 暂列在 Linux 分支的未来扩展项。网关、协议、云端接入、路由池和本地推理使用统一的上层契约。
+
+- [API 契约](docs/architecture/af-native-api-contract.md)和[配置生效规则](docs/architecture/config-domain-effect-matrix.md)
+- [部署平台与制品验收](docs/architecture/e2e-platform-split.md)
+- [协作与开发命令](CLAUDE.md)和[发布记录](CHANGELOG.md)
+
+## 仓库布局
+
+| 目录 | 内容 |
+| --- | --- |
+| [packages/product](packages/product) | 发布到 npm 的 `@atlaswork/atlasfabric`，包括启动器、Python 网关和随包构建的控制台与运行时 |
+| [packages/console](packages/console) | React、TypeScript 与 Vite 构建的控制台应用 |
+| [packages/atlasfabric](packages/atlasfabric) | 内部 UI 库 `@atlaswork/ui-kit`，包含设计 token 和可复用组件 |
+| [api-spec](api-spec) | OpenAPI 快照与客户端类型来源 |
+| [scripts](scripts) | 产品构建、验收与发布辅助 |
+| [docs](docs) | 架构、域契约与实施记录 |
+
+## 许可
 
 [Apache License 2.0](LICENSE)
