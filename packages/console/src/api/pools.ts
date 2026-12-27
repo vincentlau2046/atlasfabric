@@ -148,10 +148,13 @@ export interface DryRunHint {
 }
 
 /** 0.1.69 控制台动作登记（A03 控制台半边事实源）：可点击动作 → 固定目的地。
- * 白名单外动作不进此表——调用方保留纯文本指引、隐藏跳转（方案 §2）。 */
-export const HINT_CLICKABLE_ACTIONS: Record<string, string> = {
-  open_local_inference: "#/local",
-};
+ * 白名单外动作不进此表——调用方保留纯文本指引、隐藏跳转（方案 §2）。
+ * null 原型：防 action="toString"/"constructor" 等命中 Object.prototype
+ * 误判可点击（终审 Important ①修复；查找侧因此无需 hasOwnProperty 门控）。 */
+export const HINT_CLICKABLE_ACTIONS: Record<string, string> = Object.assign(
+  Object.create(null),
+  { open_local_inference: "#/local" },
+) as Record<string, string>;
 
 /** 首期规则常量（与网关 HINT_RULE_LOCAL_NOT_READY / af-native 契约登记同源）。 */
 const HINT_RULE_ID = "routing.local_not_ready";

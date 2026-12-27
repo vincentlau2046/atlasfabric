@@ -746,6 +746,18 @@ describe("0.1.69 Hint 首期（dry-run decisions[].hint 控制台面）", () => 
       .toContain("排除");
   });
 
+  it("A03/终审修复：原型链动作名不渲染为链接（constructor 命中 Object.prototype）", async () => {
+    const out = await openDryrunOut(hintDryRun([
+      { candidate_id: "c1", included: false, reason: "local_not_ready",
+        hint: { ...HINT_FIXTURE,
+                next_step: { action: "constructor", label: "构造动作" } } },
+    ]));
+    const hint = within(out).getByTestId("dryrun-hint-c1");
+    const action = within(hint).getByTestId("dryrun-hint-action-c1");
+    expect(action.tagName).not.toBe("A");
+    expect(action.textContent).toBe("构造动作");
+  });
+
   it("A03：未知但有界动作——纯文本指引保留，跳转隐藏", async () => {
     const out = await openDryrunOut(hintDryRun([
       { candidate_id: "c1", included: false, reason: "local_not_ready",

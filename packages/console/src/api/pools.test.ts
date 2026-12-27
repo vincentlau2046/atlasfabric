@@ -191,4 +191,13 @@ describe("parseDryRunHint（0.1.69 Hint 有界校验）", () => {
   it("A03 控制台半边：可点击动作集合 = {open_local_inference: #/local}", () => {
     expect(HINT_CLICKABLE_ACTIONS).toEqual({ open_local_inference: "#/local" });
   });
+
+  it("A03/终审修复：原型链动作名不误判可点击（Object.prototype 旁路负例）", () => {
+    for (const a of ["toString", "constructor", "valueOf", "hasOwnProperty"]) {
+      expect(parseDryRunHint(
+        { ...HINT_VALID, next_step: { action: a, label: "标签" } },
+        "c1", "fabric-a")).not.toBeNull();
+      expect(HINT_CLICKABLE_ACTIONS[a]).toBeUndefined();
+    }
+  });
 });
