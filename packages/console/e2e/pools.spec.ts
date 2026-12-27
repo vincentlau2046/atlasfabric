@@ -29,6 +29,18 @@ const POOL_BODY = {
         { id: "e2", priority: 2, kind: "cloud", provider: "ghost-edit-two", model_id: "edit-model-b" },
       ],
     },
+    "fabric-hint": {   // 0.1.69 Hint 首期 e2e：本地候选未就绪（root 无引擎注册
+      // → active_services 空 → selector local_not_ready）→ dry-run 投影 hint
+      enabled: true,
+      strategy: "priority_failover",
+      allowed_locations: ["local"],
+      allow_cross_location: false,
+      max_attempts: 3,
+      deadline_ms: 60000,
+      candidates: [
+        { id: "h1", priority: 1, kind: "local", model_name: "no-such-engine-model" },
+      ],
+    },
   },
 };
 
@@ -233,5 +245,37 @@ test.describe("W2 refetch 保形", () => {
     await page.waitForTimeout(300);
     expect(await page.evaluate(() => window.scrollY)).toBe(y);
     await expect(page.getByTestId("sb-queue-out-fabric-web")).toBeVisible();
+  });
+});
+
+test.describe("0.1.69 Hint 首期（dry-run decisions[].hint e2e 全链）", () => {
+  test("本地未就绪候选行：影响+证据按需展开+白名单动作跳 #/local（A01/A02/A03）", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("nav-pools").click();
+    await page.getByTestId("pools-item-fabric-hint").click();
+    const row = page.getByTestId("sb-row-fabric-hint");
+    await expect(row).toBeVisible();
+    await page.getByTestId("sb-orchestrate-fabric-hint").click();
+    await page.getByTestId("orch-dryrun-fabric-hint").click();
+    const out = page.getByTestId("orch-dryrun-out-fabric-hint");
+    await expect(out).toBeVisible();
+    // 行内原理由码展示保留 + hint 影响文案（同一候选 API/UI 结论一致，A01）
+    const cand = page.getByTestId("dryrun-cand-h1");
+    await expect(cand).toContainText("排除");
+    await expect(cand).toContainText("本地未就绪");
+    const hint = page.getByTestId("dryrun-hint-h1");
+    await expect(hint).toContainText("候选未进入本次预览");
+    // 证据按需展开（A02）：收起态不可见，展开后含预览时点与代次
+    const details = page.getByTestId("dryrun-hint-evidence-h1");
+    await expect(details.locator("p")).toBeHidden();
+    await details.locator("summary").click();
+    await expect(details.locator("p")).toContainText(/预览于 \S+/);
+    await expect(details.locator("p")).toContainText(/代次 \d+/);
+    // 白名单动作（A03）：唯一可点击动作固定跳 #/local；导航后回池页由用户重发预览
+    const action = page.getByTestId("dryrun-hint-action-h1");
+    await expect(action).toHaveAttribute("href", "#/local");
+    await expect(action).toHaveText("查看本地推理");
+    await action.click();
+    await expect(page).toHaveURL(/#\/local/);
   });
 });

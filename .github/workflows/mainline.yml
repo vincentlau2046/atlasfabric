@@ -37,3 +37,24 @@ jobs:
             gate=$canonical_gate
           fi
           bash "$gate" "$PR_HEAD_SHA"
+      # 0.1.69 Hint 首期（方案 §4 步3）——证据报告提示轮（advisory）：
+      # 断言 = 选择器 local_not_ready 排除断言（首条规则）；报告共用规则标识，
+      # 记录 head/base 完整 SHA、断言入口、预期/实测，唯一 hunk 才标 file:line。
+      # 行为门禁仍是 ci.yml 全量 pytest（断言独立决定退出码；报告器故障只降级
+      # 摘要——scripts/acceptance/hint-report-gate.sh 自测）。本步骤所在 job
+      # 已 fetch 全量历史（base=origin/main 可解析；PR head 用事件 SHA，与
+      # 上一步同款纪律——checkout 的合成合并提交不作 head）。
+      # continue-on-error（终审 Important ②，票面注明取选项一）：报告与断言
+      # 偏离降为非阻塞提示——「新增的证据格式与覆盖范围检查先作为提示」（方案
+      # §2/§4 步3 提示轮语义）；行为门禁由 ci.yml 全量 pytest 承担（同一断言
+      # 在其内必跑），无门禁降级；pip 抖动与报告器故障同入容错面。
+      - name: Hint evidence report (advisory, rule routing.local_not_ready)
+        continue-on-error: true
+        working-directory: packages/product/gateway
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -m pip install --user "pytest>=9,<10"
+          bash ../../../scripts/hint-report.sh --head "$PR_HEAD_SHA" -- \
+            python3 -m pytest tests/test_pools_selector.py -k local_not_ready -q \
+            >> "$GITHUB_STEP_SUMMARY"

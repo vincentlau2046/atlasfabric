@@ -1046,6 +1046,303 @@ class PoolLocalCandidateTest(unittest.TestCase):
         self.assertEqual(row["model"], "engine-m")
 
 
+class PoolDryRunHintTest(unittest.TestCase):
+    """0.1.69 Hint 首期（routing.local_not_ready）——dry-run decisions[].hint
+    投影（方案 docs/sdd/architecture-hints/plan.md §2 schema 草案）：
+    只解释不改变选择——同一选择函数结果的原地附加投影，仅 reason=local_not_ready
+    且 included=false 的行可携带；subject/evidence 绑定本行身份与顶层时点/代次；
+    字段超限按行降级（省略 hint），原决策字段照常返回（A01/A02/A04 网关面）。"""
+
+    def setUp(self):
+        self.gw = GatewayFixture()
+        code, _ = call(f"{self.gw.base_url}/admin/keys", "PUT",
+                       {"expected_revision": 0,
+                        "keys": [{"id": "t", "key": KEY}]})
+        self.assertEqual(code, 200)
+        self.engine_port = fresh_port()
+        code, out = call(f"{self.gw.base_url}/admin/engines", "PUT",
+                         {"expected_revision": 0,
+                          "engines": {"e1": engine_spec(
+                              self.engine_port, models=["engine-m"])}})
+        self.assertEqual(code, 200, out)
+
+    def tearDown(self):
+        try:
+            call(f"{self.gw.base_url}/admin/ops/reset", "POST")
+        except Exception:
+            pass
+        self.gw.stop()
+        self.gw.cleanup()
+
+    def _put_pool(self, cands, pool="fabric-loc", expected_revision=0):
+        body = _pool(candidates=cands, allowed_locations=["local"])
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": expected_revision,
+                          "pools": {pool: body}})
+        self.assertEqual(code, 200, out)
+
+    def _dry(self, pool="fabric-loc"):
+        return call(f"{self.gw.base_url}/admin/pools/dry-run", "POST",
+                    {"pool": pool, "protocol": "openai"})
+
+    def test_excluded_local_candidate_carries_hint(self):
+        """A01/A02 主例：未就绪本地候选携带完整 Hint——六键闭合、逐层
+        additionalProperties=false 形状、evidence 与顶层时点/代次严格相等。"""
+        self._put_pool([{"id": "l1", "priority": 1, "kind": "local",
+                         "model_name": "engine-m"}])
+        code, out = self._dry()
+        self.assertEqual(code, 200, out)
+        d = out["decisions"][0]
+        self.assertEqual(d["reason"], "local_not_ready")
+        self.assertFalse(d["included"])
+        h = d["hint"]
+        self.assertEqual(set(h), {"rule_id", "severity", "subject",
+                                  "evidence", "impact", "next_step"})
+        self.assertEqual(h["rule_id"], "routing.local_not_ready")
+        self.assertEqual(h["severity"], "warning")
+        self.assertEqual(set(h["subject"]), {"kind", "id", "pool"})
+        self.assertEqual(h["subject"]["kind"], "pool_candidate")
+        self.assertEqual(h["subject"]["id"], "l1")
+        self.assertEqual(h["subject"]["pool"], "fabric-loc")
+        self.assertEqual(set(h["evidence"]),
+                         {"kind", "source", "reason_code", "included",
+                          "previewed_at", "pool_revision"})
+        ev = h["evidence"]
+        self.assertEqual(ev["kind"], "routing_preview")
+        self.assertEqual(ev["source"], "pool_selector")
+        self.assertEqual(ev["reason_code"], "local_not_ready")
+        self.assertIs(ev["included"], False)
+        self.assertEqual(ev["previewed_at"], out["previewed_at"])
+        self.assertEqual(ev["pool_revision"], out["config_revision"])
+        self.assertEqual(h["impact"], "候选未进入本次预览")
+        self.assertEqual(h["next_step"],
+                         {"action": "open_local_inference",
+                          "label": "查看本地推理"})
+
+    def test_each_row_binds_own_identity(self):
+        """A01：同池两未就绪本地候选——各 decision 的 hint.subject.id 绑定
+        本行 candidate_id（按行投影，不串行）。"""
+        self._put_pool([
+            {"id": "l1", "priority": 1, "kind": "local",
+             "model_name": "engine-m"},
+            {"id": "l2", "priority": 2, "kind": "local",
+             "model_name": "engine-m"}])
+        _, out = self._dry()
+        ids = [(d["candidate_id"], d.get("hint", {}).get("subject", {}).get("id"))
+               for d in out["decisions"]]
+        self.assertEqual(ids, [("l1", "l1"), ("l2", "l2")])
+
+    def test_hint_follows_renamed_row_and_pool(self):
+        """A01：候选改名/跨池——身份随行（新 id/新池名入 subject），不残留
+        旧身份。"""
+        self._put_pool([{"id": "l9", "priority": 1, "kind": "local",
+                         "model_name": "engine-m"}], pool="fabric-other")
+        _, out = self._dry(pool="fabric-other")
+        d = out["decisions"][0]
+        self.assertEqual(d["candidate_id"], "l9")
+        self.assertEqual(d["hint"]["subject"]["id"], "l9")
+        self.assertEqual(d["hint"]["subject"]["pool"], "fabric-other")
+
+    def test_oversize_identity_row_omits_hint_sibling_keeps(self):
+        """A04：候选 id 超 schema 上限（128）→ 该行降级省略 hint，原字段
+        照常；同池普通 id 兄弟行照常携带（按行降级，不株连整份响应）。"""
+        self._put_pool([
+            {"id": "l1", "priority": 1, "kind": "local",
+             "model_name": "engine-m"},
+            {"id": "a" * 200, "priority": 2, "kind": "local",
+             "model_name": "engine-m"}])
+        _, out = self._dry()
+        by_id = {d["candidate_id"]: d for d in out["decisions"]}
+        self.assertIn("hint", by_id["l1"])
+        long_row = by_id["a" * 200]
+        self.assertNotIn("hint", long_row)
+        self.assertEqual(long_row["reason"], "local_not_ready")
+        self.assertFalse(long_row["included"])
+
+    def test_multibyte_id_within_budget_keeps_hint(self):
+        """A04：128 字符多字节（CJK×128=384 字节）id 在 schema 上限内 →
+        紧凑 UTF-8 远小于 4096 预算 → hint 保留。"""
+        cid = "候" * 128
+        self._put_pool([{"id": cid, "priority": 1, "kind": "local",
+                         "model_name": "engine-m"}])
+        _, out = self._dry()
+        d = out["decisions"][0]
+        self.assertEqual(d["candidate_id"], cid)
+        self.assertIn("hint", d)
+
+    def test_lone_surrogate_identity_degrades_not_500(self):
+        """A04/终审修复：孤立代理身份——管理写面 _atomic_write 本身会拒
+        （存量 crash，非本票范围），真实可达路径=手编配置文件（read_pools
+        的 json.loads 接受转义代理）：dry-run 必须按行降级省略 hint，
+        绝不 500（生产者规则 1：字段无效保留已有响应）。"""
+        from pathlib import Path
+        self._put_pool([{"id": "l1", "priority": 1, "kind": "local",
+                         "model_name": "engine-m"}])
+        pools_file = Path(self.gw.root) / "config" / "pools.json"
+        data = json.loads(pools_file.read_text(encoding="utf-8"))
+        data["pools"]["fabric-loc"]["candidates"][0]["id"] = "l\ud800"
+        pools_file.write_text(json.dumps(data, ensure_ascii=True),
+                              encoding="utf-8")
+        code, out = self._dry()
+        self.assertEqual(code, 200, out)
+        d = out["decisions"][0]
+        self.assertEqual(d["reason"], "local_not_ready")
+        self.assertFalse(d["included"])
+        self.assertNotIn("hint", d)
+
+    # ── GREEN 后回归锁（投影能力就位后才有判别力的缺席/保全断言）──
+
+    def _start_engine(self):
+        code, _ = call(f"{self.gw.base_url}/admin/engines/e1/start", "POST")
+        self.assertEqual(code, 200)
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            code, view = call(f"{self.gw.base_url}/api/engines")
+            if view["engines"].get("e1", {}).get("ownership") == "owned":
+                return
+            time.sleep(0.1)
+        self.fail("引擎 10s 内未达 owned")
+
+    def test_ready_candidate_has_no_hint(self):
+        """A01：就绪（reason=ok）的行不投影——首条规则只解释被排除的
+        本地候选，纳入与否仍由选择器判定。"""
+        self._put_pool([{"id": "l1", "priority": 1, "kind": "local",
+                         "model_name": "engine-m"}])
+        self._start_engine()
+        _, out = self._dry()
+        d = out["decisions"][0]
+        self.assertEqual(d["reason"], "ok")
+        self.assertTrue(d["included"])
+        self.assertNotIn("hint", d)
+
+    def test_non_local_reason_rows_have_no_hint(self):
+        """A01：首期单规则——cloud_model_missing 行不投影（他理由码走既有
+        展示），同池 local_not_ready 行照常携带（范围对照）。"""
+        rev = cloud_mod.read_cloud(self.gw.root)["revision"]
+        cloud_mod.write_cloud(self.gw.root, {
+            "providers": {"prov-x": {"enabled": True,
+                                     "openai_base": "http://127.0.0.1:9",
+                                     "anthropic_base": None,
+                                     "enabled_models": ["m2"],
+                                     "model_specs": {}, "aliases": {}}},
+            "retired_aliases": {}}, rev)
+        body = _pool(candidates=[
+            {"id": "l1", "priority": 1, "kind": "local",
+             "model_name": "engine-m"},
+            {"id": "c1", "priority": 2, "kind": "cloud",
+             "provider": "prov-x", "model_id": "m1"}],
+            allowed_locations=["local", "cloud"],
+            allow_cross_location=True)
+        code, out = call(f"{self.gw.base_url}/admin/pools", "PUT",
+                         {"expected_revision": 0,
+                          "pools": {"fabric-loc": body}})
+        self.assertEqual(code, 200, out)
+        _, out = self._dry()
+        by_id = {d["candidate_id"]: d for d in out["decisions"]}
+        self.assertEqual(by_id["c1"]["reason"], "cloud_model_missing")
+        self.assertNotIn("hint", by_id["c1"])
+        self.assertIn("hint", by_id["l1"])
+
+    def test_hint_preserves_response_shape_and_zero_side_effect(self):
+        """A06：附加 hint 前后原响应形状保全——顶层键集、decision 原字段与
+        transport 标注不动；零副作用（无记账行、两次预览决策一致）。"""
+        self._put_pool([{"id": "l1", "priority": 1, "kind": "local",
+                         "model_name": "engine-m"}])
+        code, out = self._dry()
+        self.assertEqual(code, 200)
+        self.assertEqual(set(out), {"pool", "decisions", "chosen", "error",
+                                    "ordered", "compatible_count",
+                                    "previewed_at", "config_revision"})
+        d = out["decisions"][0]
+        self.assertEqual(set(d), {"candidate_id", "included", "reason",
+                                  "responses_transport", "hint"})
+        self.assertEqual(d["responses_transport"], "bridge")
+        self.assertIsNone(out["chosen"])
+        code, rows = call(f"{self.gw.base_url}/api/requests?limit=10")
+        self.assertEqual(rows.get("requests"), [])
+        _, out2 = self._dry()
+        self.assertEqual([d["candidate_id"] for d in out2["decisions"]],
+                         ["l1"])
+        self.assertEqual(out2["decisions"][0]["hint"], d["hint"])
+
+
+class HintProjectionUnitTest(unittest.TestCase):
+    """Hint 投影纯函数面（pools_http._project_local_not_ready_hints）：
+    修订缺源省略、非本规则行不动、4096/4097 字节预算在生产路径被消费。"""
+
+    TS = "2026-01-01T00:00:00Z"
+
+    def _row(self, cid="l1"):
+        return {"candidate_id": cid, "included": False,
+                "reason": "local_not_ready"}
+
+    def test_revision_none_omits_only_pool_revision(self):
+        """A02：config_revision 缺源 → evidence 整字段省略 pool_revision，
+        其余证据与形状不变（有源则严格相等的 HTTP 面见 PoolDryRunHintTest）。"""
+        from atlasfabric_gateway import pools_http
+        d = self._row()
+        pools_http._project_local_not_ready_hints([d], "fabric-loc",
+                                                  self.TS, None)
+        self.assertIn("hint", d)
+        self.assertNotIn("pool_revision", d["hint"]["evidence"])
+        self.assertEqual(d["hint"]["evidence"]["previewed_at"], self.TS)
+        self.assertEqual(set(d["hint"]["evidence"]),
+                         {"kind", "source", "reason_code", "included",
+                          "previewed_at"})
+
+    def test_non_eligible_rows_untouched(self):
+        """A01：reason≠local_not_ready 或 included=true 的行不投影（首期
+        单规则；其他理由码走既有展示）。"""
+        from atlasfabric_gateway import pools_http
+        rows = [self._row(),
+                {"candidate_id": "c-ok", "included": True, "reason": "ok"},
+                {"candidate_id": "c-cd", "included": False,
+                 "reason": "cooldown"},
+                {"candidate_id": "c-cm", "included": False,
+                 "reason": "cloud_model_missing"}]
+        pools_http._project_local_not_ready_hints(rows, "fabric-loc",
+                                                  self.TS, 7)
+        self.assertIn("hint", rows[0])
+        for r in rows[1:]:
+            self.assertNotIn("hint", r)
+
+    def test_byte_budget_boundary_4096_4097(self):
+        """A04：紧凑 JSON UTF-8 体积预算边界——4096 字节可承载，4097 拒绝
+        （预算常量 4096；测量函数为生产路径同源）。"""
+        from atlasfabric_gateway import pools_http
+        self.assertEqual(pools_http.HINT_BYTE_BUDGET, 4096)
+        # {"k":"…"} 紧凑序列化 = 6 + n + 2 字节：n=4088 → 4096 / n=4089 → 4097
+        self.assertEqual(pools_http._hint_json_bytes({"k": "a" * 4088}), 4096)
+        self.assertEqual(pools_http._hint_json_bytes({"k": "a" * 4089}), 4097)
+
+    def test_surrogate_identity_omits_hint_at_unit_level(self):
+        """A04/终审修复（纯函数面）：孤立代理 candidate_id → 投影整条省略
+        （编码不可行=字段无效，不是 500）。"""
+        from atlasfabric_gateway import pools_http
+        d = {"candidate_id": "l\ud800", "included": False,
+             "reason": "local_not_ready"}
+        pools_http._project_local_not_ready_hints([d], "fabric-loc",
+                                                  self.TS, 7)
+        self.assertNotIn("hint", d)
+        self.assertEqual(d["reason"], "local_not_ready")
+
+    def test_byte_budget_enforced_on_production_path(self):
+        """A04：预算在生产投影路径被消费——预算钳到 10 后，合法形状的行也
+        整条省略 hint（超限省略可选扩展，原决策保留）。"""
+        from atlasfabric_gateway import pools_http
+        d = self._row()
+        old = pools_http.HINT_BYTE_BUDGET
+        pools_http.HINT_BYTE_BUDGET = 10
+        try:
+            pools_http._project_local_not_ready_hints([d], "fabric-loc",
+                                                      self.TS, 7)
+        finally:
+            pools_http.HINT_BYTE_BUDGET = old
+        self.assertNotIn("hint", d)
+        self.assertEqual(d["candidate_id"], "l1")
+        self.assertEqual(d["reason"], "local_not_ready")
+
+
 class ParseRetryAfterOverflowTest(unittest.TestCase):
     """T9 收口（安全评审 9-12 波残留）：天文数字秒串被 float 溢出成 inf →
     非有限分支折 None → 默认 10s 同目标重试——fail-open 从超大值侧面回归。

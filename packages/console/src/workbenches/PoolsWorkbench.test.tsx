@@ -657,3 +657,116 @@ describe("W2 焦点兜底", () => {
     expect(document.activeElement).toBe(screen.getByTestId("pools-list-title"));
   });
 });
+
+/* ── 0.1.69 Hint 首期（A01–A04 控制台面）：dry-run decisions[].hint 渲染与
+ * 降级——只解释不拦截：有效 hint 显示影响+可展开证据+白名单动作；畸形/错绑/
+ * 越界整条降级回落原理由码；未知但有界动作纯文本无跳转。 ── */
+const HINT_FIXTURE = {
+  rule_id: "routing.local_not_ready",
+  severity: "warning",
+  subject: { kind: "pool_candidate", id: "c1", pool: "fabric-a" },
+  evidence: {
+    kind: "routing_preview", source: "pool_selector",
+    reason_code: "local_not_ready", included: false,
+    previewed_at: "2026-01-01T00:00:00Z", pool_revision: 7,
+  },
+  impact: "候选未进入本次预览",
+  next_step: { action: "open_local_inference", label: "查看本地推理" },
+};
+
+function hintDryRun(decisions: unknown) {
+  return {
+    pool: "fabric-a", chosen: null, error: "no_ready_target", ordered: [],
+    decisions, compatible_count: 2,
+    previewed_at: "2026-01-01T00:00:00Z", config_revision: 7,
+  };
+}
+
+async function openDryrunOut(dryRun: unknown) {
+  stubBase({ dryRun });
+  const user = userEvent.setup();
+  renderBench();
+  await screen.findByTestId("sb-row-fabric-a");
+  await user.click(screen.getByTestId("sb-orchestrate-fabric-a"));
+  await user.click(screen.getByTestId("orch-dryrun-fabric-a"));
+  return screen.findByTestId("orch-dryrun-out-fabric-a");
+}
+
+describe("0.1.69 Hint 首期（dry-run decisions[].hint 控制台面）", () => {
+  it("A01/A03：排除行显示影响文案+证据可展开+白名单动作跳 #/local（原理由保留）", async () => {
+    const out = await openDryrunOut(hintDryRun([
+      { candidate_id: "c1", included: false, reason: "local_not_ready",
+        hint: HINT_FIXTURE },
+    ]));
+    const hint = within(out).getByTestId("dryrun-hint-c1");
+    expect(hint.textContent).toContain("候选未进入本次预览");
+    expect(within(out).getByTestId("dryrun-cand-c1").textContent)
+      .toContain("本地未就绪");   // 原行理由码展示保留
+    const link = within(hint).getByTestId("dryrun-hint-action-c1");
+    expect(link.tagName).toBe("A");
+    expect(link.getAttribute("href")).toBe("#/local");
+    expect(link.textContent).toBe("查看本地推理");
+    // 证据按需展开（A02）：details 默认收起，点击后展开显示时点/理由/代次
+    //（jsdom 不隐藏关闭 details 的内容，以 open 属性断言展开态）
+    const details = within(hint).getByTestId("dryrun-hint-evidence-c1");
+    expect(details.hasAttribute("open")).toBe(false);
+    await userEvent.click(within(details).getByText("依据"));
+    expect(details.hasAttribute("open")).toBe(true);
+    expect(within(details).getByText(/代次 7/)).toBeTruthy();
+    expect(within(details).getByText(/预览于 2026-01-01T00:00:00Z/)).toBeTruthy();
+  });
+
+  it("A01：无 hint 行保持原样（旧网关兼容）", async () => {
+    const out = await openDryrunOut(hintDryRun([
+      { candidate_id: "c1", included: false, reason: "local_not_ready" },
+    ]));
+    expect(within(out).queryByTestId("dryrun-hint-c1")).toBeNull();
+    expect(within(out).getByTestId("dryrun-cand-c1").textContent)
+      .toContain("本地未就绪");
+  });
+
+  it.each([
+    ["hint 非对象", "oops"],
+    ["缺必填字段", {}],
+    ["严重度越界", { ...HINT_FIXTURE, severity: "urgent" }],
+    ["subject.id 错绑", { ...HINT_FIXTURE,
+      subject: { ...HINT_FIXTURE.subject, id: "c2" } }],
+    ["subject.pool 错绑", { ...HINT_FIXTURE,
+      subject: { ...HINT_FIXTURE.subject, pool: "fabric-b" } }],
+    ["evidence 非对象", { ...HINT_FIXTURE, evidence: "nope" }],
+    ["impact 超长", { ...HINT_FIXTURE, impact: "x".repeat(513) }],
+  ])("A04：畸形降级（%s）——行完整渲染原理由，无证据无动作", async (_name, hint) => {
+    const out = await openDryrunOut(hintDryRun([
+      { candidate_id: "c1", included: false, reason: "local_not_ready", hint },
+    ]));
+    expect(within(out).queryByTestId("dryrun-hint-c1")).toBeNull();
+    expect(within(out).getByTestId("dryrun-cand-c1").textContent)
+      .toContain("本地未就绪");
+    expect(within(out).getByTestId("dryrun-cand-c1").textContent)
+      .toContain("排除");
+  });
+
+  it("A03/终审修复：原型链动作名不渲染为链接（constructor 命中 Object.prototype）", async () => {
+    const out = await openDryrunOut(hintDryRun([
+      { candidate_id: "c1", included: false, reason: "local_not_ready",
+        hint: { ...HINT_FIXTURE,
+                next_step: { action: "constructor", label: "构造动作" } } },
+    ]));
+    const hint = within(out).getByTestId("dryrun-hint-c1");
+    const action = within(hint).getByTestId("dryrun-hint-action-c1");
+    expect(action.tagName).not.toBe("A");
+    expect(action.textContent).toBe("构造动作");
+  });
+
+  it("A03：未知但有界动作——纯文本指引保留，跳转隐藏", async () => {
+    const out = await openDryrunOut(hintDryRun([
+      { candidate_id: "c1", included: false, reason: "local_not_ready",
+        hint: { ...HINT_FIXTURE,
+                next_step: { action: "future_action", label: "未来动作" } } },
+    ]));
+    const hint = within(out).getByTestId("dryrun-hint-c1");
+    const action = within(hint).getByTestId("dryrun-hint-action-c1");
+    expect(action.tagName).not.toBe("A");
+    expect(action.textContent).toBe("未来动作");
+  });
+});
