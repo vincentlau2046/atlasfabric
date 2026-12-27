@@ -16,6 +16,8 @@ import {
   fetchPoolsStatus,
   fetchPoolsView,
   updatePools,
+  HINT_CLICKABLE_ACTIONS,
+  parseDryRunHint,
   type DryRunResult,
   type PoolCandidate,
   type PoolDef,
@@ -869,12 +871,45 @@ function DryRunPreview({ r }: { r: DryRunResult | null }) {
       </p>
       {(r.decisions.length > 0 || r.error) && (
         <ol data-testid="dryrun-preview-order" className="pool-list">
-          {r.decisions.map((d) => (
-            <li key={d.candidate_id} data-testid={`dryrun-cand-${d.candidate_id}`}>
-              {d.candidate_id}：{d.included ? "入选" : "排除"}
-              （{routeReasonLabel(d.reason)}）
-            </li>
-          ))}
+          {r.decisions.map((d) => {
+            // 0.1.69 Hint 首期（方案 §3 消费者语义）：有界运行时校验——
+            // 无效/错绑/越界/超限整条降级（回落原理由码展示）；未知但有界
+            // 动作保留纯文本指引、隐藏跳转；可点性以 HINT_CLICKABLE_ACTIONS
+            // 登记（A03 控制台半边事实源）。
+            const hint = parseDryRunHint(d.hint, d.candidate_id, r.pool);
+            const target = hint
+              ? HINT_CLICKABLE_ACTIONS[hint.next_step.action]
+              : undefined;
+            return (
+              <li key={d.candidate_id} data-testid={`dryrun-cand-${d.candidate_id}`}>
+                {d.candidate_id}：{d.included ? "入选" : "排除"}
+                （{routeReasonLabel(d.reason)}）
+                {hint && (
+                  <div data-testid={`dryrun-hint-${d.candidate_id}`}>
+                    <span>{hint.impact}</span>{" "}
+                    <details data-testid={`dryrun-hint-evidence-${d.candidate_id}`}>
+                      <summary>依据</summary>
+                      <p className="af-sb__hint af-product__muted">
+                        理由 {routeReasonLabel(hint.evidence.reason_code)}
+                        {" · "}级别 {hint.severity}
+                        {" · "}预览于 {hint.evidence.previewed_at}
+                        {" · "}代次 {hint.evidence.pool_revision ?? "—"}
+                      </p>
+                    </details>{" "}
+                    {target ? (
+                      <a className="af-btn"
+                         data-testid={`dryrun-hint-action-${d.candidate_id}`}
+                         href={target}>{hint.next_step.label}</a>
+                    ) : (
+                      <span data-testid={`dryrun-hint-action-${d.candidate_id}`}>
+                        {hint.next_step.label}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ol>
       )}
     </div>

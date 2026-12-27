@@ -111,6 +111,8 @@ export interface DryRunDecision {
   candidate_id: string;
   included: boolean;
   reason: string;
+  /** 0.1.69 Hint 首期（可选扩展，旧网关缺省）：原始形状不经校验不渲染。 */
+  hint?: unknown;
 }
 
 export interface DryRunResult {
@@ -123,6 +125,108 @@ export interface DryRunResult {
   /** R3（0.1.56）：预览标注——旧网关缺省（可选字段兼容）。 */
   previewed_at?: string;
   config_revision?: number;
+}
+
+/* ── 0.1.69 Hint 首期（routing.local_not_ready，方案
+ * docs/sdd/architecture-hints/plan.md §2）：只解释不拦截——有界运行时校验 +
+ * 可点击动作登记；无效扩展整条降级，候选既有理由码展示保留。 ── */
+
+export interface DryRunHint {
+  rule_id: string;
+  severity: "info" | "warning" | "critical";
+  subject: { kind: string; id: string; pool: string };
+  evidence: {
+    kind: string;
+    source: string;
+    reason_code: string;
+    included: boolean;
+    previewed_at: string;
+    pool_revision?: number;
+  };
+  impact: string;
+  next_step: { action: string; label: string };
+}
+
+/** 0.1.69 控制台动作登记（A03 控制台半边事实源）：可点击动作 → 固定目的地。
+ * 白名单外动作不进此表——调用方保留纯文本指引、隐藏跳转（方案 §2）。 */
+export const HINT_CLICKABLE_ACTIONS: Record<string, string> = {
+  open_local_inference: "#/local",
+};
+
+/** 首期规则常量（与网关 HINT_RULE_LOCAL_NOT_READY / af-native 契约登记同源）。 */
+const HINT_RULE_ID = "routing.local_not_ready";
+const HINT_BYTE_BUDGET = 4096;
+
+function _hintStr(v: unknown, min: number, max: number): v is string {
+  return typeof v === "string" && v.length >= min && v.length <= max;
+}
+
+function _isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** 有界运行时校验（方案 §2 消费者降级语义）：形状（additionalProperties
+ * false）、封闭枚举、身份绑定（subject.id=本行 candidate_id、subject.pool=
+ * 当前池）、字段长度与 4096 字节预算任一不满足 → null（调用方回落候选既有
+ * 理由码展示）。未知但有界的**动作**不在此拒——可点性由 HINT_CLICKABLE_ACTIONS
+ * 决定（未知动作保留纯文本、隐藏跳转）。 */
+export function parseDryRunHint(
+  raw: unknown,
+  candidateId: string,
+  pool: string,
+): DryRunHint | null {
+  if (!_isRecord(raw)) return null;
+  if (Object.keys(raw).sort().join(",")
+      !== "evidence,impact,next_step,rule_id,severity,subject") return null;
+  if (raw.rule_id !== HINT_RULE_ID) return null;
+  if (raw.severity !== "info" && raw.severity !== "warning"
+      && raw.severity !== "critical") return null;
+  if (!_isRecord(raw.subject)
+      || Object.keys(raw.subject).sort().join(",") !== "id,kind,pool") return null;
+  const s = raw.subject;
+  if (s.kind !== "pool_candidate") return null;
+  if (!_hintStr(s.id, 1, 128) || !_hintStr(s.pool, 1, 128)) return null;
+  if (s.id !== candidateId || s.pool !== pool) return null;   // 身份错绑 → 降级
+  if (!_isRecord(raw.evidence)) return null;
+  const e = raw.evidence;
+  const eKeys = Object.keys(e).sort().join(",");
+  if (eKeys !== "included,kind,previewed_at,reason_code,source"
+      && eKeys !== "included,kind,pool_revision,previewed_at,reason_code,source") {
+    return null;
+  }
+  if (e.kind !== "routing_preview" || e.source !== "pool_selector") return null;
+  if (e.reason_code !== "local_not_ready" || e.included !== false) return null;
+  if (!_hintStr(e.previewed_at, 1, 40)) return null;
+  if (e.pool_revision !== undefined
+      && (typeof e.pool_revision !== "number"
+          || !Number.isInteger(e.pool_revision) || e.pool_revision < 0)) {
+    return null;
+  }
+  if (!_hintStr(raw.impact, 1, 512)) return null;
+  if (!_isRecord(raw.next_step)
+      || Object.keys(raw.next_step).sort().join(",") !== "action,label") return null;
+  const n = raw.next_step;
+  if (!_hintStr(n.action, 1, 512) || !_hintStr(n.label, 1, 512)) return null;
+  const hint: DryRunHint = {
+    rule_id: raw.rule_id,
+    severity: raw.severity,
+    subject: { kind: s.kind, id: s.id, pool: s.pool },
+    evidence: {
+      kind: e.kind,
+      source: e.source,
+      reason_code: e.reason_code,
+      included: false,
+      previewed_at: e.previewed_at,
+      ...(e.pool_revision !== undefined
+        ? { pool_revision: e.pool_revision as number } : {}),
+    },
+    impact: raw.impact,
+    next_step: { action: n.action, label: n.label },
+  };
+  if (new TextEncoder().encode(JSON.stringify(hint)).length > HINT_BYTE_BUDGET) {
+    return null;
+  }
+  return hint;
 }
 
 export type PoolProtocol = "openai" | "anthropic";
