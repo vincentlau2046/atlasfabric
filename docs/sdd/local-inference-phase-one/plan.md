@@ -1,69 +1,92 @@
 # AtlasFabric 本地推理首期实施方案
 
-评审稿 v0.1 · AtlasFabric `origin/main@3e98d0880301bdfd9b41bd4c02f871ccaca8e883`（两端已核对，线上发布基线 v0.1.68）。InferFabric 行为参照 `v7.12.47`，AtlasInfer 适配参照 `v0.2.9`，最终验证以实际引擎构建、镜像摘要和模型资产为准。[双端验收清单](acceptance.md)
+方案 **v0.2，待双端增量复核**。架构与评审基线为 `origin/main@088888da6699e404d9211f3c35dcb2e1ec853a03`，对应 [PR #250 项目架构](../../architecture/overview.md)。功能现状对照 AF `v0.1.68`、InferFabric `v7.12.47`，AtlasInfer 适配参照 `v0.2.9`。最终支持以所选制品和模型实测为准。[双端验收](acceptance.md) · [裁决台账](progress.md)
 
-**实施门**　Linux `altasfabric-review` 审整体层，Mac `fabric-main` 审跨端交接面。两端必须对同一方案版本出具结论，阻塞项关闭并记录裁决后才能开始实现。本文的路线、形状和验收项均为建议。当前证据为静态审视与历史记录。
+**实施门**　Linux `altasfabric-review` 审整体层，Mac `fabric-main` 审跨端交接面。v0.1 两端已同意范围与运行时策略，v0.2 的接口、安全及验收增量须对同一 SHA 复核。关闭阻塞、落裁决并确定唯一主写端后，才认领全局实现线。本文中的测试尚未执行。
 
-## 1. 首期走通的用户路径
+## 1. 首期用户路径与范围裁决
 
-用户在同一 AtlasFabric 版本的本地推理页看到**网关所在主机**的能力，按 LLM、Embedding、Rerank 查看可用或待验证的栈及原因；引用原有模型库；选择经过验证的本机部署；启动后看到实例归属、模型加载和可路由状态；用稳定别名发起普通与 SSE 文本请求，核对落点。Linux 的 AtlasInfer 实例详情增加只读 RSI 采集入口。Mac/Linux 各自保有本机配置根、引擎身份、缓存和运行记录。
+用户在本地推理页看到网关宿主能力、任务类别和缺项原因。用本机已有资产创建受管部署，启动后看到归属、加载、模型就绪及可路由状态。用稳定别名经网关发普通与 SSE 文本请求，核对实际落点。Linux AtlasInfer 实例详情提供只读 RSI。两端安装同版本同制品，各自管理本机资源与状态。
 
-**首期签收范围建议**　Mac arm64 用经校验的本机 `llama-server`（Metal、聊天 GGUF），Linux x86_64 用经验证的 AtlasInfer OCI（单张受支持的 NVIDIA Blackwell 卡和兼容模型）。保留已有 NInfer、自管容器、外部 upstream 和云端路径。Embedding、Rerank 首期交付独立能力分类、兼容原因和候选过滤的数据契约。两类可用推理端点建议分别进入后续切片并单独真机签收。若评审要求同批交付，先确认具体模型、端点形状和两端签收窗口，再把清单 E01/E02 升为首期必过项。
-
-## 2. 六层现状与首期补齐
-
-以下链接锁定评审基点。文件可跨层承担职责，表中按本轮用例标明边界和优先补齐点。
-
-| 层 | 已具备 | 尚混在一起或缺失 | 首期补齐 |
-| --- | --- | --- | --- |
-| L0 宿主与资产 | 启动器按平台选 runtime，显式 `--root` 优先于环境和默认根；既有 Docker 挂载 realpath 检查及只读参数；A07 双根导入演练覆盖模型库保留。[运行时与根](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/bin/lib.cjs#L138) · [挂载启动](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/atlasfabric_gateway/engines.py#L644) · [A07 现有测试](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/tests/test_a07_dual_root_drill.py) | 资产来自 argv、卷或能力包声明；静态容量预检和实际运行资源是两套事实。A07 验证导入隔离，尚需实证两个活跃引擎的资源隔离。 | 以已验证的本机资产引用登记模型格式、版本或摘要及只读策略。运行缓存和日志归当前实例。升级、撤回和卸载只处置本实例受管文件。 |
-| L1 平台与隔离 | `device.host_profile` 已分 Mac 统一内存和 Linux NVIDIA；进程运行有 PID、端口、spec 指纹，生命周期有互斥，Docker 已记录容器 ID。[主机画像](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/atlasfabric_gateway/device.py#L143) · [生命周期状态](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/atlasfabric_gateway/engines.py#L249) | 部署选项仍另查 OS/arch/NVIDIA，能力包有自己的探测；Docker classify、stop、reconcile 按 `af-<engine_id>` 名寻址，`gpu_role` 转为 `--gpus all`。实例内互斥无法覆盖两个根对同一张卡的并发。[部署选项](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/atlasfabric_gateway/deploy_wizard.py#L70) · [容器归属](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/atlasfabric_gateway/engines.py#L545) | 给新增受管部署提供统一主机事实、持久实例身份和运行代。按 GPU UUID 或宿主统一内存重负载预算取得跨根独占租约。用进程启动身份或容器 ID/归属标签复核启停、回收和对账；未知时保留归属未明状态。 |
-| L2 引擎与上游 | 能力包编译进现有 `engines.json`，进程/Docker 共用生命周期。云与已有外部服务经配置、协议桥与 transport 接入。目录中有 NInfer override 和 Mac 合成占位。[安装桥](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/atlasfabric_gateway/engine_handlers.py#L461) · [目录](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/atlasfabric_gateway/packs_catalog.json) · [传输](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/atlasfabric_gateway/proxy.py#L404) | `EngineManager` 同时做执行、容器命令、健康和记录；通用容器只有一组端口映射，健康检查接收 200 即 healthy，未验证实际模型身份。Mac 占位目录项无需重命名成正式包。[容器发射与健康](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/atlasfabric_gateway/engines.py#L625) | 复用同一个 manager，对新增受管引擎添加窄适配。Mac 校验 `llama-server`、Metal 与模型参数。Linux AtlasInfer 使用镜像摘要、指定 GPU、两个明确的回环端口和受管卷。探活、引擎/模型就绪和实际模型名分别取证。 |
-| L3 模型能力与路由 | `select_pool` 已按候选优先级、协议、位置、fresh health 和冷却决策；运行时有尝试账本与预算；dry-run 复用选择器。[候选视图与选择](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/atlasfabric_gateway/pools.py#L108) · [尝试执行](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/atlasfabric_gateway/pools.py#L818) | 当前本机候选按 `models` 字符串反查引擎，候选能力默认支持两种协议的既有桥接；`RequestRequirements` 只描述协议和视觉。dry-run 还有池与配置分段读取、候选视图回读的口径差异。[dry-run](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/atlasfabric_gateway/pools_http.py#L663) | 受管候选显式对齐别名、部署实例、served name、能力和就绪证据。新路径按任务过滤并用同代输入驱动预览和实发。存量候选沿用既有解析、排序和回退规则。 |
-| L4 网关应用服务 | `make_server` 有组装入口和 handler mixin；配置走 CAS，推理有锁内捕获配置、流式提交约束；已有只读七域诊断、生命周期与升级任务。[配置写口](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/atlasfabric_gateway/config.py#L118) · [推理入口](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/atlasfabric_gateway/server.py#L1768) · [诊断读面](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/docs/architecture/af-native-api-contract.md) | mixin 依赖同一个 Handler 与 deps；引擎安装 worker/HTTP 编排相邻。直连和池在推理编排与传输映射上有交叠。实例级 RSI 读面缺失。 | 在现有服务里收口新增受管生命周期与模型就绪，并增加独立的 RSI 读用例。保持已有配置写口和数据面语义。存量大 handler 拆分留到有对等用例后。 |
-| L5 接口与体验 | `LocalWorkbench` 消费部署选项及 engines/packs 接口；网关已有 Chat、Messages、Responses 分派和路由池入口。[本地工作台](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/console/src/workbenches/LocalWorkbench.tsx#L72) · [推理分派](https://github.com/vincentlau2046/atlasfabric/blob/3e98d08/packages/product/gateway/atlasfabric_gateway/server.py#L118) | UI 自己再按平台字段筛目录。IF 冻结 OpenAPI 有 Embedding/Rerank 条目，AF 现行入口未注册对应数据面；实例详情缺 RSI 功能与证据。 | 现有本地页消费后端同源的兼容原因和状态，按受管实例显示 RSI。App 只展示建议和状态，生命周期继续由网关完成。Embedding/Rerank 可用标记随各自端点实测上架。 |
-
-**继承 IF 的行为**　保留按任务选栈、显式模型启停、资源不足有理由、既有外部运行实例先识别、模型仓原地引用和失败可恢复的习惯。IF 已有运行适配、资源账本与 llama.cpp 能力参数可用作参照。AF 沿用自己的生命周期、配置 CAS 和打包链。[IF 资源账本](https://github.com/vincentlau2046/InferFabric/blob/v7.12.47/inferfabric/platform/resource.py) · [IF llama.cpp 适配](https://github.com/vincentlau2046/InferFabric/blob/v7.12.47/inferfabric/engine_adapter/llama_cpp.py)
-
-**迁前审视回填建议**
-
-| 原条目 | 本期处置 |
+| 裁决 | v0.2 范围 |
 | --- | --- |
-| A01/A05/A06/A09 | 保留单 npm 产品、现有工作台和平台验收。新增引擎真实用例单独留证，保留历史发布结论。 |
-| A02/A03 | 保留推理及池契约、现有写入语义。若新增 AF 管理 API，登载原生契约并复验双向检测。Embedding/Rerank 数据面单独过契约评审。 |
-| A07/A08 | 纳入两活跃根、同名但不同所有者、设备冲突、现有配置保真、只读模型、失败回退与停机对账。 |
-| A12 | Mac Metal 与 AtlasInfer 是新增真实适配。既有 NInfer 和能力包桥作为兼容基线。MLX、vLLM/SGLang 新包继续为候选。 |
-| A04/A10/A11 | 本切片保留壳生命周期和测试依赖版本，执行相关现有门禁。 |
+| 双端真实 LLM | Mac arm64 用已登记的原生 llama-server、Metal 与聊天 GGUF。Linux x86_64 用固定 OCI 摘要的 AtlasInfer、单张已获准的兼容 Blackwell 卡与模型。 |
+| 本地管理 | 能力包接现有配置和唯一生命周期管理器，新增受管适配与既有进程、通用容器、NInfer、外部 upstream 和云端并存。 |
+| 任务分类 | 首期交付 LLM／Embedding／Rerank 分类、兼容状态与路由防串。Embedding 和 Rerank 真实数据面 E01/E02 待单独裁决，届时确认对应 AF 数据面契约及任何新增管理 API 的事实源。 |
+| 平台范围 | L1 只实现 Mac、Linux 两支。Windows 按项目架构暂列 Linux 分支的未来扩展。上层沿用统一的引擎、路由、服务与入口契约。 |
 
-## 3. 四段实施与开工顺序
+首期接入要求同时覆盖双端装机、实例归属、真实模型就绪和回退。只登记 AtlasInfer 为外部 upstream 是验证协议的备选，可先提供连接证据，受管生命周期和 RSI 仍需完成本方案的验收。
 
-所有工作归同一全局实现线，由两端确认单一主写端。每段先写能复现缺口的测试，再补到绿。建议分提交评审，版本按实际合入序分配。
+## 2. 六层源码对照
 
-| 段 | 实施落点 | 完成门与失败处理 |
+源码链接位于同一仓库。以上述 main SHA 锁定评审口径。
+
+| 层 | 已具备 | 混合职责与首期补齐 |
 | --- | --- | --- |
-| P1 平台事实、身份与资源 | `device.py` 汇聚宿主事实；`deploy_wizard.py` 和 `packs.py` 接同一事实快照。保留原有 API 字段，加建议理由和事实时间。复用 `EngineManager` 互斥与存储，在新增受管路径引入实例/运行代及宿主租约。 | K02–K06。禁止未确认归属的停、删或回收；双根争用至多一方获准；启动失败仅清本次持有的进程/容器和租约。 |
-| P2 两端真实引擎 | 能力包继续走 `manifest → engines.json → EngineManager`。Mac 使用用户已提供且版本受控的 llama-server；Linux 固定 AtlasInfer OCI 摘要、只读权重和白名单参数，分开数据与管理口。验证真实模型名、运行代和采集新鲜度。 | M01–M03/L01–L03，K06–K08。启动前检查制品、资产、端口、驱动、设备；失败保存可读原因和有界日志。安装和启动阶段分别回传实际完成状态。 |
-| P3 绑定、路由与工作台 | 在运行投影增加受管候选的任务、部署及模型身份；在同一配置快照派生选择与预览。保留原有本地/云/配置来源。控制台显示后端原因、加入池和实际路由记录。 | K07–K11。未就绪、过期、任务不匹配不吸流量；云回退仅显式允许；响应提交后守既有不重放边界。 |
-| P4 RSI 与守护 | 从本地实例详情读取登记 AtlasInfer 实例的只读采集结果。允许状态/指标中定义的字段，绑定运行代，回环、无重定向、有体积/时间限制。最后加受管路径的依赖与行为增量门禁。 | L04、K12。失败显示未知或 stale。参数应用、试跑、自动调优、裁判、正式回退改动另行评审。 |
+| **L0 宿主资源与资产** | [启动器](../../../packages/product/bin/lib.cjs) 选择运行时并解析根；[双根导入 A07](../../../packages/product/gateway/tests/test_a07_dual_root_drill.py) 验证旧源与新根隔离、模型文件保全。 | 资产散见于 argv、卷和包声明。统一登记来源、格式、版本/摘要及只读引用，缓存、日志和账本在实例可写根。两个活跃引擎的资源仲裁需另验。 |
+| **L1 平台与隔离** | [device.py](../../../packages/product/gateway/atlasfabric_gateway/device.py) 提供 Mac 统一内存与 Linux NVIDIA 画像；[engines.py](../../../packages/product/gateway/atlasfabric_gateway/engines.py) 有进程、容器账本和实例内互斥。 | [部署向导](../../../packages/product/gateway/atlasfabric_gateway/deploy_wizard.py) 仍单独探测；通用容器按引擎名寻址并使用 `--gpus all`。将 L1 分为 Mac 进程/统一内存、Linux 进程或容器/GPU 两支，向上提供同形的能力、可核实身份和资源占用证据。 |
+| **L2 引擎、上游与协议适配** | [安装处理](../../../packages/product/gateway/atlasfabric_gateway/engine_handlers.py) 把能力包装配进 `engines.json`；[目录](../../../packages/product/gateway/atlasfabric_gateway/packs_catalog.json) 有 NInfer override 和 Mac 合成占位；[proxy.py](../../../packages/product/gateway/atlasfabric_gateway/proxy.py) 有上游传输。 | 通用容器仅一组端口映射，健康检查见 HTTP 200 即通过。补 Mac 正式资产模板、AtlasInfer 双端口和目标模型证据。云端 provider、外部 profiles/bindings 及现有协议适配继续各按其域契约。 |
+| **L3 模型与路由策略** | [pools.py](../../../packages/product/gateway/atlasfabric_gateway/pools.py) 管候选优先级、位置、健康、冷却和尝试预算；[直连解析](../../../packages/product/gateway/atlasfabric_gateway/cloud_handlers.py) 与[池 HTTP](../../../packages/product/gateway/atlasfabric_gateway/pools_http.py) 提供寻址、发现和预览。 | 旧本机按 `models` 字符串推断，云端/外部源有独立语义。为受管候选补任务、部署、运行代及目标模型身份。统一受管输入快照，覆盖裸名、显式本地、池预览及池实发。 |
+| **L4 网关应用服务** | [server.py](../../../packages/product/gateway/atlasfabric_gateway/server.py) 组装 HTTP 与应用服务；[config.py](../../../packages/product/gateway/atlasfabric_gateway/config.py) 提供 CAS；[诊断契约](../../architecture/af-native-api-contract.md) 有既有只读诊断与升级读面。 | 新受管操作复用现有生命周期写者，补横跨安装、启停、旧管理入口、卸载和 reconcile 的归属验证。新增实例级只读 RSI 用例，诊断无运行变更权。 |
+| **L5 接口与体验** | [本地工作台](../../../packages/console/src/workbenches/LocalWorkbench.tsx) 消费部署选项与 engines/packs；网关有 Chat、Messages、无状态 Responses。 | UI 当前还按平台字段筛目录。新增用例消费服务端兼容状态；Mac 浏览器访问 Linux 网关仍显示 Linux 宿主。AF 当前未注册 Embedding/Rerank 数据面，控制台按未开放展示。 |
 
-## 4. 写口、配置与停止条件
+**迁前审视记录**
 
-| 对象 | 写口与兼容 |
+| 原条目 | 处置及验收 |
 | --- | --- |
-| 网关根、安装版本 | 启动器沿用根和版本解析。每次验收使用独立根和端口。制品身份与引擎身份分别记录。 |
-| 引擎声明、能力包与池 | 用现有配置 CAS 与能力包事务。建议可选的受管元数据由适配构建并保留存量字段。先明确旧版处理新字段及卸掉能力包时的依赖拒绝，再冻结持久形状。 |
-| 运行账本及资源租约 | 仍由生命周期管理器写。提案采用宿主级锁协调同用户两根，跨用户或外部编排缺失统一所有权时，以现场占用证据和拒绝策略保守处理。租约串行化按设备/资源域，标签及运行代与账本对账后才回收。宿主锁路径、权限、锁顺序、旧容器治理及误删防线作为评审必决项。 |
-| 模型资产与缓存 | 用户资产只读引用。首期用预置本机资产。每个实例的可写缓存另归可写根。发布、备份、清理和回退都保留用户资产。 |
-| 路由与诊断记录 | 路由保留现有请求/尝试写口，记录配置修订与实际目标。RSI 为只读投影，仅访问已登记固定管理口。浏览器只读网关响应，禁止任意地址或任意调试调用。 |
+| A01/A05/A06/A09 | 保留单 npm 产品、工作台和平台验收。K01 记录同原件，真实能力独立留证。 |
+| A02/A03 | 保留各协议、池和配置写入语义。新增 AF 管理面登载原生契约并双向测试。K07–K09、K11–K12 为回归入口，E01/E02 启用前裁定契约归属。 |
+| A07/A08 | 纳入两活跃根、资源争用、存量配置、只读资产及回退，验 K03–K06、K10、M03、L03。 |
+| A12 | 延续能力包桥、存量 NInfer，并新增 Mac Metal 与 AtlasInfer 两个真实适配。MLX、vLLM、SGLang 新包作为后续候选。 |
+| A04/A10/A11 | 保留壳生命周期和测试依赖版本，执行相关既有门禁。 |
 
-建议就绪证据至少携带实例、运行代、目标模型/任务、时间及原因，并区分未安装、已声明、进程已起、加载中、模型就绪、状态未知/过期、归属冲突。可路由由策略从该证据计算。兼容矩阵区分已验证、可选未验证、不兼容，以及缺证据。默认值只写入用户确认的新建配置。
+继承 IF 的按任务选型、资源拒绝说明、外部实例保留、模型仓原地引用与失败恢复习惯。AF 沿用自己的生命周期、CAS 和发布链。[IF 资源账本](https://github.com/vincentlau2046/InferFabric/blob/v7.12.47/inferfabric/platform/resource.py) · [IF llama.cpp 适配](https://github.com/vincentlau2046/InferFabric/blob/v7.12.47/inferfabric/engine_adapter/llama_cpp.py)
 
-**回退与停止条件**　旧容器所有权未核实、占用未知、无法取得隔离硬件窗口、制品/模型/驱动无法定位、AtlasInfer 双口/readiness 与所选镜像不一致，均停止对应受管切片。保留既有网关和配置。首期优先只在隔离实例试装。验证回退时先撤开新候选并排空，再经确认停止该运行代，按已验证的备份恢复旧制品与旧配置，在旧环境验业务探针。若旧版无法读取扩展配置，用变更前快照恢复，用户资产保持原地。任何生产切换另行安排。
+## 3. 分段实施
 
-## 5. 请求两端裁决
+所有实现归全局实现线，唯一主写。每段按 RED → GREEN 留证，分段送实现票，产品版本按合入序分配。
 
-1. **交付范围**　推荐首期验双端 LLM 与 Linux 只读 RSI，Embedding/Rerank 先完成兼容分类和能力防串。备选是纳入一个真实 Embedding 端点，代价是增加端点、模型和双端门禁。
-2. **运行时策略**　推荐复用生命周期并按受管适配扩展，存量先并存。备选是先做 AtlasInfer 外部 upstream，能更快验证协议，隔离、启动和 RSI 首期目标仍需后续补齐。
-3. **Mac 审议**　确认现场资产/二进制交接、版本与旧配置回退、根/端口/进程身份、UI/API 诊断的含义。
-4. **Linux 审议**　确认 OCI 摘要与 GPU 资源模型、部署/管理口隔离、租约崩溃恢复、模型级就绪、RSI 读取字段与失败语义。
-5. **共同签核**　确认新增受管与旧容器并存的收口方式，确认何时进入实现及单一主写端。任一阻塞反馈改变范围、安全边界或验收判据时，对更新后的同一版本重新出结论。
+### P1 平台事实、身份和租约
+
+汇聚 `device.py` 的宿主事实，部署建议、安装预检与工作台使用同一投影，保留旧 API 字段。新增部署持有可持久化的实例身份、配置指纹和运行代。Mac 核对 PID、系统进程启动时间和进程组；Linux 容器核对容器 ID、实例与运行代标签及端口绑定。旧 action 路径、adopt、开机 reconcile、卸载和孤儿收敛命中受管对象时也要走同一验证。旧 adopt 先对照宿主租约中的预留/运行身份和端口，再验证现场归属。即使 B 的配置使用旧形，也应拒绝收编 A 的对象。仅有名称、PID 或监听端口时拒绝受管对象接管。旧 stop/卸载遇到未证实退出的受管实例，保留声明、运行账本及租约并回报待回收。现有外部引擎保持其原所有者。
+
+**宿主资源事务。** `gateway.lock` 实际使用 `O_EXCL`，继续管理单根网关身份。宿主层复用 `upgrade_verify.py` 的持久锁文件与 `flock` 策略。同用户各根共用账户本机主目录下的 `.local/state/atlasfabric/resource-locks/`，目录 0700、文件 0600，启动时核对 owner 与真实路径，配置根无法改变锁域。锁文件保留稳定 inode，FD 不传给引擎。Mac 对统一内存重负载设单一资源域，预算账本登记峰值、系统保留和实际预算，首期同时至多一个重任务。Linux 按 GPU UUID 独占。锁顺序为根内生命周期互斥、宿主资源锁；管理配置写锁只用于读取快照/CAS，现场探测与等待在其外。跨用户、旧产品和外部运行时以现场占用证据判断，无法确认时拒绝分配。
+
+持锁先记录预留的实例、端口和运行代，再按预留身份发射，随后核对实际 PID/容器、启动时间和运行代，提交运行租约。发射与记账之间中断时，现场身份不足的预留进入待核验。持锁进程被 SIGKILL 后内核释放 flock，另一根可进入核验阶段。持久租约继续阻止重用仍有活实例或未知占用的资源。查明旧代结束、资源可用后才可回收。验证 K02–K06、M02–M03、L03。
+
+### P2 两端真实引擎与模型级就绪
+
+- **Mac**　正式目录条目拟用 `llm.llama-cpp-metal`，原合成占位继续用于测试。控制台的本地推理安装向导登记操作者预置的二进制与 GGUF 资产。请求只引用本机已校验记录，服务端据模板组装 argv，配置装配复用能力包桥。P2 前须在 M01 记录二进制发布来源、提供方式、版本和 SHA256，及 GGUF 的来源、格式、版本/摘要。启动重新核验路径与摘要，缓存、日志落实例可写根。缺资产或摘要不符拒绝发射。Metal 未证实或实际仅 CPU 时该 Metal 部署不得标为已就绪。内存探测未知拒绝重负载启动。
+- **Linux**　P2 前在 [Linux 环境台账](../../platform-requirements.md#atlasinfer-首期环境前置核对) 登记本机驱动、容器运行时、NVIDIA 工具版本，补上所选镜像所需的驱动/CUDA 条件及适配证据。AtlasInfer 采用固定 OCI digest、只读资产、独立可写缓存、指定一张 GPU 和固定参数模板，分别验证绑定回环的数据口和管理口。检查实际镜像的活性、ready 路径、数据面 served name 与管理端状态。管理口掉线只降低诊断可见性，数据面仍以自身证据判定。
+- **共用证据**　分开进程存活、加载、目标模型就绪、未知/过期与归属冲突。证据含实例、运行代、任务、served name、观察时间、结果和原因。对所有声明模型的引擎，包括旧 Docker/NInfer，尽量采集有界的 served model 观测并区分匹配、不匹配、不可验证；首期将其作为新受管门禁。旧引擎保留现有路由判据，并单独显示模型证据状态。后续若把不匹配变成存量路由拒绝，先完成兼容签收。验证 M01–M03、L01–L03、K05–K08、K11。
+
+### P3 三种入口同用受管资格
+
+同一请求或预览以同一配置修订、统一候选视图及对应运行代计算。新受管别名登记时校验与现有池名、远程裸名及字面寻址的碰撞。运行快照出现后续冲突时返回可解释结果，禁止把冲突解析成另一来源。受管候选按任务、模型与运行证据过滤；旧 local 的双协议可服务规则独立标记，既有命名、Chat/Messages 桥和 Responses 协议行为各按现行契约。
+
+| 入口 | 受管语义 |
+| --- | --- |
+| 受管裸名与 `local/<alias>` | 指向已绑定的部署。未就绪、证据过期、换代或任务不匹配时返回明确的本地错误，零上游发送。同名远程目标无法接替。 |
+| 本地候选的池预览和实发 | 资格用相同选择规则。local-only 池未命中时零出站；单独允许远程位置且符合现有跨位策略的池可按尝试预算回退。预览零副作用，实发按现有流提交边界记账。 |
+| 存量直连、云端与外部 upstream | 保留现有裸名、来源寻址、凭据、候选顺序与回退。已有兼容行为用回归测试固定。 |
+
+控制台展示策略原因与实际落点，路由账本记录别名、模型、部署、运行代和配置修订。验证 K07–K09、K11。
+
+### P4 RSI 读面与依赖守护
+
+AtlasInfer 实例详情以登记实例 ID 和运行代查诊断。沿用管理读授权与 no-store 口径。适配器只访问该登记实例固定回环管理端口的状态读接口，限定只读方法、响应体积和时长，拒绝重定向。首期 AF 输出白名单为 `deployment_id`、`runtime_generation`、`observed_at`、`collection_state`、`reason_code`、`engine_version`、`runtime_state`、`served_model`、`queue_depth`。映射表须由实际镜像状态样本验证，未核实字段标未知，响应不透传原始配置、凭据、路径或调试内容。管理口超时、运行代过期和字段失配分别标记，诊断状态不写入路由健康账本。试跑、调优、外部裁判和应用操作另审。验证 L04、K12。
+
+## 4. 持久边界、停止条件和同根回退
+
+引擎声明、能力包、池继续各自走 CAS/事务，启动器保有产品根选择和版本。L4 管理服务是新受管启停事务的唯一写者，资产归用户库，状态由生命周期账本投影。新元数据使用扩展形状；在确定旧版读取方式、卸载依赖和回退迁移前不得冻结格式。占用未知、临时资源冲突、缺独占硬件窗口、无法核对制品和权重、镜像实际端点与声明不一致时停止对应受管切片。
+
+1. 变更前保存并核验旧 AF 制品、配置代及能力包状态。现有受管备份涵盖配置和包状态，运行账本 `data/engines-state.json` 与宿主租约单独核对。记录旧运行对象归属及旧推理探针。
+2. 撤受管部署的直连和池流量资格并按策略排空，核验新运行代退出、监听释放和设备回收。停止失败时保留归属证据、声明与租约，回退记为待回收。
+3. 停候选网关后，在同一隔离根恢复已核验的旧配置代与能力包状态。回退固定使用这份旧快照，即使旧版能读取新字段。新运行账本与租约按现场证据归档或回收，禁止把新运行代当作旧资产接管。
+4. 启动旧制品，核验已安装、运行及 runtime 版本戳，旧路由与真实请求通过，新增候选已撤出，模型资产前后摘要一致。恢复未完成时保留材料和阻塞原因。生产切换需另行安排。
+
+## 5. 送复核事项
+
+- **Mac**　确认预算账本、PID 与系统启动时间双核、正式包预置资产合同、固定端口夹具的隔离，以及同根旧制品回退。
+- **Linux**　确认共享租约状态机与 OCI 真机兼容门、存量模型证据表达、三入口路由资格和 RSI 字段白名单。
+- **共同**　核对验收 ID 和证据、关闭阻塞，确认唯一主写端与分段开工安排。v0.1 回执与 v0.2 变更映射见 [进度台账](progress.md)，正式回执字段见 [验收清单](acceptance.md#5-回执和证据)。

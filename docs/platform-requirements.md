@@ -91,3 +91,14 @@ OPEN 代码栈 #3→#19 共 **14 节点**逐节点验收完成（Vitest 全量 +
 | R4 Node 钉 | **已落地**——根 `engines >=22`（origin/main 实证）+ `.nvmrc` 22；本机无 nvm 不阻塞（见实测） |
 | R5 双端测试口径 | **有效**——并入上表职责行 + migration-review 验收回填纪律（方案、合并、生产生效是三件事） |
 | R6 事实源归属 | **已被冻结裁决覆盖**——过渡期契约单源 = IF `api-spec/openapi.yaml`（A02：过渡期 IF 只留一个可编辑契约源），网关吸收完成后随迁本仓 |
+
+## AtlasInfer 首期环境前置核对
+
+依据 [本地推理首期方案](sdd/local-inference-phase-one/plan.md) 的 P2/L01。2026-12-27 在 Linux 验收机只读复核平台和工具版本，作为选镜像前的宿主输入。未启动容器或加载模型。
+
+| 核对对象 | 观测或待验 |
+| --- | --- |
+| 宿主与驱动 | Linux x86_64，NVIDIA GeForce RTX 5090 D，驱动 615.71.09。上文 2026-12-04 记录的 CUDA UMD 13.4 是驱动侧历史值。 |
+| 容器工具 | Docker Engine 29.1.3，NVIDIA Container Toolkit CLI 1.20.1。 |
+| AtlasInfer 制品 | 参考 v0.2.9；待固定 OCI 摘要，并核对该镜像声明的最低驱动/CUDA 条件、实际容器 CUDA runtime、模型格式与服务版本。宿主驱动值不能代替镜像运行时证据。 |
+| P2 真机门槛 | 确认设备和运行组合、管理与数据口实际端点，再在获准的 GPU 窗口执行 L01/L02。镜像兼容性及独占窗口当前待验。 |
