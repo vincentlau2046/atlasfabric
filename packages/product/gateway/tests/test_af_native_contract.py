@@ -107,5 +107,23 @@ class AfNativeContractTest(unittest.TestCase):
                              f"{path} 方法列 {sorted(got)} ≠ 源码 {sorted(methods)}")
 
 
+class HintContractRegistrationTest(unittest.TestCase):
+    """A03 网关半边（0.1.69 Hint 首期）：af-native 契约 dry-run hint 节登载的
+    动作白名单与 rule_id 必须与生产者枚举（pools_http）相等——契约↔生产者
+    双向一致的网关侧检测（控制台侧可点击动作集合的另一半见 console 池页）。"""
+
+    def test_registered_action_whitelist_equals_producer_enum(self):
+        from atlasfabric_gateway import pools_http
+        actions = tuple(re.findall(r"白名单= `([a-z_]+)`（唯一登记动作", _DOC))
+        self.assertTrue(actions, "契约文档缺少动作白名单登载行")
+        self.assertEqual(actions, pools_http.HINT_ACTION_WHITELIST)
+
+    def test_registered_rule_id_equals_producer(self):
+        from atlasfabric_gateway import pools_http
+        m = re.search(r"`rule_id` 首期固定 `([a-z_.]+)`", _DOC)
+        self.assertIsNotNone(m, "契约文档缺少 rule_id 登载")
+        self.assertEqual(m.group(1), pools_http.HINT_RULE_LOCAL_NOT_READY)
+
+
 if __name__ == "__main__":
     unittest.main()

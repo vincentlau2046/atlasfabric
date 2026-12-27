@@ -171,6 +171,71 @@ def _annotate_responses_transport(decisions, pool_body, runtime) -> None:
             "native" if c.get("provider") in native else "bridge")
 
 
+# ── Hint 首期投影（0.1.69，方案 docs/sdd/architecture-hints/plan.md §2/§3）──
+# 只解释不拦截：dry-run 同一次已求值结果的可选投影。生产者仅产生登记动作
+# （HINT_ACTION_WHITELIST），字段超限或体积超预算整条省略（原决策照常）；
+# 零副作用语义不变（A06）——不消费试探、不发上游、不写配置。
+HINT_RULE_LOCAL_NOT_READY = "routing.local_not_ready"
+HINT_ACTION_WHITELIST = ("open_local_inference",)   # 生产者动作枚举（A03 双向一致源）
+HINT_BYTE_BUDGET = 4096        # 单条 hint 紧凑 JSON 的 UTF-8 体积上限（plan §2）
+_HINT_SUBJECT_MAX = 128        # subject.id / subject.pool 字符上限（plan §2 schema）
+_HINT_PREVIEWED_AT_MAX = 40    # evidence.previewed_at 字符上限（plan §2 schema）
+
+
+def _hint_json_bytes(obj) -> int:
+    """单条 Hint 紧凑 JSON 的 UTF-8 体积（预算判定的同源测量：分隔符无空白、
+    ensure_ascii=False 直接按 UTF-8 编码计字节数）。"""
+    return len(json.dumps(obj, ensure_ascii=False,
+                          separators=(",", ":")).encode("utf-8"))
+
+
+def _project_local_not_ready_hints(decisions, pool_name, previewed_at,
+                                   config_revision) -> None:
+    """0.1.69 Hint 首期：dry-run decisions[] 原地附加可选 hint（方案 §3
+    生产者规则 1-5）。
+
+    仅 ``reason=local_not_ready`` 且 ``included=false`` 的行投影——subject.id
+    等于本行 candidate_id、subject.pool 等于响应池；evidence 的
+    reason_code/included 取自本行，previewed_at/pool_revision 分别映射顶层
+    时点与池配置代（后者缺源即整字段省略，rule 3）。首条规则 severity 恒
+    warning；等级只用于展示，纳入与否仍由选择器判定（rule 5）。
+
+    降级语义（方案 §2）：身份/时点超 schema 上限、revision 非非负 int、或
+    紧凑 UTF-8 体积超 HINT_BYTE_BUDGET → 该行整条省略 hint，原决策字段与
+    响应照常返回（省略的是可选扩展，不是决策）。"""
+    for d in decisions if isinstance(decisions, list) else []:
+        if not isinstance(d, dict):
+            continue
+        if d.get("reason") != "local_not_ready" or d.get("included") is not False:
+            continue
+        cid = d.get("candidate_id")
+        if not isinstance(cid, str) or not cid or len(cid) > _HINT_SUBJECT_MAX:
+            continue
+        if (not isinstance(pool_name, str) or not pool_name
+                or len(pool_name) > _HINT_SUBJECT_MAX):
+            continue
+        if (not isinstance(previewed_at, str) or not previewed_at
+                or len(previewed_at) > _HINT_PREVIEWED_AT_MAX):
+            continue
+        evidence = {"kind": "routing_preview", "source": "pool_selector",
+                    "reason_code": "local_not_ready", "included": False,
+                    "previewed_at": previewed_at}
+        if (isinstance(config_revision, int)
+                and not isinstance(config_revision, bool)
+                and config_revision >= 0):
+            evidence["pool_revision"] = config_revision
+        hint = {"rule_id": HINT_RULE_LOCAL_NOT_READY, "severity": "warning",
+                "subject": {"kind": "pool_candidate", "id": cid,
+                            "pool": pool_name},
+                "evidence": evidence,
+                "impact": "候选未进入本次预览",
+                "next_step": {"action": "open_local_inference",
+                              "label": "查看本地推理"}}
+        if _hint_json_bytes(hint) > HINT_BYTE_BUDGET:
+            continue
+        d["hint"] = hint
+
+
 
 _POOL_ERROR_STATUS = {
     "unknown_pool": 400,
@@ -715,6 +780,11 @@ class PoolsHandlersMixin:
         # revision（console 标「预览于 <ts> · 代次 <n>」）。
         out["previewed_at"] = now_iso()
         out["config_revision"] = pools_now.get("revision")
+        # 0.1.69 Hint 首期（方案 §4 步1）：同一次已求值结果的可选投影——
+        # 时点/代次入响应后按行附加；仅解释不改变选择，零副作用语义不变。
+        _project_local_not_ready_hints(out.get("decisions") or [], pool_name,
+                                       out["previewed_at"],
+                                       out["config_revision"])
         self._json(200, out)
 
     def _handle_pools_status(self) -> None:

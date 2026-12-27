@@ -26,9 +26,33 @@
 | `/admin/pools/status` | GET | 回环绑定 | 全池双协议决策表（同一选择函数 R2，零副作用） | `_handle_pools_status` |
 | `/admin/pools/catalog` | GET | 回环绑定 | 候选选择源：engines 声明 + cloud 启用模型 + profiles 声明（结构面，无 base/凭据字段；S5 D4） | do_GET 内联（server.py） |
 | `/admin/pools/validate` | POST | _guard_local | 只验不写（与 PUT 同一校验器、同一错误形状） | `_handle_validate_pools` |
-| `/admin/pools/dry-run` | POST | _guard_local | 真实选择函数的零副差别名（R2） | `_handle_pools_dry_run` |
+| `/admin/pools/dry-run` | POST | _guard_local | 真实选择函数的零副差别名（R2）；响应 `decisions[]` 可携带可选 `hint`（0.1.69 Hint 首期，见下节登记） | `_handle_pools_dry_run` |
 | `/admin/pools/servable-models` | POST | _guard_local | 管理面池可服务清单投影（与数据面发现同视图；0.1.29 F05） | `_handle_pools_servable_models` |
 | `/admin/pools/real-test` | POST | _guard_local | 管理面实发测试——显式触发、1-token 强制、走池路径全链（0.1.30 MP08，#133 契约已批） | `_handle_pools_real_test` |
+
+### /admin/pools/dry-run 的 `decisions[].hint`（0.1.69 Hint 首期登记）
+
+方案与字段级 schema 的单一事实源 = [docs/sdd/architecture-hints/plan.md §2](../sdd/architecture-hints/plan.md)；
+本节登记接口面增量。`hint` 为**可选**对象：仅 `POST /admin/pools/dry-run` 响应的
+`decisions[]` 元素、且该元素 `reason=local_not_ready` 且 `included=false` 时由网关
+投影（`pools_http._project_local_not_ready_hints`）；hint 只解释不改变选择——
+候选纳入、鉴权、状态码、账本与既有字段（`candidate_id`/`included`/`reason`/
+`responses_transport`）语义不变，无 hint 的行与旧响应同形。
+
+- **规则与级别**：`rule_id` 首期固定 `routing.local_not_ready`；`severity` 封闭
+  枚举 `info|warning|critical`，首条恒 `warning`（展示用途，不改变纳入判定）。
+- **稳定对象**：`subject.kind=pool_candidate`；`subject.id` = 本行
+  `candidate_id`；`subject.pool` = 响应池名（各 ≤128 字符，超限整条省略）。
+- **证据**：`evidence.kind=routing_preview`、`source=pool_selector`；
+  `reason_code` 与 `included` 取自本行；`previewed_at` 严格等于响应顶层
+  `previewed_at`（≤40 字符）；`pool_revision` 严格等于顶层 `config_revision`
+  （非负 int；源缺失即整字段省略）。
+- **影响与动作白名单**：`impact` 固定文案 `候选未进入本次预览`；
+  `next_step.action` 白名单= `open_local_inference`（唯一登记动作，控制台固定
+  导航 `#/local`），`label` 固定文案 `查看本地推理`。未知动作由控制台按方案 §2
+  降级（纯文本保留、跳转隐藏），网关不产生白名单外动作。
+- **限额与降级**：单条 hint 紧凑 JSON UTF-8 ≤4096 字节（超限/字段缺失/类型
+  错误/越界枚举/对象错绑 → 网关整条省略该 hint，原决策照常返回）。
 
 ## /admin/upgrade（U1；U3 T-08 扩任务面）
 
