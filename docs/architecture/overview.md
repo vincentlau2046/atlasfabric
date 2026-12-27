@@ -10,7 +10,7 @@ AtlasFabric 是一个有状态推理网关和一套随包交付的控制台。�
 
 | 层 | 责任 | 当前源码落点与演进边界 |
 | --- | --- | --- |
-| **L5 接口与体验** | OpenAI Chat、Anthropic Messages、Responses 客户端入口，控制台、CLI、管理 API | [server.py](../../packages/product/gateway/atlasfabric_gateway/server.py) 注册 HTTP 路由；[控制台](../../packages/console/src/workbenches) 提供六个工作台；[启动器](../../packages/product/bin/atlasfabric.cjs) 提供 CLI。接口层维护请求形状、响应、错误与权限边界，消费服务结果。 |
+| **L5 接口与体验** | OpenAI Chat、Anthropic Messages、无状态 Responses 客户端入口，控制台、CLI、管理 API | [server.py](../../packages/product/gateway/atlasfabric_gateway/server.py) 注册 HTTP 路由；[控制台](../../packages/console/src/workbenches) 提供六个工作台；[启动器](../../packages/product/bin/atlasfabric.cjs) 提供 CLI。接口层维护请求形状、响应、错误与权限边界，消费服务结果。 |
 | **L4 网关应用服务** | 推理请求执行、配置与安全、云端与引擎管理、诊断、升级 | `make_server` 组装 Python 网关；[直连推理](../../packages/product/gateway/atlasfabric_gateway/server.py) 和[池推理](../../packages/product/gateway/atlasfabric_gateway/pools_http.py) 在同一进程执行。管理职责按域由 `*_handlers` 承担，升级通过 [Node 任务链](../../packages/product/bin/upgrade-executor.cjs) 执行。 |
 | **L3 模型与路由策略** | 模型身份与发现、直连寻址、候选资格、模型池、失败规则与回退预算 | [pools.py](../../packages/product/gateway/atlasfabric_gateway/pools.py) 提供池选择与尝试策略，[cloud_handlers.py](../../packages/product/gateway/atlasfabric_gateway/cloud_handlers.py) 承载当前直连解析，[pools_http.py](../../packages/product/gateway/atlasfabric_gateway/pools_http.py) 组装发现与预览。后续用明确的目标和候选证据表达能力、就绪及决策理由。 |
 | **L2 引擎、上游与协议适配** | 本地引擎能力与就绪、外部端点与云端 provider、协议转换和 HTTP 传输 | [engines.py](../../packages/product/gateway/atlasfabric_gateway/engines.py)、[packs.py](../../packages/product/gateway/atlasfabric_gateway/packs.py)、[cloud.py](../../packages/product/gateway/atlasfabric_gateway/cloud.py)、[proxy.py](../../packages/product/gateway/atlasfabric_gateway/proxy.py) 及协议转换模块。适配层提供目标地址、协议和状态证据，向上报告有界的传输结果。 |
@@ -27,13 +27,13 @@ AtlasFabric 是一个有状态推理网关和一套随包交付的控制台。�
 | **Linux** | Linux x86_64，平台资源可包含 NVIDIA GPU、显存、进程或容器。真实本机推理试点拟验证符合设备和模型条件的 AtlasInfer。 | 同一组能力、资源、身份与状态契约。GPU、驱动、容器及模型兼容性由底层提供证据。 |
 | **↳ Windows（未来扩展）** | 在架构规划中暂归 Linux 分支，等明确 Windows 运行时、进程与设备适配后再细分和独立验收。 | 产品当前发布范围为 Mac 和 Linux。未来 Windows 沿用上层契约，并单独证明运行与交付能力。 |
 
-L1 提供平台事实，L2 返回引擎、端点与模型能力的事实，L3 层据此决策，L4 负责操作。默认技术栈建议由网关结合宿主、任务类别和兼容证据输出，UI 使用同一结果展示。安装或推荐缺少设备、引擎或资产证据时，应保留未知和原因。现有部署只在确认后变更。
+L1 提供平台事实，L2 返回引擎、端点与模型能力的事实，L3 层据此决策，L4 负责操作。当前部署选项按宿主 OS 和 GPU 在场情况推荐引擎。后续由网关结合任务类别和模型兼容证据输出默认技术栈建议，UI 使用同一结果。安装或推荐缺少设备、引擎或资产证据时，应保留未知和原因。现有部署只在确认后变更。
 
 ## 网关里的主要业务边界
 
 ### 网关与协议
 
-网关负责入口鉴权、捕获配置与目标、调用适配器、流式响应和请求记账。当前 Chat、Messages、Responses 经 `/v1/*` 分派，`/pool/<name>/v1/*` 当前直接提供 Chat、Messages 和 Models 入口。协议转换的源码在 [translate.py](../../packages/product/gateway/atlasfabric_gateway/translate.py)、[anthropic_reverse.py](../../packages/product/gateway/atlasfabric_gateway/anthropic_reverse.py) 与 [responses.py](../../packages/product/gateway/atlasfabric_gateway/responses.py)。
+网关负责入口鉴权、捕获配置与目标、调用适配器、流式响应和请求记账。当前 Chat、Messages、无状态 Responses 经 `/v1/*` 分派。Responses 需要客户端随请求携带上下文，非空 `previous_response_id` 返回 400。`/pool/<name>/v1/*` 当前直接提供 Chat、Messages 和 Models 入口。协议转换的源码在 [translate.py](../../packages/product/gateway/atlasfabric_gateway/translate.py)、[anthropic_reverse.py](../../packages/product/gateway/atlasfabric_gateway/anthropic_reverse.py) 与 [responses.py](../../packages/product/gateway/atlasfabric_gateway/responses.py)。
 
 入站承担解析和响应形状，出站适配承担上游协议、超时、连接和传输错误。根据失败证据决定是否继续尝试属于推理编排与路由策略。已提交的流式响应遵守既有不回放边界。历史 OpenAPI 也包含 Embedding 和 Rerank，AF 现有推理入口的注册范围以 `server.py` 为准，两类端点分别进入后续实现和验收。
 
