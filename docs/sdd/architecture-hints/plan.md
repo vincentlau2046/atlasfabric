@@ -4,6 +4,8 @@ v0.2 · 方案修订稿 · 开发基线 `1c190d21dcb66a07618a2940d2a10c1bb691a11
 
 Hint 说明哪条规则对哪个对象作了判断、证据是什么、影响和下一步是什么。**Hint 负责解释，断言负责拦截。** 首期用一条既有路由规则贯通网关、控制台和 PR 检查。验收后，再评估 [本地推理](../local-inference-phase-one/plan.md) 如何采用。分层与责任沿用 [项目架构](../../architecture/overview.md)。
 
+[功能定义](01-functions.md) · [特性定义](02-features.md) · [规格设计](03-specification.md) · [测试驱动](04-test-driven.md)（预计产品 patch `0.1.69`）
+
 ## 1. 首期范围和复用点
 
 首条规则为 `routing.local_not_ready`。候选已经被选择器以 `local_not_ready` 排除时，网关在 `POST /admin/pools/dry-run` 对应 `decisions[]` 元素附加可选 `hint`。该元素原有字段、接口鉴权、候选选择和账本语义保留。
