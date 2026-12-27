@@ -1170,6 +1170,26 @@ class PoolDryRunHintTest(unittest.TestCase):
         self.assertEqual(d["candidate_id"], cid)
         self.assertIn("hint", d)
 
+    def test_lone_surrogate_identity_degrades_not_500(self):
+        """A04/终审修复：孤立代理身份——管理写面 _atomic_write 本身会拒
+        （存量 crash，非本票范围），真实可达路径=手编配置文件（read_pools
+        的 json.loads 接受转义代理）：dry-run 必须按行降级省略 hint，
+        绝不 500（生产者规则 1：字段无效保留已有响应）。"""
+        from pathlib import Path
+        self._put_pool([{"id": "l1", "priority": 1, "kind": "local",
+                         "model_name": "engine-m"}])
+        pools_file = Path(self.gw.root) / "config" / "pools.json"
+        data = json.loads(pools_file.read_text(encoding="utf-8"))
+        data["pools"]["fabric-loc"]["candidates"][0]["id"] = "l\ud800"
+        pools_file.write_text(json.dumps(data, ensure_ascii=True),
+                              encoding="utf-8")
+        code, out = self._dry()
+        self.assertEqual(code, 200, out)
+        d = out["decisions"][0]
+        self.assertEqual(d["reason"], "local_not_ready")
+        self.assertFalse(d["included"])
+        self.assertNotIn("hint", d)
+
     # ── GREEN 后回归锁（投影能力就位后才有判别力的缺席/保全断言）──
 
     def _start_engine(self):
@@ -1294,6 +1314,17 @@ class HintProjectionUnitTest(unittest.TestCase):
         # {"k":"…"} 紧凑序列化 = 6 + n + 2 字节：n=4088 → 4096 / n=4089 → 4097
         self.assertEqual(pools_http._hint_json_bytes({"k": "a" * 4088}), 4096)
         self.assertEqual(pools_http._hint_json_bytes({"k": "a" * 4089}), 4097)
+
+    def test_surrogate_identity_omits_hint_at_unit_level(self):
+        """A04/终审修复（纯函数面）：孤立代理 candidate_id → 投影整条省略
+        （编码不可行=字段无效，不是 500）。"""
+        from atlasfabric_gateway import pools_http
+        d = {"candidate_id": "l\ud800", "included": False,
+             "reason": "local_not_ready"}
+        pools_http._project_local_not_ready_hints([d], "fabric-loc",
+                                                  self.TS, 7)
+        self.assertNotIn("hint", d)
+        self.assertEqual(d["reason"], "local_not_ready")
 
     def test_byte_budget_enforced_on_production_path(self):
         """A04：预算在生产投影路径被消费——预算钳到 10 后，合法形状的行也

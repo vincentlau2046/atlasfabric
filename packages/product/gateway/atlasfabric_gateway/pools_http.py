@@ -231,7 +231,14 @@ def _project_local_not_ready_hints(decisions, pool_name, previewed_at,
                 "impact": "候选未进入本次预览",
                 "next_step": {"action": "open_local_inference",
                               "label": "查看本地推理"}}
-        if _hint_json_bytes(hint) > HINT_BYTE_BUDGET:
+        try:
+            over_budget = _hint_json_bytes(hint) > HINT_BYTE_BUDGET
+        except UnicodeEncodeError:
+            # 孤立代理等不可 UTF-8 编码的身份（写面合法、投影无效）——按行
+            # 降级整条省略，绝不使 dry-run 500（生产者规则 1：字段无效保留
+            # 已有响应；终审 Important #1 修复）。
+            continue
+        if over_budget:
             continue
         d["hint"] = hint
 
