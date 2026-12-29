@@ -1195,6 +1195,57 @@ class DockerManagedTest(unittest.TestCase):
         with self.assertRaises(EngineOpError) as cm:
             mgr.start("e_dr", self.dspec(device={"uuid": GPU_A}))
         self.assertEqual(cm.exception.code, "pending_reclaim")
+        # Mac 8191254203①：根 JSON 非 dict / Ports 非 dict / 绑定缺空或
+        # HostPort 无效 → 形状拒（_block→pending_reclaim，不 AttributeError）
+        def _mut_root(d):
+            d.clear()
+            d["x"] = 1
+
+        def _mut_ports(d):
+            d["NetworkSettings"]["Ports"] = "not-a-dict"
+
+        def _mut_bind_missing(d):
+            d["NetworkSettings"]["Ports"].pop(f"{self.port}/tcp", None)
+
+        def _mut_bind_empty(d):
+            d["NetworkSettings"]["Ports"][f"{self.port}/tcp"] = []
+
+        def _mut_bind_item(d):
+            d["NetworkSettings"]["Ports"][f"{self.port}/tcp"] = ["not-a-dict"]
+
+        def _mut_hostport(d):
+            d["NetworkSettings"]["Ports"][f"{self.port}/tcp"] = [
+                {"HostPort": "not-a-number"}]
+
+        shape_cases = [(_mut_root, "root"), (_mut_ports, "ports"),
+                       (_mut_bind_missing, "bind-missing"),
+                       (_mut_bind_empty, "bind-empty"),
+                       (_mut_bind_item, "bind-item"),
+                       (_mut_hostport, "hostport")]
+        for i, (mutate, tag) in enumerate(shape_cases):
+            self.state["running"] = False
+            self.state["labels"] = {}
+            runner = self.runner()
+            orig = runner.script
+
+            def script(argv, _m=mutate, _orig=orig):
+                out = _orig(argv)
+                if isinstance(out, tuple) and out[0] == 0 and argv[1] == "inspect" \
+                        and argv[argv.index("--format") + 1] == "{{json .}}":
+                    import json as _json
+                    data = _json.loads(out[1])
+                    _m(data)
+                    return (0, _json.dumps(data), "")
+                return out
+
+            runner.script = script
+            mgr = self.make_mgr(lease_state_dir=str(
+                self.root / f"lease-state-shape-{i}"))
+            mgr._runner = runner
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.start(f"e_sh{i}", self.dspec(device={"uuid": GPU_A}))
+            self.assertEqual(cm.exception.code, "pending_reclaim", tag)
+
         # 8190175564④：DeviceIDs 非 list / 空串项 → 形状拒（迭代前守卫）
         for bad_ids in ("GPU-12345678-abcd-ef01-2345-6789abcdef01",
                         ["GPU-12345678-abcd-ef01-2345-6789abcdef01", ""],

@@ -1073,8 +1073,11 @@ class EngineManager:
             except Exception as exc:  # noqa: BLE001 — inspect 异常=创建未知
                 # 原始诊断保留（R4b 票⑧：不以工厂函数当异常类掩蔽）
                 raise _block(f"inspect 异常：{exc}") from exc
-            # 8189978360①：嵌套证据形状先校验——非 dict 走 _block，
-            # 不让 .get 链 AttributeError 逃逸 pending_reclaim 兜底
+            # 8189978360①+Mac 8191254203①：根与嵌套证据形状先校验——
+            # 非 dict 走 _block，不让 .get 链 AttributeError/TypeError 逃逸
+            # pending_reclaim 兜底（不泛异常兜底）
+            if not isinstance(data, dict):
+                raise _block("inspect 根形状畸形（非对象）")
             for _f in ("State", "Config", "HostConfig", "NetworkSettings"):
                 if not isinstance(data.get(_f), dict):
                     raise _block(f"inspect 嵌套形状畸形（{_f} 非对象）")
@@ -1110,10 +1113,23 @@ class EngineManager:
             if len(dev_ids) != 1 or not device_contract._same_uuid(
                     dev_ids[0], value):
                 raise _block("DeviceRequests 与目标 UUID 非唯一对应")
-            ports = data.get("NetworkSettings", {}).get("Ports") or {}
-            binds = ports.get(f"{_container_port_of(spec)}/tcp") or []
-            host_ports = [b.get("HostPort") for b in binds
-                          if isinstance(b, dict)]
+            ports = data.get("NetworkSettings", {}).get("Ports")
+            # Mac 8191254203①：Ports 必须 dict；目标 port 绑定必须 list 且
+            # 逐项 dict/HostPort 有效；缺/空按已定义失败关闭
+            if not isinstance(ports, dict):
+                raise _block("inspect 嵌套形状畸形（Ports 非对象）")
+            binds = ports.get(f"{_container_port_of(spec)}/tcp")
+            if not isinstance(binds, list) or not binds:
+                raise _block("inspect 嵌套形状畸形（目标端口绑定缺失/空）")
+            host_ports = []
+            for b in binds:
+                if not isinstance(b, dict):
+                    raise _block("inspect 嵌套形状畸形（绑定项非对象）")
+                hp = b.get("HostPort")
+                if not isinstance(hp, str) or not hp.strip() \
+                        or not hp.strip().isdigit():
+                    raise _block("inspect 嵌套形状畸形（HostPort 无效）")
+                host_ports.append(hp)
             if str(port) not in host_ports:
                 raise _block("实际 HostPort 与声明端口不一致")
             holder = {"pid": pid,
