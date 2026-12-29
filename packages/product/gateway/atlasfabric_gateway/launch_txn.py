@@ -1,0 +1,281 @@
+"""本地推理 P1 · L1 发射事务（plan §3 P1「发射预留→核验→提交」，K03/K06）。
+
+序列（plan.md:55）：锁外预拉取/等待（调用方自担）→ 锁内预留
+（host_leases.reserve：记录实例/端口/运行代）→ 发射（launcher 回调，决定锁
+外——预留行本身即此窗口的占用证据）→ 重取锁按预留身份核验提交
+（host_leases.commit：实际 PID/启动时间/运行代 → 运行租约）；之间预留持续
+有效（TTL 300s；过期=失活跃阻断非空闲证据）。
+
+失败处置定形（F4 修正 plan.md:55 / acceptance.md:22）：launcher 异常≠未发射
+——仅 launcher 抛 LaunchNotStarted（契约：仅在确定未创建任何运行对象时抛出）
+且行仍为本次预留时撤销；已创建后抛错/超时/证据形状不足一律同身份转
+pending_verify 保留阻断证据（无法写账时原预留仍阻断）；核实旧代结束且资源
+可用后才可回收（resolve_pending / reconcile_pending 三态；回收不改新代）。
+
+实例身份（plan.md:51）：canonical_fingerprint 与 engines._spec_fp 同源
+（canonical json sha256 前 16 位——engines 侧接线时收敛为共享 helper，改一处
+须同步两处）；实例记录持久化（原子写+fsync、损坏拒绝原件不变、0600）。
+
+本模块纯标准库；state_dir 注入（默认同 host_leases 共享域）。零凭据入账。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+import uuid
+
+from . import host_leases
+from .host_leases import (LeaseConflict, _default_liveness, _ensure_dir,
+                          _HOLDER_FIELDS, _valid_holder)
+
+__all__ = ["LaunchNotStarted", "InstanceRecordUnusable", "launch",
+           "cancel_reservation", "resolve_pending", "reconcile_pending",
+           "canonical_fingerprint", "new_instance_record",
+           "save_instance_record", "load_instance_record", "bump_generation"]
+
+
+class LaunchNotStarted(Exception):
+    """launcher 契约异常：仅在确定未创建任何运行对象（进程/容器）时抛出
+    ——发射事务据此撤销本次预留（资源立即可再预留）。创建之后的失败一律
+    抛普通异常：事务转 pending_verify 保留阻断证据，绝不当作未发射。"""
+
+
+class InstanceRecordUnusable(Exception):
+    """实例记录损坏/不可读/顶层非法——拒绝使用，原件字节不变。"""
+
+
+def launch(state_dir: str, *, root: str, resource_key: str,
+           instance_id: str, port: int, generation: int, launcher,
+           clock=time.time,
+           ttl_s: float = host_leases.RESERVATION_TTL_S) -> dict:
+    """发射事务：锁内预留 → launcher 发射（锁外）→ 重取锁核验提交。
+
+    预留/租约/待核验冲突 → LeaseConflict 且 launcher 零调用零写账（B 面零
+    信号）；launcher 未创建即失败（LaunchNotStarted）→ 撤销本次预留后原样
+    传播；已创建后失败/证据形状不足 → 同身份转 pending_verify 保留阻断证据
+    后原样传播（写不进则原预留仍阻断）；提交面迟到（TTL 过期）→ 行转
+    pending_verify（host_leases.commit 定形）后拒绝。"""
+    host_leases.reserve(state_dir, root=root, resource_key=resource_key,
+                        instance_id=instance_id, port=port,
+                        generation=generation, clock=clock, ttl_s=ttl_s)
+    ctx = {"resource_key": resource_key, "root": root,
+           "instance_id": instance_id, "port": port, "generation": generation}
+    try:
+        holder = launcher(ctx)
+    except LaunchNotStarted:
+        cancel_reservation(state_dir, resource_key=resource_key, root=root,
+                           instance_id=instance_id, generation=generation)
+        raise
+    except BaseException:
+        # 已创建或未可知——保留阻断证据（同身份转待核验；写不进则原预留
+        # 仍阻断）。异常原样传播（不吞错）。
+        _mark_pending(state_dir, resource_key=resource_key, root=root,
+                      instance_id=instance_id, generation=generation,
+                      reason="launch_failed_after_spawn", clock=clock)
+        raise
+    if not _valid_holder(holder):
+        # 证据形状边界：身份不足=阻断证据转待核验（不晋升、不回收）
+        _mark_pending(state_dir, resource_key=resource_key, root=root,
+                      instance_id=instance_id, generation=generation,
+                      reason="identity_insufficient", clock=clock)
+        raise LeaseConflict(
+            f"launcher 证据形状不足（{holder!r}）——已转 pending_verify"
+            "（身份不足保留阻断证据）")
+    return host_leases.commit(state_dir, resource_key=resource_key,
+                              root=root, instance_id=instance_id,
+                              generation=generation, holder=holder,
+                              clock=clock)
+
+
+def cancel_reservation(state_dir: str, *, resource_key: str, root: str,
+                       instance_id: str, generation: int) -> dict:
+    """撤销**本次预留**（同身份 reserved 行）——仅确定未创建运行对象时可用
+    （launcher 抛 LaunchNotStarted / 调用方预检失败）。他身份/已转态/无记录
+    → cancelled=False 零写（原行保留，仍阻断）。"""
+    fd = host_leases.acquire_decision_lock(state_dir)
+    try:
+        leases = host_leases._load_leases(state_dir)
+        rec = leases.get(resource_key)
+        if (not host_leases._valid_row(rec)
+                or rec.get("state") != "reserved"
+                or rec.get("root") != root
+                or rec.get("instance_id") != instance_id
+                or rec.get("generation") != generation):
+            return {"cancelled": False, "reason": "not_own_active_reservation"}
+        del leases[resource_key]
+        host_leases._save_leases(state_dir, leases)
+        return {"cancelled": True}
+    finally:
+        host_leases.release_decision_lock(fd)
+
+
+def _mark_pending(state_dir: str, *, resource_key: str, root: str,
+                  instance_id: str, generation: int, reason: str,
+                  clock=time.time) -> dict:
+    """同身份 reserved→pending_verify（阻断证据留痕）。尽力而为：行已非
+    本次预留或账本不可写 → 不动并如实返回（原行仍阻断）——不得让标记失败
+    掩盖 launcher 原始异常。"""
+    fd = host_leases.acquire_decision_lock(state_dir)
+    try:
+        try:
+            now = clock()
+            leases = host_leases._load_leases(state_dir)
+            rec = leases.get(resource_key)
+            if (not host_leases._valid_row(rec)
+                    or rec.get("state") != "reserved"
+                    or rec.get("root") != root
+                    or rec.get("instance_id") != instance_id
+                    or rec.get("generation") != generation):
+                return {"marked": False,
+                        "reason": "not_own_active_reservation"}
+            rec["state"] = "pending_verify"
+            rec["pending_reason"] = reason
+            rec["observed_at"] = now
+            leases[resource_key] = rec
+            host_leases._save_leases(state_dir, leases)
+            return {"marked": True}
+        except Exception as e:  # noqa: BLE001 — 标记失败不掩盖原始异常；
+            # 原预留行（未被本函数改动）仍阻断，失败如实随返回值留痕
+            return {"marked": False, "reason": f"ledger_error:{e}"}
+    finally:
+        host_leases.release_decision_lock(fd)
+
+
+def resolve_pending(state_dir: str, *, resource_key: str, root: str,
+                    instance_id: str, generation: int, holder,
+                    clock=time.time, liveness=None) -> dict:
+    """同身份待核验处置（三态）：现场 alive 且 holder 证据形状完整 → 晋升
+    运行租约；确已退出 → 回收（行移除、资源可用——核实旧代结束才可回收，
+    回收不改新代）；unknown 或 alive 但证据形状不足 → 保留阻断零写。
+    跨身份/无待核验行 → LeaseConflict 零写。"""
+    fd = host_leases.acquire_decision_lock(state_dir)
+    try:
+        now = clock()
+        leases = host_leases._load_leases(state_dir)
+        rec = leases.get(resource_key)
+        if (not host_leases._valid_row(rec)
+                or rec.get("state") != "pending_verify"
+                or rec.get("root") != root
+                or rec.get("instance_id") != instance_id
+                or rec.get("generation") != generation):
+            raise LeaseConflict(
+                f"资源 {resource_key} 无同身份待核验行——处置拒绝，原账未改")
+        verdict = (liveness or _default_liveness)(holder or {})
+        if verdict not in ("alive", "exited", "unknown"):
+            verdict = "unknown"
+        if verdict == "alive":
+            if not _valid_holder(holder):
+                return {"resolved": "blocked",
+                        "reason": "alive_but_holder_evidence_insufficient"}
+            row = {**rec, "state": "lease",
+                   "holder": {k: holder[k] for k in _HOLDER_FIELDS},
+                   "resolved_at": now}
+            row.pop("expires_at", None)
+            row.pop("pending_reason", None)
+            leases[resource_key] = row
+            host_leases._save_leases(state_dir, leases)
+            return dict(row)
+        if verdict == "exited":
+            del leases[resource_key]
+            host_leases._save_leases(state_dir, leases)
+            return {"resolved": "reclaimed", "observed_at": now}
+        return {"resolved": "unknown", "observed_at": now}  # 零写，仍阻断
+    finally:
+        host_leases.release_decision_lock(fd)
+
+
+def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
+                      liveness=None, clock=time.time) -> dict:
+    """他根核验面（K04：持锁进程死亡后另一根进入核验）：过期预留/待核验行
+    按现场证据三态——alive → busy（零写）；确已退出 → 回收（行移除、资源
+    可用）；未知 → unknown（零写）。活跃预留（未过期）与租约恒 busy 零写
+    （租约处置归旧 adopt/stop/reconcile 接线段）；无记录 → no_record；
+    非法行 → unknown 零写（不修复不覆盖）。"""
+    fd = host_leases.acquire_decision_lock(state_dir)
+    try:
+        now = clock()
+        leases = host_leases._load_leases(state_dir)
+        if resource_key not in leases:
+            return {"decision": "no_record", "observed_at": now}
+        rec = leases.get(resource_key)
+        verdict = (liveness or _default_liveness)(holder or {})
+        if verdict not in ("alive", "exited", "unknown"):
+            verdict = "unknown"
+        if not host_leases._valid_row(rec):
+            return {"decision": "unknown", "observed_at": now}
+        if rec.get("state") == "lease":
+            return {"decision": "busy", "observed_at": now}
+        if (rec.get("state") == "reserved"
+                and now < rec.get("expires_at", 0)):
+            return {"decision": "busy", "observed_at": now}
+        # 过期预留与待核验：现场三态
+        if verdict == "alive":
+            return {"decision": "busy", "observed_at": now}
+        if verdict == "exited":
+            del leases[resource_key]
+            host_leases._save_leases(state_dir, leases)
+            return {"decision": "reclaimed", "observed_at": now}
+        return {"decision": "unknown", "observed_at": now}
+    finally:
+        host_leases.release_decision_lock(fd)
+
+
+def canonical_fingerprint(spec: dict) -> str:
+    """配置指纹：canonical json（sort_keys+紧凑分隔符）sha256 前 16 位
+    ——与 engines._spec_fp 同源（Q04 D2 形制；engines 侧接线时收敛为共享
+    helper，改一处须同步两处）。"""
+    canonical = json.dumps(spec, sort_keys=True, ensure_ascii=False,
+                           separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def new_instance_record(config_fingerprint: str, clock=time.time) -> dict:
+    """实例身份记录（plan.md:51）：稳定 instance_id + 运行代 1 起步。"""
+    now = clock()
+    return {"instance_id": uuid.uuid4().hex, "generation": 1,
+            "config_fingerprint": config_fingerprint,
+            "created_at": now, "updated_at": now}
+
+
+def save_instance_record(path: str, rec: dict) -> None:
+    """原子写（唯一临时名+fsync+replace；失败清理 tmp 不留泄；0600）。"""
+    _ensure_dir(os.path.dirname(path))
+    tmp = f"{path}.tmp-{os.getpid()}-{uuid.uuid4().hex[:12]}"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False, indent=2, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def load_instance_record(path: str):
+    """三态：确实不存在→None；损坏/不可读/顶层非法→InstanceRecordUnusable
+    （原件字节不变）。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise InstanceRecordUnusable(
+            f"实例记录不可读或损坏——拒绝使用，原件未改（{e}）") from e
+    if not isinstance(data, dict):
+        raise InstanceRecordUnusable(
+            "实例记录顶层结构非法——拒绝使用，原件未改")
+    return data
+
+
+def bump_generation(rec: dict, *, fingerprint: str, clock=time.time) -> dict:
+    """换代：运行代 +1、指纹更新；返回新 dict（原件不可变）。"""
+    return {**rec, "generation": rec["generation"] + 1,
+            "config_fingerprint": fingerprint, "updated_at": clock()}

@@ -12,7 +12,6 @@ search 段 verbatim 移植自 IF proxy/deploy_wizard.py（transport 注入 / 5s 
 import json
 import platform
 import re
-import subprocess
 import urllib.request
 
 from . import device as device_mod

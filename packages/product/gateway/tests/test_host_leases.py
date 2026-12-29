@@ -342,33 +342,40 @@ class LeaseLedgerTest(_TmpDirTestCase):
             host_leases.release_decision_lock(holder_fd)
 
     def test_release_after_deadline_still_rejected(self):
-        """①10.1s 放锁仍拒绝：截止后释放不回滚判定（真实时钟时序）。"""
-        import threading
-        import time as _t
+        """①截止后释放不回滚判定（Mac 六票 8177504733 前身建议：注入时钟
+        逐刻度精确断言，取代真实时钟 10.05s 裕量；生产上限不放宽）。同进程
+        双 fd flock 互斥模拟他根持锁；持锁方在截止后（t≥10.5）才放锁——
+        等待方到点即拒，绝不跨截止摘锁。"""
+        import fcntl as _fcntl
         s = _state(self._tmp)
         holder_fd = host_leases.acquire_decision_lock(s, timeout_s=0.2)
-        released_at = []
+        cur = [0.0]
+        attempts = []
+        released = [False]
+        real_flock = _fcntl.flock
 
-        def release_late():
-            _t.sleep(10.1)
-            host_leases.release_decision_lock(holder_fd)
-            released_at.append(_t.monotonic())
+        def counting(fd, op):
+            attempts.append(cur[0])
+            return real_flock(fd, op)   # 真实竞争：持锁方在则失败
 
-        th = threading.Thread(target=release_late, daemon=True)
-        th.start()
+        def sleep_fn(d):
+            cur[0] += d
+            if cur[0] >= 10.5 and not released[0]:
+                # 模拟「截止后才放锁」：若等待方仍在等则此刻放锁
+                released[0] = True
+                host_leases.release_decision_lock(holder_fd)
+
         try:
-            t0 = _t.monotonic()
             with self.assertRaises(host_leases.OwnershipBusy):
-                host_leases.reserve(
-                    self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-A",
-                    instance_id="x", port=1, generation=1,
-                    clock=lambda: self.now)
-            busy_at = _t.monotonic()
-            self.assertLess(busy_at - t0, 10.05)   # 截止即拒（10.0s 域）
-            th.join(timeout=15)
-            self.assertTrue(released_at and released_at[0] > busy_at)
+                host_leases.acquire_decision_lock(
+                    s, timeout_s=10.0, poll_s=1.0,
+                    clock=lambda: cur[0], sleep_fn=sleep_fn)
+            # 逐刻度精确：到点即止零过冲；截止后零尝试（t≥10 的 flock 零发生）
+            self.assertEqual(cur[0], 10.0)
+            self.assertEqual([t for t in attempts if t >= 10.0], [])
+            self.assertFalse(released[0])   # 等待方先停，放锁动作未触发
         finally:
-            if not released_at:
+            if not released[0]:
                 host_leases.release_decision_lock(holder_fd)
 
     def test_huge_int_expiry_rejects_without_overflow(self):
@@ -558,6 +565,60 @@ class LeaseLedgerTest(_TmpDirTestCase):
             self.assertEqual(
                 host_leases._default_liveness({"pid": 12345}), "alive")
         self.assertEqual(seen, [12345])
+
+
+class SaveLeasesTmpCleanupTest(_TmpDirTestCase):
+    """RED-1 遗留 nit①（分列票 8175161257）：os.replace 失败不泄漏 tmp
+    ——异常传播（不吞错）且账本原件字节不变。"""
+
+    def test_replace_failure_cleans_tmp_and_propagates(self):
+        from unittest import mock
+        s = _state(self._tmp)
+        host_leases.reserve(s, root="/rA", resource_key="k1", instance_id="i",
+                            port=1, generation=1)
+        path = os.path.join(s, "leases.json")
+        before = open(path, "rb").read()
+        with mock.patch("os.replace", side_effect=OSError("replace boom")):
+            with self.assertRaises(OSError):
+                host_leases.reserve(s, root="/rA", resource_key="k2",
+                                    instance_id="i", port=2, generation=1)
+        self.assertEqual([f for f in os.listdir(s) if ".tmp-" in f], [])
+        self.assertEqual(open(path, "rb").read(), before)
+
+
+class FirstAttemptDeadlineTest(_TmpDirTestCase):
+    """RED-1 遗留 nit②：锁入口首尝试同样受截止约束——「到点后不再尝试
+    获锁」按字面成立（缺省单调钟无害，注入钟定形；分列票 8175161257）。"""
+
+    def _counting_flock(self, calls):
+        import fcntl as _fcntl
+        from unittest import mock
+        real = _fcntl.flock
+
+        def counting(fd, op):
+            calls.append(op)
+            return real(fd, op)
+
+        return mock.patch("atlasfabric_gateway.host_leases.fcntl.flock",
+                          side_effect=counting)
+
+    def test_zero_timeout_refuses_entry_without_flock_attempt(self):
+        calls = []
+        with self._counting_flock(calls):
+            with self.assertRaises(host_leases.OwnershipBusy):
+                host_leases.acquire_decision_lock(_state(self._tmp),
+                                                  timeout_s=0.0,
+                                                  clock=lambda: 100.0)
+        self.assertEqual(calls, [])
+
+    def test_negative_timeout_treated_as_expired(self):
+        calls = []
+        with self._counting_flock(calls):
+            with self.assertRaises(host_leases.OwnershipBusy):
+                host_leases.acquire_decision_lock(_state(self._tmp),
+                                                  timeout_s=-1.0,
+                                                  clock=lambda: 100.0)
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

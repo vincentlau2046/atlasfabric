@@ -412,7 +412,11 @@ class DetectPlatformTest(unittest.TestCase):
         """汇总票①真实调用链对照（F4 审计修订：只换底层 runner，保留
         host_facts/_nvidia_state/detect_platform/admit 实码）——三类对照
         （成功空清单/工具缺失/探测失败）经实际采集至准入全链 + 探测次数
-        （每场景 nvidia-smi 恰一次：空清单短路 holders）。"""
+        （每场景 nvidia-smi 恰一次：空清单短路 holders）。
+        Mac 增量票 8177504733：Linux 平台选择固定**覆盖整条链**（链中
+        _nvidia_state/detect_platform 内部裸调 host_facts()，device.py:247
+        读 sys.platform、machine 经 platform.machine()——不固定则 darwin
+        端中段得 unknown 而非 none；darwin 模拟复跑入台账）。"""
         from unittest.mock import patch as _patch
         manifest = {"capability": "llm", "platforms": ["linux-cpu"],
                     "resources": {"peak_memory_mb": 1024},
@@ -440,7 +444,10 @@ class DetectPlatformTest(unittest.TestCase):
 
         def chain(overview_rc, overview_out, missing=False):
             run, calls = scenario_runner(overview_rc, overview_out, missing)
-            with _patch("atlasfabric_gateway.device.subprocess.run", run):
+            with _patch("atlasfabric_gateway.device.subprocess.run", run), \
+                    _patch("sys.platform", "linux"), \
+                    _patch("platform.system", return_value="Linux"), \
+                    _patch("platform.machine", return_value="x86_64"):
                 facts = device_mod.host_facts(platform="linux",
                                               machine="x86_64")
                 state = packs._nvidia_state()

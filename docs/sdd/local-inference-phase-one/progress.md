@@ -98,3 +98,16 @@
 - 消费端同源：deploy_options 增 **facts 注入口**（signal=present 恒驱动旗标/note；host_profile 注入转 legacy 面从画像派生）；packs._nvidia_state 改 signal 驱动映射（present→"nvidia"，holders 失败不翻转平台事实）。跨消费端断言 test_present_with_holders_failure_cross_consumers：同 host_facts 下 deploy_options 旗标/note、packs._nvidia_state、detect_platform 三面一致。
 - 链测审计修订（F4：mock _nvidia_state 仅证后半段）：test_detect_platform_to_admit_cpu_pack_chain 改**底层 subprocess.run 注入**（device 层），host_facts/_nvidia_state/detect_platform/admit 实码全链；三类对照（成功空清单→none→linux-cpu→放行；工具缺失→no_tool→none→放行；非零→unknown→拒绝）各断言探测恰 1 次/调用，链上 host_facts 独立调用 3 次×1=3（4 即二次探测回归）。
 - 七文件分列 exit=0（host_leases 31/host_facts 20/deploy_wizard 21/deploy_wizard_http 6/device 16+2sub/packs 48/packs_http 24）；**全量网关 pytest 2032 passed/1 skipped/111 subtests exit=0**（736.88s）。待验项维持：安装预检/工作台/跨端浏览器（验收窗口）。两项核销前不接 RED-3（约束维持）。
+
+### RED-3 发射事务（plan §3 P1 发射预留→核验→提交，K03/K06）
+
+**放行**：K02 两阻塞经整体层票 8177228321 核销（独立七套件 159p+注入矩阵）、Mac 第六/增量票（8177504733 @4fa5b7d darwin 179p/1f，唯一失败=链测平台固定面）同意进入 RED-3；F4 放行并修正失败处置定形。
+
+- **序列**（plan.md:55，launch_txn.launch）：锁内预留（实例/端口/运行代，host_leases.reserve）→ launcher 发射（决定锁外——预留行即窗口占用证据）→ 重取锁按预留身份核验提交（host_leases.commit：PID/启动时间/运行代→运行租约）；之间预留持续有效（TTL 300s，过期=失活跃阻断非空闲证据）。
+- **失败处置定形**（F4 修正 plan.md:55/acceptance.md:22——launcher 异常≠未发射）：仅 `LaunchNotStarted`（契约：确定未创建运行对象才抛）且仍为本次预留可撤销（cancel_reservation 同身份 reserved 行移除，资源立即可再预留）；已创建后抛错/超时→同身份转 pending_verify(launch_failed_after_spawn)、原异常传播不吞；证据形状不足→pending_verify(identity_insufficient)；标记写不进→原预留仍阻断、不掩盖原始异常（_mark_pending 尽力而为+如实返回）。B 面对预留/租约/待核验：零写账零信号（launcher 零调用断言入测）。
+- **核验面**：resolve_pending 同身份三态（alive+holder 形状完整→晋升租约 / exited→回收——核实旧代结束才可回收，回收不改新代（gen2 重预留断言） / unknown 或 alive 但形状不足→零写保留阻断）；reconcile_pending 他根核验（K04）：过期预留/待核验按现场三态（alive busy 零写 / exited 回收 / unknown 零写），活跃预留与租约恒 busy 零写（**lease 行处置归 RED-4 接线段**——边界），无记录 no_record、非法行 unknown 零写。
+- **实例身份**（plan.md:51）：canonical_fingerprint 与 engines._spec_fp 同源（canonical json sha256 前 16 位）。Ruling：暂两处实现+测试互证（engines 接线时收敛共享 helper，避免 engines↔launch_txn 循环依赖）——错则指纹漂移，代价=换代判定不一致，由互证测试钉住；实例记录持久化（原子写+fsync+0600、损坏拒绝原件不变、bump 返回新 dict 原件不可变）。
+- **RED-1 nit 随手**（分列票 8175161257）：①_save_leases replace/写盘失败清理 tmp 不泄漏（泄漏负例入测）；②acquire_decision_lock「到点后不再尝试获锁」按字面成立——含入口首尝试，timeout_s≤0=入口即拒零 flock 尝试。Ruling：timeout 语义收严为「到点即拒」，现无调用方依赖 0 值（try-once 需求届时显式另设参数）——错则 0 值语义误用，代价=立即拒绝而非尝试，注释与测试已钉。
+- **Mac 六票三建议**：①deploy_wizard 死导入 subprocess 删除；②facts/legacy 双路漂移钉（同源画像两路 platform/note 逐字一致——legacy 面改动不得偏离事实层判定）；③test_release_after_deadline 换注入钟逐刻度（cur==10.0 零过冲+截止后零 flock 尝试；省 10s 真实睡眠，生产上限不放宽）。
+- **Mac 增量票 8177504733（链测平台固定）**：首版 platform.system/machine patch 不覆盖 device.py:247 的 `sys.platform` 直读（F4 只读复跑 darwin 模拟实测 `unknown != none`）；修=chain() 内 `_patch(sys.platform,"linux")+machine patch` 覆盖整链（含 _nvidia_state/detect_platform 内部裸调），真实中层+3 探测断言+Darwin 对照保留不跳过。本机 darwin 模拟 RED→GREEN 复跑在案（/tmp/af-p1-darwin-sim-*.log）；**Mac 实机复跑待新头，跨端不报已修**。
+- 验证：四文件 127 passed exit=0（launch_txn 23/host_leases 34/deploy_wizard 22/packs 48）；**全量网关 pytest 2059 passed/1 skipped/111 subtests exit=0**（740.96s，r9 树变更废弃后重跑）。待验面维持：跨端浏览器/完整预检/工作台同源/整版验收。

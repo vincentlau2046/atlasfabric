@@ -81,14 +81,14 @@ def acquire_decision_lock(state_dir: str,
     path = os.path.join(state_dir, "ownership.lock")
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     deadline = clock() + timeout_s
-    first = True
     while True:
-        if not first and clock() >= deadline:
+        # 到点后不再尝试获锁——含入口首尝试（nit② 定形：timeout_s<=0 =
+        # 入口即拒、零 flock 尝试；缺省单调钟下 timeout>0 无行为差异）
+        if clock() >= deadline:
             os.close(fd)
             raise OwnershipBusy(
                 f"ownership.lock 忙（退避上限 {timeout_s:g}s）"
                 "——重试须重新读取现场")
-        first = False
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return fd
@@ -172,11 +172,19 @@ def _save_leases(state_dir: str, leases: dict) -> None:
     path = _leases_path(state_dir)
     # 唯一临时名 + 同目录原子替换（upgrade_verify 同形）；账本写入只在决定锁内
     tmp = f"{path}.tmp-{os.getpid()}-{uuid.uuid4().hex[:12]}"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(leases, f, ensure_ascii=False, indent=2)
-        f.flush()
-        os.fsync(f.fileno())  # replace 前落盘（Mac 票建议③）：防掉电丢账本序
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(leases, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())  # replace 前落盘（Mac 票建议③）：防掉电丢账本序
+        os.replace(tmp, path)
+    except BaseException:
+        # nit① 定形（分列票 8175161257）：replace/写盘失败不泄漏 tmp 文件
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _active_record(rec, now: float):

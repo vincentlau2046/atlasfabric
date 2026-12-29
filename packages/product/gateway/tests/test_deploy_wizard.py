@@ -232,5 +232,35 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(r["models"][1]["pipeline"], "Chat")
 
 
+class FactsLegacyPathAgreementTest(unittest.TestCase):
+    """Mac 六票 8177504733 建议②：facts 注入口与 legacy 画像注入不漂移
+    ——同源画像喂两路，platform/note 逐字一致（回归钉：legacy 面改动
+    不得偏离事实层判定）。"""
+
+    def test_linux_present_and_none_paths_agree(self):
+        profile_ok = {"state": "ok", "gpus": [{"index": 0, "name": "n"}]}
+        facts_present = {"gpu_signal": "present", "gpu_present": True,
+                         "gpu_reason": "r", "profile": profile_ok}
+        a = dw.deploy_options({}, os_name="linux", arch="x86_64",
+                              facts=facts_present)
+        b = dw.deploy_options({}, os_name="linux", arch="x86_64",
+                              host_profile=profile_ok)
+        self.assertTrue(a["platform"]["nvidia"])
+        self.assertEqual(a["platform"], b["platform"])
+        self.assertEqual(a["platform_note"], b["platform_note"])
+
+        profile_none = {"state": "ok", "gpus": []}
+        facts_none = {"gpu_signal": "none", "gpu_present": False,
+                      "gpu_reason": "r", "profile": profile_none}
+        c = dw.deploy_options({}, os_name="linux", arch="x86_64",
+                              facts=facts_none)
+        d = dw.deploy_options({}, os_name="linux", arch="x86_64",
+                              host_profile=profile_none)
+        self.assertFalse(c["platform"]["nvidia"])
+        self.assertFalse(d["platform"]["nvidia"])
+        self.assertEqual(c["platform"], d["platform"])
+        self.assertEqual(c["platform_note"], d["platform_note"])
+
+
 if __name__ == "__main__":
     unittest.main()
