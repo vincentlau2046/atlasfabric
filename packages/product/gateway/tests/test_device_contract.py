@@ -615,20 +615,65 @@ class ResourceAvailableVerdictTest(_Base):
 
 
 class ReclaimVerdictTest(_Base):
-    def test_reclaim_requires_both_independent_evidence(self):
-        r = dc.reclaim_verdict("exited", "available")
-        self.assertEqual(r["decision"], "reclaimed")
-        for inst, res in (("alive", "available"), ("unknown", "available"),
-                          ("exited", "unknown"), ("exited", "occupied")):
-            r = dc.reclaim_verdict(inst, res)
-            self.assertEqual(r["decision"], "unknown", (inst, res))
-            self.assertTrue(r["reason"])
+    def test_reclaim_requires_triple_independent_evidence(self):
+        # R4c-a（§2 定形）：holder.exited ∧ resource.clear ∧ identity.match
+        # 三独立证据同时成立才 reclaimable；reasons 逐项可见
+        ok = {"verdict": "reclaimable", "reasons": []}
+        r = dc.reclaim_verdict(
+            holder={"verdict": "exited", "detail": ""},
+            resource={"occupancy": "clear", "available": "available"},
+            identity={"verdict": "match", "detail": ""})
+        self.assertEqual(r["verdict"], "reclaimable", r)
+        self.assertEqual(r["reasons"], [])
+        for holder, resource, identity in (
+                ({"verdict": "alive"}, {"occupancy": "clear",
+                                        "available": "available"},
+                 {"verdict": "match"}),
+                ({"verdict": "exited"}, {"occupancy": "unknown",
+                                         "available": "available"},
+                 {"verdict": "match"}),
+                ({"verdict": "exited"}, {"occupancy": "clear",
+                                         "available": "unknown"},
+                 {"verdict": "match"}),
+                ({"verdict": "exited"}, {"occupancy": "clear",
+                                         "available": "available"},
+                 {"verdict": "unknown"}),
+                ({"verdict": "invalid"}, {"occupancy": "clear",
+                                          "available": "available"},
+                 {"verdict": "match"})):
+            r = dc.reclaim_verdict(holder=holder, resource=resource,
+                                   identity=identity)
+            self.assertEqual(r["verdict"], "unknown",
+                             (holder, resource, identity))
+            self.assertTrue(r["reasons"])
 
-    def test_illegal_verdict_fail_closed(self):
-        self.assertEqual(dc.reclaim_verdict("gone", "available")["decision"],
-                         "unknown")
-        self.assertEqual(dc.reclaim_verdict("exited", "free")["decision"],
-                         "unknown")
+    def test_resource_false_precedes_unknown(self):
+        # R4c-a：resource 任一确定 False → occupied（先于 unknown reasons）
+        r = dc.reclaim_verdict(
+            holder={"verdict": "exited"},
+            resource={"occupancy": "clear", "available": "occupied"},
+            identity={"verdict": "match"})
+        self.assertEqual(r["verdict"], "unknown")
+        self.assertTrue(any("occupied" in x for x in r["reasons"]), r)
+
+    def test_identity_helper_exact_match_required(self):
+        # R4c-a identity 面：与待回收行完全一致→match；缺/异→unknown
+        exp = {"instance_id": "i1", "generation": 2,
+               "device_key": "gpu:GPU-A"}
+        self.assertEqual(dc.reclaim_identity_verdict(exp, exp), "match")
+        self.assertEqual(dc.reclaim_identity_verdict(
+            exp, {**exp, "generation": 3}), "unknown")
+        self.assertEqual(dc.reclaim_identity_verdict(
+            exp, {k: exp[k] for k in ("instance_id", "generation")}),
+            "unknown")
+        self.assertEqual(dc.reclaim_identity_verdict(exp, None), "unknown")
+
+    def test_production_default_never_reclaims_even_injected_exited(self):
+        # 生产禁注入 exited：allow_reclaim 缺省 False——即便上游证据齐备也
+        # 不删行（R4b 过渡闸形不变；完整 verifier 生产接线归 R4c-b）
+        r = dc.default_reclaim_guard("exited", "available")
+        self.assertEqual(r["decision"], "unknown")
+        self.assertEqual(r["reason"], "production_verifier_incomplete")
 
 
 class ProductionDefaultGuardTest(_Base):

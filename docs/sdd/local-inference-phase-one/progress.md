@@ -355,3 +355,22 @@
 
 - **packs 孤儿卸载收敛受管守卫前置**：converge_orphan_uninstalls 原 `is_managed_object` 仅在 `es is not None` 分支内调用——es=None（声明被外部移除）但实例记录/租约在的受管对象落 removed（进程/租约仍在），绕过 R4b 停止条件票统一 pending_reclaim；修=判定前置到 es 分支之前，受管对象无论声明在否一律 failed/pending_reclaim 保留（声明/账本/租约/实例记录原件）。负例=es=None+实例记录在→converged to failed+status=failed+error=PENDING_RECLAIM_CODE+记录保留。
 - 验证：block5 25p+wiring 93p+launch_txn 32p+engine_manager+packs 203p exit=0；全量 r39 见 pytest-full-r39.log。
+
+### §3.2 段收口（整体层 8199135330 通过 + CI 全绿）
+
+- **整体层段收口票通过**（覆盖 eee54b629449372cbdccb25e26c015137d9ffc36，独立五套件 236p）：一次性 commit 切片全项核销——commit 时序/三时域独立（TTL 晋升前最后一跳探针实证）/提交前证据新鲜（commit_validator+锁内 gate）/失败四类分流/发布面分态（两阶段无 healthy 残留）/UUID canonicalize 五面/gpu_present 派生/admission 值域同源/池快照准入同源/形状门与反扩修。
+- **当前头 CI 全绿**（PR #256 @ eee54b6）：af-mainline ✓ / impl-line-gate ✓ / product-e2e ✓ 1m29s / test-build ✓ 13m7s。
+- **F4 确认**：保持当前头不开 R4c-a——待 Mac 同头补项票+CI 绿齐后由 F4 按既定门开放 R4c-a 设计实施。R4c-a 开工门=双席设计票+CI/Mac 同头（非生产回收开工，非整版放行）。
+
+### R4c-a 回收 verifier 完整化（开工；F4 8199194382+整体层 8199135330 双票+CI/Mac 同头门齐）
+
+- **范围**（r4c-design.md §0/1/2/5.1/6，F4 令严格）：device_contract.reclaim_verdict 完整双独立证据+identity 定形（三参 kwargs 形替换 R4a 放宽两参形）；resolve_pending/reconcile_pending 行为收紧（API/返回形兼容，kwargs 增量可选 stat_reader/occupancy_prober/resource_probes——缺 reader=unknown 保留失败关闭）；回收仅 holder.exited∧resource.clear∧identity.match，任一 unknown 零写，reasons 可见，resource False 优先 unknown，≥2 独立探针。**零旧入口接线、零新增生产删除原语、无 allow_reclaim=True 生产字面**；R4c-b/c、stop/uninstall/adopt、生产回收、真机均不开。
+- **负例矩阵**：旧 exited 单证据删行不再回收（RED 迁移）/资源 unknown 保留/identity 跨代零写零信号/liveness=exited 但其他不齐仍不回收（§5.1）/单探针 unknown。
+- ETA：~75min（RED+实现 ~40、全量 r40 ~15、回执 ~10）；约半程巡检。
+
+- **实现**（RED→GREEN，10+3 RED 先行）：
+  - `device_contract.reclaim_verdict(*, holder, resource, identity)` 三参 kwargs 完整形替换 R4a 放宽两参形——三独立证据同时成立才 reclaimable，reasons 逐项（holder=alive/unknown/invalid、resource_occupancy/available、identity），resource 确定 False 先于 unknown；`reclaim_identity_verdict(expected, observed)` 键集一致+逐值相等→match（B 零写）；`default_reclaim_guard` R4b 过渡闸形不变（旧合成内联，不再引用新形）。
+  - `resolve_pending`/`reconcile_pending` 行为收紧（签名/返回形兼容，kwargs 增量可选 stat_reader/exists/occupancy_prober/resource_probes）：liveness=exited 不再单证据删行——完整 verifier（holder_verdict 双核 ∧ external_occupancy clear ∧ resource_available ≥2 探针 ∧ identity 行内自洽核）通过才删行；缺任一 reader/探针=unknown 保留（reason="reclaim_verifier_not_satisfied"+reasons）。
+- **负例矩阵落定**：旧 exited 单证据删行不再回收（resolve/reconcile 三例 RED 迁移）/资源单探针 unknown 保留/liveness=exited 但 holder 双核不齐（stat_reader 不一致→PID 复用）仍不回收/跨代零写零信号（既有 293 面保留）/identity helper 键缺异→unknown。
+- **正例**：三证据齐（exists=False+stat_reader 一致+occupancy []+双探针）→ reclaimed 删行可再预留（回收不改新代）。
+- 验证：device_contract 54p+launch_txn 39p+十套件 335p+2sub exit=0；全量 r40 见 pytest-full-r40.log。

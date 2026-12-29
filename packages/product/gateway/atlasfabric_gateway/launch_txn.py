@@ -26,6 +26,7 @@ import os
 import time
 import uuid
 
+from . import device_contract
 from . import host_leases
 from .host_leases import (LeaseConflict, _default_liveness, _ensure_dir,
                           _HOLDER_FIELDS, _valid_holder)
@@ -235,11 +236,15 @@ def _resolve_evidence(holder, rec):
 
 def resolve_pending(state_dir: str, *, resource_key: str, root: str,
                     instance_id: str, generation: int, holder,
-                    clock=time.time, liveness=None) -> dict:
-    """同身份待核验处置（三态）：现场 alive 且 holder 证据形状完整 → 晋升
-    运行租约；确已退出 → 回收（行移除、资源可用——核实旧代结束才可回收，
-    回收不改新代）；无有效证据（无入参且行内无/畸形 holder——形状门先于
-    liveness，liveness 零调用）或 unknown → 保留阻断零写。
+                    clock=time.time, liveness=None, stat_reader=None,
+                    exists=None, occupancy_prober=None,
+                    resource_probes=None) -> dict:
+    """同身份待核验处置（三态；R4c-a §2/§5.1 行为收紧，API/返回形兼容）：
+    现场 alive 且 holder 证据形状完整 → 晋升运行租约；liveness 判 exited
+    **不再单证据删行**——完整回收 verifier（holder 双核 exited ∧ 资源
+    clear ∧ identity match）通过才删行；缺 reader/探针=unknown 保留（失败
+    关闭：无 reader 不构成回收证据）。liveness 注入仅测试 seam——注入
+    exited 但 verifier 不齐仍不回收。reasons 随 unknown 返回（运营可见）。
     跨身份/无待核验行 → LeaseConflict 零写。"""
     fd = host_leases.acquire_decision_lock(state_dir)
     try:
@@ -270,16 +275,50 @@ def resolve_pending(state_dir: str, *, resource_key: str, root: str,
             host_leases._save_leases(state_dir, leases)
             return dict(row)
         if verdict == "exited":
-            del leases[resource_key]
-            host_leases._save_leases(state_dir, leases)
-            return {"resolved": "reclaimed", "observed_at": now}
+            # R4c-a：完整回收 verifier（§2）——单证据不删行
+            if exists is not None and stat_reader is not None:
+                hv = device_contract.holder_verdict(
+                    evidence["pid"], evidence.get("start_time"),
+                    exists=exists, stat_reader=stat_reader)
+            else:
+                hv = "unknown"          # 缺 reader=不构成回收证据
+            if occupancy_prober is not None:
+                rows = occupancy_prober()
+                pids = [r.get("pid") for r in rows] \
+                    if isinstance(rows, list) else None
+                occ = device_contract.external_occupancy_verdict(
+                    {"compute_pids": pids, "managed_pids": []})
+            else:
+                occ = "unknown"
+            avail = device_contract.resource_available_verdict(
+                resource_probes) if resource_probes is not None \
+                else "unknown"
+            iv = device_contract.reclaim_identity_verdict(
+                {"instance_id": instance_id, "generation": generation,
+                 "device_key": resource_key},
+                {"instance_id": rec.get("instance_id"),
+                 "generation": rec.get("generation"),
+                 "device_key": resource_key})
+            v = device_contract.reclaim_verdict(
+                holder={"verdict": hv},
+                resource={"occupancy": occ, "available": avail},
+                identity={"verdict": iv})
+            if v["verdict"] == "reclaimable":
+                del leases[resource_key]
+                host_leases._save_leases(state_dir, leases)
+                return {"resolved": "reclaimed", "observed_at": now}
+            return {"resolved": "unknown", "observed_at": now,
+                    "reason": "reclaim_verifier_not_satisfied",
+                    "reasons": v["reasons"]}  # 零写，仍阻断
         return {"resolved": "unknown", "observed_at": now}  # 零写，仍阻断
     finally:
         host_leases.release_decision_lock(fd)
 
 
 def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
-                      liveness=None, clock=time.time) -> dict:
+                      liveness=None, clock=time.time, stat_reader=None,
+                      exists=None, occupancy_prober=None,
+                      resource_probes=None) -> dict:
     """他根核验面（K04：持锁进程死亡后另一根进入核验）：过期预留/待核验行
     按现场证据三态——alive → busy（零写）；确已退出 → 回收（行移除、资源
     可用）；未知 → unknown（零写）。证据纪律同 resolve_pending：显式入参
@@ -312,9 +351,44 @@ def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
         if verdict == "alive":
             return {"decision": "busy", "observed_at": now}
         if verdict == "exited":
-            del leases[resource_key]
-            host_leases._save_leases(state_dir, leases)
-            return {"decision": "reclaimed", "observed_at": now}
+            # R4c-a（§2/§5.1）：单证据不删行——完整回收 verifier；缺
+            # reader/探针=unknown 保留（失败关闭）。他根面无独立 identity
+            # 观测源——identity 由行内自洽核（同代身份与行一致）
+            if exists is not None and stat_reader is not None:
+                hv = device_contract.holder_verdict(
+                    evidence["pid"], evidence.get("start_time"),
+                    exists=exists, stat_reader=stat_reader)
+            else:
+                hv = "unknown"
+            if occupancy_prober is not None:
+                rows = occupancy_prober()
+                pids = [r.get("pid") for r in rows] \
+                    if isinstance(rows, list) else None
+                occ = device_contract.external_occupancy_verdict(
+                    {"compute_pids": pids, "managed_pids": []})
+            else:
+                occ = "unknown"
+            avail = device_contract.resource_available_verdict(
+                resource_probes) if resource_probes is not None \
+                else "unknown"
+            iv = device_contract.reclaim_identity_verdict(
+                {"instance_id": rec.get("instance_id"),
+                 "generation": rec.get("generation"),
+                 "device_key": resource_key},
+                {"instance_id": rec.get("instance_id"),
+                 "generation": rec.get("generation"),
+                 "device_key": resource_key})
+            v = device_contract.reclaim_verdict(
+                holder={"verdict": hv},
+                resource={"occupancy": occ, "available": avail},
+                identity={"verdict": iv})
+            if v["verdict"] == "reclaimable":
+                del leases[resource_key]
+                host_leases._save_leases(state_dir, leases)
+                return {"decision": "reclaimed", "observed_at": now}
+            return {"decision": "unknown", "observed_at": now,
+                    "reason": "reclaim_verifier_not_satisfied",
+                    "reasons": v["reasons"]}  # 零写，仍阻断
         return {"decision": "unknown", "observed_at": now}
     finally:
         host_leases.release_decision_lock(fd)

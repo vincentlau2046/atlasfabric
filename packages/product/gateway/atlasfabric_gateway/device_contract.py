@@ -89,7 +89,8 @@ def _same_uuid(a, b) -> bool:
 __all__ = ["UNIFIED_MEMORY_DOMAIN", "is_valid_device_uuid", "canonicalize_device_uuid", "spec_device_key", "selector_value", "binding_verdict",
            "binding_in_launch", "external_occupancy_verdict", "stat_start_time",
            "holder_verdict", "container_verdict", "resource_available_verdict",
-           "reclaim_verdict", "default_reclaim_guard"]
+           "reclaim_verdict", "reclaim_identity_verdict",
+           "default_reclaim_guard"]
 
 
 def spec_device_key(spec, *, runner=None, platform=None) -> dict:
@@ -433,14 +434,58 @@ def resource_available_verdict(probes) -> str:
     return "available"
 
 
-def reclaim_verdict(instance_verdict, resource_verdict) -> dict:
-    """回收判定合成：旧实例退出**与**资源可用两独立证据同时成立才
-    reclaimed——任一 unknown/occupied/非法值 → unknown+reason（零删行）。"""
-    if instance_verdict == "exited" and resource_verdict == "available":
-        return {"decision": "reclaimed", "reason": "exit_and_resource_free"}
-    return {"decision": "unknown",
-            "reason": f"instance={instance_verdict!r},"
-                      f"resource={resource_verdict!r}"}
+def reclaim_identity_verdict(expected, observed) -> str:
+    """R4c-a identity 面（§2）：待回收行身份（instance_id/generation/
+    device_key，容器形另含四元组）与现核身份**完全一致**→match；任一缺
+    失/不符/形状非法→unknown（B 零写零信号——不构成回收证据）。"""
+    if not isinstance(expected, dict) or not isinstance(observed, dict):
+        return "unknown"
+    keys = set(expected)
+    if not keys or keys != set(observed):
+        return "unknown"
+    for k in keys:
+        ev, ov = expected[k], observed[k]
+        if isinstance(ev, bool) or isinstance(ov, bool):
+            return "unknown"
+        if ev != ov:
+            return "unknown"
+    return "match"
+
+
+def reclaim_verdict(*, holder, resource, identity) -> dict:
+    """回收判定完整定形（R4c-a §2，替换 R4a 放宽两参形）：三独立证据
+    **同时成立**才 reclaimable——holder.exited（双核：PID+start_time）∧
+    resource.clear（占用无含非受管 ∧ ≥2 独立探针可用）∧ identity.match
+    （与待回收行完全一致）。任一 unknown → unknown 零写保留（阻断非删除
+    队列）；resource 确定 False 先于 unknown；reasons 逐项列出未成立面
+    （运营可见）。"""
+    reasons: list[str] = []
+    hv = holder.get("verdict") if isinstance(holder, dict) else None
+    if hv == "exited":
+        pass
+    elif hv in ("alive", "unknown"):
+        reasons.append(f"holder={hv}")
+    else:
+        reasons.append("holder=invalid")
+    if not isinstance(resource, dict):
+        reasons.append("resource=invalid")
+    else:
+        occ = resource.get("occupancy")
+        avail = resource.get("available")
+        if occ == "occupied":
+            reasons.append("resource_occupancy=occupied")
+        elif occ != "clear":
+            reasons.append(f"resource_occupancy={occ!r}")
+        if avail == "occupied":
+            reasons.append("resource_available=occupied")
+        elif avail != "available":
+            reasons.append(f"resource_available={avail!r}")
+    iv = identity.get("verdict") if isinstance(identity, dict) else None
+    if iv != "match":
+        reasons.append(f"identity={iv!r}")
+    if reasons:
+        return {"verdict": "unknown", "reasons": reasons}
+    return {"verdict": "reclaimable", "reasons": []}
 
 
 def default_reclaim_guard(instance_verdict, resource_verdict, *,
@@ -451,4 +496,8 @@ def default_reclaim_guard(instance_verdict, resource_verdict, *,
     if not allow_reclaim:
         return {"decision": "unknown",
                 "reason": "production_verifier_incomplete"}
-    return reclaim_verdict(instance_verdict, resource_verdict)
+    if instance_verdict == "exited" and resource_verdict == "available":
+        return {"decision": "reclaimed", "reason": "exit_and_resource_free"}
+    return {"decision": "unknown",
+            "reason": f"instance={instance_verdict!r},"
+                      f"resource={resource_verdict!r}"}
