@@ -31,7 +31,10 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+import time
+
 from atlasfabric_gateway import device_contract as dc
+from atlasfabric_gateway import engines
 from atlasfabric_gateway import host_leases, launch_txn
 from atlasfabric_gateway.engines import (EngineManager, EngineOpError,
                                          LaunchEvidenceUnknown,
@@ -872,7 +875,48 @@ class LaunchWiringTest(unittest.TestCase):
             mgr2.start("e2", spec(fresh_port(), device={"uuid": GPU_A},
                                   ready_timeout=2))
 
-    def test_health_failure_no_healthy_entry_residue(self):
+    def test_health_failure_compensation_write_also_fails(self):
+        # 安全扫描①（HIGH）：note 失败+补偿写也失败——两阶段发布下
+        # 候选形（unknown+pending_reclaim）保留，无 healthy 残留恒成立
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=3)
+        mgr = self._make_mgr()
+        calls = {"n": 0}
+        real_set = mgr.store.set_engine
+
+        def flaky_set(eid, entry):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return real_set(eid, entry)          # 首写=候选形成功
+            raise OSError("store down again (synthetic)")  # 补偿写失败
+
+        with mock.patch.object(mgr, "note_health",
+                               side_effect=OSError("sink down")):
+            with mock.patch.object(mgr.store, "set_engine",
+                                   side_effect=flaky_set):
+                with self.assertRaises(EngineOpError) as cm:
+                    mgr.start("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        entry = mgr.store.read()["engines"].get("e1") or {}
+        self.assertNotEqual(entry.get("health"), "healthy")   # 无残留
+        self.assertEqual(entry.get("health"), "unknown")
+        self.assertTrue(entry.get("pending_reclaim"))
+        for s_ in self._spawned:
+            try:
+                os.kill(s_["pid"], 9)
+            except OSError:
+                pass
+
+    def test_exit_check_error_no_log_tail(self):
+        # 安全扫描②：确证退场错误不附引擎日志尾（结构化原因；
+        # 原始诊断留授权面）
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10,
+                 launch={"argv": [sys.executable, "-c",
+                                  "import sys; sys.exit(3)"]})
+        with self.assertRaises(EngineOpError) as cm:
+            self.mgr.start("e1", s)
+        self.assertNotIn("日志尾", str(cm.exception))
+
+    def test_start_note_failure_no_healthy_residue(self):
         # 整体层 8194631122②/Mac 8194160325④：note 失败 → entry/health
         # 一并 pending_reclaim——路由面无 healthy 残留（lease/对象保留）
         s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=3)
@@ -887,6 +931,172 @@ class LaunchWiringTest(unittest.TestCase):
         self.assertTrue(entry.get("pending_reclaim"))         # 标志面
         row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
         self.assertEqual(row["state"], "lease")               # lease/对象保留
+
+    def test_pending_reclaim_entry_not_admitted(self):
+        # F4 钉①：候选/待回收形 entry 数据面 fail-closed 不吸流
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=3)
+        mgr = self._make_mgr()
+        with mock.patch.object(mgr, "note_health",
+                               side_effect=OSError("sink down")):
+            with self.assertRaises(EngineOpError):
+                mgr.start("e1", s)
+        self.assertIsNone(mgr.request_begin("e1"))       # 不吸流
+
+    def test_prespawn_non_oserror_revokes(self):
+        # 追加票①：pre-spawn 确定未创建阶段非 OSError（argv TypeError 等）
+        # → LaunchNotStarted 撤销（StartFailed 族），不泛化 post-spawn
+        s = spec(self.port, device={"uuid": GPU_A})
+        with mock.patch("atlasfabric_gateway.engines.resolve_launch_argv",
+                        side_effect=TypeError("bad params (synthetic)")):
+            with self.assertRaises(StartFailed):
+                self.mgr.start("e1", s)
+        self.assertEqual(self._spawned, [])
+        self.assertIsNone(host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}"))
+
+    def test_pending_row_persists_holder(self):
+        # 追加票②：holder 算出即存 ctx——证据失败转 pending_verify 时行内
+        # 持久化有效 holder 白名单（凭账可核）
+        s = spec(self.port, device={"uuid": GPU_A})
+
+        def prober():
+            rows = [{"pid": s_["pid"], "uuid": GPU_C} for s_ in self._spawned]
+            return rows                                   # 现场漂移→留证
+
+        mgr = self._make_mgr(occupancy_prober=prober)
+        with self.assertRaises(EngineOpError):
+            mgr.start("e1", s)
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["state"], "pending_verify")
+        self.assertIsInstance(row.get("holder"), dict)    # holder 已持久化
+        self.assertIn("pid", row["holder"])
+
+    def test_commit_save_oserror_classified(self):
+        # 追加票③/B：commit 写账 OSError=post-spawn 写账失败——尽力 pending
+        # 留 holder+原链 → CommitConflict → pending_reclaim 409
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=3)
+        mgr = self._make_mgr()
+        orig = host_leases._save_leases
+        n = {"n": 0}
+
+        def flaky(state_dir, leases):
+            n["n"] += 1
+            if n["n"] == 2:
+                raise OSError("disk full at commit")
+            return orig(state_dir, leases)
+
+        with mock.patch("atlasfabric_gateway.host_leases._save_leases",
+                        side_effect=flaky):
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.start("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertIsInstance(cm.exception.__cause__,
+                              launch_txn.CommitConflict)
+
+    def test_ownership_busy_classified(self):
+        # 补充票②B：acquire_decision_lock 超时 OwnershipBusy 非
+        # LeaseConflict——同族分流（尽力 pending+CommitConflict→409）
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=3)
+        mgr = self._make_mgr()
+        from atlasfabric_gateway.host_leases import OwnershipBusy
+        orig = host_leases.acquire_decision_lock
+        n = {"n": 0}
+
+        def flaky(state_dir):
+            n["n"] += 1
+            if n["n"] == 2:              # reserve 放行，commit 段锁忙
+                raise OwnershipBusy("锁忙 10s (synthetic)")
+            return orig(state_dir)
+
+        with mock.patch("atlasfabric_gateway.host_leases.acquire_decision_lock",
+                        side_effect=flaky):
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.start("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+
+    def test_commit_gate_lockin_resample_barrier(self):
+        # 补充票②A：锁内有界单样本终检重核——锁等待窗内同卡外部占用出现
+        # → 不晋升（屏障负例；holder/端口同族）。翻转点=commit 入口（重取
+        # 锁后、gate 单样本前）——锁外 onsite 终检全程干净，仅锁内见
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=3)
+        ext = {"on": False}
+
+        def prober():
+            rows = []
+            for s_ in self._spawned:
+                try:
+                    os.kill(s_["pid"], 0)
+                except OSError:
+                    continue
+                rows.append({"pid": s_["pid"], "uuid": GPU_A})
+            if ext["on"]:                # 仅锁内 gate 单样本见（commit 后）
+                rows.append({"pid": 222222, "uuid": GPU_A})
+            return rows
+
+        mgr = self._make_mgr(occupancy_prober=prober)
+        orig_commit = host_leases.commit
+
+        def flipping_commit(*a, **kw):
+            ext["on"] = True             # 锁等待窗内外部占用出现
+            return orig_commit(*a, **kw)
+
+        with mock.patch("atlasfabric_gateway.host_leases.commit",
+                        side_effect=flipping_commit):
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.start("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["state"], "pending_verify")   # 不晋升
+        self.assertNotIn("e1", mgr.store.read()["engines"])
+
+    def test_admission_gate_blocked_everywhere(self):
+        # Mac 同头票 8195660402①：reserved/候选形受管对象——直路由就绪门、
+        # 采集拍、runtime view 三面统一不开门（不只 request_begin 一面）；
+        # 断言真实就绪/池路由面，不只 entry 字段
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=3)
+        mgr = self._make_mgr()
+        with mock.patch.object(mgr, "note_health",
+                               side_effect=OSError("sink down")):
+            with self.assertRaises(EngineOpError):
+                mgr.start("e1", s)               # 候选形留在 entry
+        # ① 直路由/池统一准入口径：未完整发布 → False
+        self.assertFalse(mgr.admission_ready("e1", s))
+        # ② 采集拍：probe_once 探到健康也不得记 healthy（采集拍不开门）
+        mon = engines.EngineHealthMonitor(
+            mgr, prober=lambda eid, spec_, budget: "healthy")
+        noted = mon.probe_once({"e1": s})
+        self.assertEqual(noted.get("e1"), "unhealthy")
+        # ③ 快照面（build_runtime_view 数据源）：非 healthy → 不吸池
+        self.assertNotEqual(mgr.cached_health("e1", s), "healthy")
+        from atlasfabric_gateway.pools import build_runtime_view
+        view = build_runtime_view(self.root, engine_states={
+            "e1": {"ownership": "owned", "sleeping": False,
+                   "switching": False, "removing": False,
+                   "health": mgr.cached_health("e1", s)}},
+            engines={"e1": s})
+        self.assertNotIn("stub-model", view.active_services)
+
+    def test_wait_ready_no_probe_past_deadline(self):
+        # Mac 同头票 8195660402②：probe 前窗尽立即退出——负预算探测不发
+        #（exit_check 慢查询拖过 deadline 不得继续 probe_health）
+        s = spec(self.port, device={"uuid": GPU_A})
+        calls = []
+
+        def prober(spec_, budget=None):
+            calls.append(budget)
+            return "unreachable"
+
+        def slow_exit():
+            time.sleep(0.05)             # 首轮即拖越 0.04s 窗——负预算探测
+            return False
+
+        mgr = self._make_mgr()
+        with mock.patch.object(mgr, "probe_health", side_effect=prober):
+            with self.assertRaises(StartFailed):
+                mgr._wait_ready("e1", s,
+                                deadline=self.mgr._monotonic() + 0.04,
+                                exit_check=slow_exit)
+        self.assertTrue(all((b or 0) > 0 for b in calls),
+                        f"负预算探测发出: {calls}")
 
     def test_stop_managed_refused_preserves_all(self):
         # ⑦受管对象旧 stop 阻断：声明/账本/租约保留（统一 pending_reclaim）
@@ -1064,7 +1274,8 @@ class DockerManagedTest(unittest.TestCase):
                       "inspect_fail": False, "id_mismatch": False,
                       "label_mismatch": False, "device_mismatch": False,
                       "hostport_mismatch": False, "state_pid": None,
-                      "daemon_down_on_run": False}
+                      "daemon_down_on_run": False, "running_stdout_empty":
+                      False}
         self.port = 9299
 
     def tearDown(self):
@@ -1076,6 +1287,54 @@ class DockerManagedTest(unittest.TestCase):
              "ready_timeout": 2}
         s.update(over)
         return s
+
+    def test_container_gone_empty_stdout_not_confirmed(self):
+        # Mac 同头票 8195660402②：rc0 空 stdout=unknown——不得判确证退场
+        #（只明确 Running=false 确证）；探测不通时应等就绪门自然窗尽
+        self.state["running_stdout_empty"] = True
+        runner = self.runner()
+
+        class _Unhealthy(_HealthyManager):
+            def probe_health(self, spec, *, budget=None):
+                return "unreachable"
+
+        def prober():
+            if not self.state["running"]:
+                return []                     # run 前=clear（不误触占用闸）
+            return [{"pid": os.getpid(), "uuid": GPU_A}]
+
+        mgr = _Unhealthy(self.root, lease_state_dir=self.lease_dir,
+                         occupancy_prober=prober, platform="linux",
+                         stat_reader=lambda pid: 1700000000.0 + pid)
+        mgr._runner = runner
+        with self.assertRaises(EngineOpError) as cm:
+            mgr.start("e1", self.dspec(device={"uuid": GPU_A},
+                                       ready_timeout=2))
+        self.assertIn("就绪门超时", str(cm.exception))
+        self.assertNotIn("确证退场", str(cm.exception))
+
+    def test_onsite_exit_check_bounded_docker(self):
+        # Mac 同头票 8195660402②：docker onsite 共用有界确证退场——容器
+        # 退场+现场占用不出现 → 立即留证，不耗满窗
+        self.state["container_died"] = True
+        runner = self.runner()
+
+        def prober():
+            if not self.state["running"] or self.state.get("container_died"):
+                return []                     # 退场：现场占用不再出现
+            return [{"pid": os.getpid(), "uuid": GPU_A}]
+
+        mgr = _HealthyManager(self.root, lease_state_dir=self.lease_dir,
+                              occupancy_prober=prober, platform="linux",
+                              stat_reader=lambda pid: 1700000000.0 + pid)
+        mgr._runner = runner
+        t0 = time.monotonic()
+        with self.assertRaises(EngineOpError) as cm:
+            mgr.start("e1", self.dspec(device={"uuid": GPU_A},
+                                       ready_timeout=3))
+        elapsed = time.monotonic() - t0
+        self.assertIn("已退出", str(cm.exception))
+        self.assertLess(elapsed, 1.5, f"未确证退场耗满窗: {elapsed:.2f}s")
 
     def make_mgr(self, **over):
         def prober():
@@ -1121,6 +1380,8 @@ class DockerManagedTest(unittest.TestCase):
                 if self.state["inspect_fail"]:
                     return (1, "", "No such object")
                 if fmt == "{{.State.Running}}":
+                    if self.state.get("running_stdout_empty"):
+                        return (0, "", "")       # rc0 空 stdout=unknown
                     if self.state.get("container_died"):
                         return (0, "false\n", "")
                     return (0, "true\n", "")

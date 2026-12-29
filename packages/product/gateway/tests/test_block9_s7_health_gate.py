@@ -319,6 +319,9 @@ class DockerProbeDestinationTest(unittest.TestCase):
             def classify(self, eid, spec):
                 return ("owned", None)
 
+            def admission_ready(self, eid, spec):
+                return True   # 准入面非本组用例对象（8195660402①门由 wiring 组覆盖）
+
             def note_health(self, eid, state, **kw):
                 self.states[eid] = state
 
@@ -346,6 +349,9 @@ class DockerProbeDestinationTest(unittest.TestCase):
 
             def classify(self, eid, spec):
                 return ("owned", None)
+
+            def admission_ready(self, eid, spec):
+                return True   # 准入面非本组用例对象（8195660402①门由 wiring 组覆盖）
 
             def note_health(self, eid, state, **kw):
                 self.states[eid] = state
@@ -378,6 +384,9 @@ class ProbeDeadlineDisciplineTest(unittest.TestCase):
             def classify(self, eid, spec):
                 return ("owned", None)
 
+            def admission_ready(self, eid, spec):
+                return True   # 准入面非本组用例对象（8195660402①门由 wiring 组覆盖）
+
             def note_health(self, eid, state, **kw):
                 self.states[eid] = state
 
@@ -406,6 +415,9 @@ class MonitorRoundRobinTest(unittest.TestCase):
         class FakeMgr:
             def classify(self, eid, spec):
                 return ("owned", None)
+
+            def admission_ready(self, eid, spec):
+                return True   # 准入面非本组用例对象（8195660402①门由 wiring 组覆盖）
 
             def note_health(self, eid, state, **kw):
                 pass
@@ -456,6 +468,9 @@ class MonitorUnitTest(unittest.TestCase):
             def classify(self, eid, spec):
                 return ("owned", None)
 
+            def admission_ready(self, eid, spec):
+                return True   # 准入面非本组用例对象（8195660402①门由 wiring 组覆盖）
+
             def note_health(self, eid, state, **kw):
                 self.states[eid] = state
 
@@ -478,6 +493,9 @@ class MonitorUnitTest(unittest.TestCase):
 
             def classify(self, eid, spec):
                 return ("owned", None)
+
+            def admission_ready(self, eid, spec):
+                return True   # 准入面非本组用例对象（8195660402①门由 wiring 组覆盖）
 
             def note_health(self, eid, state, **kw):
                 self.states[eid] = state

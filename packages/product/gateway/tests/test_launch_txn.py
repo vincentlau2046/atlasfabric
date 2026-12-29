@@ -431,6 +431,31 @@ class InstanceIdentityTest(_TmpDirTestCase):
             launch_txn.load_instance_record(p)
         self.assertEqual(open(p, "rb").read(), bad)
 
+    def test_load_instance_record_required_fields(self):
+        # 追加票⑤（8195600399④）：必填字段校验——缺/空/类型非法 →
+        # InstanceRecordUnusable（原件字节不变），不产出半身记录
+        rec = launch_txn.new_instance_record("fp01", clock=_CLK)
+        p = os.path.join(self._tmp, "ok.json")
+        launch_txn.save_instance_record(p, rec)
+        self.assertEqual(launch_txn.load_instance_record(p), rec)
+        bad_values = [
+            ("instance_id", ""), ("instance_id", 5), ("instance_id", None),
+            ("generation", 0), ("generation", -1), ("generation", True),
+            ("generation", "1"), ("config_fingerprint", ""), 
+            ("config_fingerprint", 9), ("config_fingerprint", None),
+            ("created_at", "x"), ("created_at", None), ("created_at", True),
+            ("updated_at", "x"), ("updated_at", None), ("updated_at", True),
+        ]
+        for i, (field, bad) in enumerate(bad_values):
+            p2 = os.path.join(self._tmp, f"bad{i}.json")
+            launch_txn.save_instance_record(p2, {**rec, field: bad})
+            raw = open(p2, "rb").read()
+            with self.assertRaises(
+                    launch_txn.InstanceRecordUnusable,
+                    msg=f"{field}={bad!r} 应拒"):
+                launch_txn.load_instance_record(p2)
+            self.assertEqual(open(p2, "rb").read(), raw)   # 原件不变
+
     def test_bump_generation_returns_new_record(self):
         rec = launch_txn.new_instance_record("fp01", clock=_CLK)
         rec2 = launch_txn.bump_generation(rec, fingerprint="fp02",

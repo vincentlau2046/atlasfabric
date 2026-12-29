@@ -104,7 +104,8 @@ def launch(state_dir: str, *, root: str, resource_key: str,
         result = _mark_pending(state_dir, resource_key=resource_key,
                                root=root, instance_id=instance_id,
                                generation=generation,
-                               reason="launch_failed_after_spawn", clock=clock)
+                               reason="launch_failed_after_spawn", clock=clock,
+                               holder=ctx.get("holder"))
         if not result.get("marked"):
             _note(orig, f"pending 标记未完成（原预留仍阻断）："
                         f"{result.get('reason')}")
@@ -136,6 +137,20 @@ def launch(state_dir: str, *, root: str, resource_key: str,
         # 补充票 8187298149①：post-spawn 提交面冲突=运行对象已创建——
         # 调用方按 pending_reclaim 处置（保留对象与账面），不笼统 StartFailed
         raise CommitConflict(str(exc)) from exc
+    except (host_leases.OwnershipBusy, OSError) as exc:
+        # 补充票②B（8195600399）：决策锁忙/写账 OSError 与同族分流——
+        # 尽力 pending 留 holder（失败留痕不改原行），CommitConflict 保
+        # 原异常链 → engines 面 pending_reclaim 409
+        result = _mark_pending(state_dir, resource_key=resource_key,
+                               root=root, instance_id=instance_id,
+                               generation=generation,
+                               reason=(f"commit_write_failed:"
+                                       f"{exc.__class__.__name__}"),
+                               clock=clock, holder=holder)
+        if not result.get("marked"):
+            _note(exc, f"pending 标记未完成（原预留仍阻断）："
+                       f"{result.get('reason')}")
+        raise CommitConflict(str(exc)) from exc
 
 
 def cancel_reservation(state_dir: str, *, resource_key: str, root: str,
@@ -162,10 +177,12 @@ def cancel_reservation(state_dir: str, *, resource_key: str, root: str,
 
 def _mark_pending(state_dir: str, *, resource_key: str, root: str,
                   instance_id: str, generation: int, reason: str,
-                  clock=time.time) -> dict:
+                  clock=time.time, holder=None) -> dict:
     """同身份 reserved→pending_verify（阻断证据留痕）。**绝不抛出**（RED-3
     分段票①：锁获取/读账/写盘任一失败都不得顶替 launcher 原始异常）——失败
-    如实随返回值留痕，原行未被本函数改动即仍阻断。"""
+    如实随返回值留痕，原行未被本函数改动即仍阻断。追加票②（8195600399②）：
+    holder 算出即存 ctx——转待核验时随行持久化有效 holder 白名单（凭账可
+    核；无效/缺失不写，行内既有值保留）。"""
     fd = None
     try:
         fd = host_leases.acquire_decision_lock(state_dir)
@@ -181,6 +198,9 @@ def _mark_pending(state_dir: str, *, resource_key: str, root: str,
         rec["state"] = "pending_verify"
         rec["pending_reason"] = reason
         rec["observed_at"] = now
+        if holder is not None and _valid_holder(holder):
+            rec["holder"] = {k: holder[k] for k in _HOLDER_FIELDS
+                             if k in holder}
         leases[resource_key] = rec
         host_leases._save_leases(state_dir, leases)
         return {"marked": True}
@@ -354,6 +374,26 @@ def load_instance_record(path: str):
     if not isinstance(data, dict):
         raise InstanceRecordUnusable(
             "实例记录顶层结构非法——拒绝使用，原件未改")
+    # 追加票⑤（8195600399④）：必填字段校验——缺/空/类型非法按损坏拒
+    # （不产出半身记录；原件字节不变）
+    iid = data.get("instance_id")
+    if not isinstance(iid, str) or not iid:
+        raise InstanceRecordUnusable(
+            "实例记录 instance_id 缺失/非法——拒绝使用，原件未改")
+    gen = data.get("generation")
+    if not isinstance(gen, int) or isinstance(gen, bool) or gen <= 0:
+        raise InstanceRecordUnusable(
+            "实例记录 generation 缺失/非法——拒绝使用，原件未改")
+    fp = data.get("config_fingerprint")
+    if not isinstance(fp, str) or not fp:
+        raise InstanceRecordUnusable(
+            "实例记录 config_fingerprint 缺失/非法——拒绝使用，原件未改")
+    for ts_field in ("created_at", "updated_at"):
+        ts = data.get(ts_field)
+        if not isinstance(ts, (int, float)) or isinstance(ts, bool) \
+                or ts < 0:
+            raise InstanceRecordUnusable(
+                f"实例记录 {ts_field} 缺失/非法——拒绝使用，原件未改")
     return data
 
 

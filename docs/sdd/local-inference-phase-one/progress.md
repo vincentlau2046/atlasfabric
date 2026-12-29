@@ -318,3 +318,16 @@
 - **④健康发布原子性**（health 失败无 healthy 残留）：三态——探测失败=entry 不发布不宣称健康；写失败=409 不清 lease/不杀对象；note 失败=**entry/health 一并标 pending_reclaim（health=unknown）**+409，lease/对象/实例记录保留 R4c 恢复。负例=note 失败后 entry.health!=healthy+pending_reclaim 标志在。
 - **迟到 commit 复合面**：slow probe 越窗 → 终检刷新窗尽或锁内 commit_validator 兜底——两脸皆「不晋升+留证」（断言复合）。
 - 验证：wiring 68p+受影响九套件 306p+18sub exit=0；全量 r35 见 pytest-full-r35.log。
+
+### §3.2 追加票八项+Mac 同头票两项（8195600399①-⑤/补充票②A·B + Mac 8195660402①·②）
+
+- **①pre-spawn 非 OSError→LNS（追加①）**：两形 launcher 确定未创建段（persist/argv/env/断链/日志面）任何异常（含非 OSError 参数形状畸形）统一 `LaunchNotStarted` 撤销——不泛化 post-spawn；Popen 同步失败面扩同语义（抛错即未创建）。负例=resolve_launch_argv TypeError→StartFailed+零 spawn+零账本行。
+- **②holder 即存+随行持久化（追加②）**：两形 launcher holder 算出即存事务 ctx（`_ctx["holder"]`/device_value/container_name/pid 同步入 ctx）；`launch_txn._mark_pending` 增 `holder` 参——转 pending_verify 时白名单持久化（无效/缺失不写行内既有值保留）。负例=证据失败后行内 holder 白名单可核。
+- **③commit 写账面同族分流（追加③/B）**：`launch_txn.launch` commit 调用处捕 `OwnershipBusy`（决策锁忙 10s）+`OSError`（写盘）→尽力 `_mark_pending` 留 holder（失败留痕不改原行）→`CommitConflict` 保原异常链→engines 面 pending_reclaim 409。负例两例=第 2 次 _save_leases 炸/第 2 次取锁炸（reserve 放行 commit 段炸）。
+- **⑤实例记录必填校验（追加⑤）**：`load_instance_record` 增必填门——instance_id 非空 str、generation 正 int 非 bool、config_fingerprint 非空 str、created_at/updated_at 数值非 bool ≥0；违例=InstanceRecordUnusable 原件字节不变（16 组负例循环）。
+- **②A 锁内有界单样本终检重核（补充②A）**：engines `_commit_gate(c)`——commit_validator 闭包扩展（deadline ∧ gate）；进程形=proc 存活+双核一致+port_owner 归属；docker 形=inspect Running 明确 true+双核；共用=现场单样本（mine 行集全在声明卡+目标卡无他 PID；他卡行不阻断——与 onsite 判定同构）；探测异常一律失败关闭。负例=commit 入口翻转外部同卡 PID→不晋升 pending_verify+entry 不发布。
+- **F4 钉①**：request_begin 数据面准入（候选/待回收 fail-closed 不吸流）已在树，负例补落（note 失败后 request_begin=None）。
+- **Mac 8195660402① 准入同源三面**：engines `admission_ready(eid, spec)` 统一口径=「已 commit（entry 在场）+完整发布（health=="real"∧¬pending_reclaim）+同代（entry.generation==账本行 generation）」；非受管恒 True；账本不可读/跨代 fail-closed。接线三面=pools_http `_engine_ready`（直路由/裸名 tier1，CloudHandlersMixin 共享单点）+`EngineHealthMonitor.probe_once`（owned 后、探测前——未发布不探不记 healthy，快照面随 note 闭合池门）+request_begin（已在树）。负例=候选形 admission_ready False+probe_once 探到 healthy 仍记 unhealthy+build_runtime_view 不收。
+- **Mac 8195660402② 有界确证退场**：`_container_gone` 判据修=`stdout=="false"` 才确证（rc0 空 stdout=unknown 失败关闭，负例=空 stdout 等就绪门自然窗尽）；定义提前至首轮 onsite 前，**两形 onsite（首轮+二检后）传 exit_check**——容器退场立即留证不耗满窗（负例=elapsed<1.5s）；`_wait_ready` probe 前窗尽立即退出（exit_check 慢查询拖过 deadline 不得发负预算探测，负例=首轮 exit_check 拖越 0.04s 窗零负预算调用）。
+- **实现注记**：事务 ctx 与尾段闭包 ctx 双 dict——gate 读 `_ctx["proc"/"pid"]`（launcher 末段补写）；gate 判定形别=proc 在=进程形/container_name 在=docker 形/皆无=未知形失败关闭。
+- 验证：wiring 81p+launch_txn 31p+十套件 308p+2sub exit=0；全量 r36 见 pytest-full-r36.log。
