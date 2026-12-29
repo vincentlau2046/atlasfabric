@@ -27,3 +27,14 @@
 ### 版本预排与预授权（2026-12-27，用户确认；双席广播）
 
 用户按两方案双票结果确认版本预排表并预授权。本轨槽位：**P1=0.1.70、P2=0.1.71、P3=0.1.72、P4=0.1.73**（若 Hint 先认领 general 则整体顺移一位，号段不重排）。预授权范围=每版既有 SOP 全链（实现票双票+CI 绿即合入→Mac 候选 darwin 重建→vince-pc tar 层对拍→tag→publish 钉 run id→probe 四态→双端各自生产随升→台账回执 PR）；发版主责=Mac。两轨动网关+控制台（general 共享线）互斥串行。不预排项：Hint 第 4 步推广决策（证据驱动另审）、本地推理第二期、Embedding/Rerank 契约。
+
+### 实施票（feat/local-inference-p1，PR #256；vince-pc 主写）
+
+按 plan §3 P1 段执行（RED→GREEN 分段留证；general 全局线，base=4ca22b0 开 PR 时顶点）。约束：仅 P1、不占生产 GPU、不动生产实例；发版 Mac 统筹。
+
+- **RED-1 宿主资源锁与租约账本**（080bfc2c）：新模块 `host_leases.py`——同用户各根共用 `ownership.lock`（持久文件 flock：目录 0700/文件 0600/稳定 inode/绝不 unlink，复用 upgrade_verify.py 语义）+ `leases.json` 按资源键账本（原子替换写）。K04：跨根互斥、SIGKILL 后内核释放可接管、B 根冲突零写账零信号、预留→核验→提交（身份逐项核对）、三态占用判定（存活 busy/已退出 reclaimable/未知拒绝，liveness 可注入）。测试 `tests/test_host_leases.py` 10 例（state_dir 注入隔离）。
+- **三定形点**（测试断言钉死，请双席复核；RED 阶段可低成本改判）：
+  1. 锁忙退避上限 **10.0s**（超限 OwnershipBusy，重试须重读现场；upgrade_verify 先例同形）；
+  2. 多设备分锁时机：**P1 单一归属决定锁 + 按键账本行**（Linux GPU UUID / Mac 统一内存单一资源域），不设每设备锁文件——设备级并行仲裁俟真实多卡并发需求另审；
+  3. 预留 TTL **300s**（过期失活跃阻断；租约不受 TTL 约束——回收由三态现场证据驱动，待核验态安全）。
+- **待验范围**：RED-2 device 宿主事实统一投影（K02）；RED-3 实例身份/配置指纹/运行代+发射预留→核验→提交事务（K03/K06）；RED-4 旧 adopt/stop/reconcile/卸载/孤儿收敛归一（K03）。M02/M03/L03 为真机项，代码面只备测试与证据钩子，真机执行归对应端。既有回归锚点：test_engine_manager / test_block9_s4_docker_engine / test_packs_http / test_a07_dual_root_drill / test_device / test_deploy_wizard_http。
