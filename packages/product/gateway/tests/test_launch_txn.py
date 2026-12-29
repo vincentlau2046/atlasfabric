@@ -181,6 +181,31 @@ class LaunchFailureDispositionTest(_TmpDirTestCase):
         self.assertEqual(row["state"], "pending_verify")
         self.assertEqual(row["pending_reason"], "identity_insufficient")
 
+    def test_insufficient_evidence_mark_failure_message_truthful(self):
+        # 点核票 8179127039 小修：标记失败时异常文案不得谎称「已转」——
+        # 如实注明「标记未完成，原预留仍阻断」，行停留 reserved
+        from unittest import mock
+        s = _state(self._tmp)
+        real_load = host_leases._load_leases
+        calls = []
+
+        def flaky_load(sd):
+            calls.append(1)
+            if len(calls) >= 2:      # launch 自身 reserve 的读放行，mark 的读炸
+                raise host_leases.LedgerUnusable("boom")
+            return real_load(sd)
+
+        with mock.patch.object(host_leases, "_load_leases", flaky_load):
+            with self.assertRaises(LeaseConflict) as cm:
+                launch_txn.launch(s, root="/rA", resource_key="k",
+                                  instance_id="i", port=1, generation=1,
+                                  launcher=lambda ctx: {"pid": 4242},
+                                  clock=_CLK)
+        self.assertIn("标记未完成", str(cm.exception))
+        self.assertNotIn("已转", str(cm.exception))
+        # 行停留 reserved（阻断保留）
+        self.assertEqual(host_leases.lookup(s, "k")["state"], "reserved")
+
     def test_cancel_reservation_only_own_identity(self):
         s = _state(self._tmp)
         host_leases.reserve(s, root="/rA", resource_key="k", instance_id="i",

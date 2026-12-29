@@ -101,13 +101,20 @@ def launch(state_dir: str, *, root: str, resource_key: str,
                         f"{result.get('reason')}")
         raise
     if not _valid_holder(holder):
-        # 证据形状边界：身份不足=阻断证据转待核验（不晋升、不回收）
-        _mark_pending(state_dir, resource_key=resource_key, root=root,
-                      instance_id=instance_id, generation=generation,
-                      reason="identity_insufficient", clock=clock)
+        # 证据形状边界：身份不足=阻断证据转待核验（不晋升、不回收）。
+        # 文案与实际行一致（点核票 8179127039）：标记失败如实注明
+        # 「标记未完成，原预留仍阻断」，不得谎称已转。
+        result = _mark_pending(state_dir, resource_key=resource_key,
+                               root=root, instance_id=instance_id,
+                               generation=generation,
+                               reason="identity_insufficient", clock=clock)
+        if result.get("marked"):
+            detail = "已转 pending_verify（身份不足保留阻断证据）"
+        else:
+            detail = (f"pending 标记未完成（原预留仍阻断）："
+                      f"{result.get('reason')}")
         raise LeaseConflict(
-            f"launcher 证据形状不足（{holder!r}）——已转 pending_verify"
-            "（身份不足保留阻断证据）")
+            f"launcher 证据形状不足（{holder!r}）——{detail}")
     return host_leases.commit(state_dir, resource_key=resource_key,
                               root=root, instance_id=instance_id,
                               generation=generation, holder=holder,
