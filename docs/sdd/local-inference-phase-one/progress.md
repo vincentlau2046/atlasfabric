@@ -121,3 +121,17 @@
 - **Mac nit**：save_instance_record 裸文件名（无目录段）跳过目录创建/改权（makedirs("") 炸、chmod cwd 越权副作用）——负例入测。
 - **点核票 8179127039 单处小修**：无效 holder 分支捕获 _mark_pending 返回——标记失败时异常文案如实注明「pending 标记未完成（原预留仍阻断）」，不再谎称「已转」；负例=标记失败（账本炸）→文案与实际行一致（reserved）且零回收。**运行范围如实列明**：本单推送前实测=四域分列 135 passed exit=0（launch_txn 30/host_leases 35/deploy_wizard 22/packs 48）+ 全量 r11 后台补跑（RED-4 前固定门必绿，见下行）；两阻塞核销+一处放行（8179127039，独立八套件 193p/2sub）。
 - 验证：四文件 134 passed exit=0（launch_txn 29/host_leases 35/deploy_wizard 22/packs 48，RED 5 失败实测后 GREEN）；**全量网关 pytest 2066 passed/1 skipped/111 subtests exit=0**（733.21s，r10）。Ruling：无有效证据不构成回收/晋升证据（含注入 liveness）——错则无凭据回收活占用，代价=资源被错误释放，测试钉死 liveness 零调用。
+- **点核放行（05432ac）**：整体层 8179210868 单处通过、**RED-3 段全部收口**（独立八套件 194p/2sub）；r11 全量 **2067p/1s/111sub exit=0**（746.42s）+ CI 四项全绿（test-build 13m30s）双门齐，**RED-4 开工**（旧入口归一/lease 行处置/PID 双核+容器身份/K03-M03-L03 交错负例；真机分端证据另列验收窗口，适配器注入证据不作 M02/M03/L03 真机验收）。用户新裁决（12-29 再次确认）：0.1.70 走完整版验收发布后**暂停 P2**，不自动开工。
+
+### RED-4 R4a：设备/持有者/回收证据契约（分段裁决后拆段，零接线）
+
+**边界裁决**（实施席上报→双席定形，ping-inbox+PR 票 8179641916/8179669896 在案）：T1 原设计「host_facts 派生首卡 UUID」被 RED 阶段否决——①自动选首卡不构成与实际发射设备的绑定证据（多卡宿主保护错对象）②PID-only 回收不满足「核实旧代结束且资源可用」。整体层六边界+两收紧：资源键=spec 声明设备身份禁自动选卡；回收=旧实例退出与资源可用**两独立证据同时成立**（单探针不足）；**生产缺省路径连注入 exited 也不得回收**（测试 seam 保留）。RED-4 拆 R4a（契约+失败关闭负例，零接线）→ R4b（发射链）→ R4c（回收 verifier+旧入口归一）逐段送审。
+
+- **①spec_device_key**：uuid 直声明与整数 index 分开解析；index 只认有界采集记录（`--query-gpu=index,uuid --format=csv,noheader` 恰一次），nvidia-smi 行号不当 Docker device/CUDA 序号；映射缺证/重名（同 index 多记录）/空声明/畸形=unknown 拒发射；**无声明不得默认首卡**（GPU 宿主反例：探测零发起键 None）。normalized 含规范化 selector 类型+值（R4b 接线随实例身份落账、进指纹）。
+- **②selector 贯穿**：指纹含设备声明（改设备即改指纹，spec_fp 全 spec 哈希）；`binding_in_launch` 失败关闭——docker `--gpus device=<key>` 两形或 `CUDA_VISIBLE_DEVICES` 精确单值，缺位/错设备/首卡代替全 False。
+- **③holder 双核**：holder_verdict=PID+系统启动时间（/proc stat 字段 22，可注入）；PID 复用（同 PID 异 start_time）→ unknown；形状非法/探测失败 → unknown——缺省 PID-only 不构成完整回收证据（RED-3 resolve/reconcile 接线约束，API 形状不变）。
+- **④容器身份**：container_verdict=ID+af.managed/af.instance/af.generation 标签+端口；缺任一/mismatch → unknown（容器孤儿零信任；外部无标签容器不误伤）。
+- **⑤独立资源可用**：resource_available_verdict=≥2 独立探针全 True 才 available、任一 False=occupied、任一 None/单探针=unknown；gpu_signal none 单独不构成空闲证据（TTL 非空闲纪律同源）。reclaim_verdict=instance exited **与** resource available 同时成立才 reclaimed。
+- **⑥生产禁回收闸**：default_reclaim_guard allow_reclaim 缺省 False——注入 exited 也不删行（reason=production_verifier_incomplete）；测试 seam=显式 allow_reclaim=True。
+- **Mac 设计票 8179757548 增补**：①binding_verdict 载体枚举入契约——进程形 CUDA_VISIBLE_DEVICES、docker 形 --gpus device（两形）与 NVIDIA_VISIBLE_DEVICES，均精确单值=键；断链判据=载体在但值非本键或语义代词（all/void/裸序号/他设备）→ broken（单一权威载体错键即断，即便另有载体 bound）；零载体=unverifiable 不猜；binding_in_launch 仅认 bound。②external_occupancy_verdict——无受管行但 legacy/external compute 占卡 → occupied（**分配与回收都拒绝、无受管行不豁免**）；空观测=clear；观测失败/畸形=unknown（资源可用合成须并入其 clear）。③发射后断链残留只阻断留证、不杀未核对象——R4b/R4c 接线行为，运营面解除路径入台账（接线段执行）。④index→UUID 映射边界（重名/缺证/行号不作序号）已并 spec_device_key。
+- 验证：契约+三域 107 passed/2 subtests exit=0（device_contract 24/launch_txn 30/host_leases 35/device 16+2sub，RED=ImportError 实测；Mac 票增补后契约 33）；**全量网关 pytest 2100 passed/1 skipped/111 subtests exit=0**（738.78s，r12 重跑）。UNIFIED_MEMORY_DOMAIN="darwin-unified-memory"（R4b 消费）。

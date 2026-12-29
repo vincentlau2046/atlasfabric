@@ -1,0 +1,282 @@
+"""本地推理 P1 · R4a 设备/持有者/回收证据契约（整体层 8179669896 六边界
++ F4 comment-8179641916 增补，分段裁决）。纯契约与失败关闭——**零接线**：
+不接发射/回收路径、不改存量 legacy 引擎语义（R4b 发射链 / R4c 回收
+verifier+旧入口归一按段送审）。
+
+六边界定形（测试钉死，test_device_contract.py）：
+①资源键=spec 声明设备身份（uuid 直声明 / index 经有界采集记录解析同键——
+  UUID 与整数 index 分开解析，nvidia-smi 行号不当 Docker device/CUDA 序号；
+  映射缺证/重名/空声明=unknown 拒发射）；**无声明不得默认首卡**（GPU 宿主
+  上无声明 → 键 None 且探测零发起）。
+②显式 selector 贯穿：规范化 selector（类型+值）入指纹（R4b 接线时归一形
+  随实例身份落账）；发射 argv/env 须含同键 selector（binding_in_launch
+  失败关闭——`--gpus device=<key>` 两形或 CUDA_VISIBLE_DEVICES 精确项）。
+③holder 双核=PID+系统启动时间（复用→unknown；缺省 PID-only 不构成完整
+  回收证据——RED-3 resolve/reconcile 的接线约束）。
+④容器身份=ID+受管标签（af.managed/af.instance/af.generation）+端口，
+  缺任一/mismatch → unknown（容器孤儿零信任）。
+⑤回收=旧实例退出与资源可用**两独立证据同时成立**（资源可用须 ≥2 独立探针
+  一致；端口 free/无 compute/gpu_signal none 单独均不证明空闲）。
+⑥生产缺省路径禁回收（default_reclaim_guard：allow_reclaim 缺省 False，
+  注入 exited 也不删行；测试 seam=显式 allow_reclaim=True）。
+
+本模块纯标准库；探针 runner/exists/stat_reader 全注入（生产接线在
+R4b/R4c；缺省实现仅 Linux /proc 形，非 Linux 落 unknown 不猜测）。
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+
+from .host_leases import _legal_timevalue
+
+UNIFIED_MEMORY_DOMAIN = "darwin-unified-memory"
+_PID_MAX = 4194304
+
+__all__ = ["UNIFIED_MEMORY_DOMAIN", "spec_device_key", "binding_verdict",
+           "binding_in_launch", "external_occupancy_verdict",
+           "holder_verdict", "container_verdict", "resource_available_verdict",
+           "reclaim_verdict", "default_reclaim_guard"]
+
+
+def spec_device_key(spec, *, runner=None) -> dict:
+    """spec 设备声明 → 资源键（失败关闭）。返回 {"key", "reason",
+    "normalized"}——normalized 含规范化 selector 类型与值（R4b 接线时随
+    实例身份落账、进指纹）。无声明 → key=None（**不得默认首卡**）。"""
+    runner = runner if runner is not None else subprocess.run
+    dev = spec.get("device") if isinstance(spec, dict) else None
+    if not isinstance(dev, dict) or not dev:
+        return {"key": None, "reason": "no_device_declaration",
+                "normalized": None}
+    uuid_ = dev.get("uuid")
+    if uuid_ is not None:
+        # uuid 直声明（与 index 分开解析）
+        if not (isinstance(uuid_, str) and uuid_.strip()):
+            return {"key": None, "reason": "malformed_declaration",
+                    "normalized": None}
+        u = uuid_.strip()
+        return {"key": f"gpu:{u}", "reason": "declared_uuid",
+                "normalized": {"selector": "uuid", "uuid": u}}
+    idx = dev.get("index")
+    if isinstance(idx, bool) or not isinstance(idx, int) or idx < 0:
+        return {"key": None, "reason": "malformed_declaration",
+                "normalized": None}
+    # index → 稳定 UUID 映射：只认有界采集记录中的整数 index 行；行号不作
+    # Docker device / CUDA 序号；映射缺证/重名 → unknown 拒发射
+    try:
+        proc = runner(["nvidia-smi", "--query-gpu=index,uuid",
+                       "--format=csv,noheader"], capture_output=True,
+                      text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return {"key": None, "reason": "index_unresolved",
+                "normalized": None}
+    if getattr(proc, "returncode", None) != 0:
+        return {"key": None, "reason": "index_unresolved",
+                "normalized": None}
+    out = getattr(proc, "stdout", "") or ""
+    matches = []
+    for ln in out.splitlines():
+        if not ln.strip():
+            continue
+        parts = [c.strip() for c in ln.split(",")]
+        if len(parts) < 2 or not parts[0]:
+            continue
+        try:
+            row_index = int(parts[0])
+        except ValueError:
+            continue                    # 非整数行不构成映射记录
+        if row_index == idx:
+            matches.append(parts[1])
+    if len(matches) > 1:
+        return {"key": None, "reason": "index_ambiguous",
+                "normalized": None}
+    if not matches or not matches[0]:
+        return {"key": None, "reason": "index_unresolved",
+                "normalized": None}
+    u = matches[0]
+    return {"key": f"gpu:{u}", "reason": "declared_index_resolved",
+            "normalized": {"selector": "index", "uuid": u,
+                           "declared_index": idx}}
+
+
+def binding_verdict(argv, env, key) -> dict:
+    """发射绑定证据（Mac 设计票 8179757548：per-engine 证据载体/比对字段/
+    断链判据）。载体：docker argv `--gpus device=<key>`（两形）、env
+    `CUDA_VISIBLE_DEVICES` / `NVIDIA_VISIBLE_DEVICES`（均精确单值=键）。
+    断链判据：载体在但值非本键或语义代词（all/void/裸序号/他设备）→
+    broken（即便另有载体 bound 也断——单一权威载体错键即断）；零载体 →
+    unverifiable（无证据，不猜）。返回 {"binding": bound|broken|
+    unverifiable, "carriers": [...]}。"""
+    carriers: list = []
+    broken = False
+    if isinstance(argv, (list, tuple)):
+        for i, a in enumerate(argv):
+            if not isinstance(a, str):
+                continue
+            if a == "--gpus":
+                val = argv[i + 1] if i + 1 < len(argv) else None
+                carriers.append("docker_gpus")
+                if not (isinstance(val, str)
+                        and val == f"device={key}"):
+                    broken = True
+            elif a.startswith("--gpus="):
+                carriers.append("docker_gpus")
+                if a != f"--gpus=device={key}":
+                    broken = True
+    if isinstance(env, dict):
+        for name, cname in (("CUDA_VISIBLE_DEVICES", "cuda_visible_devices"),
+                            ("NVIDIA_VISIBLE_DEVICES",
+                             "nvidia_visible_devices")):
+            if name in env:
+                carriers.append(cname)
+                val = env.get(name)
+                if not (isinstance(val, str) and val.strip() == key):
+                    broken = True
+    if broken:
+        return {"binding": "broken", "carriers": carriers}
+    if carriers:
+        return {"binding": "bound", "carriers": carriers}
+    return {"binding": "unverifiable", "carriers": []}
+
+
+def binding_in_launch(argv, env, key) -> bool:
+    """显式 selector 贯穿核验（失败关闭）：仅 binding_verdict == bound 为
+    True——断链（broken）与无证据（unverifiable）一律 False。"""
+    if not (isinstance(key, str) and key):
+        return False
+    return binding_verdict(argv, env, key)["binding"] == "bound"
+
+
+def external_occupancy_verdict(evidence) -> str:
+    """外部/legacy 占用判定：compute 观测含非受管 pid → occupied（**无受管
+    行不豁免**——分配与回收都拒绝）；无 compute 记录 → clear；观测失败/
+    缺证据/畸形 → unknown。资源可用合成（resource_available_verdict）须
+    并入本 verdict 的 clear。"""
+    if not isinstance(evidence, dict) or "compute_pids" not in evidence:
+        return "unknown"
+    cp = evidence.get("compute_pids")
+    if cp is None:
+        return "unknown"
+    if not isinstance(cp, (list, tuple)):
+        return "unknown"
+    mp = evidence.get("managed_pids")
+    managed = set(mp) if isinstance(mp, (list, tuple)) else set()
+    for p in cp:
+        if isinstance(p, bool) or not isinstance(p, int):
+            return "unknown"            # 观测畸形不猜
+        if p not in managed:
+            return "occupied"
+    return "clear"
+
+
+def _default_exists(pid) -> bool | None:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except (PermissionError, OSError):
+        return None
+
+
+def _default_stat_start_time(pid):
+    """Linux /proc/<pid>/stat 字段 22（starttime，clock ticks → 秒）；
+    不可读/非 Linux → None（unknown，不猜测）。"""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, ValueError):
+        return None
+    try:
+        fields = text.rpartition(")")[2].split()
+        ticks = int(fields[19])          # 字段 22（1 基）去掉 pid/comm 后
+        clk = os.sysconf("SC_CLK_TCK")
+        return ticks / clk if clk > 0 else None
+    except (IndexError, ValueError, OSError):
+        return None
+
+
+def holder_verdict(pid, start_time, *, exists=None, stat_reader=None) -> str:
+    """PID+系统启动时间双核：alive=进程在且 start_time 一致；exited=不在；
+    unknown=PID 复用（同 PID 异 start_time）/探测失败/形状非法——不构成
+    占用或回收证据（缺省 PID-only 探测不完整，见 _default_liveness 接线
+    约束）。"""
+    if (not isinstance(pid, int) or isinstance(pid, bool)
+            or not 1 <= pid <= _PID_MAX
+            or not _legal_timevalue(start_time)):
+        return "unknown"
+    exists = exists if exists is not None else _default_exists
+    stat_reader = stat_reader if stat_reader is not None \
+        else _default_stat_start_time
+    ex = exists(pid)
+    if ex is False:
+        return "exited"
+    if ex is not True:
+        return "unknown"
+    st = stat_reader(pid)
+    if not _legal_timevalue(st) or st != start_time:
+        return "unknown"
+    return "alive"
+
+
+def container_verdict(container_id, labels, port, *, expect_instance=None,
+                      expect_generation=None) -> str:
+    """容器身份核验：ID+受管标签（af.managed/af.instance/af.generation）+
+    端口——缺任一/mismatch → unknown（容器孤儿零信任；外部无标签容器不
+    误伤，归调用方按名空间既有语义处置）。"""
+    if not (isinstance(container_id, str) and container_id.strip()):
+        return "unknown"
+    if not isinstance(port, int) or isinstance(port, bool) or port <= 0:
+        return "unknown"
+    if not isinstance(labels, dict):
+        return "unknown"
+    if str(labels.get("af.managed", "")).strip().lower() not in ("1", "true"):
+        return "unknown"
+    if not (isinstance(expect_instance, str) and expect_instance):
+        return "unknown"
+    if labels.get("af.instance") != expect_instance:
+        return "unknown"
+    gen = labels.get("af.generation")
+    try:
+        gen_i = int(str(gen))
+    except (TypeError, ValueError):
+        return "unknown"
+    if (not isinstance(expect_generation, int)
+            or isinstance(expect_generation, bool)
+            or gen_i != expect_generation):
+        return "unknown"
+    return "verified"
+
+
+def resource_available_verdict(probes) -> str:
+    """资源可用 verdict：≥2 独立探针全部 True 才 available；任一 False →
+    occupied；任一 None（证据不全）或探针不足 → unknown。端口 free/无
+    compute/gpu_signal none 单独均不构成空闲证据。"""
+    if not isinstance(probes, dict) or len(probes) < 2:
+        return "unknown"
+    if any(not isinstance(v, bool) for v in probes.values()):
+        return "unknown"
+    if all(probes.values()):
+        return "available"
+    return "occupied"
+
+
+def reclaim_verdict(instance_verdict, resource_verdict) -> dict:
+    """回收判定合成：旧实例退出**与**资源可用两独立证据同时成立才
+    reclaimed——任一 unknown/occupied/非法值 → unknown+reason（零删行）。"""
+    if instance_verdict == "exited" and resource_verdict == "available":
+        return {"decision": "reclaimed", "reason": "exit_and_resource_free"}
+    return {"decision": "unknown",
+            "reason": f"instance={instance_verdict!r},"
+                      f"resource={resource_verdict!r}"}
+
+
+def default_reclaim_guard(instance_verdict, resource_verdict, *,
+                          allow_reclaim=False) -> dict:
+    """生产缺省回收闸（边界⑥）：allow_reclaim 缺省 False——完整 verifier
+    （双核+容器身份+独立资源证据，R4c）就位前生产 reconcile 只许
+    unknown/保留阻断，注入 exited 也不删行；测试 seam=显式 allow_reclaim。"""
+    if not allow_reclaim:
+        return {"decision": "unknown",
+                "reason": "production_verifier_incomplete"}
+    return reclaim_verdict(instance_verdict, resource_verdict)

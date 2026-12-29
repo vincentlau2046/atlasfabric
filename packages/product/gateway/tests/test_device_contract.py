@@ -1,0 +1,370 @@
+# 本地推理 P1（0.1.70）R4a：设备/持有者/回收证据契约（整体层 8179669896 六边界
+# + F4 comment-8179641916，分段裁决）。纯契约与失败关闭负例——**零接线**：
+# 不接发射/回收路径、不改存量 legacy 引擎语义（R4b/R4c 按段送审）。
+# 定形点：
+# ①资源键=spec 声明的设备身份（uuid 直declared/index 解析一次同键）；无声明
+#   **不得默认首卡**（负例：GPU 宿主上无声明 → None，探测零发起）；
+# ②显式 selector 贯穿：spec fingerprint 含设备声明（改设备即改指纹）、发射
+#   argv/env 含同键 selector（binding_in_launch 失败关闭）；
+# ③holder 双核=PID+系统启动时间（复用→unknown；缺省 PID-only 不构成完整证据）；
+# ④容器身份=ID+受管标签（实例/运行代）+端口，缺任一/mismatch → unknown；
+# ⑤回收=旧实例退出与资源可用**两独立证据同时成立**（单探针不足）；
+# ⑥生产缺省路径禁回收（注入 exited 也不删行；测试 seam=显式 allow_reclaim）。
+import os
+import unittest
+from unittest import mock
+
+from atlasfabric_gateway import device_contract as dc
+from atlasfabric_gateway.engines import _spec_fp
+
+
+class _Base(unittest.TestCase):
+    pass
+
+
+class SpecDeviceKeyTest(_Base):
+    def test_uuid_declaration_derives_key_without_probe(self):
+        calls = []
+
+        def run(argv, **kw):
+            calls.append(argv)
+            raise AssertionError("uuid 直声明不得探测")
+
+        r = dc.spec_device_key({"device": {"uuid": "GPU-aaaa-1111"}},
+                               runner=run)
+        self.assertEqual(r, {"key": "gpu:GPU-aaaa-1111",
+                             "reason": "declared_uuid",
+                             "normalized": {"selector": "uuid",
+                                            "uuid": "GPU-aaaa-1111"}})
+        self.assertEqual(calls, [])
+
+    def test_index_declaration_resolves_via_single_probe(self):
+        calls = []
+
+        def run(argv, **kw):
+            calls.append(list(argv))
+            class _R:
+                returncode = 0
+                stdout = "0, GPU-zero\n1, GPU-one\n"
+            return _R()
+
+        r = dc.spec_device_key({"device": {"index": 1}}, runner=run)
+        self.assertEqual(r, {"key": "gpu:GPU-one",
+                             "reason": "declared_index_resolved",
+                             "normalized": {"selector": "index",
+                                            "uuid": "GPU-one",
+                                            "declared_index": 1}})
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--query-gpu=index,uuid", calls[0])
+        self.assertIn("--format=csv,noheader", calls[0])
+
+    def test_duplicate_index_rows_unknown(self):
+        # 重名（同 index 多条稳定记录）→ unknown 拒发射（F4 增补）
+        def run(argv, **kw):
+            class _R:
+                returncode = 0
+                stdout = "0, GPU-a\n1, GPU-b\n1, GPU-c\n"
+            return _R()
+
+        r = dc.spec_device_key({"device": {"index": 1}}, runner=run)
+        self.assertIsNone(r["key"])
+        self.assertEqual(r["reason"], "index_ambiguous")
+
+    def test_index_unresolvable_fail_closed(self):
+        def run(argv, **kw):
+            class _R:
+                returncode = 1
+                stdout = ""
+            return _R()
+
+        r = dc.spec_device_key({"device": {"index": 3}}, runner=run)
+        self.assertIsNone(r["key"])
+        self.assertEqual(r["reason"], "index_unresolved")
+
+    def test_no_declaration_must_not_default_first_card(self):
+        # 首卡反例（F4：首卡 RED 保留为「不得默认」负例）——GPU 宿主上无声明
+        # 不得自动选卡：探测零发起、键 None
+        calls = []
+
+        def run(argv, **kw):
+            calls.append(argv)
+            class _R:
+                returncode = 0
+                stdout = "0, GPU-zero\n"
+            return _R()
+
+        r = dc.spec_device_key({"type": "vllm"}, runner=run)
+        self.assertIsNone(r["key"])
+        self.assertEqual(r["reason"], "no_device_declaration")
+        self.assertEqual(calls, [])
+
+    def test_malformed_spec_fail_closed(self):
+        for bad in (None, {}, {"device": None}, {"device": "GPU-x"},
+                    {"device": {"uuid": ""}}, {"device": {"index": "0"}},
+                    {"device": {"index": True}}, {"device": {}}):
+            r = dc.spec_device_key(bad, runner=lambda a, **k: None)
+            self.assertIsNone(r["key"], bad)
+            self.assertTrue(r["reason"], bad)
+
+    def test_normalized_shape_feeds_fingerprint(self):
+        # 指纹含规范化 selector 类型与值：同 spec 不同解析结果归一后互异
+        base = {"type": "vllm", "port": 9201,
+                "device": {"index": 1}}
+
+        def run_a(argv, **kw):
+            class _R:
+                returncode = 0
+                stdout = "1, GPU-one\n"
+            return _R()
+
+        def run_b(argv, **kw):
+            class _R:
+                returncode = 0
+                stdout = "1, GPU-other\n"
+            return _R()
+
+        na = dc.spec_device_key(base, runner=run_a)["normalized"]
+        nb = dc.spec_device_key(base, runner=run_b)["normalized"]
+        self.assertNotEqual(_spec_fp(na), _spec_fp(nb))   # 类型+值均入指纹
+        self.assertEqual(na["selector"], "index")
+        self.assertEqual(na["declared_index"], 1)
+
+    def test_unified_memory_domain_constant(self):
+        # darwin 单一资源域固定键（R4b 发射接线消费）
+        self.assertEqual(dc.UNIFIED_MEMORY_DOMAIN, "darwin-unified-memory")
+
+
+class SelectorThreadingTest(_Base):
+    def test_fingerprint_carries_device_declaration(self):
+        # 设备/指纹同键：改设备声明即改指纹（spec_fp 哈希全 spec）
+        base = {"type": "vllm", "port": 9201}
+        a = {**base, "device": {"uuid": "GPU-aaaa"}}
+        b = {**base, "device": {"uuid": "GPU-bbbb"}}
+        self.assertNotEqual(_spec_fp(a), _spec_fp(b))
+        self.assertNotEqual(_spec_fp(a), _spec_fp(base))
+
+    def test_binding_in_launch_docker_form(self):
+        key = "gpu:GPU-aaaa-1111"
+        self.assertTrue(dc.binding_in_launch(
+            ["docker", "run", "--gpus", f"device={key}", "-d"], None, key))
+        self.assertTrue(dc.binding_in_launch(
+            ["docker", "run", f"--gpus=device={key}", "-d"], None, key))
+
+    def test_binding_in_launch_env_form(self):
+        key = "gpu:GPU-aaaa-1111"
+        self.assertTrue(dc.binding_in_launch(
+            ["llama-server"], {"CUDA_VISIBLE_DEVICES": key}, key))
+
+    def test_binding_missing_or_mismatch_fail_closed(self):
+        key = "gpu:GPU-aaaa-1111"
+        # selector 缺失/错设备/首卡代替 → False
+        self.assertFalse(dc.binding_in_launch(
+            ["docker", "run", "--gpus", "all", "-d"], None, key))
+        self.assertFalse(dc.binding_in_launch(
+            ["docker", "run", "--gpus", "device=gpu:GPU-bbbb", "-d"], None,
+            key))
+        self.assertFalse(dc.binding_in_launch(
+            ["llama-server"], {"CUDA_VISIBLE_DEVICES": "0"}, key))
+        self.assertFalse(dc.binding_in_launch(["llama-server"], None, key))
+        self.assertFalse(dc.binding_in_launch(None, None, key))
+
+
+class BindingVerdictCarrierTest(_Base):
+    """Mac 设计票 8179757548：per-engine 证据载体/比对字段/断链判据入契约
+    ——进程形 CUDA_VISIBLE_DEVICES、docker 形 --gpus device 与
+    NVIDIA_VISIBLE_DEVICES；载体错键/语义代词（all/void/裸数字）=断链；
+    零载体=unverifiable（无证据）。"""
+
+    _key = "gpu:GPU-aaaa-1111"
+
+    def test_bound_via_each_carrier(self):
+        k = self._key
+        self.assertEqual(dc.binding_verdict(
+            ["docker", "run", "--gpus", f"device={k}"], None, k),
+            {"binding": "bound", "carriers": ["docker_gpus"]})
+        self.assertEqual(dc.binding_verdict(
+            None, {"CUDA_VISIBLE_DEVICES": k}, k),
+            {"binding": "bound", "carriers": ["cuda_visible_devices"]})
+        self.assertEqual(dc.binding_verdict(
+            None, {"NVIDIA_VISIBLE_DEVICES": k}, k),
+            {"binding": "bound", "carriers": ["nvidia_visible_devices"]})
+
+    def test_broken_carrier_semantic_placeholders(self):
+        k = self._key
+        for argv, env in (
+                (["docker", "run", "--gpus", "all"], None),      # 代词
+                (["docker", "run", "--gpus", "device=GPU-bbbb"], None),
+                (None, {"CUDA_VISIBLE_DEVICES": "0"}),           # 裸序号
+                (None, {"CUDA_VISIBLE_DEVICES": "gpu:GPU-bbbb"}),
+                (None, {"NVIDIA_VISIBLE_DEVICES": "all"}),
+                (None, {"NVIDIA_VISIBLE_DEVICES": "void"}),
+                (None, {"NVIDIA_VISIBLE_DEVICES": "1,2"}),       # 首卡代替
+        ):
+            v = dc.binding_verdict(argv, env, k)
+            self.assertEqual(v["binding"], "broken", (argv, env))
+            self.assertTrue(v["carriers"], (argv, env))
+
+    def test_no_carrier_unverifiable(self):
+        v = dc.binding_verdict(["llama-server"], None, self._key)
+        self.assertEqual(v, {"binding": "unverifiable", "carriers": []})
+        v = dc.binding_verdict(None, {"OTHER": "x"}, self._key)
+        self.assertEqual(v["binding"], "unverifiable")
+
+    def test_binding_in_launch_wraps_bound_only(self):
+        k = self._key
+        self.assertTrue(dc.binding_in_launch(
+            ["docker", "run", "--gpus", f"device={k}"], None, k))
+        self.assertFalse(dc.binding_in_launch(
+            ["docker", "run", "--gpus", "all"], None, k))     # broken≠bound
+        self.assertFalse(dc.binding_in_launch(
+            ["llama-server"], None, k))                        # unverifiable
+
+
+class ExternalOccupancyTest(_Base):
+    """Mac 设计票 8179757548：无受管行但 legacy/external compute 占卡——
+    分配与回收都拒绝（occupied）；空观测=clear；观测失败=unknown。"""
+
+    def test_external_compute_pid_occupied(self):
+        v = dc.external_occupancy_verdict(
+            {"compute_pids": [4242, 9999], "managed_pids": [4242]})
+        self.assertEqual(v, "occupied")     # 9999 非受管
+        v = dc.external_occupancy_verdict(
+            {"compute_pids": [4242], "managed_pids": [4242]})
+        self.assertEqual(v, "clear")
+
+    def test_no_managed_row_external_pid_still_occupied(self):
+        v = dc.external_occupancy_verdict(
+            {"compute_pids": [7777], "managed_pids": []})
+        self.assertEqual(v, "occupied")     # 无受管行不豁免
+
+    def test_unobservable_unknown(self):
+        self.assertEqual(dc.external_occupancy_verdict(
+            {"compute_pids": None, "managed_pids": [4242]}), "unknown")
+        self.assertEqual(dc.external_occupancy_verdict(
+            {"managed_pids": [4242]}), "unknown")
+
+
+class HolderDualCoreTest(_Base):
+    def test_alive_when_pid_and_start_time_match(self):
+        v = dc.holder_verdict(4242, 999.0,
+                              exists=lambda p: True,
+                              stat_reader=lambda p: 999.0)
+        self.assertEqual(v, "alive")
+
+    def test_pid_reuse_is_unknown_not_occupied(self):
+        # 同 PID 异 start_time → unknown（不构成占用/回收证据）
+        v = dc.holder_verdict(4242, 999.0,
+                              exists=lambda p: True,
+                              stat_reader=lambda p: 1234.0)
+        self.assertEqual(v, "unknown")
+
+    def test_pid_gone_exited(self):
+        v = dc.holder_verdict(4242, 999.0,
+                              exists=lambda p: False,
+                              stat_reader=lambda p: None)
+        self.assertEqual(v, "exited")
+
+    def test_unreadable_or_probe_unknown_fail_closed(self):
+        self.assertEqual(dc.holder_verdict(4242, 999.0,
+                                           exists=lambda p: None,
+                                           stat_reader=lambda p: 999.0),
+                         "unknown")
+        self.assertEqual(dc.holder_verdict(4242, 999.0,
+                                           exists=lambda p: True,
+                                           stat_reader=lambda p: None),
+                         "unknown")
+
+    def test_malformed_holder_fail_closed(self):
+        for bad in ((0, 1.0), (-1, 1.0), (2 ** 40, 1.0), (4242, -5),
+                    (4242, float("nan")), (4242, 10 ** 13)):
+            self.assertEqual(dc.holder_verdict(bad[0], bad[1],
+                                               exists=lambda p: True,
+                                               stat_reader=lambda p: 999.0),
+                             "unknown", bad)
+
+
+class ContainerIdentityTest(_Base):
+    _labels = {"af.managed": "1", "af.instance": "inst-a",
+               "af.generation": "3"}
+
+    def test_verified_full_shape(self):
+        v = dc.container_verdict("abc123def", self._labels, 9201,
+                                 expect_instance="inst-a",
+                                 expect_generation=3)
+        self.assertEqual(v, "verified")
+
+    def test_label_mismatch_orphan_unknown(self):
+        # 容器孤儿负例：标签不符 → unknown 零信任
+        v = dc.container_verdict("abc123def",
+                                 {"af.managed": "1",
+                                  "af.instance": "inst-OTHER",
+                                  "af.generation": "3"},
+                                 9201, expect_instance="inst-a",
+                                 expect_generation=3)
+        self.assertEqual(v, "unknown")
+
+    def test_missing_dimension_unknown(self):
+        expect = {"expect_instance": "inst-a", "expect_generation": 3}
+        self.assertEqual(dc.container_verdict(None, self._labels, 9201,
+                                              **expect), "unknown")
+        self.assertEqual(dc.container_verdict("abc123def", {}, 9201,
+                                              **expect), "unknown")
+        self.assertEqual(dc.container_verdict("abc123def", self._labels,
+                                              None, **expect), "unknown")
+        self.assertEqual(dc.container_verdict("abc123def", self._labels,
+                                              9201,
+                                              expect_instance=None,
+                                              expect_generation=3),
+                         "unknown")
+
+
+class ResourceAvailableVerdictTest(_Base):
+    def test_available_requires_two_independent_probes_agreeing(self):
+        # 端口 free / 无 compute / gpu none 单独均不证明空闲
+        self.assertEqual(dc.resource_available_verdict(
+            {"port_free": True}), "unknown")                      # 单探针
+        self.assertEqual(dc.resource_available_verdict(
+            {"port_free": True, "no_compute_apps": True}), "available")
+        self.assertEqual(dc.resource_available_verdict(
+            {"port_free": True, "no_compute_apps": None}), "unknown")
+        self.assertEqual(dc.resource_available_verdict(
+            {"port_free": False, "no_compute_apps": True}), "occupied")
+
+    def test_single_gpu_signal_none_is_not_idle_evidence(self):
+        # gpu_signal none ≠ 空闲证据（TTL 非空闲纪律同源）
+        self.assertEqual(dc.resource_available_verdict(
+            {"gpu_signal_none": True}), "unknown")
+
+
+class ReclaimVerdictTest(_Base):
+    def test_reclaim_requires_both_independent_evidence(self):
+        r = dc.reclaim_verdict("exited", "available")
+        self.assertEqual(r["decision"], "reclaimed")
+        for inst, res in (("alive", "available"), ("unknown", "available"),
+                          ("exited", "unknown"), ("exited", "occupied")):
+            r = dc.reclaim_verdict(inst, res)
+            self.assertEqual(r["decision"], "unknown", (inst, res))
+            self.assertTrue(r["reason"])
+
+    def test_illegal_verdict_fail_closed(self):
+        self.assertEqual(dc.reclaim_verdict("gone", "available")["decision"],
+                         "unknown")
+        self.assertEqual(dc.reclaim_verdict("exited", "free")["decision"],
+                         "unknown")
+
+
+class ProductionDefaultGuardTest(_Base):
+    def test_production_default_never_reclaims_even_injected_exited(self):
+        # 生产禁注入 exited：allow_reclaim 缺省 False——即便上游证据齐备也
+        # 不删行（完整 verifier 就位前生产 reconcile 只许 unknown/保留阻断）
+        r = dc.default_reclaim_guard("exited", "available")
+        self.assertEqual(r["decision"], "unknown")
+        self.assertEqual(r["reason"], "production_verifier_incomplete")
+
+    def test_explicit_seam_allows_composition_for_tests(self):
+        r = dc.default_reclaim_guard("exited", "available", allow_reclaim=True)
+        self.assertEqual(r["decision"], "reclaimed")
+
+
+if __name__ == "__main__":
+    unittest.main()
