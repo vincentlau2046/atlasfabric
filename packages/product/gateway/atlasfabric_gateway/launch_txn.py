@@ -297,6 +297,13 @@ def resolve_pending(state_dir: str, *, resource_key: str, root: str,
                 or rec.get("generation") != generation):
             raise LeaseConflict(
                 f"资源 {resource_key} 无同身份待核验行——处置拒绝，原账未改")
+        # Mac 8201542924①：原行 resource_key 与查找键绑定核——缺失/畸形/
+        # 不符不得晋升或删行（不能用查找键替代原行值）
+        row_key = rec.get("resource_key")
+        if not isinstance(row_key, str) or not row_key \
+                or row_key != resource_key:
+            return {"resolved": "unknown", "observed_at": now,
+                    "reason": "row_resource_key_mismatch"}
         evidence = _resolve_evidence(holder, rec)
         if evidence is None:
             return {"resolved": "unknown", "observed_at": now,
@@ -350,9 +357,9 @@ def resolve_pending(state_dir: str, *, resource_key: str, root: str,
                 return {"resolved": "unknown", "observed_at": now,
                         "reason": "live_occupancy_unknown",
                         "reasons": ["no_occupancy_reader"]}
-            expected_alive = {"instance_id": instance_id,
-                              "generation": generation,
-                              "device_key": resource_key,
+            expected_alive = {"instance_id": rec.get("instance_id"),
+                              "generation": rec.get("generation"),
+                              "device_key": rec.get("resource_key"),
                               "port": rec.get("port"),
                               "config_fingerprint": expected_fingerprint}
             iv_alive = device_contract.reclaim_identity_verdict(
@@ -389,9 +396,9 @@ def resolve_pending(state_dir: str, *, resource_key: str, root: str,
             # R4c-a 修复②：identity 须独立现核（observed_identity 注入；
             # 缺省 None=unknown——账面自证不构成回收证据）；账面参数一致
             # 性检查保留但不代替现核
-            expected_id = {"instance_id": instance_id,
-                           "generation": generation,
-                           "device_key": resource_key,
+            expected_id = {"instance_id": rec.get("instance_id"),
+                           "generation": rec.get("generation"),
+                           "device_key": rec.get("resource_key"),
                            "port": rec.get("port"),
                            "config_fingerprint": expected_fingerprint}
             iv = device_contract.reclaim_identity_verdict(
@@ -434,6 +441,12 @@ def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
         rec = leases.get(resource_key)
         if not host_leases._valid_row(rec):
             return {"decision": "unknown", "observed_at": now}
+        # Mac 8201542924①：原行 resource_key 绑定核（缺失/畸形/不符→unknown）
+        row_key = rec.get("resource_key")
+        if not isinstance(row_key, str) or not row_key \
+                or row_key != resource_key:
+            return {"decision": "unknown", "observed_at": now,
+                    "reason": "row_resource_key_mismatch"}
         if rec.get("state") == "lease":
             return {"decision": "busy", "observed_at": now}
         if (rec.get("state") == "reserved"
@@ -470,6 +483,19 @@ def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
             else:
                 return {"decision": "unknown", "observed_at": now,
                         "reason": "live_occupancy_unknown"}
+            # F4 8201321800①两入口：reconcile alive 现场 identity 同核
+            #（与 resolve alive 同面——缺失/不符→unknown 非 busy）
+            expected_alive = {"instance_id": rec.get("instance_id"),
+                              "generation": rec.get("generation"),
+                              "device_key": resource_key,
+                              "port": rec.get("port"),
+                              "config_fingerprint": expected_fingerprint}
+            iv_alive = device_contract.reclaim_identity_verdict(
+                expected_alive, observed_identity) \
+                if observed_identity is not None else "unknown"
+            if iv_alive != "match":
+                return {"decision": "unknown", "observed_at": now,
+                        "reason": "live_identity_not_matched"}
             return {"decision": "busy", "observed_at": now}
         if verdict == "exited":
             # Mac 8200193721+整体层复核②：holder 绑定检查（回收写路径）
@@ -504,7 +530,7 @@ def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
             # R4c-a 修复②：identity 须独立现核（observed_identity 注入）
             expected_id = {"instance_id": rec.get("instance_id"),
                            "generation": rec.get("generation"),
-                           "device_key": resource_key,
+                           "device_key": rec.get("resource_key"),
                            "port": rec.get("port"),
                            "config_fingerprint": expected_fingerprint}
             iv = device_contract.reclaim_identity_verdict(

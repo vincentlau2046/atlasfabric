@@ -398,3 +398,12 @@
 - **④False 完整采集优先**：遍 1 完整扫确定 free=False→occupied（短路先于一切形状归并）；遍 2 才归并 source/shape unknown——False 前/后×重复 source×free=None 交叉顺序负例（occupied 恒定）。
 - 排版小疵：test_reconcile_alive_external_occupancy_unknown 落在 PendingResolutionTest 类内（归属随点核修）。
 - 验证：launch_txn 55p+device_contract 57p exit=0；全量 r43 见 pytest-full-r43.log。
+
+### R4c-a 第三头修复轮（F4 8201542924 + 整体层 8201986072 同轮合并）
+
+- **reconcile alive identity 同核**（F4 静态实锤+整体层第三头①）：reconcile alive/busy 面补 expected/observed identity 核（与 resolve alive 同面）——缺失/不符→unknown 非 busy（reason="live_identity_not_matched"）；两入口负例（missing/mismatch resolve+reconcile）。
+- **单探针 False occupied**（整体层第三头②/Mac③）：resource_available_verdict 确定 False 完整采集移到数量门之前——单探针 free=False→occupied，数量门仅用于 available。
+- **原行 resource_key 绑定**（Mac 8201542924①+整体层收紧）：resolve/reconcile 持锁读取后核 rec.resource_key 与查找键一致——缺失/畸形/不符均 unknown 零写（齐套证据也不得晋升/删行）；identity expected 的 device_key 改用 rec.get("resource_key") 原行值（不得以查找键代替原行身份）；两入口负例（原账字节不变断言）。
+- **测试 hash%1000 全消**（Mac②+整体层）：enumerate 唯一临时根替代 hash 派生目录名（Mac 复跑碰撞实证）。
+- 排版小疵（随点核修）：test_reconcile_alive_external_occupancy_unknown/test_resolve_row_key_mismatch 落 PendingResolutionTest 类内。
+- 验证：launch_txn 59p+device_contract 58p+host_leases 34p exit=0；全量 r44 见 pytest-full-r44.log。

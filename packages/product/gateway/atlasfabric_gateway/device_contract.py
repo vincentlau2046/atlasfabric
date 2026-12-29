@@ -429,14 +429,14 @@ def resource_available_verdict(probes) -> str:
     if not isinstance(probes, (list, tuple)):
         return "unknown"
     items = list(probes)
-    if len(items) < 2:
-        return "unknown"
-    # R4c-a 复核④（8201321800）：确定 False **完整采集**先于 source/shape
-    # unknown 归并——重复 source/畸形形状不得提前吞 False（occupied 保守
-    # 方向优先；运营 reason 遵守定形）
+    # R4c-a 复核④（8201321800）+第三头票（8201986072）/Mac 8201542924：
+    # 确定 False **完整采集**先于数量/shape 归并——单探针 False 也
+    # occupied，数量门仅用于 available
     for item in items:
         if isinstance(item, dict) and item.get("free") is False:
             return "occupied"
+    if len(items) < 2:
+        return "unknown"
     sources: list[str] = []
     read_failed = False
     for item in items:

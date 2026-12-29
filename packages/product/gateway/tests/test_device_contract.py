@@ -631,6 +631,12 @@ class ResourceAvailableVerdictTest(_Base):
             [{"source": "same", "free": True},
              {"source": "  same", "free": True}]), "unknown")
 
+    def test_single_probe_definite_false_is_occupied(self):
+        # 整体层第三头票（8201986072）：单探针确定 False → occupied
+        #（False 采集先于数量归并——数量门不得吞 False）
+        self.assertEqual(dc.resource_available_verdict(
+            [{"source": "only", "free": False}]), "occupied")
+
     def test_definite_false_collected_before_shape_merge(self):
         # R4c-a 复核④：确定 False 完整采集先于 source/shape unknown 归并
         #（重复 source 不得提前吞 False；False 前/后×重复×None 交叉）
