@@ -143,6 +143,28 @@ class AppleSiliconAdapter:
 _ADAPTERS = (NvidiaCudaAdapter, AppleSiliconAdapter)
 
 
+def host_facts(platform: str | None = None, machine: str | None = None,
+               runner=None) -> dict:
+    """宿主事实统一投影（本地推理 P1，K02 单一事实源）：一次画像查询派生
+    GPU 在场与理由、统一内存预算——部署建议（deploy_options）、安装预检与
+    工作台消费同一份，消除各自独立探测的重复与不一致。profile 即
+    host_profile() 原形（旧 API 字段保留）；本函数同样不外抛。"""
+    profile = host_profile(platform, machine, runner)
+    state = profile.get("state")
+    gpus = profile.get("gpus") if isinstance(profile.get("gpus"), list) else []
+    gpu_present = state == "ok" and bool(gpus)
+    if gpu_present:
+        gpu_reason = (f"检测到 NVIDIA GPU（{len(gpus)} 卡，"
+                      f"画像 source={profile.get('source')}）")
+    elif state == "ok":
+        gpu_reason = "画像正常但未检测到 NVIDIA GPU"
+    else:
+        gpu_reason = (f"宿主画像不可用（state={state}）——GPU 在场未知，"
+                      "按未检测到处理")
+    return {"profile": profile, "gpu_present": gpu_present,
+            "gpu_reason": gpu_reason}
+
+
 def host_profile(platform: str | None = None, machine: str | None = None,
                  runner=None) -> dict:
     """宿主双硬件画像入口（/api/gpu 并入，ledger §二 S1）：

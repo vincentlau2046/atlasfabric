@@ -26,19 +26,6 @@ CAPABILITIES = ["llm", "embedding", "tts", "asr", "ocr"]
 DEPLOYMENT_MODES = {eid: ["packs-catalog"] for eid in ENGINE_IDS}
 
 
-def _probe_nvidia() -> bool:
-    """有界探测（评审 F7 同源）：二进制缺失/超时/非零退出/空清单一律 False。"""
-    try:
-        r = subprocess.run(["nvidia-smi", "-L"], capture_output=True,
-                           text=True, timeout=3)
-    except Exception:
-        return False
-    if r.returncode != 0:
-        return False
-    return any(ln.strip().startswith("GPU")
-               for ln in (r.stdout or "").splitlines())
-
-
 def _gpu_present(profile: dict) -> bool:
     """host_profile → GPU 在场布尔（块11 O5 缺口2）：仅 state=ok 且 gpus 非空
     算在场；降级/缺卡不猜——事实不足按不在场标注（device.py 同纪律）。"""
@@ -81,14 +68,22 @@ def deploy_options(engines: dict, *, has_nvidia: bool | None = None,
     按 host_profile.gpu 在场与否标注各框架适配性（recommended）。既有
     HTTP 契约零破坏（新增字段为增量；available/engines 语义不变）。"""
     declared = {s.get("type") for s in engines.values() if isinstance(s, dict)}
-    if has_nvidia is None:
-        has_nvidia = _probe_nvidia()
     if os_name is None:
         os_name = platform.system().lower()
     if arch is None:
         arch = platform.machine().lower()
+    # K02 单一事实源（本地推理 P1）：GPU 结论与画像同源——缺省走
+    # host_facts() 一次取全（画像查询即探测，独立 nvidia-smi -L 退场）；
+    # 注入画像时 nvidia 旗标从同一画像派生（消除旗标与理由不同源）。
     if host_profile is None:
-        host_profile = device_mod.host_profile()
+        facts = device_mod.host_facts()
+        host_profile = facts["profile"]
+        derived_gpu = facts["gpu_present"]
+    else:
+        derived_gpu = _gpu_present(
+            host_profile if isinstance(host_profile, dict) else {})
+    if has_nvidia is None:
+        has_nvidia = derived_gpu
     profile = host_profile if isinstance(host_profile, dict) else {}
     extra: dict = {}
     if os_name == "darwin":
