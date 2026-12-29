@@ -229,6 +229,44 @@ def _resolve_evidence(holder, rec):
     return evidence
 
 
+def _safe_occupancy_pids(prober):
+    """采集边界（R4c-a 修复③ 8200220493）：prober 异常/非 list/项非
+    dict/非法 pid → None（unknown，不猜不逃逸；异常不当 clear）。"""
+    try:
+        rows = prober()
+    except Exception:  # noqa: BLE001 — reader 异常=观测失败
+        return None
+    if not isinstance(rows, list):
+        return None
+    pids = []
+    for r in rows:
+        if not isinstance(r, dict):
+            return None
+        pid = r.get("pid")
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            return None
+        pids.append(pid)
+    return pids
+
+
+def _safe_holder_verdict(pid, start_time, *, exists, stat_reader):
+    """holder 双核采集边界：reader/exists 异常 → unknown（不逃逸）。"""
+    try:
+        return device_contract.holder_verdict(pid, start_time,
+                                              exists=exists,
+                                              stat_reader=stat_reader)
+    except Exception:  # noqa: BLE001 — 证据边界异常=unknown
+        return "unknown"
+
+
+def _safe_resource_available(probes):
+    """资源探针采集边界：形状非法/异常 → unknown。"""
+    try:
+        return device_contract.resource_available_verdict(probes)
+    except Exception:  # noqa: BLE001 — 形状门在 verdict；异常兜 unknown
+        return "unknown"
+
+
 # Mac 票 8182291301②「冻结不留可调用死路径」：R4b 不提供任何租约删除
 # 原语（含私有形）——就绪失败专属回滚事务的账本对齐在 R4c 完整 verifier
 # 内实现；过渡期回滚未全证即保留阻断（lease 恒活跃，不误放资源）。
@@ -238,7 +276,8 @@ def resolve_pending(state_dir: str, *, resource_key: str, root: str,
                     instance_id: str, generation: int, holder,
                     clock=time.time, liveness=None, stat_reader=None,
                     exists=None, occupancy_prober=None,
-                    resource_probes=None) -> dict:
+                    resource_probes=None, expected_fingerprint=None,
+                    observed_identity=None) -> dict:
     """同身份待核验处置（三态；R4c-a §2/§5.1 行为收紧，API/返回形兼容）：
     现场 alive 且 holder 证据形状完整 → 晋升运行租约；liveness 判 exited
     **不再单证据删行**——完整回收 verifier（holder 双核 exited ∧ 资源
@@ -262,10 +301,34 @@ def resolve_pending(state_dir: str, *, resource_key: str, root: str,
         if evidence is None:
             return {"resolved": "unknown", "observed_at": now,
                     "reason": "no_valid_evidence"}  # 零写，仍阻断
+        # Mac 8200193721：holder 证据绑定待回收行——显式 holder 与有效
+        # 行内 holder 的 PID/start_time 任一冲突=零写零信号（不得借无关
+        # 已退出对象删行内旧 holder 的行；退出确认与身份记录分开）
+        row_holder = rec.get("holder")
+        if isinstance(row_holder, dict) \
+                and host_leases._valid_holder(row_holder):
+            if evidence.get("pid") != row_holder.get("pid") \
+                    or evidence.get("start_time") \
+                    != row_holder.get("start_time"):
+                return {"resolved": "unknown", "observed_at": now,
+                        "reason": "holder_not_bound_to_row",
+                        "reasons": ["holder_conflicts_with_row_holder"]}
         verdict = (liveness or _default_liveness)(evidence)
         if verdict not in ("alive", "exited", "unknown"):
             verdict = "unknown"
         if verdict == "alive":
+            # R4c-a 修复④：alive 晋升同走双核——PID 复用（start_time 不
+            # 符）/缺 reader 不晋升（保留 pending；PID-only 不构成晋升证据）
+            if exists is not None and stat_reader is not None:
+                hv_alive = _safe_holder_verdict(
+                    evidence["pid"], evidence.get("start_time"),
+                    exists=exists, stat_reader=stat_reader)
+            else:
+                hv_alive = "unknown"
+            if hv_alive != "alive":
+                return {"resolved": "unknown", "observed_at": now,
+                        "reason": "holder_doublecore_not_alive",
+                        "reasons": [f"holder={hv_alive!r}"]}  # 零写
             row = {**rec, "state": "lease",
                    "holder": {k: evidence[k] for k in _HOLDER_FIELDS},
                    "resolved_at": now}
@@ -277,28 +340,30 @@ def resolve_pending(state_dir: str, *, resource_key: str, root: str,
         if verdict == "exited":
             # R4c-a：完整回收 verifier（§2）——单证据不删行
             if exists is not None and stat_reader is not None:
-                hv = device_contract.holder_verdict(
+                hv = _safe_holder_verdict(
                     evidence["pid"], evidence.get("start_time"),
                     exists=exists, stat_reader=stat_reader)
             else:
                 hv = "unknown"          # 缺 reader=不构成回收证据
             if occupancy_prober is not None:
-                rows = occupancy_prober()
-                pids = [r.get("pid") for r in rows] \
-                    if isinstance(rows, list) else None
+                pids = _safe_occupancy_pids(occupancy_prober)
                 occ = device_contract.external_occupancy_verdict(
                     {"compute_pids": pids, "managed_pids": []})
             else:
                 occ = "unknown"
-            avail = device_contract.resource_available_verdict(
-                resource_probes) if resource_probes is not None \
-                else "unknown"
+            avail = _safe_resource_available(resource_probes) \
+                if resource_probes is not None else "unknown"
+            # R4c-a 修复②：identity 须独立现核（observed_identity 注入；
+            # 缺省 None=unknown——账面自证不构成回收证据）；账面参数一致
+            # 性检查保留但不代替现核
+            expected_id = {"instance_id": instance_id,
+                           "generation": generation,
+                           "device_key": resource_key,
+                           "port": rec.get("port"),
+                           "config_fingerprint": expected_fingerprint}
             iv = device_contract.reclaim_identity_verdict(
-                {"instance_id": instance_id, "generation": generation,
-                 "device_key": resource_key},
-                {"instance_id": rec.get("instance_id"),
-                 "generation": rec.get("generation"),
-                 "device_key": resource_key})
+                expected_id, observed_identity) \
+                if observed_identity is not None else "unknown"
             v = device_contract.reclaim_verdict(
                 holder={"verdict": hv},
                 resource={"occupancy": occ, "available": avail},
@@ -318,7 +383,8 @@ def resolve_pending(state_dir: str, *, resource_key: str, root: str,
 def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
                       liveness=None, clock=time.time, stat_reader=None,
                       exists=None, occupancy_prober=None,
-                      resource_probes=None) -> dict:
+                      resource_probes=None, expected_fingerprint=None,
+                      observed_identity=None) -> dict:
     """他根核验面（K04：持锁进程死亡后另一根进入核验）：过期预留/待核验行
     按现场证据三态——alive → busy（零写）；确已退出 → 回收（行移除、资源
     可用）；未知 → unknown（零写）。证据纪律同 resolve_pending：显式入参
@@ -345,39 +411,57 @@ def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
         if evidence is None:
             return {"decision": "unknown", "observed_at": now,
                     "reason": "no_valid_evidence"}  # 零写，拒绝回收
+        # Mac 8200193721：holder 绑定检查（与 resolve 同面）
+        row_holder = rec.get("holder")
+        if isinstance(row_holder, dict) \
+                and host_leases._valid_holder(row_holder):
+            if evidence.get("pid") != row_holder.get("pid") \
+                    or evidence.get("start_time") \
+                    != row_holder.get("start_time"):
+                return {"decision": "unknown", "observed_at": now,
+                        "reason": "holder_not_bound_to_row"}
         verdict = (liveness or _default_liveness)(evidence)
         if verdict not in ("alive", "exited", "unknown"):
             verdict = "unknown"
         if verdict == "alive":
+            # R4c-a 修复④：alive/busy 面同源——双核一致才 busy；PID 复用/
+            # 缺 reader → unknown（零写，不构成在跑证据）
+            if exists is not None and stat_reader is not None:
+                hv_alive = _safe_holder_verdict(
+                    evidence["pid"], evidence.get("start_time"),
+                    exists=exists, stat_reader=stat_reader)
+            else:
+                hv_alive = "unknown"
+            if hv_alive != "alive":
+                return {"decision": "unknown", "observed_at": now,
+                        "reason": "holder_doublecore_not_alive"}
             return {"decision": "busy", "observed_at": now}
         if verdict == "exited":
             # R4c-a（§2/§5.1）：单证据不删行——完整回收 verifier；缺
-            # reader/探针=unknown 保留（失败关闭）。他根面无独立 identity
-            # 观测源——identity 由行内自洽核（同代身份与行一致）
+            # reader/探针=unknown 保留（失败关闭）
             if exists is not None and stat_reader is not None:
-                hv = device_contract.holder_verdict(
+                hv = _safe_holder_verdict(
                     evidence["pid"], evidence.get("start_time"),
                     exists=exists, stat_reader=stat_reader)
             else:
                 hv = "unknown"
             if occupancy_prober is not None:
-                rows = occupancy_prober()
-                pids = [r.get("pid") for r in rows] \
-                    if isinstance(rows, list) else None
+                pids = _safe_occupancy_pids(occupancy_prober)
                 occ = device_contract.external_occupancy_verdict(
                     {"compute_pids": pids, "managed_pids": []})
             else:
                 occ = "unknown"
-            avail = device_contract.resource_available_verdict(
-                resource_probes) if resource_probes is not None \
-                else "unknown"
+            avail = _safe_resource_available(resource_probes) \
+                if resource_probes is not None else "unknown"
+            # R4c-a 修复②：identity 须独立现核（observed_identity 注入）
+            expected_id = {"instance_id": rec.get("instance_id"),
+                           "generation": rec.get("generation"),
+                           "device_key": resource_key,
+                           "port": rec.get("port"),
+                           "config_fingerprint": expected_fingerprint}
             iv = device_contract.reclaim_identity_verdict(
-                {"instance_id": rec.get("instance_id"),
-                 "generation": rec.get("generation"),
-                 "device_key": resource_key},
-                {"instance_id": rec.get("instance_id"),
-                 "generation": rec.get("generation"),
-                 "device_key": resource_key})
+                expected_id, observed_identity) \
+                if observed_identity is not None else "unknown"
             v = device_contract.reclaim_verdict(
                 holder={"verdict": hv},
                 resource={"occupancy": occ, "available": avail},

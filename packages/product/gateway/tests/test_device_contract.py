@@ -592,26 +592,49 @@ class ContainerIdentityTest(_Base):
 
 
 class ResourceAvailableVerdictTest(_Base):
-    def test_available_requires_two_independent_probes_agreeing(self):
-        # 端口 free / 无 compute / gpu none 单独均不证明空闲
+    """R4c-a 修复①（8200220493）：结构化观测+source 身份——任意两布尔键
+    不得判 available；同源改键名不得通过。"""
+
+    def test_available_requires_two_sourced_probes_agreeing(self):
         self.assertEqual(dc.resource_available_verdict(
-            {"port_free": True}), "unknown")                      # 单探针
+            [{"source": "port_check", "free": True},
+             {"source": "proc_scan", "free": True}]), "available")
         self.assertEqual(dc.resource_available_verdict(
-            {"port_free": True, "no_compute_apps": True}), "available")
+            [{"source": "port_check", "free": True},
+             {"source": "proc_scan", "free": None}]), "unknown")  # 读取失败
         self.assertEqual(dc.resource_available_verdict(
-            {"port_free": True, "no_compute_apps": None}), "unknown")
+            [{"source": "port_check", "free": False},
+             {"source": "proc_scan", "free": True}]), "occupied")
+
+    def test_source_identity_required(self):
+        # 缺 source/空 source/source 重复/非 dict 项 → unknown
         self.assertEqual(dc.resource_available_verdict(
-            {"port_free": False, "no_compute_apps": True}), "occupied")
+            [{"free": True}, {"source": "b", "free": True}]), "unknown")
+        self.assertEqual(dc.resource_available_verdict(
+            [{"source": "", "free": True},
+             {"source": "b", "free": True}]), "unknown")
+        self.assertEqual(dc.resource_available_verdict(
+            [{"source": "same", "free": True},
+             {"source": "same", "free": True}]), "unknown")  # 同源重复
+        self.assertEqual(dc.resource_available_verdict(
+            [{"source": "a", "free": True}, "not-a-dict"]), "unknown")
+        self.assertEqual(dc.resource_available_verdict(
+            [{"source": "a", "free": True},
+             {"source": "b", "free": "yes"}]), "unknown")     # free 非 bool
+
+    def test_arbitrary_bool_keys_no_longer_available(self):
+        # 旧 dict 形（任意布尔键）不再构成证据；单源/非列表同拒
+        self.assertEqual(dc.resource_available_verdict(
+            {"a": True, "b": True}), "unknown")
+        self.assertEqual(dc.resource_available_verdict(
+            [{"source": "only_one", "free": True}]), "unknown")
+        self.assertEqual(dc.resource_available_verdict(None), "unknown")
 
     def test_definite_false_takes_precedence_over_unknown(self):
         # R4a 票③：确定 False=occupied 先于 unknown（与文档一致）
         self.assertEqual(dc.resource_available_verdict(
-            {"port_free": False, "no_compute_apps": None}), "occupied")
-
-    def test_single_gpu_signal_none_is_not_idle_evidence(self):
-        # gpu_signal none ≠ 空闲证据（TTL 非空闲纪律同源）
-        self.assertEqual(dc.resource_available_verdict(
-            {"gpu_signal_none": True}), "unknown")
+            [{"source": "port_check", "free": False},
+             {"source": "proc_scan", "free": None}]), "occupied")
 
 
 class ReclaimVerdictTest(_Base):
@@ -657,16 +680,37 @@ class ReclaimVerdictTest(_Base):
         self.assertTrue(any("occupied" in x for x in r["reasons"]), r)
 
     def test_identity_helper_exact_match_required(self):
-        # R4c-a identity 面：与待回收行完全一致→match；缺/异→unknown
-        exp = {"instance_id": "i1", "generation": 2,
-               "device_key": "gpu:GPU-A"}
-        self.assertEqual(dc.reclaim_identity_verdict(exp, exp), "match")
+        # R4c-a 修复②：白名单形状门——进程五键/容器五键恰合+逐键类型
+        # 严格+非空才 match；unrelated 相同键/全 None/类型漂移一律 unknown
+        proc = {"instance_id": "i1", "generation": 2,
+                "device_key": "gpu:GPU-A", "port": 9201,
+                "config_fingerprint": "0123456789abcdef"}
+        self.assertEqual(dc.reclaim_identity_verdict(proc, dict(proc)),
+                         "match")
         self.assertEqual(dc.reclaim_identity_verdict(
-            exp, {**exp, "generation": 3}), "unknown")
+            proc, {**proc, "generation": 3}), "unknown")
         self.assertEqual(dc.reclaim_identity_verdict(
-            exp, {k: exp[k] for k in ("instance_id", "generation")}),
-            "unknown")
-        self.assertEqual(dc.reclaim_identity_verdict(exp, None), "unknown")
+            proc, {k: proc[k] for k in list(proc)[:-1]}), "unknown")  # 缺键
+        self.assertEqual(dc.reclaim_identity_verdict(
+            proc, {**proc, "extra": 1}), "unknown")                   # 未知键
+        self.assertEqual(dc.reclaim_identity_verdict(
+            {"unrelated": "same"}, {"unrelated": "same"}), "unknown")
+        self.assertEqual(dc.reclaim_identity_verdict(
+            proc, {**proc, "generation": None}), "unknown")           # None 值
+        self.assertEqual(dc.reclaim_identity_verdict(
+            proc, {**proc, "generation": 2.0}), "unknown")            # 类型漂移
+        self.assertEqual(dc.reclaim_identity_verdict(
+            proc, {**proc, "port": True}), "unknown")                 # bool
+        self.assertEqual(dc.reclaim_identity_verdict(proc, None),
+                         "unknown")
+        # 容器形五键
+        cont = {"container_id": "a" * 64, "instance_id": "i1",
+                "generation": 1, "port": 9201,
+                "device_id": "GPU-12345678-abcd-ef01-2345-6789abcdef01"}
+        self.assertEqual(dc.reclaim_identity_verdict(cont, dict(cont)),
+                         "match")
+        self.assertEqual(dc.reclaim_identity_verdict(
+            proc, cont), "unknown")                       # 跨形键集拒
 
     def test_production_default_never_reclaims_even_injected_exited(self):
         # 生产禁注入 exited：allow_reclaim 缺省 False——即便上游证据齐备也

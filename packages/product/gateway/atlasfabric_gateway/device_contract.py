@@ -419,35 +419,97 @@ def container_verdict(container_id, labels, port, *, expect_instance=None,
 
 
 def resource_available_verdict(probes) -> str:
-    """资源可用 verdict：**任一确定 False → occupied（先于 unknown，与文档
-    一致）**；≥2 独立探针全部 True 才 available；None（证据不全）或单探针
-    且无确定 False → unknown。端口 free/无 compute/gpu_signal none 单独均
-    不构成空闲证据。"""
-    if not isinstance(probes, dict):
+    """资源可用 verdict（R4c-a 修复① 8200220493：结构化观测+source 身份）：
+    probes=[{"source": 唯一非空 str, "free": bool|None}, ...]——任一确定
+    False → occupied（先于 unknown，与文档一致）；≥2 **异源**（source 互
+    异）全部 True 才 available；缺 source/空 source/source 重复（同源改键
+    名不得通过——判异依据是 source 非键名）/free 非 bool 非 None（读取失
+    败=free=None）/非 dict 项/非列表/单源 → unknown。端口 free/无 compute/
+    gpu_signal none 单独均不构成空闲证据。"""
+    if not isinstance(probes, (list, tuple)):
         return "unknown"
-    if any(v is False for v in probes.values()):
+    items = list(probes)
+    if len(items) < 2:
+        return "unknown"
+    sources: list[str] = []
+    definite_false = False
+    read_failed = False
+    for item in items:
+        if not isinstance(item, dict):
+            return "unknown"
+        src = item.get("source")
+        free = item.get("free")
+        if not isinstance(src, str) or not src.strip():
+            return "unknown"
+        if src in sources:
+            return "unknown"          # source 重复：同源重复不构成异源
+        sources.append(src)
+        if free is True:
+            continue
+        if free is False:
+            definite_false = True
+            continue
+        read_failed = True            # free=None/缺失=读取失败
+    if definite_false:
         return "occupied"
-    if len(probes) < 2:
-        return "unknown"
-    if any(not isinstance(v, bool) for v in probes.values()):
+    if read_failed:
         return "unknown"
     return "available"
 
 
+_IDENTITY_PROCESS_KEYS = frozenset(
+    {"instance_id", "generation", "device_key", "port",
+     "config_fingerprint"})
+_IDENTITY_CONTAINER_KEYS = frozenset(
+    {"container_id", "instance_id", "generation", "port", "device_id"})
+
+
+def _identity_value_legal(key, value) -> bool:
+    """identity 键值形状门（R4c-a 修复②）：非空/类型/域严格——None/空/
+    bool/类型漂移一律非法。"""
+    if value is None or isinstance(value, bool):
+        return False
+    if key in ("instance_id", "device_key"):
+        return isinstance(value, str) and bool(value.strip())
+    if key == "generation":
+        return isinstance(value, int) and value > 0
+    if key == "port":
+        return isinstance(value, int) and 1 <= value <= 65535
+    if key == "config_fingerprint":
+        return (isinstance(value, str) and len(value) == 16
+                and all(c in "0123456789abcdef" for c in value))
+    if key == "container_id":
+        return (isinstance(value, str) and len(value) == 64
+                and all(c in "0123456789abcdef" for c in value))
+    if key == "device_id":
+        return isinstance(value, str) and bool(value.strip())
+    return False
+
+
 def reclaim_identity_verdict(expected, observed) -> str:
-    """R4c-a identity 面（§2）：待回收行身份（instance_id/generation/
-    device_key，容器形另含四元组）与现核身份**完全一致**→match；任一缺
-    失/不符/形状非法→unknown（B 零写零信号——不构成回收证据）。"""
+    """R4c-a identity 面白名单定形（§2/§3.3，修复②）：键集**恰为**进程
+    五键（instance_id/generation/device_key/port/config_fingerprint）或
+    容器五键（container_id/instance_id/generation/port/device_id）之一，
+    逐键形状合法且类型严格相等（int vs float 漂移拒）才 match；unrelated
+    相同键/全 None/缺键/未知键/跨形键集/形状非法→unknown（B 零写零信号）。
+    observed 须为独立现核观测（由调用方注入；账面自证不构成 match）。"""
     if not isinstance(expected, dict) or not isinstance(observed, dict):
         return "unknown"
     keys = set(expected)
-    if not keys or keys != set(observed):
+    if keys != set(observed):
         return "unknown"
+    if keys == _IDENTITY_PROCESS_KEYS:
+        pass
+    elif keys == _IDENTITY_CONTAINER_KEYS:
+        pass
+    else:
+        return "unknown"              # 键集不在白名单（unrelated 拒）
     for k in keys:
-        ev, ov = expected[k], observed[k]
-        if isinstance(ev, bool) or isinstance(ov, bool):
+        if not _identity_value_legal(k, expected[k]) \
+                or not _identity_value_legal(k, observed[k]):
             return "unknown"
-        if ev != ov:
+        if type(expected[k]) is not type(observed[k]) \
+                or expected[k] != observed[k]:
             return "unknown"
     return "match"
 

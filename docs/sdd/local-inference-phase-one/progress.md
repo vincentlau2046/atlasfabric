@@ -374,3 +374,18 @@
 - **负例矩阵落定**：旧 exited 单证据删行不再回收（resolve/reconcile 三例 RED 迁移）/资源单探针 unknown 保留/liveness=exited 但 holder 双核不齐（stat_reader 不一致→PID 复用）仍不回收/跨代零写零信号（既有 293 面保留）/identity helper 键缺异→unknown。
 - **正例**：三证据齐（exists=False+stat_reader 一致+occupancy []+双探针）→ reclaimed 删行可再预留（回收不改新代）。
 - 验证：device_contract 54p+launch_txn 39p+十套件 335p+2sub exit=0；全量 r40 见 pytest-full-r40.log。
+
+### R4c-a 点核修复轮（整体层 8200220493 四项 + F4 同票合流）
+
+- **①资源异源结构化**：resource_available_verdict 换 `[{"source": 唯一非空 str, "free": bool|None}, ...]` 列表形——缺 source/空 source/**source 重复（同源改键名不得通过——判异依据是 source 非键名）**/free 非 bool 非 None（读取失败）/非 dict 项/非列表/单源→unknown；确定 False 先于 unknown。旧任意布尔键 dict 形不再构成证据（RED 迁移）。
+- **②identity 独立现核+白名单**：resolve/reconcile 增可选 kwargs `observed_identity`（缺省 None=unknown——账面自证不构成回收证据）与 `expected_fingerprint`（账面行无 fingerprint，kwargs 增量补）；`reclaim_identity_verdict` 白名单定形——键集**恰为**进程五键（instance_id/generation/device_key/port/config_fingerprint）或容器五键（container_id/instance_id/generation/port/device_id）之一，逐键形状门（非空/类型/域：generation 正 int、port 1-65535、fingerprint 16hex、container_id 64hex）+类型严格相等（1 vs 1.0/bool 拒）；unrelated 相同键/全 None/缺键/未知键/跨形键集→unknown。
+- **③reader 边界统一 unknown**：`_safe_occupancy_pids`（prober 异常/非 list/项非 dict/非法 pid→None）/`_safe_holder_verdict`（reader/exists 异常→unknown）/`_safe_resource_available`——异常不当 clear 不逃逸，原行零写+reasons 可见；resolve/reconcile 各负例（[None]/非 list/非法 pid/OSError/RuntimeError 五形态）。
+- **④alive 晋升双核**：resolve alive 分支同走 holder_verdict 双核（缺 reader/PID 复用 start_time 不符→unknown 保留 pending，reason="holder_doublecore_not_alive"）；reconcile alive/busy 面同源（双核一致才 busy，不齐→unknown 非 busy）；「有效记录 start_time+现不存在=exited」已签形不变。
+- 验证：device_contract 55p+launch_txn 47p+十套件 345p+2sub exit=0；全量 r41 见 pytest-full-r41.log。
+
+### R4c-a 补项：holder 绑定待回收行（Mac 8200193721，整体层并入同头矩阵）
+
+- **holder 绑定检查**：resolve/reconcile evidence 解出后——显式 holder 与有效行内 holder 的 PID/start_time **任一冲突→unknown 零写零信号**（reason="holder_not_bound_to_row"），不得借无关已退出对象删行内仍存活旧 holder 的行；退出确认与身份记录分开；不要求退出后读取实时 start_time（已签形不变）。行内 holder 缺失/畸形→不比对（verifier unknown 兜底）。
+- **负例组合**：显式 PID 冲突/start_time 冲突/reconcile 同面→零写+行内 holder 未动；组合正例=显式=行内+资源齐+identity 现核→reclaimed（绑定成立不误伤）。
+- r41 全量 1 failed 归因：test_packs_http T7a HTTP e2e 面断言——与十套件**并发执行**端口竞争（单独复跑 passed），非产品回归（本段 diff 生产零调用点）；r42 单独跑核。
+- 验证：launch_txn 51p+device_contract 55p+十套件 349p+2sub exit=0；全量 r42 见 pytest-full-r42.log。
