@@ -52,7 +52,8 @@ class SpecDeviceKeyTest(_Base):
                           "1, GPU-22345678-abcd-ef01-2345-6789abcdef02\n")
             return _R()
 
-        r = dc.spec_device_key({"device": {"index": 1}}, runner=run)
+        r = dc.spec_device_key({"device": {"index": 1}}, runner=run,
+                        platform="linux")
         self.assertEqual(
             r, {"key": "gpu:GPU-22345678-abcd-ef01-2345-6789abcdef02",
                 "reason": "declared_index_resolved",
@@ -74,7 +75,8 @@ class SpecDeviceKeyTest(_Base):
                           "1, GPU-32345678-abcd-ef01-2345-6789abcdef03\n")
             return _R()
 
-        r = dc.spec_device_key({"device": {"index": 1}}, runner=run)
+        r = dc.spec_device_key({"device": {"index": 1}}, runner=run,
+                        platform="linux")
         self.assertIsNone(r["key"])
         self.assertEqual(r["reason"], "index_ambiguous")
 
@@ -85,7 +87,8 @@ class SpecDeviceKeyTest(_Base):
                 stdout = ""
             return _R()
 
-        r = dc.spec_device_key({"device": {"index": 3}}, runner=run)
+        r = dc.spec_device_key({"device": {"index": 3}}, runner=run,
+                        platform="linux")
         self.assertIsNone(r["key"])
         self.assertEqual(r["reason"], "index_unresolved")
 
@@ -99,7 +102,8 @@ class SpecDeviceKeyTest(_Base):
                           "6789abcdef01/1/0\n")
             return _R()
 
-        r = dc.spec_device_key({"device": {"index": 1}}, runner=run)
+        r = dc.spec_device_key({"device": {"index": 1}}, runner=run,
+                        platform="linux")
         self.assertIsNone(r["key"])
         self.assertEqual(r["reason"], "index_unresolved")
 
@@ -110,7 +114,8 @@ class SpecDeviceKeyTest(_Base):
                     "MIG-GPU-12345678-abcd-ef01-2345-6789abcdef01/1/0",
                     "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01",
                     "GPU-12345678-abcd-ef01-2345"):
-            r = dc.spec_device_key({"device": {"uuid": bad}})
+            r = dc.spec_device_key({"device": {"uuid": bad}},
+                        platform="linux")
             self.assertIsNone(r["key"], bad)
             self.assertEqual(r["reason"], "malformed_declaration", bad)
 
@@ -119,7 +124,8 @@ class SpecDeviceKeyTest(_Base):
         for good in ("GPU-12345678-abcd-ef01-2345-6789abcdef01",
                      "GPU-ABCDEF01-2345-5678-9ABC-DEF012345678",
                      "  GPU-12345678-abcd-ef01-2345-6789abcdef01  "):
-            r = dc.spec_device_key({"device": {"uuid": good}})
+            r = dc.spec_device_key({"device": {"uuid": good}},
+                        platform="linux")
             self.assertEqual(r["reason"], "declared_uuid", good)
             self.assertEqual(r["key"], "gpu:" + good.strip(), good)
 
@@ -190,8 +196,10 @@ class SpecDeviceKeyTest(_Base):
                 stdout = "1, GPU-22345678-abcd-ef01-2345-6789abcdef02\n"
             return _R()
 
-        na = dc.spec_device_key(base, runner=run_a)["normalized"]
-        nb = dc.spec_device_key(base, runner=run_b)["normalized"]
+        na = dc.spec_device_key(base, runner=run_a,
+                        platform="linux")["normalized"]
+        nb = dc.spec_device_key(base, runner=run_b,
+                        platform="linux")["normalized"]
         self.assertNotEqual(_spec_fp(na), _spec_fp(nb))   # 类型+值均入指纹
         self.assertEqual(na["selector"], "index")
         self.assertEqual(na["declared_index"], 1)

@@ -353,10 +353,13 @@ def _block(reason: str) -> LaunchEvidenceUnknown:
     return LaunchEvidenceUnknown(f"{reason}——创建未知/已创建：阻断留证")  # R4b 统一「待回收」reason_code
 
 
+_ENTRY_UNSET = object()  # is_managed_object entry 缺省哨兵（F4 点核轮二：None=调用方已判定查无，不重读）
+
+
 class EngineManager:
     def __init__(self, root: Path, *, runner=None, clock=None,
                  lease_state_dir=None, device_runner=None,
-                 occupancy_prober=None, stat_reader=None):
+                 occupancy_prober=None, stat_reader=None, platform=None):
         self.root = Path(root)
         self.store = StateStore(root)
         self.lock = _LifecycleMutex()  # 生命周期互斥（R4/F4）；跨进程由 gateway.lock 保证
@@ -377,6 +380,9 @@ class EngineManager:
         # 测试注入不依赖真机 /proc。resolve/reconcile 双核同源接线=R4c 强制。
         self._stat_reader = stat_reader if stat_reader is not None \
             else device_contract.stat_start_time
+        # Mac 并案票 8186288304：平台注入 seam（判定逻辑不变——缺省仍
+        # sys.platform；测试固定 linux/darwin 不依赖真机平台）
+        self._platform = platform if platform is not None else sys.platform
         # S9：idle reaper 时基（epoch 秒，与账本 started_at 同一时间基）与
         # 数据面在途/活动记账（内存态，重启归零=重新计时）
         self._clock = clock if clock is not None else time.time
@@ -393,6 +399,24 @@ class EngineManager:
         self._health_cache: dict[str, dict] = {}
         self.health_ttl_s: float = 90.0  # make_server 按 2×采集节拍覆写
 
+    @staticmethod
+    def _normalized_occupancy(rows):
+        """观测面统一形状门（安全扫描 F1 并入）：注入面与缺省采集器同标准
+        ——非 list/tuple / 行非 dict / pid 非 int 或 bool / uuid 非非空 str
+        → None（unknown 不猜）；无 uuid 行不得当「非目标卡」放行。"""
+        if not isinstance(rows, (list, tuple)):
+            return None
+        out = []
+        for row in rows:
+            if not isinstance(row, dict):
+                return None
+            pid_, uuid_ = row.get("pid"), row.get("uuid")
+            if isinstance(pid_, bool) or not isinstance(pid_, int) \
+                    or not isinstance(uuid_, str) or not uuid_.strip():
+                return None
+            out.append({"pid": pid_, "uuid": uuid_})
+        return out
+
     def _probe_occupancy(self):
         """宿主 compute 占用只读观测（缺省采集器）：nvidia-smi
         --query-compute-apps=pid,uuid --format=csv,noheader →
@@ -400,7 +424,7 @@ class EngineManager:
         「占用未知不抢占/阻断留证」处置）。"""
         prober = self.occupancy_prober
         if prober is not None:
-            return prober()
+            return self._normalized_occupancy(prober())
         try:
             r = (self.device_runner or subprocess.run)(
                 ["nvidia-smi", "--query-compute-apps=pid,uuid",
@@ -423,7 +447,7 @@ class EngineManager:
                 rows.append({"pid": int(parts[0]), "uuid": parts[1]})
             except ValueError:
                 return None
-        return rows
+        return self._normalized_occupancy(rows)
 
     def _occupancy_gate_pre_reserve(self, value: str) -> None:
         """发射前占用闸（F4 钉①：只读采集在 reserve 前完成；无租约行≠
@@ -457,10 +481,14 @@ class EngineManager:
                 last = "现场占用不可观测"
             else:
                 mine = [row for row in occ if row["pid"] == pid]
-                if mine and mine[0].get("uuid") != value:
+                # 票③（F4 裁决 8186073205，覆盖安全扫描 F2 单值集诉求）：
+                # 逐行目标优先——同 PID 多行**含目标行即设备一致**（混合行
+                # 不误拒）；无目标行=pid 挂他卡 definite mismatch 即断
+                if mine and not any(row.get("uuid") == value
+                                    for row in mine):
                     raise RuntimeError(
                         "现场设备与声明不一致——阻断留证（不写未经验证的租约）")
-                if mine:
+                if any(row.get("uuid") == value for row in mine):
                     # 目标卡上他 PID 占用（同 PID 多 GPU 行按行计；他卡不阻断）
                     others = [row["pid"] for row in occ
                               if row.get("uuid") == value
@@ -679,7 +707,7 @@ class EngineManager:
             # → legacy 路径逐字不变（gpu_role/--gpus all 不动、零租约行）；
             # 声明畸形/映射缺证/重名 → 拒发射（StartFailed 族，零 spawn 零账）。
             dev = device_contract.spec_device_key(
-                spec, runner=self.device_runner)
+                spec, runner=self.device_runner, platform=self._platform)
             if dev["reason"] not in ("no_device_declaration", "declared_uuid",
                                      "declared_index_resolved"):
                 raise StartFailed(
@@ -720,11 +748,16 @@ class EngineManager:
             return {"status": "started", "pid": proc.pid, "port": spec["port"],
                     "health": health}
 
-    def is_managed_object(self, engine_id: str, entry=None) -> bool:
+    def is_managed_object(self, engine_id: str, entry=_ENTRY_UNSET) -> bool:
         """受管对象统一判定（R4b 票③）：entry.device_key ∨ 实例记录文件在
         ——adopt 写点③无 device_key 亦被覆盖；**记录不可读=受管阻断非忽略**
-        （fail-closed）；记录与 entry 身份不符同样阻断（不自动接管）。过渡
-        判据：R4c 以租约在册+verifier 取代。"""
+        （fail-closed）；记录与 entry 身份不符同样阻断（不自动接管）。
+        安全扫描 F3 并入：entry 省参（哨兵）时**自读账本**——adopt/sleep/
+        卸载收敛等调用面不因省参绕过 device_key 面。entry=None=调用方已
+        判定查无 entry（**不重读**，F4 点核轮二：避免重读掩盖「已判定无
+        运行账」语义）。过渡判据：R4c 以租约在册+verifier 取代。"""
+        if entry is _ENTRY_UNSET:
+            entry = self.store.read()["engines"].get(engine_id)
         if entry and entry.get("device_key"):
             return True
         path = self.root / "data" / "engine-instances" / f"{engine_id}.json"
@@ -740,11 +773,13 @@ class EngineManager:
                 return True               # 记录与账本身份不符=阻断
         return True
 
-    def _managed_instance_record(self, engine_id: str, spec: dict,
-                                 dev: dict) -> dict:
-        """受管形实例身份（R4b）：instance_id 稳定、运行代每发射递增、
-        规范化 selector 入实例指纹（selector 贯穿指纹面）。持久于
-        <root>/data/engine-instances/<engine_id>.json（launch_txn 原子形）。"""
+    def _staged_instance_record(self, engine_id: str, spec: dict,
+                                dev: dict) -> tuple[dict, str]:
+        """受管形实例身份（R4b；票② 8186073205 分阶段：**仅内存分配**，
+        不落盘——instance_id 稳定、运行代每发射递增、规范化 selector 入实例
+        指纹。落盘在 reserve 成功后、launcher 前由调用方原子执行（写失败=
+        可证 pre-spawn 撤销；reserve 冲突/撤销不留记录，杜绝「无对象但
+        is_managed 恒阻断」死锁；spawn 后任何失败绝不删记录）。"""
         inst_path = str(self.root / "data" / "engine-instances"
                         / f"{engine_id}.json")
         norm_spec = {**spec, "device": dev["normalized"]}
@@ -753,8 +788,18 @@ class EngineManager:
         rec = launch_txn.bump_generation(rec, fingerprint=fp,
                                          clock=self._clock) if rec \
             else launch_txn.new_instance_record(fp, clock=self._clock)
-        launch_txn.save_instance_record(inst_path, rec)
-        return rec
+        return rec, inst_path
+
+    @staticmethod
+    def _persist_instance_record(inst_path: str, rec: dict) -> None:
+        """票②：reserve 成功后、launcher 前的原子持久化点——OSError 转可
+        证 pre-spawn 断链（LaunchNotStarted，撤销本次预留，无 entry 无对象
+        不写半记录）。"""
+        try:
+            launch_txn.save_instance_record(inst_path, rec)
+        except OSError as exc:
+            raise launch_txn.LaunchNotStarted(
+                f"实例身份持久化失败（未创建运行对象）：{exc}") from exc
 
     def _start_managed(self, engine_id: str, spec: dict, dev: dict) -> dict:
         """受管发射链（R4b）：占用闸（reserve 前只读采集，外部占用/不可观测
@@ -777,7 +822,7 @@ class EngineManager:
                 "绑定冲突：launch.env CUDA_VISIBLE_DEVICES 与声明设备不一致"
                 "——拒绝静默覆盖")
         self._occupancy_gate_pre_reserve(value)
-        rec = self._managed_instance_record(engine_id, spec, dev)
+        rec, inst_path = self._staged_instance_record(engine_id, spec, dev)
         ctx: dict = {}
 
         def occupancy_validator():
@@ -798,6 +843,9 @@ class EngineManager:
                     "（锁内复核）")
 
         def launcher(_ctx):
+            # 票②：reserve 成功后、launcher 前原子持久化——写失败=可证
+            # pre-spawn 撤销（无 entry 无对象不写半记录）
+            self._persist_instance_record(inst_path, rec)
             argv = resolve_launch_argv(spec["launch"]["argv"],
                                        spec.get("params"))
             env = {**os.environ, **user_env, "CUDA_VISIBLE_DEVICES": value}
@@ -891,7 +939,7 @@ class EngineManager:
         key = dev["key"]
         value = device_contract.selector_value(key)
         self._occupancy_gate_pre_reserve(value)
-        rec = self._managed_instance_record(engine_id, spec, dev)
+        rec, inst_path = self._staged_instance_record(engine_id, spec, dev)
         port = spec["port"]
         name = _container_name(engine_id)
         for vol in spec.get("volumes") or []:
@@ -964,6 +1012,8 @@ class EngineManager:
                     "（锁内复核）")
 
         def launcher(_ctx):
+            # 票②：reserve 成功后、launcher 前原子持久化（进程/容器共用事务）
+            self._persist_instance_record(inst_path, rec)
             try:
                 run = self._docker(argv, timeout=None)
             except DockerUnavailable as exc:
@@ -1040,6 +1090,10 @@ class EngineManager:
                               validator=occupancy_validator)
         except host_leases.LeaseConflict as e:
             # ⑨docker 面同形映射：锁内 validator/提交冲突 → StartFailed
+            raise StartFailed(str(e)) from e
+        except launch_txn.LaunchNotStarted as e:
+            # 票②：实例身份持久化失败=可证 pre-spawn（容器零创建）——撤销
+            # 预留转 StartFailed（同进程形）
             raise StartFailed(str(e)) from e
         container_id = ctx["container_id"]
         entry = {"container_id": container_id, "port": port,

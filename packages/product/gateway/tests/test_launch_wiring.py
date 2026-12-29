@@ -100,7 +100,8 @@ class LaunchWiringTest(unittest.TestCase):
                     continue
                 rows.append({"pid": s_["pid"], "uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"})
             return rows
-        kw = {"lease_state_dir": self.lease_dir, "occupancy_prober": prober}
+        kw = {"lease_state_dir": self.lease_dir,
+            "occupancy_prober": prober, "platform": "linux"}
         kw.update(over)
         return EngineManager(self.root, **kw)
 
@@ -272,6 +273,9 @@ class LaunchWiringTest(unittest.TestCase):
         self.assertEqual(row["state"], "pending_verify")
         self.assertNotIn("e1", mgr.store.read()["engines"])
         self.assertTrue(self._spawned)           # 对象已创建（保留不杀）
+        # F4 票②：spawn 后任何失败绝不删实例记录（证据保留，R4c 处置）
+        self.assertTrue((self.root / "data" / "engine-instances"
+                         / "e1.json").exists())
 
     def test_occupancy_gate_other_gpu_occupied_launches(self):
         # 票①正例：他卡外部占用不阻断本卡分配（按目标 UUID 过滤，非全局拒）
@@ -389,9 +393,9 @@ class LaunchWiringTest(unittest.TestCase):
     def test_darwin_device_declaration_refused(self):
         # Mac 票 8184409413：darwin 上 uuid/index 声明显式 unsupported——
         # engines 消费面拒发射（不落 legacy、不宣称 Mac 受管发射已通）
-        with mock.patch("sys.platform", "darwin"):
-            with self.assertRaises(StartFailed) as cm:
-                self.mgr.start("e1", spec(self.port, device={"uuid": GPU_A}))
+        dmgr = self._make_mgr(platform="darwin")
+        with self.assertRaises(StartFailed) as cm:
+            dmgr.start("e1", spec(self.port, device={"uuid": GPU_A}))
         self.assertIn("device_selector_unsupported_on_darwin",
                       str(cm.exception))
         self.assertEqual(self._spawned, [])
@@ -405,6 +409,149 @@ class LaunchWiringTest(unittest.TestCase):
         mgr.start("e1", spec(self.port, device={"uuid": GPU_A}))
         row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
         self.assertEqual(row["holder"]["start_time"], 4242.5)
+
+    def test_non_dict_device_declaration_refused_not_legacy(self):
+        # 整体层 8186073205 票①：device 键在即声明意图——非 dict/空 dict
+        # 形状非法 = malformed 拒发射，不得当「无声明」滑入 legacy 裸跑
+        for decl in ("all", "0", "", None, {},
+                     ["GPU-12345678-abcd-ef01-2345-6789abcdef01"]):
+            with self.assertRaises(StartFailed):
+                self.mgr.start("e1", spec(self.port, device=decl))
+        self.assertEqual(self._spawned, [])
+        self.assertFalse(os.path.exists(os.path.join(
+            self.lease_dir, "leases.json")))
+
+    def test_entry_none_means_caller_determined_absent(self):
+        # F4 点核轮二：entry=None=调用方已判定查无 entry（**不重读**）；
+        # 省参（sentinel）才自读账本——避免重读掩盖「已判定无运行账」语义
+        s = spec(self.port, device={"uuid": GPU_A})
+        self.mgr.start("e1", s)
+        self.assertTrue(self.mgr.is_managed_object("e1"))    # 省参自读命中
+        (self.root / "data" / "engine-instances" / "e1.json").unlink()
+        self.assertFalse(self.mgr.is_managed_object("e1", None))
+        self.assertTrue(self.mgr.is_managed_object("e1"))    # 省参仍自读
+
+    def test_record_not_persisted_before_reservation(self):
+        # 整体层 8186073205 票②：实例记录落盘推迟到 commit 面——reserve
+        # 冲突/可证 pre-spawn 撤销后不得留下「无对象但全入口阻断」的死锁
+        #（R4c 前无删除原语）
+        # 场景 A：锁内 validator 冲突（LeaseConflict→StartFailed）
+        calls = {"n": 0}
+
+        def prober():
+            calls["n"] += 1
+            if calls["n"] <= 1:
+                return []
+            return [{"pid": 111111, "uuid": GPU_A}]
+
+        mgr = self._make_mgr(occupancy_prober=prober)
+        s = spec(self.port, device={"uuid": GPU_A})
+        with self.assertRaises(StartFailed):
+            mgr.start("e1", s)
+        self.assertFalse((self.root / "data" / "engine-instances"
+                          / "e1.json").exists())
+        self.assertFalse(mgr.is_managed_object("e1"))
+        # 场景 B：Popen OSError（可证 pre-spawn，预留撤销）
+        mgr2 = self._make_mgr()
+
+        def boom(argv, **kw):
+            if kw.get("env") is not None:
+                raise OSError("spawn failed (synthetic)")
+            return self._capture_popen(argv, **kw)
+
+        with mock.patch("atlasfabric_gateway.engines.subprocess.Popen",
+                        side_effect=boom):
+            with self.assertRaises(StartFailed):
+                mgr2.start("e1", s)
+        # 票②落盘点=launcher 前：Popen 失败时记录已在=证据保留（F4：不
+        # unlink 丢证据）；预留已撤销、无 entry、无进程——孤儿记录归 R4c
+        # 孤儿处置面（reserve 冲突/持久化失败两路径才无记录）
+        self.assertTrue((self.root / "data" / "engine-instances"
+                         / "e1.json").exists())
+        self.assertIsNone(host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}"))
+        self.assertNotIn("e1", mgr2.store.read()["engines"])
+        # 场景 C：reserve 成功后持久化失败=可证 pre-spawn——撤销预留、
+        # 无 entry 无对象、不写半记录（F4：不得 unlink 丢证据路径替代；
+        # 独立 engine_id 与场景 B 的证据记录隔离）
+        mgr3 = self._make_mgr()
+        with mock.patch(
+                "atlasfabric_gateway.engines.launch_txn.save_instance_record",
+                side_effect=OSError("disk full (synthetic)")):
+            with self.assertRaises(StartFailed):
+                mgr3.start("e3", s)
+        self.assertFalse((self.root / "data" / "engine-instances"
+                          / "e3.json").exists())
+        self.assertIsNone(host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}"))
+        # 场景 C2：权限失败同撤销面；save 层原子 tmp 失败清理（except
+        # BaseException unlink）——目录零 e4.json* 残留
+        mgr4 = self._make_mgr()
+        with mock.patch(
+                "atlasfabric_gateway.engines.launch_txn.save_instance_record",
+                side_effect=PermissionError("read-only fs (synthetic)")):
+            with self.assertRaises(StartFailed):
+                mgr4.start("e4", s)
+        rec_dir = self.root / "data" / "engine-instances"
+        self.assertEqual(list(rec_dir.glob("e4.json*")), [])
+        self.assertIsNone(host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}"))
+        # 正常发射后记录在（落盘点=reserve 成功后、launcher 内）
+        mgr2.start("e1", s)
+        self.assertTrue((self.root / "data" / "engine-instances"
+                         / "e1.json").exists())
+        self.assertTrue(mgr2.is_managed_object("e1"))
+
+    def test_occupancy_gate_malformed_injected_row_unknown(self):
+        # 安全扫描 F1（并入本票）：注入观测面同形状门——缺 uuid 键/非 dict
+        # 行/非列表/空 uuid 一律 None（unknown）拒发射；无 uuid 行不得当
+        # 「非目标卡」放行（fail-open）
+        for rows in ([{"pid": 111111}],
+                     [{"pid": 111111, "uuid": ""}],
+                     [{"pid": 111111, "uuid": GPU_A}, {"nope": 1}],
+                     [{"pid": True, "uuid": GPU_A}],
+                     "nonsense"):
+            mgr = self._make_mgr(occupancy_prober=lambda r=rows: r)
+            with self.assertRaises(StartFailed):
+                mgr.start("e1", spec(self.port, device={"uuid": GPU_A}))
+        self.assertEqual(self._spawned, [])
+        self.assertFalse(os.path.exists(os.path.join(
+            self.lease_dir, "leases.json")))
+
+    def test_onsite_target_row_precedence(self):
+        # 票③（F4 裁决 8186073205，覆盖安全扫描 F2 单值集诉求）：mine 逐行
+        # 目标优先——同 PID 多行**含目标行即设备一致**（混合行序不误拒），
+        # 无目标行（pid 挂他卡）才 definite mismatch；目标他 PID 占用另查
+        for rows in ([{"pid": 4242, "uuid": GPU_A},
+                      {"pid": 4242, "uuid": GPU_C}],
+                     [{"pid": 4242, "uuid": GPU_C},
+                      {"pid": 4242, "uuid": GPU_A}],
+                     [{"pid": 4242, "uuid": GPU_A}]):
+            mgr = self._make_mgr(occupancy_prober=lambda r=rows: r)
+            mgr._onsite_evidence_check(4242, GPU_A, attempts=2, poll=0.01,
+                                       sleep_fn=lambda s: None)   # 不抛=过
+        for rows in ([{"pid": 4242, "uuid": GPU_C}],
+                     [{"pid": 4242, "uuid": GPU_C},
+                      {"pid": 4242, "uuid": GPU_B}]):
+            calls = {"n": 0}
+            mgr = self._make_mgr(occupancy_prober=lambda r=rows: r)
+            with self.assertRaises(RuntimeError):
+                mgr._onsite_evidence_check(4242, GPU_A, attempts=3,
+                                           poll=0.01, sleep_fn=lambda s: None)
+
+    def test_entryless_guard_loads_ledger_self(self):
+        # 安全扫描 F3：entry 缺省时 helper 自读账本——device_key 在而实例
+        # 记录文件被外删，adopt/sleep/收敛（无 entry 调用面）仍阻断
+        s = spec(self.port, device={"uuid": GPU_A})
+        self.mgr.start("e1", s)
+        (self.root / "data" / "engine-instances" / "e1.json").unlink()
+        entry = self.mgr.store.read()["engines"]["e1"]
+        self.assertIn("device_key", entry)
+        self.assertTrue(self.mgr.is_managed_object("e1"))          # 无 entry
+        self.assertTrue(self.mgr.is_managed_object("e1", entry))   # 显式 entry
+        with self.assertRaises(EngineOpError) as cm:
+            self.mgr.adopt("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        with self.assertRaises(EngineOpError) as cm2:
+            self.mgr.sleep("e1", s)
+        self.assertEqual(cm2.exception.code, "pending_reclaim")
 
     def test_stop_managed_refused_preserves_all(self):
         # ⑦受管对象旧 stop 阻断：声明/账本/租约保留（统一 pending_reclaim）
@@ -459,14 +606,18 @@ class LaunchWiringTest(unittest.TestCase):
         self.assertTrue(self.mgr.is_managed_object("e1"))
 
     def test_is_managed_object_identity_mismatch_blocks(self):
-        # 票③：记录与 entry 身份不符=阻断（不自动接管）
+        # 票③：记录与 entry 身份不符=阻断（不自动接管）——用显式无
+        # device_key entry（adopt 重写形）触达记录比对分支
         s = spec(self.port, device={"uuid": GPU_A})
         self.mgr.start("e1", s)
         inst_path = str(self.root / "data" / "engine-instances" / "e1.json")
         rec = launch_txn.load_instance_record(inst_path)
         rec["instance_id"] = "inst-forged"
         launch_txn.save_instance_record(inst_path, rec)
-        self.assertTrue(self.mgr.is_managed_object("e1"))
+        rewritten = {"pid": self.mgr.store.read()["engines"]["e1"]["pid"],
+                     "port": self.port, "started_at": "2026-01-01T00:00:00Z",
+                     "adopted": True}
+        self.assertTrue(self.mgr.is_managed_object("e1", rewritten))
 
     def test_reap_idle_managed_not_stopped(self):
         # 生命周期入口（Mac 票 8184409413）：idle reaper 命中受管对象 →
@@ -596,7 +747,8 @@ class DockerManagedTest(unittest.TestCase):
             if not self.state["running"]:
                 return []
             return [{"pid": os.getpid(), "uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"}]
-        kw = {"lease_state_dir": self.lease_dir, "occupancy_prober": prober}
+        kw = {"lease_state_dir": self.lease_dir,
+            "occupancy_prober": prober, "platform": "linux"}
         kw.update(over)
         return _HealthyManager(self.root, **kw)
 
@@ -816,7 +968,7 @@ class DockerManagedTest(unittest.TestCase):
                 return []
             return [{"pid": os.getpid(), "uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"}]
         mgr = _Unhealthy(self.root, lease_state_dir=self.lease_dir,
-                         occupancy_prober=prober)
+                         occupancy_prober=prober, platform="linux")
         mgr._runner = runner
         with self.assertRaises(EngineOpError) as cm:
             mgr.start("e1", self.dspec(device={"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"}))

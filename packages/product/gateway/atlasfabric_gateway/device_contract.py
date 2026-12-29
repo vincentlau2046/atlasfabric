@@ -67,9 +67,14 @@ def spec_device_key(spec, *, runner=None, platform=None) -> dict:
     不落 legacy、不宣称 Mac 受管发射已通）。"""
     runner = runner if runner is not None else subprocess.run
     platform = platform if platform is not None else sys.platform
-    dev = spec.get("device") if isinstance(spec, dict) else None
-    if not isinstance(dev, dict) or not dev:
+    if not isinstance(spec, dict) or "device" not in spec:
         return {"key": None, "reason": "no_device_declaration",
+                "normalized": None}
+    dev = spec["device"]
+    if dev is None or not isinstance(dev, dict) or not dev:
+        # 票①（8186073205）：device 键在即声明意图——present 非 dict/null/
+        # 空 {} = malformed 拒发射，不得当「无声明」滑入 legacy 裸跑
+        return {"key": None, "reason": "malformed_declaration",
                 "normalized": None}
     if platform == "darwin":
         # Mac 票 8184409413：uuid/index selector 仅服务 Linux CUDA；darwin

@@ -184,3 +184,16 @@
 **测试面**：契约 49（+10：index 白名单 RED→GREEN、代词/非 canonical 负例矩阵、canonical 正例、darwin 声明门+legacy 不变、stat reader 平台感知 7 例含 LC_ALL=C 钉）；wiring 42（+19：目标卡过滤正反例/同 PID 多行/缺省采集器畸形行/现场窗三态/Popen OSError 撤销/darwin 拒发射/stat_reader 注入/adopt 守卫+交错/记录不可读/身份不符/reaper/sleep/wake/孤儿收敛/docker inspect 诊断+锁内冲突）；受影响八套件 246p+2sub exit=0。
 
 - **Mac 平台范围票 8185168657 补强（推前小修）**：`stat_start_time` PID 形白名单先行（复用 holder 形：非 bool int ∈ [1, _PID_MAX]）——bool/非 int/越界一律 None 且**采集面零调用**（RED 实证：int(True)=1 会变 `ps -p 1` 探测 init；负例 8 形×双平台 + 边界 1/_PID_MAX 到达 runner 正例）。跨 reader 语义登记：darwin lstart=本地墙钟→epoch 秒、Linux=时钟 ticks→秒，**记录与核验同 reader 同源故可比较**（不跨 reader 对读）；resolve/reconcile 同源接线=R4c 强制（上文清单①）。契约 50 + wiring 42 exit=0；全量 **r19（最终树）** 见 `.superpowers/sdd/plan/pytest-full-r19.log`（r18 中途作废：树变更前停跑，其进度线中段一枚 F 不可归因——若 r19 复现将带明细归因）。
+
+### R4b 点核轮二（整体层 8186073205 三处 + 自动安全扫描三项并入，单提交）
+
+- **票①**：spec.device 键在即声明意图——present 非 dict/null/空 {} = malformed 拒发射（不落 legacy；仅「键不存在」=no_device_declaration）。
+- **票②（F4 权威版分阶段身份）**：reserve 前仅内存分配 instance/gen（`_staged_instance_record` 不落盘）；**reserve 成功后、launcher 前**原子持久化（`_persist_instance_record`，进程/容器共用；OSError→LaunchNotStarted=可证 pre-spawn 撤销，无 entry 无对象不写半记录）；**spawn 后任何失败绝不删记录/清租约**（pending 留证；不用 unlink）。reserve 冲突→无记录+旧入口正常（死锁闭合）；持久化失败→撤销+无记录；Popen OSError→记录已在=证据保留（落盘点语义，孤儿记录归 R4c 孤儿处置面）；docker except 区 LaunchNotStarted 映射随持久化点复活为活分支。
+- **票③（F4 裁决，覆盖安全扫描 F2 单值集诉求）**：现场 mine 逐行目标优先——同 PID 多行**含目标行即设备一致**（混合行不误拒），无目标行才 definite mismatch；目标他 PID 占用另查。
+- **安全扫描三项**：F1 观测面统一形状门 `_normalized_occupancy`（注入面与缺省采集器同标准——非列表/非 dict 行/bool pid/空 uuid→None，无 uuid 行不得当「非目标卡」放行）；F2 被 F4 票③裁决覆盖（混合行不拒，回执声明分歧）；F3 `is_managed_object` entry 缺省自读账本（adopt/sleep/卸载收敛无 entry 调用面不因省参绕过 device_key 面；identity-mismatch 分支改显式无 device_key entry 触达）。
+- 验证：契约 50+wiring 47（+5）exit=0；受影响八套件 246p+2sub exit=0；全量 r20 见 `.superpowers/sdd/plan/pytest-full-r20.log`。
+
+- **F4 点核轮二补强（同提交）**：`is_managed_object` entry 语义三分——省参（`_ENTRY_UNSET` 哨兵）=自读账本；**entry=None=调用方已判定查无（不重读）**（避免重读掩盖「已判定无运行账」；stop/reconcile 显式传 None 面同）；显式 entry=按给定值判。持久化失败负例扩 PermissionError（OSError 子类同撤销面）+save 层原子 tmp 失败清理断言（目录零 `e4.json*` 残留）。同 PID 多 GPU 混合行行为单列回执（输入/行为/理由+独占边界开放点请整体层明确票）。
+- 契约 50+wiring 49+守卫面五套件 178p exit=0；全量 r21（最终树）见 `.superpowers/sdd/plan/pytest-full-r21.log`（r20 因树变更中途停跑作废）。
+
+- **Mac 并案票 8186288304（测试平台依赖）**：`EngineManager` 增 `platform` 注入 seam（判定逻辑不变——缺省 sys.platform，与 stat_reader/device_runner 同族）；wiring 夹具 `_make_mgr`/`_HealthyManager`/`_Unhealthy` 全部固定 platform="linux"，darwin 用例改 `platform="darwin"` 注入（移除 sys.platform patch）；契约 index 正向/映射/白名单矩阵显式 platform="linux"。自查：spec_device_key 仅契约文件调用且全钉；无真实 nvidia-smi 依赖；不 skip；darwin unsupported 与 pre-spawn 零 reserve/launcher/账负例保留。契约 50+wiring 49 exit=0；全量 r22（最终树）见 `.superpowers/sdd/plan/pytest-full-r22.log`（r21 因树变更中途停跑作废）。
