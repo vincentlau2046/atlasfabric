@@ -556,6 +556,11 @@ class EngineManager:
                     raise LaunchEvidenceUnknown(
                         "运行对象已退出——现场证据窗内立即留证"
                         "（不空等）")
+                # Mac 8197805886③：exit_check 回调可能耗尽剩余预算——
+                # 回调后重算，<=0 即拒（零下一探针，不沿用旧 remaining）
+                remaining = deadline - self._monotonic()
+                if remaining <= 0:
+                    break
             elif attempt >= max(1, attempts):
                 break
             occ = self._probe_occupancy(
@@ -922,8 +927,11 @@ class EngineManager:
                     host_port=c.get("port"),
                     container_port=c.get("container_port"),
                     device_value=c.get("device_value"))
-                if holder and pid and self._stat_reader(pid) != \
-                        holder.get("start_time"):
+                # Mac 8197805886②：pid 与 start_time 双值各自一致——
+                # 同 tick 异 PID（start_time 同值）不晋升
+                if holder and (pid != holder.get("pid")
+                               or (pid and self._stat_reader(pid)
+                                   != holder.get("start_time"))):
                     return False
             else:
                 return False          # 未知形 fail-closed
@@ -1555,14 +1563,15 @@ class EngineManager:
                 # Mac 8194160325③+安全扫描②：确证退场立即留证——结构化
                 # 原因，不附引擎日志尾（原始诊断留授权面）
                 raise factory("运行对象确证退场——立即留证")
-            # Mac 同头票 8195660402②：probe 前窗尽立即退出——exit_check/
-            # poll 等回调可能耗尽剩余窗，负预算探测不发
-            if deadline - self._monotonic() <= 0:
+            # Mac 同头票 8195660402②+8197805886③：probe 前窗尽立即
+            # 退出——exit_check/poll 等回调可能耗尽剩余窗；检查与实参
+            # 同一正值采样（不得两次采样间跨线传负 budget）
+            remaining = deadline - self._monotonic()
+            if remaining <= 0:
                 break
             # A-ENG5 安全评审 M2③：探测绝对截止 = 窗剩余预算——
             # 探针自身不得拖穿启动预算（多端点/慢响应累计同样受钳）
-            last = self.probe_health(spec,
-                                     budget=deadline - self._monotonic())
+            last = self.probe_health(spec, budget=remaining)
             if last == "healthy":
                 return
             time.sleep(min(0.2, max(0.0, deadline - self._monotonic())))

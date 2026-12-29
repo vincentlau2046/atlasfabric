@@ -332,6 +332,20 @@ def commit(state_dir: str, *, resource_key: str, root: str,
                     "锁内晋升前重核未过——同身份转 pending_verify 留 holder"
                     "（deadline 超窗/validator 拒绝"
                     f"{validator_note}），晋升拒绝")
+            # 补充票③①（8197775877）：validator 自身耗时（docker inspect
+            # 等）可越过 expires_at——TTL 判定为晋升前最后一跳：validator
+            # 通过后重采 clock，走同一过期/pending 路径复核
+            now = clock()
+            if now >= rec.get("expires_at", 0):
+                rec["state"] = "pending_verify"
+                rec["pending_reason"] = "late_commit_after_ttl"
+                rec["observed_at"] = now
+                rec["holder"] = {k: holder[k] for k in _HOLDER_FIELDS}
+                leases[resource_key] = rec
+                _save_leases(state_dir, leases)
+                raise LeaseConflict(
+                    f"资源 {resource_key} 预留已过期（validator 耗时越窗"
+                    "复核）——行转 pending_verify 留痕，晋升拒绝")
         row = {**rec, "state": "lease",
                "holder": {k: holder[k] for k in _HOLDER_FIELDS},
                "committed_at": now}

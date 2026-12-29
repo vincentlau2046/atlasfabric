@@ -932,6 +932,51 @@ class LaunchWiringTest(unittest.TestCase):
         row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
         self.assertEqual(row["state"], "lease")               # lease/对象保留
 
+    def test_bounded_callbacks_recompute_remaining(self):
+        # Mac 8197805886③/整体层小注②：exit_check 回调耗尽预算后零下一
+        # 探针——_wait_ready 检查/实参同一正值采样（不得负 budget）
+        s = spec(self.port, device={"uuid": GPU_A})
+        mgr = self._make_mgr()
+        probes = []
+
+        def prober(spec_, budget=None):
+            probes.append(budget)
+            return "unreachable"
+
+        def hog_exit():
+            time.sleep(0.08)             # 占满 0.06s 窗
+            return False
+
+        with mock.patch.object(mgr, "probe_health", side_effect=prober):
+            with self.assertRaises(StartFailed):
+                mgr._wait_ready("e1", s,
+                                deadline=mgr._monotonic() + 0.06,
+                                exit_check=hog_exit)
+        self.assertTrue(all((b or 0) > 0 for b in probes),
+                        f"负预算探测: {probes}")
+
+    def test_onsite_exit_hog_no_probe_after(self):
+        # Mac 8197805886③：onsite exit_check 占满窗后不得沿用旧 remaining
+        # 发占用探测（回调后重算、<=0 即拒）
+        mgr = self._make_mgr()
+        occ_calls = []
+
+        def spy(timeout_s=5.0):
+            occ_calls.append(timeout_s)
+            return None
+
+        def hog_exit():
+            time.sleep(0.08)
+            return False
+
+        with mock.patch.object(mgr, "_probe_occupancy", side_effect=spy):
+            with self.assertRaises(LaunchEvidenceUnknown):
+                mgr._onsite_evidence_check(
+                    os.getpid(), GPU_A, deadline=mgr._monotonic() + 0.06,
+                    exit_check=hog_exit)
+        self.assertEqual(occ_calls, [],
+                         f"回调耗尽预算后仍发占用探测: {occ_calls}")
+
     def test_admission_true_after_real_publish(self):
         # Mac 2653ac5 点核+整体层值域票：真实发布成功路径（不 mock probe
         # 健康词）——entry.health=="healthy"+admission_ready=True+
@@ -1437,6 +1482,63 @@ class DockerManagedTest(unittest.TestCase):
                 self.assertEqual(row["state"], "pending_verify", msg=flip)
             finally:
                 self.tearDown()
+
+    def test_commit_gate_docker_pid_change_barrier(self):
+        # Mac 8197805886②/整体层小注①：锁内 gate 新 pid 须与 holder.pid
+        # 双值一致——同 tick 异 PID（start_time 同值）不得晋升
+        s = self.dspec(device={"uuid": GPU_A}, ready_timeout=3)
+        other_pid = os.getpid() + 1
+
+        def prober():
+            if not self.state["running"]:
+                return []
+            return [{"pid": self.state.get("state_pid") or os.getpid(),
+                     "uuid": GPU_A}]
+
+        mgr = _HealthyManager(self.root, lease_state_dir=self.lease_dir,
+                              occupancy_prober=prober, platform="linux",
+                              stat_reader=lambda pid: 1700000000.0)  # 常量
+        mgr._runner = self.runner()
+        orig_commit = host_leases.commit
+
+        def flipping_commit(*a, **kw):
+            self.state["state_pid"] = other_pid   # 锁等待窗内进程更替
+            return orig_commit(*a, **kw)
+
+        with mock.patch("atlasfabric_gateway.host_leases.commit",
+                        side_effect=flipping_commit):
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.start("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["state"], "pending_verify")
+
+    def test_pool_snapshot_admission_synced(self):
+        # Mac 8197805886④/整体层小注③：候选/预览快照与准入同源——账本行
+        # 转 pending_verify（下一采集拍未到）时池快照立即 not-ready
+        s = self.dspec(device={"uuid": GPU_A}, ready_timeout=3)
+        mgr = self.make_mgr()
+        mgr._runner = self.runner()
+        r = mgr.start("e1", s)
+        self.assertEqual(r["status"], "started")
+        from atlasfabric_gateway import pools_http
+
+        class _D:
+            pass
+
+        d = _D()
+        d.mgr = mgr
+        d.root = self.root
+        eng = object.__new__(pools_http.PoolsHandlersMixin)
+        eng.deps = d
+        states = eng._engine_runtime_states({"e1": s})
+        self.assertEqual(states["e1"]["health"], "healthy")   # 发布后可入
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        leases = host_leases._load_leases(self.lease_dir)
+        leases[f"gpu:{GPU_A}"] = {**row, "state": "pending_verify"}
+        host_leases._save_leases(self.lease_dir, leases)
+        states = eng._engine_runtime_states({"e1": s})
+        self.assertIsNone(states["e1"]["health"])             # 不等下一拍
 
     def test_commit_gate_no_reverse_extend(self):
         # 整体层小注A：剩余<0.1s 不得 max(0.1,·) 反扩——probe 预算按

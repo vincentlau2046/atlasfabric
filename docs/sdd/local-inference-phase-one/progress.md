@@ -340,3 +340,13 @@
 - **gate 反扩窗修正（小注 A）**：`max(0.1, remaining)` 删——remaining<=0 即拒；probe 前重算 remaining；末尾 deadline 复查（恰到期/超窗不晋升）。负例=剩余 0.05s 时 probe 预算 spy 断言 ≤0.05（原实现 0.1 反扩被捕获）。
 - 安全扫描③ commit 面复核：host_leases.commit 持锁内采样 clock+晋升前 TTL 重查已在树（299s 请求/301s 获锁按过期处置），本轮补 gate 面闭合。
 - 验证：wiring 87p+launch_txn 31p+s7 17p+十套件 314p+2sub exit=0；全量 r37 见 pytest-full-r37.log。
+
+### f3887fa 点核修复轮（整体层补充票③ 8197775877 + Mac 8197805886 并案单提交）
+
+- **①TTL 晋升前最后一跳（补充票③①）**：host_leases.commit 原 TTL→validator→晋升——validator 自身耗时（docker inspect 等）可越 expires_at 仍晋升；修=validator 通过后重采 clock()，走同一过期/pending 路径复核（pending_reason=late_commit_after_ttl）。负例=clock 侧效 validator 耗时跨 TTL（1000→1100 vs expires_at=1050）→ pending_verify 非 lease。
+- **②gpu_present 布尔一致（补充票③②）**：host_facts 原 gpu_present=state=="ok"∧gpus 在分类前计算——holders 失败 profile degraded 时 gpu_signal=present 而 gpu_present=False（「有卡=无卡」）；修=返回 gpu_present 由最终 gpu_signal=="present" 派生。负例=holders 失败+概览 present 双值断言。
+- **③锁内 docker gate pid 双值一致（Mac ②/整体层小注①）**：gate 原 inspect 新 pid 只比 stat_reader(start_time) 不比 holder.pid——同 tick 异 PID（start_time 同值）可晋升且 entry 用旧 PID；修=pid≠holder.pid 或 start_time 不符任一即拒。负例=commit 入口翻转 state_pid+常量 stat_reader（start_time 同值）→ pending_verify。
+- **④回调后预算重算（Mac ③/整体层小注②）**：_onsite_evidence_check exit_check 后重算 remaining、<=0 即拒（零下一探针，不沿用旧 remaining 发占用探测）；_wait_ready 检查/实参同一正值采样（两次采样间跨线负 budget 不发）。负例=exit_check 占满 0.06s 窗后 occ_calls 空/probes 全正。
+- **⑤池快照准入同源（Mac ④/整体层小注③）**：pools_http._engine_runtime_states 快照组装处加 admission 同步——owned ∧ ¬admission_ready → health=None（候选/预览即时 not-ready，不等下一采集拍；发前闸与展示同源）。负例=账本行转 pending_verify（下一拍未到）时池快照 health=None。
+- _wait_ready 负预算面经上轮 probe 前窗尽 break 已闭合——本轮测试留作回归保护（绿灯）。
+- 验证：wiring 93p+launch_txn 32p+host_facts 12p+十套件 319p+2sub exit=0；全量 r38 见 pytest-full-r38.log。

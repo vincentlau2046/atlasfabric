@@ -478,6 +478,32 @@ class InstanceIdentityTest(_TmpDirTestCase):
             _os.chdir(cwd)
 
 
+class CommitTtlFinalHopTest(_TmpDirTestCase):
+    """补充票③①（8197775877）：TTL 判定为晋升前最后一跳——validator
+    自身耗时（docker inspect 等）跨 expires_at 不得仍晋升 lease。"""
+
+    def test_commit_ttl_rechecked_after_validator(self):
+        t = {"now": 1000.0}
+        clock = lambda: t["now"]  # noqa: E731
+        state_dir = os.path.join(self._tmp, "lease")
+        host_leases.reserve(state_dir, root="/r", resource_key="gpu:X",
+                            instance_id="i1", port=1, generation=1,
+                            clock=clock, ttl_s=50.0)     # expires_at=1050
+
+        def slow_validator():
+            t["now"] = 1100.0            # validator 耗时跨 TTL
+            return True
+
+        with self.assertRaises(host_leases.LeaseConflict):
+            host_leases.commit(state_dir, root="/r", resource_key="gpu:X",
+                               instance_id="i1", generation=1,
+                               holder={"pid": 4242, "start_time": 999.0},
+                               clock=clock, commit_validator=slow_validator)
+        row = host_leases.lookup(state_dir, "gpu:X")
+        self.assertEqual(row["state"], "pending_verify")
+        self.assertEqual(row.get("pending_reason"), "late_commit_after_ttl")
+
+
 class CleanupExceptionMaskingTest(_TmpDirTestCase):
     """分段票 8178444674①：清理路径失败不得顶替 launcher 原始异常——原异常
     类型与 traceback 保留，清理失败只附加（__notes__）；改不动的行保留

@@ -382,6 +382,12 @@ class PoolsHandlersMixin:
                 kind, _ = self.deps.mgr.classify(eid, es)
             except Exception:
                 kind = "stopped"
+            health = self.deps.mgr.cached_health(eid, es)
+            # Mac 8197805886④：候选/预览快照与准入同源（不等下一采集拍）
+            # ——pending_verify/跨代/跨根失配时直路由拒而池快照亦按
+            # not-ready 展示（S7b-1 同口径；非受管面 admission 恒 True）
+            if kind == "owned" and not self.deps.mgr.admission_ready(eid):
+                health = None
             states[eid] = {
                 "ownership": kind,
                 "sleeping": self.deps.mgr.store.get_sleeping() == eid,
@@ -390,7 +396,7 @@ class PoolsHandlersMixin:
                 # 块9 O3 S7：健康快照读（独立节拍采集缓存；S7b-2：绑当前
                 # 实例代与 spec 身份核验）——本函数是快照组装点，绝不在此
                 # 探活。None=无新鲜观测 → 池就绪门按 not-ready（S7b-1）
-                "health": self.deps.mgr.cached_health(eid, es),
+                "health": health,
             }
         return states
 

@@ -196,8 +196,8 @@ def host_facts(platform: str | None = None, machine: str | None = None,
     profile = host_profile(platform, machine, classifying_runner)
     state = profile.get("state")
     gpus = profile.get("gpus") if isinstance(profile.get("gpus"), list) else []
-    gpu_present = state == "ok" and bool(gpus)
-    if gpu_present:
+    has_gpus_profile = state == "ok" and bool(gpus)
+    if has_gpus_profile:
         gpu_signal = "present"
         gpu_reason = (f"检测到 NVIDIA GPU（{len(gpus)} 卡，"
                       f"画像 source={profile.get('source')}）")
@@ -234,7 +234,9 @@ def host_facts(platform: str | None = None, machine: str | None = None,
         gpu_signal = "unknown"
         gpu_reason = (f"宿主画像不可用（state={state}）——GPU 在场未知，"
                       "按未检测到处理")
-    return {"profile": profile, "gpu_present": gpu_present,
+    # 补充票③②（8197775877）：gpu_present 由最终 gpu_signal 派生——布尔
+    # 一致（degraded+概览 present 时不得「有卡=无卡」；signal 为唯一事实层）
+    return {"profile": profile, "gpu_present": gpu_signal == "present",
             "gpu_signal": gpu_signal, "gpu_reason": gpu_reason}
 
 

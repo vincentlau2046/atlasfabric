@@ -104,6 +104,10 @@ class HostFactsProjectionTest(unittest.TestCase):
         self.assertEqual(calls["holders"], 1)
         self.assertEqual(facts["gpu_signal"], "present")   # 不误判 no_tool
         self.assertEqual(facts["profile"]["state"], "unknown")  # 外层旧语义
+        # 补充票③②：gpu_present 由最终 gpu_signal 派生——布尔一致
+        #（degraded+概览 present 不得「有卡=无卡」）
+        self.assertTrue(facts["gpu_present"],
+                        "gpu_signal=present 而 gpu_present=False——布尔不一致")
 
     def test_linux_degraded_single_probe(self):
         """汇总票①：取消降级二次 -L——失败路径 runner 恰调用一次
