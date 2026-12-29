@@ -159,8 +159,16 @@ def external_occupancy_verdict(evidence) -> str:
         return "unknown"
     if not isinstance(cp, (list, tuple)):
         return "unknown"
+    if "managed_pids" not in evidence:
+        return "unknown"
     mp = evidence.get("managed_pids")
-    managed = set(mp) if isinstance(mp, (list, tuple)) else set()
+    if mp is None or not isinstance(mp, (list, tuple)):
+        return "unknown"                # R4a 票②：形状非法即 unknown（不静默空集）
+    managed = set()
+    for p in mp:
+        if isinstance(p, bool) or not isinstance(p, int):
+            return "unknown"
+        managed.add(p)
     for p in cp:
         if isinstance(p, bool) or not isinstance(p, int):
             return "unknown"            # 观测畸形不猜
@@ -220,13 +228,17 @@ def holder_verdict(pid, start_time, *, exists=None, stat_reader=None) -> str:
 
 
 def container_verdict(container_id, labels, port, *, expect_instance=None,
-                      expect_generation=None) -> str:
+                      expect_generation=None, expect_port=None) -> str:
     """容器身份核验：ID+受管标签（af.managed/af.instance/af.generation）+
-    端口——缺任一/mismatch → unknown（容器孤儿零信任；外部无标签容器不
-    误伤，归调用方按名空间既有语义处置）。"""
+    端口比对（R4a 票①：expect_port 与实际端口/绑定证据比较，缺任一/
+    mismatch → unknown；容器孤儿零信任；外部无标签容器不误伤，归调用方
+    按名空间既有语义处置）。"""
     if not (isinstance(container_id, str) and container_id.strip()):
         return "unknown"
     if not isinstance(port, int) or isinstance(port, bool) or port <= 0:
+        return "unknown"
+    if (not isinstance(expect_port, int) or isinstance(expect_port, bool)
+            or port != expect_port):
         return "unknown"
     if not isinstance(labels, dict):
         return "unknown"
@@ -249,16 +261,19 @@ def container_verdict(container_id, labels, port, *, expect_instance=None,
 
 
 def resource_available_verdict(probes) -> str:
-    """资源可用 verdict：≥2 独立探针全部 True 才 available；任一 False →
-    occupied；任一 None（证据不全）或探针不足 → unknown。端口 free/无
-    compute/gpu_signal none 单独均不构成空闲证据。"""
-    if not isinstance(probes, dict) or len(probes) < 2:
+    """资源可用 verdict：**任一确定 False → occupied（先于 unknown，与文档
+    一致）**；≥2 独立探针全部 True 才 available；None（证据不全）或单探针
+    且无确定 False → unknown。端口 free/无 compute/gpu_signal none 单独均
+    不构成空闲证据。"""
+    if not isinstance(probes, dict):
+        return "unknown"
+    if any(v is False for v in probes.values()):
+        return "occupied"
+    if len(probes) < 2:
         return "unknown"
     if any(not isinstance(v, bool) for v in probes.values()):
         return "unknown"
-    if all(probes.values()):
-        return "available"
-    return "occupied"
+    return "available"
 
 
 def reclaim_verdict(instance_verdict, resource_verdict) -> dict:

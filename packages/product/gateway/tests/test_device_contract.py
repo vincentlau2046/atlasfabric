@@ -243,6 +243,15 @@ class ExternalOccupancyTest(_Base):
         self.assertEqual(dc.external_occupancy_verdict(
             {"managed_pids": [4242]}), "unknown")
 
+    def test_malformed_managed_pids_never_silent_empty(self):
+        # R4a 票②：managed_pids 非 list/tuple/含畸形项=形状非法即 unknown
+        # ——compute=[] 也不得 clear（吞掉畸形观测）
+        for mp in (4242, None, "4242", [4242, "x"], [True], {"p": 1}):
+            self.assertEqual(dc.external_occupancy_verdict(
+                {"compute_pids": [], "managed_pids": mp}), "unknown", mp)
+            self.assertEqual(dc.external_occupancy_verdict(
+                {"compute_pids": [7777], "managed_pids": mp}), "unknown", mp)
+
 
 class HolderDualCoreTest(_Base):
     def test_alive_when_pid_and_start_time_match(self):
@@ -290,7 +299,7 @@ class ContainerIdentityTest(_Base):
     def test_verified_full_shape(self):
         v = dc.container_verdict("abc123def", self._labels, 9201,
                                  expect_instance="inst-a",
-                                 expect_generation=3)
+                                 expect_generation=3, expect_port=9201)
         self.assertEqual(v, "verified")
 
     def test_label_mismatch_orphan_unknown(self):
@@ -300,11 +309,22 @@ class ContainerIdentityTest(_Base):
                                   "af.instance": "inst-OTHER",
                                   "af.generation": "3"},
                                  9201, expect_instance="inst-a",
-                                 expect_generation=3)
+                                 expect_generation=3, expect_port=9201)
         self.assertEqual(v, "unknown")
 
-    def test_missing_dimension_unknown(self):
+    def test_port_mismatch_unknown(self):
+        # R4a 票①：端口仅形状无比对=同 labels 任意端口 verified——修后
+        # expect_port 比对，错端口/缺 expect → unknown
         expect = {"expect_instance": "inst-a", "expect_generation": 3}
+        self.assertEqual(dc.container_verdict("abc123def", self._labels,
+                                              9300, expect_port=9201,
+                                              **expect), "unknown")
+        self.assertEqual(dc.container_verdict("abc123def", self._labels,
+                                              9201, **expect), "unknown")
+
+    def test_missing_dimension_unknown(self):
+        expect = {"expect_instance": "inst-a", "expect_generation": 3,
+                  "expect_port": 9201}
         self.assertEqual(dc.container_verdict(None, self._labels, 9201,
                                               **expect), "unknown")
         self.assertEqual(dc.container_verdict("abc123def", {}, 9201,
@@ -314,7 +334,8 @@ class ContainerIdentityTest(_Base):
         self.assertEqual(dc.container_verdict("abc123def", self._labels,
                                               9201,
                                               expect_instance=None,
-                                              expect_generation=3),
+                                              expect_generation=3,
+                                              expect_port=9201),
                          "unknown")
 
 
@@ -329,6 +350,11 @@ class ResourceAvailableVerdictTest(_Base):
             {"port_free": True, "no_compute_apps": None}), "unknown")
         self.assertEqual(dc.resource_available_verdict(
             {"port_free": False, "no_compute_apps": True}), "occupied")
+
+    def test_definite_false_takes_precedence_over_unknown(self):
+        # R4a 票③：确定 False=occupied 先于 unknown（与文档一致）
+        self.assertEqual(dc.resource_available_verdict(
+            {"port_free": False, "no_compute_apps": None}), "occupied")
 
     def test_single_gpu_signal_none_is_not_idle_evidence(self):
         # gpu_signal none ≠ 空闲证据（TTL 非空闲纪律同源）
