@@ -331,3 +331,12 @@
 - **Mac 8195660402② 有界确证退场**：`_container_gone` 判据修=`stdout=="false"` 才确证（rc0 空 stdout=unknown 失败关闭，负例=空 stdout 等就绪门自然窗尽）；定义提前至首轮 onsite 前，**两形 onsite（首轮+二检后）传 exit_check**——容器退场立即留证不耗满窗（负例=elapsed<1.5s）；`_wait_ready` probe 前窗尽立即退出（exit_check 慢查询拖过 deadline 不得发负预算探测，负例=首轮 exit_check 拖越 0.04s 窗零负预算调用）。
 - **实现注记**：事务 ctx 与尾段闭包 ctx 双 dict——gate 读 `_ctx["proc"/"pid"]`（launcher 末段补写）；gate 判定形别=proc 在=进程形/container_name 在=docker 形/皆无=未知形失败关闭。
 - 验证：wiring 81p+launch_txn 31p+十套件 308p+2sub exit=0；全量 r36 见 pytest-full-r36.log。
+
+### 2653ac5 点核修复轮（Mac 8195660402 续+整体层 8196961084/8196990743 + 安全扫描三项）
+
+- **admission_ready 值域修正（不放行主因）**：判据 `health=="real"` 系不存在字符串（probe_health 值域=healthy/starting/unreachable）——修为与 probe_health 值域同源 `=="healthy"`；并按安全扫描②加强身份证据核：row `state=="lease"` ∧ instance_id ∧ generation ∧ root 全符（跨根/接管 fail-closed）；签名删 spec 参（实未用）。真实成功正例（不 mock probe 健康词）=start 后 entry.health=="healthy"+admission_ready True+request_begin 准入+probe_once 记 healthy+build_runtime_view 收 stub-model；负例=starting 同拒/账本行转 pending_verify 拒/root/instance_id/generation 逐项篡改拒。
+- **request_begin 四面同源**：原仅查 pending/unknown——改为直接调 `admission_ready`（直路由/池/采集拍/request_begin 四面一口）。
+- **inspect 有界+共享完整同代核（小注 A/B）**：模块级 `_inspect_payload_verify`（Id/Running/Pid/实例代标签/DeviceRequests 唯一对应/HostPort 全量，ValueError 带诊断）——`_inspect_verify` 首/二检 fetch 增 `timeout=min(10, remaining)`（不落默认 10s 拖穿共享窗）+复用共享核；`_commit_gate` docker 分支换共享核（完整证据+holder 双核）——终检后同名替换/标签/绑定变化不晋升（屏障负例=label_mismatch/id_mismatch/hostport_mismatch commit 入口翻转三连）。
+- **gate 反扩窗修正（小注 A）**：`max(0.1, remaining)` 删——remaining<=0 即拒；probe 前重算 remaining；末尾 deadline 复查（恰到期/超窗不晋升）。负例=剩余 0.05s 时 probe 预算 spy 断言 ≤0.05（原实现 0.1 反扩被捕获）。
+- 安全扫描③ commit 面复核：host_leases.commit 持锁内采样 clock+晋升前 TTL 重查已在树（299s 请求/301s 获锁按过期处置），本轮补 gate 面闭合。
+- 验证：wiring 87p+launch_txn 31p+s7 17p+十套件 314p+2sub exit=0；全量 r37 见 pytest-full-r37.log。

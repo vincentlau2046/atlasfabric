@@ -155,6 +155,66 @@ def _container_port_of(spec: dict) -> int:
     return value
 
 
+def _inspect_payload_verify(data, *, cid, expect_instance, expect_generation,
+                            host_port, container_port, device_value) -> int:
+    """inspect json 载荷完整同代证据核（Mac 8195660402②/整体层小注 B：
+    首/二/锁内三面共享单点）——Id/Running/Pid/实例代标签/DeviceRequests
+    绑定/HostPort 全量比对；失败 raise ValueError（消息带诊断）。
+    返回容器 pid（holder 双核由调用面自续）。"""
+    if not isinstance(data, dict):
+        raise ValueError("inspect 根形状畸形（非对象）")
+    for _f in ("State", "Config", "HostConfig", "NetworkSettings"):
+        if not isinstance(data.get(_f), dict):
+            raise ValueError(f"inspect 嵌套形状畸形（{_f} 非对象）")
+    if data.get("Id") != cid:
+        raise ValueError("inspect Id 与运行对象身份不一致")
+    if not data.get("State", {}).get("Running"):
+        raise ValueError("容器未处于 running")
+    try:
+        pid = int(data.get("State", {}).get("Pid") or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    labels = data.get("Config", {}).get("Labels") or {}
+    if device_contract.container_verdict(
+            cid, labels, host_port,
+            expect_instance=expect_instance,
+            expect_generation=expect_generation,
+            expect_port=host_port) != "verified":
+        raise ValueError("容器标签/端口与预留身份不一致")
+    # 设备绑定权威证据：DeviceRequests 与目标 UUID 唯一对应
+    requests = data.get("HostConfig", {}).get("DeviceRequests") or []
+    if not isinstance(requests, list) or any(
+            not isinstance(r, dict) for r in requests):
+        raise ValueError("inspect 嵌套形状畸形（DeviceRequests 条目）")
+    for req in requests:
+        ids = req.get("DeviceIDs")
+        if not isinstance(ids, list) or any(
+                not isinstance(d, str) or not d.strip() for d in ids):
+            raise ValueError("inspect 嵌套形状畸形（DeviceIDs 形）")
+    dev_ids = [d for req in requests for d in req["DeviceIDs"]]
+    if len(dev_ids) != 1 or not device_contract._same_uuid(
+            dev_ids[0], device_value):
+        raise ValueError("DeviceRequests 与目标 UUID 非唯一对应")
+    ports = data.get("NetworkSettings", {}).get("Ports")
+    if not isinstance(ports, dict):
+        raise ValueError("inspect 嵌套形状畸形（Ports 非对象）")
+    binds = ports.get(f"{container_port}/tcp")
+    if not isinstance(binds, list) or not binds:
+        raise ValueError("inspect 嵌套形状畸形（目标端口绑定缺失/空）")
+    host_ports = []
+    for b in binds:
+        if not isinstance(b, dict):
+            raise ValueError("inspect 嵌套形状畸形（绑定项非对象）")
+        hp = b.get("HostPort")
+        if not isinstance(hp, str) or not hp.strip() \
+                or not hp.strip().isdigit():
+            raise ValueError("inspect 嵌套形状畸形（HostPort 无效）")
+        host_ports.append(hp)
+    if str(host_port) not in host_ports:
+        raise ValueError("实际 HostPort 与声明端口不一致")
+    return pid
+
+
 def mount_field_issue(value: str) -> str | None:
     """S3c-1：--mount 结构化语法字段文法——host/container 含 `:` `,` 或空白
     会被 Docker 另行切分（校验串≠实际挂载的解析歧义），一律拒绝。"""
@@ -543,20 +603,22 @@ class EngineManager:
         with self._inflight_lock:
             return self._generation.get(engine_id, 1)
 
-    def admission_ready(self, engine_id: str, spec: dict) -> bool:
-        """受管对象统一准入口径（Mac 同头票 8195660402①）：直路由就绪门/
-        池路由/采集拍三面同源——「已 commit（entry 在场）+ 完整发布
-        （health=="real" 且无 pending_reclaim）+ 同代（entry.generation ==
-        账本行 generation）」。非受管对象恒 True（legacy/adopt 面不受影
-        响）；entry 缺失/候选形/待回收/账本不可读/跨代一律 False（采集拍
-        不开门，reserved+无 entry 也不开门）。"""
+    def admission_ready(self, engine_id: str) -> bool:
+        """受管对象统一准入口径（Mac 同头票 8195660402①；值域修正票
+        8196961084/安全扫描①②）：直路由就绪门/池路由/采集拍/request_begin
+        四面同源——「已 commit（entry 在场）+ 完整发布（health 与
+        probe_health 值域同源 =="healthy" 且无 pending_reclaim）+ 账本行
+        运行租约同代身份证据（state=="lease" ∧ instance_id ∧ generation ∧
+        root 全符）」。非受管对象恒 True（legacy/adopt 面不受影响）；
+        entry 缺失/候选形/待回收/账本不可读/跨代/跨根/接管一律 False
+        （采集拍不开门，reserved+无 entry 也不开门）。"""
         if not self.is_managed_object(engine_id):
             return True
         entry = self.store.read()["engines"].get(engine_id)
         if not isinstance(entry, dict):
             return False                      # reserved+无 entry：未发布
-        if entry.get("pending_reclaim") or entry.get("health") != "real":
-            return False                      # 候选形/待回收：不开门
+        if entry.get("pending_reclaim") or entry.get("health") != "healthy":
+            return False                      # 候选形/待回收/非 healthy
         key = entry.get("device_key")
         if not key:
             return False
@@ -566,17 +628,20 @@ class EngineManager:
             return False
         if not isinstance(row, dict):
             return False
-        if row.get("generation") != entry.get("generation"):
-            return False                      # 跨代（B 接管/重发）不同源
+        if row.get("state") != "lease":
+            return False                      # 非运行租约不吸流
+        if row.get("instance_id") != entry.get("instance_id") \
+                or row.get("generation") != entry.get("generation") \
+                or row.get("root") != str(self.root):
+            return False                      # 跨代/跨根/接管 fail-closed
         return True
 
     def request_begin(self, engine_id: str,
                       expected_generation: int | None = None) -> int | None:
-        # §3.2 发布面（F4 钉①）：候选/待回收形 entry fail-closed 不吸流
-        #（两阶段发布的候选形 health=unknown/pending_reclaim —— 准入拒绝
-        # 走既有 None→503 local_not_ready 改道面）
-        _pub = (self.store.read()["engines"].get(engine_id) or {})
-        if _pub.get("pending_reclaim") or _pub.get("health") == "unknown":
+        # §3.2 发布面（F4 钉①+Mac 同源票）：数据面准入走完整
+        # admission_ready（与直路由/采集拍/池同源四面一口）——候选/待回收/
+        # 非 healthy/账本非运行租约/跨代跨根一律 None→503 local_not_ready
+        if not self.admission_ready(engine_id):
             return None
         """占额并返回代际令牌（S9b-4）；draining 中（S9b-3：idle 归还判停
         与 stop 完成之间）→ None——调用方按未就绪处置（池面换候选/直连
@@ -814,15 +879,19 @@ class EngineManager:
                     "health": health}
 
     def _commit_gate(self, c: dict) -> bool:
-        """补充票②A（8195600399）：锁内有界单样本终检重核——锁等待窗内
-        holder 更替/端口接管/同卡外部占用出现仍晋升的屏障。host_leases.commit
-        持锁内、晋升前调用；单样本、逐项有界，任一失败=失败关闭（不晋升，
-        行转 pending_verify 留 holder）。探测异常一律失败关闭。"""
+        """补充票②A（8195600399）+Mac 同头票 8195660402/整体层小注 A·B：
+        锁内有界单样本终检重核——锁等待窗内 holder 更替/端口接管/同卡
+        外部占用/绑定或身份变化出现仍晋升的屏障。host_leases.commit 持锁
+        内、晋升前调用；单样本、逐项有界（remaining<=0 即拒不设下限反扩），
+        任一失败=失败关闭（不晋升，行转 pending_verify 留 holder）。探测
+        异常一律失败关闭。"""
         deadline = c.get("deadline")
         try:
             if deadline is None or self._monotonic() >= float(deadline):
                 return False          # 迟到 commit 不晋升（恰到期 >= 拒）
-            remaining = max(0.1, min(5.0, float(deadline) - self._monotonic()))
+            remaining = min(5.0, float(deadline) - self._monotonic())
+            if remaining <= 0:
+                return False          # 不设下限反扩（阻塞前重算）
             proc = c.get("proc")
             holder = c.get("holder")
             pid = c.get("pid") or (proc.pid if proc is not None else None)
@@ -836,14 +905,23 @@ class EngineManager:
                 if port_owner(c.get("port")) != proc.pid:
                     return False
             elif c.get("container_name"):
-                # docker 形：同代 inspect（Running 明确 true）+双核一致
+                # docker 形：完整同代 inspect 共享核（Id/实例代标签/
+                # DeviceRequests/HostPort）+holder 双核——终检后同名替换/
+                # 绑定变化不晋升（屏障）
                 ins = self._docker(["docker", "inspect", "--format",
-                                    "{{.State.Running}}",
-                                    c["container_name"]],
+                                    "{{json .}}", c["container_name"]],
                                    timeout=remaining)
-                if getattr(ins, "returncode", 1) != 0 or \
-                        (ins.stdout or "").strip() != "true":
+                if getattr(ins, "returncode", 1) != 0:
                     return False
+                rec = c.get("rec") or {}
+                pid = _inspect_payload_verify(
+                    json.loads(ins.stdout or "{}"),
+                    cid=c.get("container_id"),
+                    expect_instance=rec.get("instance_id"),
+                    expect_generation=rec.get("generation"),
+                    host_port=c.get("port"),
+                    container_port=c.get("container_port"),
+                    device_value=c.get("device_value"))
                 if holder and pid and self._stat_reader(pid) != \
                         holder.get("start_time"):
                     return False
@@ -853,6 +931,9 @@ class EngineManager:
                 return False
             # 现场单样本（有界；与 onsite 判定同构——他卡行不阻断）：
             # holder 行集全在声明卡+目标卡无他 PID（锁等待窗内抢占）
+            remaining = float(deadline) - self._monotonic()   # 阻塞前重算
+            if remaining <= 0:
+                return False
             occ = self._normalized_occupancy(
                 self._probe_occupancy(timeout_s=min(2.0, remaining)))
             if occ is None:
@@ -867,6 +948,8 @@ class EngineManager:
             if any(row.get("pid") != pid for row in occ
                    if device_contract._same_uuid(row.get("uuid"), value)):
                 return False          # 同卡他 PID 出现（锁等待窗内抢占）
+            if self._monotonic() >= float(deadline):
+                return False          # 末次复查：恰到期/超窗不晋升
             return True
         except Exception:  # noqa: BLE001 — 锁内任何异常=失败关闭
             return False
@@ -1264,9 +1347,14 @@ class EngineManager:
             # §3.2（Mac 8191445106 补强）：inspect 全字段核提取为同代
             # 终检函数——run 后首检 + ready 后二检（同 id/标签/端口/设备）
             def _inspect_verify():
+                # Mac 同头票 8195660402②/整体层小注 A：inspect（含首/终检）
+                # 按 remaining 钳——不落默认 10s 拖穿共享单调窗
+                remaining = deadline - self._monotonic()
                 try:
                     ins = self._docker(["docker", "inspect", "--format",
-                                        "{{json .}}", name])
+                                        "{{json .}}", name],
+                                       timeout=min(_DOCKER_CMD_TIMEOUT_S,
+                                                   max(0.0, remaining)))
                     if ins.returncode != 0:
                         # 原始诊断保留（R4b 票⑧）：rc≠0 也携带 stderr/stdout
                         diag = (ins.stderr or "").strip() or \
@@ -1276,70 +1364,22 @@ class EngineManager:
                             f"{('：' + diag) if diag else ''}"
                             "——现场证据缺失")
                     data = json.loads(ins.stdout or "{}")
+                    # 完整同代证据核共享单点（首/二/锁内同构）
+                    pid = _inspect_payload_verify(
+                        data, cid=cid_out,
+                        expect_instance=rec["instance_id"],
+                        expect_generation=rec["generation"],
+                        host_port=port,
+                        container_port=_container_port_of(spec),
+                        device_value=value)
                 except LaunchEvidenceUnknown:
                     raise
+                except ValueError as exc:
+                    # 核验失败=阻断留证（R4b 票⑧：诊断保留不掩蔽）
+                    raise _block(str(exc)) from exc
                 except Exception as exc:  # noqa: BLE001 — inspect 异常=创建未知
                     # 原始诊断保留（R4b 票⑧：不以工厂函数当异常类掩蔽）
                     raise _block(f"inspect 异常：{exc}") from exc
-                # 8189978360①+Mac 8191254203①：根与嵌套证据形状先校验——
-                # 非 dict 走 _block，不让 .get 链 AttributeError/TypeError 逃逸
-                # pending_reclaim 兜底（不泛异常兜底）
-                if not isinstance(data, dict):
-                    raise _block("inspect 根形状畸形（非对象）")
-                for _f in ("State", "Config", "HostConfig", "NetworkSettings"):
-                    if not isinstance(data.get(_f), dict):
-                        raise _block(f"inspect 嵌套形状畸形（{_f} 非对象）")
-                if data.get("Id") != cid_out:
-                    raise _block("inspect Id 与 run stdout 不一致")
-                if not data.get("State", {}).get("Running"):
-                    raise _block("容器未处于 running")
-                try:
-                    pid = int(data.get("State", {}).get("Pid") or 0)
-                except (TypeError, ValueError):
-                    pid = 0
-                labels = data.get("Config", {}).get("Labels") or {}
-                if device_contract.container_verdict(
-                        cid_out, labels, port,
-                        expect_instance=rec["instance_id"],
-                        expect_generation=rec["generation"],
-                        expect_port=port) != "verified":
-                    raise _block("容器标签/端口与预留身份不一致")
-                # 设备绑定权威证据：DeviceRequests 与目标 UUID 唯一对应
-                requests = data.get("HostConfig", {}).get("DeviceRequests") or []
-                if not isinstance(requests, list) or any(
-                        not isinstance(r, dict) for r in requests):
-                    raise _block("inspect 嵌套形状畸形（DeviceRequests 条目）")
-                for req in requests:
-                    ids = req.get("DeviceIDs")
-                    # 8190175564④：DeviceIDs 本身 list 且各项非空字符串——
-                    # 非 list/非 str/空串走 _block（迭代前形状守卫）
-                    if not isinstance(ids, list) or any(
-                            not isinstance(d, str) or not d.strip()
-                            for d in ids):
-                        raise _block("inspect 嵌套形状畸形（DeviceIDs 形）")
-                dev_ids = [d for req in requests for d in req["DeviceIDs"]]
-                if len(dev_ids) != 1 or not device_contract._same_uuid(
-                        dev_ids[0], value):
-                    raise _block("DeviceRequests 与目标 UUID 非唯一对应")
-                ports = data.get("NetworkSettings", {}).get("Ports")
-                # Mac 8191254203①：Ports 必须 dict；目标 port 绑定必须 list 且
-                # 逐项 dict/HostPort 有效；缺/空按已定义失败关闭
-                if not isinstance(ports, dict):
-                    raise _block("inspect 嵌套形状畸形（Ports 非对象）")
-                binds = ports.get(f"{_container_port_of(spec)}/tcp")
-                if not isinstance(binds, list) or not binds:
-                    raise _block("inspect 嵌套形状畸形（目标端口绑定缺失/空）")
-                host_ports = []
-                for b in binds:
-                    if not isinstance(b, dict):
-                        raise _block("inspect 嵌套形状畸形（绑定项非对象）")
-                    hp = b.get("HostPort")
-                    if not isinstance(hp, str) or not hp.strip() \
-                            or not hp.strip().isdigit():
-                        raise _block("inspect 嵌套形状畸形（HostPort 无效）")
-                    host_ports.append(hp)
-                if str(port) not in host_ports:
-                    raise _block("实际 HostPort 与声明端口不一致")
                 holder = {"pid": pid,
                           "start_time": self._stat_reader(pid) if pid else None}
                 if not host_leases._valid_holder(holder):
@@ -1349,10 +1389,14 @@ class EngineManager:
             deadline = self._monotonic() + float(spec.get("ready_timeout", 60))
             holder = _inspect_verify()          # 首检（run 后）
             pid = holder["pid"]
-            # 追加票②（8195600399②）：holder 算出即存事务 ctx
+            # 追加票②（8195600399②）：holder 算出即存事务 ctx；
+            # 补充票②A/整体层小注 B：锁内 gate 完整同代核证据键
             _ctx["holder"] = holder
             _ctx["device_value"] = value
             _ctx["container_name"] = name
+            _ctx["container_id"] = cid_out
+            _ctx["rec"] = rec
+            _ctx["container_port"] = _container_port_of(spec)
             # Mac 同头票 8195660402②：确证退场回调（首轮 onsite 起共用）——
             # 有界 inspect 节流（≈1s 一次）、timeout 钳剩余单调预算；
             # rc0 空 stdout=unknown（不得判确证）——只明确 Running=false 确证
@@ -2368,7 +2412,7 @@ class EngineHealthMonitor:
             # Mac 同头票 8195660402①：采集拍同源准入——受管未完整发布
             # （reserved/候选形/待回收/跨代）不探不记 healthy（采集拍不
             # 开门；快照面随 note 收 non-ready，池门同源闭合）
-            if not self.mgr.admission_ready(eid, spec):
+            if not self.mgr.admission_ready(eid):
                 self.mgr.note_health(eid, "unhealthy", spec=spec)
                 noted[eid] = "unhealthy"
                 self._cursor = (start_idx + offset + 1) % len(items)

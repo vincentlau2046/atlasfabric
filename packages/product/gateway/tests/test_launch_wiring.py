@@ -932,6 +932,63 @@ class LaunchWiringTest(unittest.TestCase):
         row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
         self.assertEqual(row["state"], "lease")               # lease/对象保留
 
+    def test_admission_true_after_real_publish(self):
+        # Mac 2653ac5 点核+整体层值域票：真实发布成功路径（不 mock probe
+        # 健康词）——entry.health=="healthy"+admission_ready=True+
+        # request_begin 准入+probe_once 记 healthy+pool 可入
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        r = self.mgr.start("e1", s)
+        self.assertEqual(r["status"], "started")
+        entry = self.mgr.store.read()["engines"]["e1"]
+        self.assertEqual(entry.get("health"), "healthy")   # 真实健康词
+        self.assertNotIn("pending_reclaim", entry)
+        self.assertTrue(self.mgr.admission_ready("e1"))
+        self.assertIsNotNone(self.mgr.request_begin("e1"))
+        mon = engines.EngineHealthMonitor(
+            self.mgr, prober=lambda eid, spec_, budget: "healthy")
+        self.assertEqual(mon.probe_once({"e1": s}).get("e1"), "healthy")
+        from atlasfabric_gateway.pools import build_runtime_view
+        view = build_runtime_view(self.root, engine_states={
+            "e1": {"ownership": "owned", "sleeping": False,
+                   "switching": False, "removing": False,
+                   "health": self.mgr.cached_health("e1", s)}},
+            engines={"e1": s})
+        self.assertIn("stub-model", view.active_services)   # pool 可入
+
+    def test_request_begin_full_gate_unified(self):
+        # Mac 同源票：request_begin 走完整 admission_ready（非仅查
+        # pending/unknown）——健康词域内非 healthy（starting）同拒
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        self.mgr.start("e1", s)
+        entry = self.mgr.store.read()["engines"]["e1"]
+        self.mgr.store.set_engine("e1", {**entry, "health": "starting"})
+        self.assertIsNone(self.mgr.request_begin("e1"))   # 同源拒绝
+        # 账本行转 pending_verify（state!=lease）同拒
+        self.mgr.store.set_engine("e1", entry)
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        leases = host_leases._load_leases(self.lease_dir)
+        leases[f"gpu:{GPU_A}"] = {**row, "state": "pending_verify"}
+        host_leases._save_leases(self.lease_dir, leases)
+        self.assertIsNone(self.mgr.request_begin("e1"))
+
+    def test_admission_identity_evidence_gate(self):
+        # 安全扫描②加强：准入门核账本行同代身份证据——root/instance_id
+        # 不符（跨根/接管）fail-closed
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        self.mgr.start("e1", s)
+        self.assertTrue(self.mgr.admission_ready("e1"))
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        leases = host_leases._load_leases(self.lease_dir)
+        for field, bad in (("root", "/elsewhere"), ("instance_id", "inst-OTHER"),
+                           ("generation", row["generation"] + 1)):
+            leases[f"gpu:{GPU_A}"] = {**row, field: bad}
+            host_leases._save_leases(self.lease_dir, leases)
+            self.assertFalse(self.mgr.admission_ready("e1"),
+                             f"{field} 不符应拒")
+            leases[f"gpu:{GPU_A}"] = row
+            host_leases._save_leases(self.lease_dir, leases)
+        self.assertTrue(self.mgr.admission_ready("e1"))   # 恢复后准入
+
     def test_pending_reclaim_entry_not_admitted(self):
         # F4 钉①：候选/待回收形 entry 数据面 fail-closed 不吸流
         s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=3)
@@ -1059,7 +1116,7 @@ class LaunchWiringTest(unittest.TestCase):
             with self.assertRaises(EngineOpError):
                 mgr.start("e1", s)               # 候选形留在 entry
         # ① 直路由/池统一准入口径：未完整发布 → False
-        self.assertFalse(mgr.admission_ready("e1", s))
+        self.assertFalse(mgr.admission_ready("e1"))
         # ② 采集拍：probe_once 探到健康也不得记 healthy（采集拍不开门）
         mon = engines.EngineHealthMonitor(
             mgr, prober=lambda eid, spec_, budget: "healthy")
@@ -1251,9 +1308,11 @@ class FakeDocker:
     def __init__(self, script):
         self.script = script
         self.calls = []
+        self.kw_calls = []
 
     def __call__(self, argv, **kw):
         self.calls.append(list(argv))
+        self.kw_calls.append((list(argv), dict(kw)))
         out = self.script(argv)
         if isinstance(out, Exception):
             raise out
@@ -1335,6 +1394,77 @@ class DockerManagedTest(unittest.TestCase):
         elapsed = time.monotonic() - t0
         self.assertIn("已退出", str(cm.exception))
         self.assertLess(elapsed, 1.5, f"未确证退场耗满窗: {elapsed:.2f}s")
+
+    def test_inspect_verify_bounded_timeout(self):
+        # Mac 8195660402②/整体层小注A：首/二检 inspect 按 remaining 钳
+        #（不得默认 10s）——ready_timeout=2 时 inspect timeout ≤ 窗
+        s = self.dspec(device={"uuid": GPU_A}, ready_timeout=2)
+        runner = self.runner()
+        mgr = self.make_mgr()
+        mgr._runner = runner
+        r = mgr.start("e1", s)
+        self.assertEqual(r["status"], "started")
+        ins = [(kw.get("timeout"), a) for a, kw in runner.kw_calls
+               if "inspect" in a and "{{json .}}" in " ".join(a)]
+        self.assertTrue(ins, "无 {{json .}} inspect 调用")
+        for timeout, _ in ins:
+            self.assertIsNotNone(timeout, "inspect 未传 timeout（默认 10s）")
+            self.assertLessEqual(timeout, 2.5, f"inspect 超窗: {timeout}")
+
+    def test_commit_gate_docker_full_evidence(self):
+        # Mac/整体层小注B：锁内 gate 完整同代 inspect 核（Id/实例代标签/
+        # DeviceRequests/HostPort）——终检后绑定/身份变化不晋升（屏障负例）
+        for flip in ("label_mismatch", "id_mismatch", "hostport_mismatch"):
+            self.setUp()
+            try:
+                s = self.dspec(device={"uuid": GPU_A}, ready_timeout=3)
+                state_ref = self.state
+                runner = self.runner()
+                mgr = self.make_mgr()
+                mgr._runner = runner
+                orig_commit = host_leases.commit
+
+                def flipping_commit(*a, **kw):
+                    state_ref[flip] = True     # 锁等待窗内身份/绑定变化
+                    return orig_commit(*a, **kw)
+
+                with mock.patch("atlasfabric_gateway.host_leases.commit",
+                                side_effect=flipping_commit):
+                    with self.assertRaises(EngineOpError, msg=flip) as cm:
+                        mgr.start("e1", s)
+                self.assertEqual(cm.exception.code, "pending_reclaim", msg=flip)
+                row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+                self.assertEqual(row["state"], "pending_verify", msg=flip)
+            finally:
+                self.tearDown()
+
+    def test_commit_gate_no_reverse_extend(self):
+        # 整体层小注A：剩余<0.1s 不得 max(0.1,·) 反扩——probe 预算按
+        # 剩余本值钳；remaining<=0 即拒不设下限
+        mgr = self.make_mgr()
+        proc = subprocess.Popen(["sleep", "2"], start_new_session=True)
+        try:
+            c = {"deadline": mgr._monotonic() + 0.05,
+                 "proc": proc,
+                 "holder": {"pid": proc.pid,
+                            "start_time": mgr._stat_reader(proc.pid)},
+                 "port": self.port, "device_value": GPU_A}
+            seen = {}
+            orig_probe = mgr._probe_occupancy
+
+            def spy(timeout_s=5.0):
+                seen["t"] = timeout_s
+                return orig_probe(timeout_s=timeout_s)
+
+            with mock.patch.object(mgr, "_probe_occupancy", side_effect=spy), \
+                    mock.patch("atlasfabric_gateway.engines.port_owner",
+                               return_value=proc.pid):
+                mgr._commit_gate(c)
+            self.assertLessEqual(seen.get("t", 0.0), 0.05,
+                                 f"probe 预算反扩窗: {seen}")
+        finally:
+            proc.kill()
+            proc.wait()
 
     def make_mgr(self, **over):
         def prober():

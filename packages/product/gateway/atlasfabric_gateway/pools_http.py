@@ -411,7 +411,7 @@ class PoolsHandlersMixin:
         # Mac 同头票 8195660402①：直路由就绪门同源准入——受管对象须已
         # commit+完整发布+同代（reserved/候选形/待回收不开门，与池路由/
         # 采集拍统一口径）；探活到 healthy 也不采信
-        if not self.deps.mgr.admission_ready(eid, es):
+        if not self.deps.mgr.admission_ready(eid):
             return False
         if self.deps.mgr.store.get_sleeping() == eid or self.deps.mgr.switch_target == eid:
             return False
