@@ -154,7 +154,8 @@ def host_facts(platform: str | None = None, machine: str | None = None,
     # 探测；外层旧画像 state 语义保持（空清单仍走 degraded），分类留内部
     # 事实层；holders 查询结果不参与分类（有卡后 holders 失败不得误判
     # no_tool）。Darwin 永不调 nvidia-smi → 失败恒 unknown。
-    overview = {"seen": False, "missing": False, "rc": None, "rows": 0}
+    overview = {"seen": False, "missing": False, "rc": None,
+                "lines": 0, "records": 0}
     real_runner = runner or subprocess.run
 
     def classifying_runner(argv, capture_output=True, text=True, timeout=None):
@@ -166,10 +167,25 @@ def host_facts(platform: str | None = None, machine: str | None = None,
             if is_overview:
                 overview["seen"] = True
                 overview["rc"] = getattr(proc, "returncode", None)
-                overview["rows"] = sum(
-                    1 for ln in
-                    (getattr(proc, "stdout", "") or "").splitlines()
-                    if ln.strip())
+                # 解析成功的 GPU 记录数（增量票 8176462286①）：CSV 4 字段
+                # 数值纪律（镜像 _query_gpus 解析）——畸形非空文本 0 记录，
+                # 不因原始行数误判 present
+                lines = 0
+                records = 0
+                for ln in (getattr(proc, "stdout", "") or "").splitlines():
+                    if not ln.strip():
+                        continue
+                    lines += 1
+                    parts = [c.strip() for c in ln.split(",")]
+                    if len(parts) < 4:
+                        continue
+                    try:
+                        int(parts[1]), int(parts[2]), int(parts[3])
+                    except ValueError:
+                        continue
+                    records += 1
+                overview["lines"] = lines
+                overview["records"] = records
             return proc
         except FileNotFoundError:
             if is_overview:
@@ -195,17 +211,25 @@ def host_facts(platform: str | None = None, machine: str | None = None,
         gpu_signal = "no_tool"
         gpu_reason = ("nvidia-smi 缺失——按无 NVIDIA 工具链处理"
                       "（不证明物理无卡；不用于资源分配）")
-    elif overview["seen"] and overview["rc"] == 0 and overview["rows"] == 0:
-        # 概览成功+空清单（外层 degraded 但内部事实=确定性无卡）→ none；
-        # 同样不得作为资源回收依据（Task 3 硬约束）
+    elif (overview["seen"] and overview["rc"] == 0
+          and overview["lines"] == 0):
+        # 概览成功+空输出（外层 degraded 但内部事实=确定性无卡）→ none；
+        # 不得作为资源回收依据（Task 3 硬约束）
         gpu_signal = "none"
         gpu_reason = "NVIDIA 工具正常、未列出 GPU（不用于资源分配）"
-    elif overview["seen"] and overview["rc"] == 0 and overview["rows"] > 0:
-        # 有卡后 holders 查询失败 → 外层 degraded，但概览已定有卡——
-        # 内部事实=present，绝不误判 no_tool 放行 CPU（F4 追补）
+    elif (overview["seen"] and overview["rc"] == 0
+          and overview["records"] > 0):
+        # 概览成功且解析出 GPU 记录 → present——外层 degraded（holders
+        # 失败）只丢占用细节不丢平台事实（增量票②：在场与占用未知分离），
+        # 绝不误判 no_tool 放行 CPU
         gpu_signal = "present"
-        gpu_reason = (f"检测到 NVIDIA GPU（概览 {overview['rows']} 行，"
-                      "画像降级不改变事实层结论）")
+        gpu_reason = (f"检测到 NVIDIA GPU（概览解析 {overview['records']} 条"
+                      "记录，画像降级不改变事实层结论；占用未知归租约面）")
+    elif overview["seen"] and overview["rc"] == 0:
+        # 概览成功但输出不可解析（畸形非空文本，增量票①）→ unknown
+        # ——不得因原始行数误判 present，也不得算确定性无卡
+        gpu_signal = "unknown"
+        gpu_reason = "NVIDIA 概览输出不可解析——探测失败（GPU 在场未知）"
     else:
         gpu_signal = "unknown"
         gpu_reason = (f"宿主画像不可用（state={state}）——GPU 在场未知，"

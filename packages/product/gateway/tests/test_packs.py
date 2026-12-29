@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from atlasfabric_gateway import device as device_mod
 from atlasfabric_gateway import packs
 from atlasfabric_gateway.packs import ManifestError
 
@@ -408,29 +409,71 @@ class DetectPlatformTest(unittest.TestCase):
             self.assertEqual(packs._nvidia_state(), "none")
 
     def test_detect_platform_to_admit_cpu_pack_chain(self):
-        """汇总票①真实调用链对照：detect_platform→admit——缺二进制
-        （linux-cpu）→ CPU 包 allowed；unknown → platform_unverified 拒绝。
-        （manifest 沿用 DetectPlatformTest 合成形。）"""
+        """汇总票①真实调用链对照（F4 审计修订：只换底层 runner，保留
+        host_facts/_nvidia_state/detect_platform/admit 实码）——三类对照
+        （成功空清单/工具缺失/探测失败）经实际采集至准入全链 + 探测次数
+        （每场景 nvidia-smi 恰一次：空清单短路 holders）。"""
         from unittest.mock import patch as _patch
         manifest = {"capability": "llm", "platforms": ["linux-cpu"],
                     "resources": {"peak_memory_mb": 1024},
                     "model": {"parameter_count_b": 1}}
         policy = {"max_model_parameters_b": 32,
                   "system_reserved_memory_mb": 8192}
-        with _patch("atlasfabric_gateway.packs._nvidia_state",
-                    return_value="none"):
-            plat = packs.detect_platform(os_name="linux", arch="x86_64")
-        verdict = packs.admit(manifest, policy, disk_free_mb=10 ** 6,
-                              platform=plat, total_memory_mb=16384)
+
+        def scenario_runner(overview_rc, overview_out, missing=False):
+            calls = {"nvidia": 0}
+
+            def run(argv, capture_output=True, text=True, timeout=None):
+                if argv and argv[0] == "nvidia-smi":
+                    calls["nvidia"] += 1
+                    if missing:
+                        raise FileNotFoundError("nvidia-smi")
+                    class _R:
+                        returncode = overview_rc
+                        stdout = overview_out
+                    return _R()
+                class _R:
+                    returncode = 1
+                    stdout = ""
+                return _R()
+            return run, calls
+
+        def chain(overview_rc, overview_out, missing=False):
+            run, calls = scenario_runner(overview_rc, overview_out, missing)
+            with _patch("atlasfabric_gateway.device.subprocess.run", run):
+                facts = device_mod.host_facts(platform="linux",
+                                              machine="x86_64")
+                state = packs._nvidia_state()
+                plat = packs.detect_platform(os_name="linux", arch="x86_64")
+            verdict = packs.admit(manifest, policy, disk_free_mb=10 ** 6,
+                                  platform=plat, total_memory_mb=16384)
+            return facts, state, plat, verdict, calls["nvidia"]
+
+        # 类一：成功空清单 → none → linux-cpu → CPU 包放行；探测恰 1 次
+        facts, state, plat, verdict, n = chain(0, "")
+        self.assertEqual(facts["gpu_signal"], "none")
+        self.assertEqual(state, "none")
+        self.assertEqual(plat, "linux-cpu")
         self.assertTrue(verdict["allowed"], verdict)
-        with _patch("atlasfabric_gateway.packs._nvidia_state",
-                    return_value="unknown"):
-            plat = packs.detect_platform(os_name="linux", arch="x86_64")
-        verdict = packs.admit(manifest, policy, disk_free_mb=10 ** 6,
-                              platform=plat, total_memory_mb=16384)
+        # 探测次数口径：链上 host_facts 被独立调用 3 次（本测一次+
+        # _nvidia_state 一次+detect_platform 一次），每次恰 1 探测——
+        # 4 即二次探测回归；空清单短路 holders 由单探测不变量覆盖
+        self.assertEqual(n, 3)
+        # 类二：工具缺失 → no_tool → none → linux-cpu → 放行；恰 1 次
+        facts, state, plat, verdict, n = chain(0, "", missing=True)
+        self.assertEqual(facts["gpu_signal"], "no_tool")
+        self.assertEqual(state, "none")
+        self.assertEqual(plat, "linux-cpu")
+        self.assertTrue(verdict["allowed"], verdict)
+        self.assertEqual(n, 3)   # 同口径：3 次 host_facts × 1 探测
+        # 类三：探测失败（非零）→ unknown → 平台事实不足 → 拒绝；恰 1 次
+        facts, state, plat, verdict, n = chain(1, "GPU 0: x\n")
+        self.assertEqual(facts["gpu_signal"], "unknown")
+        self.assertEqual(state, "unknown")
+        self.assertEqual(plat, "unknown")
         self.assertFalse(verdict["allowed"])
-        self.assertEqual(verdict["decision"]["reason"],
-                         "platform_unverified")
+        self.assertEqual(verdict["decision"]["reason"], "platform_unverified")
+        self.assertEqual(n, 3)
 
     def test_detect_platform_cpu_only_allowed_when_binary_missing(self):
         """CPU-only 放行负例：缺二进制宿主 detect_platform=linux-cpu

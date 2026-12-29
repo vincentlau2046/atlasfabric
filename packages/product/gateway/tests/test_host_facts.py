@@ -12,6 +12,7 @@ from unittest import mock
 
 from atlasfabric_gateway import deploy_wizard
 from atlasfabric_gateway import device as device_mod
+from atlasfabric_gateway import packs as packs_mod
 
 
 def _linux_gpu_runner(argv, capture_output=True, text=True, timeout=None):
@@ -132,6 +133,64 @@ class HostFactsProjectionTest(unittest.TestCase):
                                       runner=darwin_runner)
         self.assertEqual(calls["nvidia"], 0)
         self.assertEqual(facts["gpu_signal"], "unknown")
+
+    def test_malformed_overview_is_unknown_not_present(self):
+        """增量票 8176462286①：正向信号=概览 rc=0 且**解析成功的 GPU 记录
+        数>0**（CSV 4 字段数值纪律）——畸形非空文本（"not csv"）0 记录 →
+        unknown，不因原始行数误判 present，不恢复追加探测。"""
+        def malformed(argv, capture_output=True, text=True, timeout=None):
+            joined = " ".join(argv)
+            if "--query-gpu" in joined:
+                class _R:
+                    returncode = 0
+                    stdout = "not csv\n"
+                return _R()
+            class _R:
+                returncode = 1
+                stdout = ""
+            return _R()
+
+        facts = device_mod.host_facts(platform="linux", machine="x86_64",
+                                      runner=malformed)
+        self.assertEqual(facts["gpu_signal"], "unknown")
+        self.assertFalse(facts["gpu_present"])
+
+    def test_present_with_holders_failure_cross_consumers(self):
+        """增量票②：在场与占用未知分离——有效概览+holders 失败：
+        部署建议（deploy_options facts 注入）与包平台（_nvidia_state→
+        detect_platform）各自按同一份已验证事实呈现（present 不因外层
+        画像降级而翻转）。"""
+        from unittest.mock import patch as _patch
+
+        def runner(argv, capture_output=True, text=True, timeout=None):
+            joined = " ".join(argv)
+            if "--query-gpu" in joined:
+                class _R:
+                    returncode = 0
+                    stdout = "NVIDIA Synth, 1, 2, 0\n"
+                return _R()
+            if "--query-compute-apps" in joined:
+                raise FileNotFoundError("holders 消失（合成）")
+            class _R:
+                returncode = 1
+                stdout = ""
+            return _R()
+
+        facts = device_mod.host_facts(platform="linux", machine="x86_64",
+                                      runner=runner)
+        self.assertEqual(facts["gpu_signal"], "present")
+        # 消费端 A：部署建议（同一份事实）
+        o = deploy_wizard.deploy_options({}, os_name="linux", arch="x86_64",
+                                         facts=facts)
+        self.assertTrue(o["platform"]["nvidia"])
+        self.assertIn("检测到 NVIDIA GPU", o["platform_note"])
+        # 消费端 B：包平台（同一份事实）
+        with _patch("atlasfabric_gateway.device.host_facts",
+                    return_value=facts):
+            self.assertEqual(packs_mod._nvidia_state(), "nvidia")
+            self.assertEqual(
+                packs_mod.detect_platform(os_name="linux", arch="x86_64"),
+                "linux-nvidia")
 
     def test_missing_binary_is_no_tool_not_unknown(self):
         """分列票 8175161257①+F4 语义警示：nvidia-smi 缺失（含 PATH 不含）

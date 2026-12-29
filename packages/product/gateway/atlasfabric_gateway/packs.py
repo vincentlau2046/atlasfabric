@@ -372,13 +372,12 @@ def _nvidia_state() -> str:
     nvidia-smi -L 探测退场，行为语义见 test_packs/test_deploy_wizard）。"""
     from . import device as device_mod
     facts = device_mod.host_facts()
-    if facts["profile"].get("state") == "ok":
-        return "nvidia" if facts["gpu_present"] else "none"
-    # 确定性无卡（none=成功空清单）与工具缺失（no_tool）→ "none"
-    # （基线：CPU-only 包放行——包选择信号，不证明物理无卡、不用于资源
-    # 分配/回收）；探测失败才 "unknown"（汇总票①）
-    return "none" if facts.get("gpu_signal") in ("none", "no_tool") \
-        else "unknown"
+    # signal 驱动映射（增量票 8176462286②）：present → "nvidia"（ holders
+    # 失败不翻转平台事实——占用未知归租约/发射面）；确定性无卡（none）与
+    # 工具缺失（no_tool）→ "none"（CPU-only 包基线放行——包选择信号，不证
+    # 明物理无卡、不用于资源分配/回收）；探测失败才 "unknown"（409 面）。
+    return {"present": "nvidia", "none": "none",
+            "no_tool": "none"}.get(facts.get("gpu_signal"), "unknown")
 
 
 def detect_platform(*, os_name: str | None = None, arch: str | None = None,

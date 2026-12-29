@@ -56,7 +56,8 @@ def _darwin_native_pack_ids() -> list[str]:
 
 def deploy_options(engines: dict, *,
                    os_name: str | None = None, arch: str | None = None,
-                   host_profile: dict | None = None) -> dict:
+                   host_profile: dict | None = None,
+                   facts: dict | None = None) -> dict:
     """向导首屏选项；engines/平台参数/host_profile 注入供测试
     （默认真实探测）。
 
@@ -73,15 +74,19 @@ def deploy_options(engines: dict, *,
     if arch is None:
         arch = platform.machine().lower()
     # K02 单一事实源（本地推理 P1）：GPU 结论与画像同源——缺省走
-    # host_facts() 一次取全（画像查询即探测，独立 nvidia-smi -L 退场）；
-    # 注入画像时 nvidia 旗标从同一画像派生。has_nvidia 参数退役（0.1.70
-    # 复核票③：与画像双源并存的最后残端；HTTP 契约不变——handler 从不传参）。
-    if host_profile is None:
-        facts = device_mod.host_facts()
-        host_profile = facts["profile"]
-    has_nvidia = _gpu_present(
-        host_profile if isinstance(host_profile, dict) else {})
+    # host_facts() 一次取全（画像查询即探测，独立 nvidia-smi -L 退场）。
+    # facts 注入口（增量票 8176462286②）：部署建议按同一份已验证事实呈现
+    # ——signal=present 恒驱动旗标/note（holders 失败只丢占用细节不丢平台
+    # 事实）；host_profile 注入为 legacy 面（旗标从画像派生）。
+    if facts is None:
+        if host_profile is None:
+            facts = device_mod.host_facts()
+            host_profile = facts["profile"]
     profile = host_profile if isinstance(host_profile, dict) else {}
+    if facts is not None:
+        has_nvidia = facts.get("gpu_signal") == "present"
+    else:
+        has_nvidia = _gpu_present(profile)
     extra: dict = {}
     if os_name == "darwin":
         # P-O5-2（R-O5-8 同批收编）：屏蔽面收窄为「仅 Linux CUDA 的容器框架」
@@ -103,7 +108,7 @@ def deploy_options(engines: dict, *,
                      f"{profile['inference_budget_bytes'] // 1024 ** 3} GB")
         extra["native_packs"] = native
     else:
-        gpu = _gpu_present(profile)
+        gpu = has_nvidia
         recommended = {"llama_cpp": True, "vllm": gpu,
                        "sglang": gpu, "docker": gpu}
         if gpu:

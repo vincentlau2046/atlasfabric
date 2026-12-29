@@ -141,6 +141,7 @@ class HostAwareOptionsTest(unittest.TestCase):
         # 缺省注入路径（K02 单源）：host_profile 未传 → 调 device.host_facts()
         # 一次取全（画像+GPU 结论同源）；不恢复双探测。
         facts = {"profile": self.LINUX_GPU_PROFILE, "gpu_present": True,
+                 "gpu_signal": "present",
                  "gpu_reason": "检测到 NVIDIA GPU（合成）"}
         with patch.object(dw.device_mod, "host_facts",
                           return_value=facts) as hf:

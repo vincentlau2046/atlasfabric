@@ -90,3 +90,11 @@
 - ④Mac 票：HostFactsHttpTest 修订——Linux 场景显式固定服务端 OS/架构+画像（platform patch，任一宿主可复跑）；独立 Darwin 场景（原生文案+统一内存预算+降级零 NVIDIA 调用）；**免 mock 自证宿主真值断言**（平台=真宿主、旗标⇔画像⇔note 三面自洽）。
 - ⑤F4 语义警示落地：信号值 absent→**no_tool**；文案「按无 NVIDIA 工具链处理（不证明物理无卡；不用于资源分配）」；越权核查=零（host_leases 零引用）。
 - 七文件分列退出码全 0（host_leases 31/host_facts 18/deploy_wizard 21/deploy_wizard_http 6/device 16+2sub/packs 48/packs_http 24）；**全量网关 pytest 2030 passed/1 skipped exit=0**（731s）。待验项维持：安装预检/工作台/跨端浏览器（验收窗口）。
+
+### 增量票处置（8176462286 两阻塞 + 链测审计修订）
+
+- ①正向信号判定收紧：present 按「概览 rc=0 且**解析成功 GPU 记录数>0**」——classifying_runner 原位 CSV 4 字段数值纪律（镜像 _query_gpus：逗号切分≥4 段且 1/2/3 段可 int）逐行计数；畸形非空文本 records=0 → 新分支落 unknown（seen+rc0 但不可解析），不因原始行数误判有卡，也不算确定性无卡。
+- ②在场/占用未知分离：present 分支先于 unknown（records>0 优先），reason 尾「占用未知归租约面」；holders 失败只丢占用细节不丢平台事实。信号三句定位入台账：no_tool=不证明物理无卡、none/no_tool=不用于资源分配、占用未知归租约/发射面（Task 3 硬约束）。
+- 消费端同源：deploy_options 增 **facts 注入口**（signal=present 恒驱动旗标/note；host_profile 注入转 legacy 面从画像派生）；packs._nvidia_state 改 signal 驱动映射（present→"nvidia"，holders 失败不翻转平台事实）。跨消费端断言 test_present_with_holders_failure_cross_consumers：同 host_facts 下 deploy_options 旗标/note、packs._nvidia_state、detect_platform 三面一致。
+- 链测审计修订（F4：mock _nvidia_state 仅证后半段）：test_detect_platform_to_admit_cpu_pack_chain 改**底层 subprocess.run 注入**（device 层），host_facts/_nvidia_state/detect_platform/admit 实码全链；三类对照（成功空清单→none→linux-cpu→放行；工具缺失→no_tool→none→放行；非零→unknown→拒绝）各断言探测恰 1 次/调用，链上 host_facts 独立调用 3 次×1=3（4 即二次探测回归）。
+- 七文件分列 exit=0（host_leases 31/host_facts 20/deploy_wizard 21/deploy_wizard_http 6/device 16+2sub/packs 48/packs_http 24）；**全量网关 pytest 2032 passed/1 skipped/111 subtests exit=0**（736.88s）。待验项维持：安装预检/工作台/跨端浏览器（验收窗口）。两项核销前不接 RED-3（约束维持）。
