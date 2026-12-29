@@ -407,3 +407,16 @@
 - **测试 hash%1000 全消**（Mac②+整体层）：enumerate 唯一临时根替代 hash 派生目录名（Mac 复跑碰撞实证）。
 - 排版小疵（随点核修）：test_reconcile_alive_external_occupancy_unknown/test_resolve_row_key_mismatch 落 PendingResolutionTest 类内。
 - 验证：launch_txn 59p+device_contract 58p+host_leases 34p exit=0；全量 r44 见 pytest-full-r44.log。
+
+### R4c-a 第四头点核（整体层 8202481403 通过，仅本段）
+
+- **整体层点核通过**（78442daabb4519b44e540df75c72e43b43cb0179，直接 241p）：两处定形（reconcile alive identity 同核/单探针 False 先于数量归并）+Mac resource_key 绑定/hash 全消均独立核销，正例未误伤；技能轮无新增本段缺陷；扩大回归由整体层补同票。
+- **待 Mac 同段点核**；R4c-b/c 不自动开工（维持门控）。
+
+### R4c-a 第四头补项：UUID 卡归属核+reader 到达实证（Mac 8201542924①② 收严 + 整体层补充票 8202539842 撤回重核）
+
+- **alive 占用核保留并校验目标资源 UUID**：`_safe_occupancy_rows`（保留 {pid, uuid} 行，uuid 非空 str 形状门）替代 pids 面——resolve alive/reconcile busy 面核 holder 实际占用**声明卡**（resource_key 的 `gpu:<uuid>` 目标，`_same_uuid` 同口径）且无他卡/外部 compute 行；target 不可解析/holder 不在 compute 面/错卡/外部 PID 均 unknown。负例=两入口同 PID 错卡（卡 B vs 声明卡 A）；正例=同卡晋升/busy。
+- **reader 异常用例去假绿**：resolve/reconcile prober 异常/畸形用例改合法行内 holder 夹具+计数 spy 断言实际到达 reader（calls==1）+断言 unknown reasons 含 occupancy 不可观测+原账不变——此前无 row_holder 夹具被强 holder 门先拦（prober 调用 0，Mac 独立复现实证）。
+- **alive 正例全迁 gpu: 键形**（声明卡归属核新语义——非 gpu: 键 target 不可解析保守 unknown）：promotes/own_occupancy/expired_busy/doublecore_busy/full_verifier×2/matching_row/card_binding 统一 `_KEY/_UUID` 类常量。
+- 整体层撤回 78442 通过（补充票 8202539842）——本头覆盖其两项复现。
+- 验证：launch_txn 61p+device_contract 58p+十套件 362p+2sub exit=0；全量 r45 见 pytest-full-r45.log。

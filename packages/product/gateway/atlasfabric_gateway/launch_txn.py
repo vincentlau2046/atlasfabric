@@ -229,24 +229,29 @@ def _resolve_evidence(holder, rec):
     return evidence
 
 
-def _safe_occupancy_pids(prober):
-    """采集边界（R4c-a 修复③ 8200220493）：prober 异常/非 list/项非
-    dict/非法 pid → None（unknown，不猜不逃逸；异常不当 clear）。"""
+def _safe_occupancy_rows(prober):
+    """采集边界（R4c-a 修复③ 8200220493；Mac 第三头 8201542924① 补 uuid
+    归属）：prober 异常/非 list/项非 dict/非法 pid/uuid 非非空 str →
+    None（unknown，不猜不逃逸；异常不当 clear）。保留 {pid, uuid} 行供
+    占用面做卡归属核（同 PID 错卡不得通过）。"""
     try:
         rows = prober()
     except Exception:  # noqa: BLE001 — reader 异常=观测失败
         return None
     if not isinstance(rows, list):
         return None
-    pids = []
+    out = []
     for r in rows:
         if not isinstance(r, dict):
             return None
         pid = r.get("pid")
+        uuid = r.get("uuid")
         if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
             return None
-        pids.append(pid)
-    return pids
+        if not isinstance(uuid, str) or not uuid.strip():
+            return None
+        out.append({"pid": pid, "uuid": uuid})
+    return out
 
 
 def _safe_holder_verdict(pid, start_time, *, exists, stat_reader):
@@ -340,16 +345,34 @@ def resolve_pending(state_dir: str, *, resource_key: str, root: str,
                 return {"resolved": "unknown", "observed_at": now,
                         "reason": "holder_doublecore_not_alive",
                         "reasons": [f"holder={hv_alive!r}"]}  # 零写
-            # 整体层复核①：alive 晋升核现场归属/外部占用（不是回收，不
-            # 要求 resource.free）——自身 PID 之外的 compute 行=外部占用
-            # 拒；观测缺/空=现场证据不齐 unknown；现场 identity 同核
+            # 整体层复核①+Mac 第三头①：alive 晋升核现场归属/外部占用
+            #（不是回收，不要求 resource.free）——holder 实际占用**声明
+            # 卡**（resource_key 的 gpu:<uuid> 目标，_same_uuid 同口径）
+            # 且无他卡/外部 compute 行；观测缺/空=现场证据不齐 unknown
             if occupancy_prober is not None:
-                live_pids = _safe_occupancy_pids(occupancy_prober)
-                if not live_pids:
+                live_rows = _safe_occupancy_rows(occupancy_prober)
+                if not live_rows:
                     return {"resolved": "unknown", "observed_at": now,
                             "reason": "live_occupancy_unknown",
                             "reasons": ["live_occupancy_unobservable"]}
-                if any(p != evidence["pid"] for p in live_pids):
+                target_uuid = resource_key[len("gpu:"):] \
+                    if resource_key.startswith("gpu:") else ""
+                if not target_uuid:
+                    return {"resolved": "unknown", "observed_at": now,
+                            "reason": "live_occupancy_unknown",
+                            "reasons": ["target_uuid_unresolvable"]}
+                mine_rows = [r for r in live_rows
+                             if r["pid"] == evidence["pid"]]
+                if not mine_rows:
+                    return {"resolved": "unknown", "observed_at": now,
+                            "reason": "live_occupancy_unknown",
+                            "reasons": ["holder_not_on_compute_face"]}
+                if any(not device_contract._same_uuid(r["uuid"], target_uuid)
+                       for r in mine_rows):
+                    return {"resolved": "unknown", "observed_at": now,
+                            "reason": "live_occupancy_unknown",
+                            "reasons": ["holder_on_wrong_device"]}
+                if any(r["pid"] != evidence["pid"] for r in live_rows):
                     return {"resolved": "unknown", "observed_at": now,
                             "reason": "live_occupancy_unknown",
                             "reasons": ["external_compute_pid_present"]}
@@ -386,7 +409,9 @@ def resolve_pending(state_dir: str, *, resource_key: str, root: str,
             else:
                 hv = "unknown"          # 缺 reader=不构成回收证据
             if occupancy_prober is not None:
-                pids = _safe_occupancy_pids(occupancy_prober)
+                occ_rows = _safe_occupancy_rows(occupancy_prober)
+                pids = [r["pid"] for r in occ_rows] \
+                    if occ_rows is not None else None
                 occ = device_contract.external_occupancy_verdict(
                     {"compute_pids": pids, "managed_pids": []})
             else:
@@ -472,12 +497,19 @@ def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
             if hv_alive != "alive":
                 return {"decision": "unknown", "observed_at": now,
                         "reason": "holder_doublecore_not_alive"}
-            # 整体层复核①：reconcile alive/busy 面同源——外部 compute
-            # PID/缺现场证据 → unknown（非 busy，不构成在跑证据）
+            # 整体层复核①+Mac 第三头①：reconcile alive/busy 面同源——
+            # 声明卡归属+外部 compute 行/缺现场证据 → unknown（非 busy）
             if occupancy_prober is not None:
-                live_pids = _safe_occupancy_pids(occupancy_prober)
-                if not live_pids or any(p != evidence["pid"]
-                                        for p in live_pids):
+                live_rows = _safe_occupancy_rows(occupancy_prober)
+                target_uuid = resource_key[len("gpu:"):] \
+                    if resource_key.startswith("gpu:") else ""
+                if (not live_rows or not target_uuid
+                        or not any(r["pid"] == evidence["pid"]
+                                   and device_contract._same_uuid(
+                                       r["uuid"], target_uuid)
+                                   for r in live_rows)
+                        or any(r["pid"] != evidence["pid"]
+                               for r in live_rows)):
                     return {"decision": "unknown", "observed_at": now,
                             "reason": "live_occupancy_unknown"}
             else:
@@ -520,7 +552,9 @@ def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
             else:
                 hv = "unknown"
             if occupancy_prober is not None:
-                pids = _safe_occupancy_pids(occupancy_prober)
+                occ_rows = _safe_occupancy_rows(occupancy_prober)
+                pids = [r["pid"] for r in occ_rows] \
+                    if occ_rows is not None else None
                 occ = device_contract.external_occupancy_verdict(
                     {"compute_pids": pids, "managed_pids": []})
             else:

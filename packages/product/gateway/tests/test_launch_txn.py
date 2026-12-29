@@ -241,18 +241,17 @@ class PendingResolutionTest(_TmpDirTestCase):
         # R4c-a 修复④+复核②：alive 晋升同走双核——reader 齐+start_time
         # 一致+行内 holder 绑定在案才 lease
         s = _state(self._tmp)
-        self._seed_pending_with_row_holder(s)
-        row = launch_txn.resolve_pending(s, resource_key="k", root="/rA",
-                                         instance_id="i", generation=1,
-                                         holder={"pid": 4242, "start_time": 55.0},
-                                         liveness=lambda h: "alive",
-                                         stat_reader=lambda pid: 55.0,
-                                         exists=lambda pid: True,
-                                         occupancy_prober=lambda: [
-                                             {"pid": 4242, "uuid": "u"}],
-                                         expected_fingerprint="0123456789abcdef",
-                                         observed_identity=dict(self._OBS_ID),
-                                         clock=_CLK)
+        self._seed_pending_with_row_holder(s, key=self._KEY)
+        row = launch_txn.resolve_pending(
+            s, resource_key=self._KEY, root="/rA", instance_id="i",
+            generation=1, holder={"pid": 4242, "start_time": 55.0},
+            liveness=lambda h: "alive", stat_reader=lambda pid: 55.0,
+            exists=lambda pid: True,
+            occupancy_prober=lambda: [
+                {"pid": 4242,
+                 "uuid": "GPU-cccc0000-0000-0000-0000-00000000000c"}],
+            expected_fingerprint="0123456789abcdef",
+            observed_identity=dict(self._OBS_ID), clock=_CLK)
         self.assertEqual(row["state"], "lease", row)
         self.assertEqual(row["holder"], {"pid": 4242, "start_time": 55.0})
 
@@ -298,8 +297,11 @@ class PendingResolutionTest(_TmpDirTestCase):
         self.assertEqual(_ledger_bytes(s), before)    # 零写
         self.assertEqual(host_leases.lookup(s, "k")["state"], "pending_verify")
 
-    _OBS_ID = {"instance_id": "i", "generation": 1, "device_key": "k",
+    _OBS_ID = {"instance_id": "i", "generation": 1,
+               "device_key": "gpu:GPU-cccc0000-0000-0000-0000-00000000000c",
                "port": 1, "config_fingerprint": "0123456789abcdef"}
+    _KEY = "gpu:GPU-cccc0000-0000-0000-0000-00000000000c"
+    _UUID = "GPU-cccc0000-0000-0000-0000-00000000000c"
 
     def test_resolve_row_holder_missing_or_malformed_keeps_block(self):
         # R4c-a 复核②：行内 holder 缺失/畸形——显式证据不得单独替代账面
@@ -357,25 +359,19 @@ class PendingResolutionTest(_TmpDirTestCase):
         # R4c-a 正例（复核②迁移：有效行内 holder 为绑定基——显式与行内
         # 一致）：三证据齐 → reclaimed 删行，资源可再预留
         s = _state(self._tmp)
-        self._seed_pending_with_row_holder(s)
-        r = launch_txn.resolve_pending(s, resource_key="k", root="/rA",
-                                       instance_id="i", generation=1,
-                                       holder={"pid": 4242, "start_time": 55.0},
-                                       liveness=lambda h: "exited",
-                                       stat_reader=lambda pid: 55.0,
-                                       exists=lambda pid: False,
-                                       occupancy_prober=lambda: [],
-                                       resource_probes=[
-                                           {"source": "port_check",
-                                            "free": True},
-                                           {"source": "proc_scan",
-                                            "free": True}],
-                                       expected_fingerprint="0123456789abcdef",
-                                       observed_identity=dict(self._OBS_ID),
-                                       clock=_CLK)
+        self._seed_pending_with_row_holder(s, key=self._KEY)
+        r = launch_txn.resolve_pending(
+            s, resource_key=self._KEY, root="/rA", instance_id="i",
+            generation=1, holder={"pid": 4242, "start_time": 55.0},
+            liveness=lambda h: "exited", stat_reader=lambda pid: 55.0,
+            exists=lambda pid: False, occupancy_prober=lambda: [],
+            resource_probes=[{"source": "port_check", "free": True},
+                             {"source": "proc_scan", "free": True}],
+            expected_fingerprint="0123456789abcdef",
+            observed_identity=dict(self._OBS_ID), clock=_CLK)
         self.assertEqual(r["resolved"], "reclaimed", r)
-        self.assertIsNone(host_leases.lookup(s, "k"))
-        row = host_leases.reserve(s, root="/rA", resource_key="k",
+        self.assertIsNone(host_leases.lookup(s, self._KEY))
+        row = host_leases.reserve(s, root="/rA", resource_key=self._KEY,
                                   instance_id="i", port=1, generation=2,
                                   clock=_CLK)
         self.assertEqual(row["state"], "reserved")
@@ -401,29 +397,24 @@ class PendingResolutionTest(_TmpDirTestCase):
     def test_resolve_alive_own_occupancy_promotes(self):
         # 复核①：自身占用（compute 行恰为 holder PID）→ 可晋升
         s = _state(self._tmp)
-        self._seed_pending_with_row_holder(s)
-        r = launch_txn.resolve_pending(s, resource_key="k", root="/rA",
-                                       instance_id="i", generation=1,
-                                       holder={"pid": 4242, "start_time": 55.0},
-                                       liveness=lambda h: "alive",
-                                       stat_reader=lambda pid: 55.0,
-                                       exists=lambda pid: True,
-                                       occupancy_prober=lambda: [
-                                           {"pid": 4242, "uuid": "u"}],
-                                       clock=_CLK)
+        self._seed_pending_with_row_holder(s, key=self._KEY)
+        r = launch_txn.resolve_pending(
+            s, resource_key=self._KEY, root="/rA", instance_id="i",
+            generation=1, holder={"pid": 4242, "start_time": 55.0},
+            liveness=lambda h: "alive", stat_reader=lambda pid: 55.0,
+            exists=lambda pid: True,
+            occupancy_prober=lambda: [{"pid": 4242, "uuid": self._UUID}],
+            clock=_CLK)
         self.assertEqual(r["resolved"], "unknown")   # 缺现场 identity→unknown
         # 齐 observed_identity 后晋升
-        r = launch_txn.resolve_pending(s, resource_key="k", root="/rA",
-                                       instance_id="i", generation=1,
-                                       holder={"pid": 4242, "start_time": 55.0},
-                                       liveness=lambda h: "alive",
-                                       stat_reader=lambda pid: 55.0,
-                                       exists=lambda pid: True,
-                                       occupancy_prober=lambda: [
-                                           {"pid": 4242, "uuid": "u"}],
-                                       expected_fingerprint="0123456789abcdef",
-                                       observed_identity=dict(self._OBS_ID),
-                                       clock=_CLK)
+        r = launch_txn.resolve_pending(
+            s, resource_key=self._KEY, root="/rA", instance_id="i",
+            generation=1, holder={"pid": 4242, "start_time": 55.0},
+            liveness=lambda h: "alive", stat_reader=lambda pid: 55.0,
+            exists=lambda pid: True,
+            occupancy_prober=lambda: [{"pid": 4242, "uuid": self._UUID}],
+            expected_fingerprint="0123456789abcdef",
+            observed_identity=dict(self._OBS_ID), clock=_CLK)
         self.assertEqual(r["state"], "lease", r)   # 晋升返回 lease 行
 
     def test_resolve_alive_no_occupancy_face_unknown(self):
@@ -500,13 +491,14 @@ class PendingResolutionTest(_TmpDirTestCase):
         self.assertEqual(r["resolved"], "unknown")
         self.assertEqual(_ledger_bytes(s), before)
 
-    def _seed_pending_with_row_holder(self, s, pid=4242, st=55.0):
+    def _seed_pending_with_row_holder(self, s, pid=4242, st=55.0,
+                                      key="k"):
         # TTL 迟到 commit→pending_verify+行内 holder 白名单持久化
-        host_leases.reserve(s, root="/rA", resource_key="k",
+        host_leases.reserve(s, root="/rA", resource_key=key,
                             instance_id="i", port=1, generation=1,
                             clock=_CLK)
         with self.assertRaises(host_leases.LeaseConflict):
-            host_leases.commit(s, root="/rA", resource_key="k",
+            host_leases.commit(s, root="/rA", resource_key=key,
                                instance_id="i", generation=1,
                                holder={"pid": pid, "start_time": st},
                                clock=lambda: 2000.0)
@@ -579,21 +571,93 @@ class PendingResolutionTest(_TmpDirTestCase):
         # 组合正例：显式=行内（PID/start_time 一致）+资源齐+identity 现核
         # → reclaimed（绑定成立不误伤）
         s = _state(self._tmp)
-        self._seed_pending_with_row_holder(s)
-        r = launch_txn.resolve_pending(s, resource_key="k", root="/rA",
-                                       instance_id="i", generation=1,
-                                       holder={"pid": 4242, "start_time": 55.0},
-                                       liveness=lambda h: "exited",
-                                       stat_reader=lambda pid: 55.0,
-                                       exists=lambda pid: False,
-                                       occupancy_prober=lambda: [],
-                                       resource_probes=[
-                                           {"source": "a", "free": True},
-                                           {"source": "b", "free": True}],
-                                       expected_fingerprint="0123456789abcdef",
-                                       observed_identity=dict(self._OBS_ID),
-                                       clock=_CLK)
+        self._seed_pending_with_row_holder(s, key=self._KEY)
+        r = launch_txn.resolve_pending(
+            s, resource_key=self._KEY, root="/rA", instance_id="i",
+            generation=1, holder={"pid": 4242, "start_time": 55.0},
+            liveness=lambda h: "exited", stat_reader=lambda pid: 55.0,
+            exists=lambda pid: False, occupancy_prober=lambda: [],
+            resource_probes=[{"source": "a", "free": True},
+                             {"source": "b", "free": True}],
+            expected_fingerprint="0123456789abcdef",
+            observed_identity=dict(self._OBS_ID), clock=_CLK)
         self.assertEqual(r["resolved"], "reclaimed", r)
+
+    def test_alive_occupancy_uuid_card_binding(self):
+        # Mac 第三头①：alive 占用核保留并校验目标资源 UUID——同 PID 错卡
+        # （holder 实际在卡 B、identity 目标卡 A）不得 lease/busy；同卡过
+        _GPU_A = "GPU-aaaa0000-0000-0000-0000-00000000000a"
+        _GPU_B = "GPU-bbbb0000-0000-0000-0000-00000000000b"
+
+        def _seed(s, key):
+            host_leases.reserve(s, root="/rA", resource_key=key,
+                                instance_id="i", port=1, generation=1,
+                                clock=_CLK)
+            with self.assertRaises(host_leases.LeaseConflict):
+                host_leases.commit(s, root="/rA", resource_key=key,
+                                   instance_id="i", generation=1,
+                                   holder={"pid": 4242, "start_time": 55.0},
+                                   clock=lambda: 2000.0)
+
+        obs = {"instance_id": "i", "generation": 1, "port": 1,
+               "config_fingerprint": "0123456789abcdef"}
+        for entry in ("resolve", "reconcile"):
+            # 同 PID 错卡 → 拒
+            s = _state(self._tmp + f"/card-{entry}-wrong")
+            _seed(s, f"gpu:{_GPU_A}")
+            obs_wrong = {**obs, "device_key": f"gpu:{_GPU_A}"}
+            if entry == "resolve":
+                r = launch_txn.resolve_pending(
+                    s, resource_key=f"gpu:{_GPU_A}", root="/rA",
+                    instance_id="i", generation=1,
+                    holder={"pid": 4242, "start_time": 55.0},
+                    liveness=lambda h: "alive",
+                    stat_reader=lambda pid: 55.0, exists=lambda pid: True,
+                    occupancy_prober=lambda: [{"pid": 4242,
+                                               "uuid": _GPU_B}],
+                    expected_fingerprint="0123456789abcdef",
+                    observed_identity=obs_wrong, clock=_CLK)
+                self.assertEqual(r["resolved"], "unknown", entry)
+            else:
+                r = launch_txn.reconcile_pending(
+                    s, f"gpu:{_GPU_A}",
+                    holder={"pid": 4242, "start_time": 55.0},
+                    liveness=lambda h: "alive",
+                    stat_reader=lambda pid: 55.0, exists=lambda pid: True,
+                    occupancy_prober=lambda: [{"pid": 4242,
+                                               "uuid": _GPU_B}],
+                    expected_fingerprint="0123456789abcdef",
+                    observed_identity=obs_wrong,
+                    clock=lambda: 2000.0)
+                self.assertEqual(r["decision"], "unknown", entry)
+            # 同卡 → 通过占用面（resolve 晋升/reconcile busy）
+            s = _state(self._tmp + f"/card-{entry}-right")
+            _seed(s, f"gpu:{_GPU_A}")
+            obs_right = {**obs, "device_key": f"gpu:{_GPU_A}"}
+            if entry == "resolve":
+                r = launch_txn.resolve_pending(
+                    s, resource_key=f"gpu:{_GPU_A}", root="/rA",
+                    instance_id="i", generation=1,
+                    holder={"pid": 4242, "start_time": 55.0},
+                    liveness=lambda h: "alive",
+                    stat_reader=lambda pid: 55.0, exists=lambda pid: True,
+                    occupancy_prober=lambda: [{"pid": 4242,
+                                               "uuid": _GPU_A}],
+                    expected_fingerprint="0123456789abcdef",
+                    observed_identity=obs_right, clock=_CLK)
+                self.assertEqual(r["state"], "lease", entry)
+            else:
+                r = launch_txn.reconcile_pending(
+                    s, f"gpu:{_GPU_A}",
+                    holder={"pid": 4242, "start_time": 55.0},
+                    liveness=lambda h: "alive",
+                    stat_reader=lambda pid: 55.0, exists=lambda pid: True,
+                    occupancy_prober=lambda: [{"pid": 4242,
+                                               "uuid": _GPU_A}],
+                    expected_fingerprint="0123456789abcdef",
+                    observed_identity=obs_right,
+                    clock=lambda: 2000.0)
+                self.assertEqual(r["decision"], "busy", entry)
 
     def test_resolve_row_key_mismatch_refused_zero_write(self):
         # Mac 8201542924①：持锁读取后核原行 rec.resource_key 与查找键
@@ -646,18 +710,8 @@ class PendingResolutionTest(_TmpDirTestCase):
         self.assertEqual(_ledger_bytes(s), before)
 
     def test_resolve_prober_crash_and_malformed_keeps_block(self):
-        # R4c-a 修复③：prober 异常/畸形项统一 unknown 零写（不逃逸不当 clear）
-        s = _state(self._tmp)
-        self._seed_pending(s)
-        base = dict(resource_key="k", root="/rA", instance_id="i",
-                    generation=1,
-                    holder={"pid": 4242, "start_time": 55.0},
-                    liveness=lambda h: "exited",
-                    stat_reader=lambda pid: 55.0, exists=lambda pid: False,
-                    resource_probes=[{"source": "a", "free": True},
-                                     {"source": "b", "free": True}],
-                    expected_fingerprint="0123456789abcdef",
-                    observed_identity=dict(self._OBS_ID), clock=_CLK)
+        # R4c-a 修复③+Mac 第三头②：prober 异常/畸形统一 unknown 零写——
+        # 合法行内 holder 夹具+spy 断言实际到达 reader（非 holder 门先拦）
         for i, prober in enumerate((lambda: [None], lambda: "not-a-list",
                                     lambda: [{"pid": "x", "uuid": "u"}],
                                     lambda: (_ for _ in ()).throw(
@@ -665,10 +719,28 @@ class PendingResolutionTest(_TmpDirTestCase):
                                     lambda: (_ for _ in ()).throw(
                                         RuntimeError("bad")))):
             s2 = _state(self._tmp + f"/probe-{i}")
-            self._seed_pending(s2)
+            self._seed_pending_with_row_holder(s2)
             before = _ledger_bytes(s2)
-            r = launch_txn.resolve_pending(s2, occupancy_prober=prober, **base)
+            calls = {"n": 0}
+
+            def counting_prober(_p=prober):
+                calls["n"] += 1
+                return _p()
+
+            r = launch_txn.resolve_pending(
+                s2, resource_key="k", root="/rA", instance_id="i",
+                generation=1, holder={"pid": 4242, "start_time": 55.0},
+                liveness=lambda h: "exited",
+                stat_reader=lambda pid: 55.0, exists=lambda pid: False,
+                occupancy_prober=counting_prober,
+                resource_probes=[{"source": "a", "free": True},
+                                 {"source": "b", "free": True}],
+                expected_fingerprint="0123456789abcdef",
+                observed_identity=dict(self._OBS_ID), clock=_CLK)
+            self.assertEqual(calls["n"], 1, prober)      # 实际到达 reader
             self.assertEqual(r["resolved"], "unknown", prober)
+            self.assertTrue(any("occupancy" in x
+                                for x in r.get("reasons", [])), r)
             self.assertEqual(_ledger_bytes(s2), before)
 
     def test_resolve_liveness_exited_but_holder_doublecore_unknown(self):
@@ -742,13 +814,15 @@ class ReconcilePendingTest(_TmpDirTestCase):
     def test_expired_reserved_alive_busy_zero_write(self):
         # R4c-a 修复④：alive/busy 面同源——双核一致才 busy（reader 齐）
         s = _state(self._tmp)
-        self._seed_expired_reserved(s)
+        host_leases.reserve(s, root="/rA", resource_key=self._KEY,
+                            instance_id="i", port=1, generation=1,
+                            clock=_CLK)
         before = _ledger_bytes(s)
         r = launch_txn.reconcile_pending(
-            s, "k", holder={"pid": 4242, "start_time": 1.0},
+            s, self._KEY, holder={"pid": 4242, "start_time": 1.0},
             liveness=lambda h: "alive",
             stat_reader=lambda pid: 1.0, exists=lambda pid: True,
-            occupancy_prober=lambda: [{"pid": 4242, "uuid": "u"}],
+            occupancy_prober=lambda: [{"pid": 4242, "uuid": self._UUID}],
             expected_fingerprint="0123456789abcdef",
             observed_identity=dict(self._OBS_ID),
             clock=lambda: 2000.0)
@@ -778,23 +852,26 @@ class ReconcilePendingTest(_TmpDirTestCase):
         self.assertEqual(_ledger_bytes(s), before)
         self.assertEqual(host_leases.lookup(s, "k")["state"], "reserved")
 
-    _OBS_ID = {"instance_id": "i", "generation": 1, "device_key": "k",
+    _OBS_ID = {"instance_id": "i", "generation": 1,
+               "device_key": "gpu:GPU-cccc0000-0000-0000-0000-00000000000c",
                "port": 1, "config_fingerprint": "0123456789abcdef"}
+    _KEY = "gpu:GPU-cccc0000-0000-0000-0000-00000000000c"
+    _UUID = "GPU-cccc0000-0000-0000-0000-00000000000c"
 
     def test_expired_reserved_full_verifier_reclaims(self):
         # R4c-a 正例（复核②迁移：行内 holder 在案为绑定基）：三证据齐+
         # identity 现核 → reclaimed
         s = _state(self._tmp)
-        host_leases.reserve(s, root="/rA", resource_key="k",
+        host_leases.reserve(s, root="/rA", resource_key=self._KEY,
                             instance_id="i", port=1, generation=1,
                             clock=_CLK)
         with self.assertRaises(host_leases.LeaseConflict):
-            host_leases.commit(s, root="/rA", resource_key="k",
+            host_leases.commit(s, root="/rA", resource_key=self._KEY,
                                instance_id="i", generation=1,
                                holder={"pid": 4242, "start_time": 1.0},
                                clock=lambda: 2000.0)   # TTL→pending+holder
         r = launch_txn.reconcile_pending(
-            s, "k", holder={"pid": 4242, "start_time": 1.0},
+            s, self._KEY, holder={"pid": 4242, "start_time": 1.0},
             liveness=lambda h: "exited",
             stat_reader=lambda pid: 1.0, exists=lambda pid: False,
             occupancy_prober=lambda: [],
@@ -804,8 +881,8 @@ class ReconcilePendingTest(_TmpDirTestCase):
             observed_identity=dict(self._OBS_ID),
             clock=lambda: 2000.0)
         self.assertEqual(r["decision"], "reclaimed", r)
-        self.assertIsNone(host_leases.lookup(s, "k"))
-        row = host_leases.reserve(s, root="/rA", resource_key="k",
+        self.assertIsNone(host_leases.lookup(s, self._KEY))
+        row = host_leases.reserve(s, root="/rA", resource_key=self._KEY,
                                   instance_id="i", port=1, generation=2,
                                   clock=_CLK)
         self.assertEqual(row["state"], "reserved")
@@ -827,23 +904,38 @@ class ReconcilePendingTest(_TmpDirTestCase):
         self.assertEqual(_ledger_bytes(s), before)
 
     def test_reconcile_prober_crash_and_malformed_keeps(self):
-        # R4c-a 修复③：reconcile reader 边界统一 unknown 零写
+        # R4c-a 修复③+Mac 第三头②：reconcile reader 边界——row holder
+        # 夹具+spy 到达断言（unknown reason=occupancy 不可观测，原账不变）
         for i, prober in enumerate((lambda: [None],
                                     lambda: (_ for _ in ()).throw(
                                         RuntimeError("bad")))):
             s = _state(self._tmp + f"/r-{i}")
-            self._seed_expired_reserved(s)
+            host_leases.reserve(s, root="/rA", resource_key="k",
+                                instance_id="i", port=1, generation=1,
+                                clock=_CLK)
+            with self.assertRaises(host_leases.LeaseConflict):
+                host_leases.commit(s, root="/rA", resource_key="k",
+                                   instance_id="i", generation=1,
+                                   holder={"pid": 4242, "start_time": 1.0},
+                                   clock=lambda: 2000.0)  # TTL→pending+holder
             before = _ledger_bytes(s)
+            calls = {"n": 0}
+
+            def counting_prober(_p=prober):
+                calls["n"] += 1
+                return _p()
+
             r = launch_txn.reconcile_pending(
                 s, "k", holder={"pid": 4242, "start_time": 1.0},
                 liveness=lambda h: "exited",
                 stat_reader=lambda pid: 1.0, exists=lambda pid: False,
-                occupancy_prober=prober,
+                occupancy_prober=counting_prober,
                 resource_probes=[{"source": "a", "free": True},
                                  {"source": "b", "free": True}],
                 observed_identity=dict(self._OBS_ID),
                 expected_fingerprint="0123456789abcdef",
                 clock=lambda: 2000.0)
+            self.assertEqual(calls["n"], 1, prober)      # 实际到达 reader
             self.assertEqual(r["decision"], "unknown", prober)
             self.assertEqual(_ledger_bytes(s), before)
 
@@ -864,13 +956,15 @@ class ReconcilePendingTest(_TmpDirTestCase):
     def test_reconcile_alive_doublecore_match_busy(self):
         # R4c-a 修复④+复核①：reconcile 双核一致+现场 identity match → busy
         s = _state(self._tmp)
-        self._seed_expired_reserved(s)
+        host_leases.reserve(s, root="/rA", resource_key=self._KEY,
+                            instance_id="i", port=1, generation=1,
+                            clock=_CLK)
         before = _ledger_bytes(s)
         r = launch_txn.reconcile_pending(
-            s, "k", holder={"pid": 4242, "start_time": 1.0},
+            s, self._KEY, holder={"pid": 4242, "start_time": 1.0},
             liveness=lambda h: "alive",
             stat_reader=lambda pid: 1.0, exists=lambda pid: True,
-            occupancy_prober=lambda: [{"pid": 4242, "uuid": "u"}],
+            occupancy_prober=lambda: [{"pid": 4242, "uuid": self._UUID}],
             expected_fingerprint="0123456789abcdef",
             observed_identity=dict(self._OBS_ID),
             clock=lambda: 2000.0)
