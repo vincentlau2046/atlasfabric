@@ -219,3 +219,19 @@
 - 全量 r25（最终树）见 `.superpowers/sdd/plan/pytest-full-r25.log`。
 
 - **F4 裁定并入（8187854506）**：Mac 三红根因未证——合成 reader 夹具回退（猜测性修改不推），仅保留实证项：平台钉定（契约 13 调用点全显式 platform）、CommitConflict 分流、补充票三项+nit④、混行裁决。已请 Mac 提供三红完整 traceback/桩 argv/环境/存活观测/复跑命令（#256 comment-8187854506），证据到位后先根因定位再修，不用 skip。not-masked 用例重框为独立 wiring 属性（缺省 stat_reader=生产契约函数）。全量 r26（最终树）见 `.superpowers/sdd/plan/pytest-full-r26.log`（r25 含猜测性修改作废）。
+
+### R4b 段收口（整体层段票通过 8188375512）
+
+- **整体层通过**：覆盖 22455fb（独立八套件 283p）——混行裁决/CommitConflict 分流/log OSError→LaunchNotStarted/_reconcile_docker 统一判定/wizard 回退/平台钉定/静态两零（release_lease 0 提及、allow_reclaim=True 生产零字面）全核销；**同意进入 R4c 段**。
+- Mac 三红（_capture_popen env 判据疑混入 lsof）按 F4 8188270170 待探针证据另轮，本席不作猜测裁决；test_launch_wiring 头注释旧文案随 Mac 根因轮清。
+- R4c 送审要求（整体层预告）：完整回收 verifier+生产零 allow_reclaim 字面+旧入口归一+真机分端证据。
+- **R4c 开工门待齐**：整体层 ✓；Mac 同头段票未给（Mac 压三红+探针）——待三红修复+Mac 同头复验+Mac 段票后开段，不提前。
+
+### R4c 设计稿 v1（F4 授权设计阶段；实现等双席设计票+CI/Mac 同头门）
+
+- 送审件：`docs/sdd/local-inference-phase-one/r4c-design.md`——分段 R4c-a（verifier 契约层）/R4c-b（旧入口归一接线）/R4c-c（Mac 统一内存域机制面）+真机证据另窗；与 Mac 三红取证分开提交/票。
+- 同源 reader 贯穿：stat/occupancy/budget 三注入面 launch 记录与 resolve/reconcile 共用（resolve/reconcile 增显式 kwargs，缺省 None=verifier 降 unknown 保留——失败关闭）。
+- 回收=holder exited(双核)∧resource clear(≥2 探针)∧identity match 三者同时成立；pending_verify/pending_reclaim 为运营可见阻断态非删除队列；旧 resolve exited 单证据删行替换为双证据（API 形不变语义收紧，CHANGELOG 登记）。
+- 旧入口矩阵九格（stop/sleep/wake/uninstall worker/converge/reconcile 进程+docker/adopt/idle reaper）同一 verifier；adopt 恒拒候补请整体层确认；静态 allow_reclaim=True 生产零字面入 CI 门。
+- Mac M02：统一内存域键+预算账本（峰值/系统保留/实际预算；域级互斥=单 lease 行自然互斥；预算未知拒发射）；darwin 声明形（domain 显式声明 vs 自动入域）与 darwin 现场证据最低充分集**请双席/Mac 票确认**。
+- 断链残留处置：verifier 为唯一删行面；孤儿记录默认保留+orphan_record 可见不静默。
