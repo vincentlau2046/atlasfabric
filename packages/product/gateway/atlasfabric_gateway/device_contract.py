@@ -27,31 +27,60 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
+import time
 
 from .host_leases import _legal_timevalue
 
 UNIFIED_MEMORY_DOMAIN = "darwin-unified-memory"
+_DEVICE_UUID_RE = None  # lazy：re 编译一次
+
+
+def is_valid_device_uuid(u) -> bool:
+    """声明 UUID 语法白名单（R4b 票④）：NVIDIA canonical 形
+    ``GPU-<8-4-4-4-12 hex>``；代词（all/void）与裸序号一概非法——
+    越宽的声明面=越宽的独占租约面，fail-closed。"""
+    global _DEVICE_UUID_RE
+    if not (isinstance(u, str) and u):
+        return False
+    if _DEVICE_UUID_RE is None:
+        import re
+        _DEVICE_UUID_RE = re.compile(
+            r"^GPU-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"
+            r"-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+    return _DEVICE_UUID_RE.fullmatch(u) is not None
 _PID_MAX = 4194304
 
-__all__ = ["UNIFIED_MEMORY_DOMAIN", "spec_device_key", "selector_value", "binding_verdict",
+__all__ = ["UNIFIED_MEMORY_DOMAIN", "is_valid_device_uuid", "spec_device_key", "selector_value", "binding_verdict",
            "binding_in_launch", "external_occupancy_verdict", "stat_start_time",
            "holder_verdict", "container_verdict", "resource_available_verdict",
            "reclaim_verdict", "default_reclaim_guard"]
 
 
-def spec_device_key(spec, *, runner=None) -> dict:
+def spec_device_key(spec, *, runner=None, platform=None) -> dict:
     """spec 设备声明 → 资源键（失败关闭）。返回 {"key", "reason",
     "normalized"}——normalized 含规范化 selector 类型与值（R4b 接线时随
-    实例身份落账、进指纹）。无声明 → key=None（**不得默认首卡**）。"""
+    实例身份落账、进指纹）。无声明 → key=None（**不得默认首卡**）。
+    platform 缺省取 sys.platform；darwin 上 uuid/index 声明显式 unsupported
+    （Mac 票 8184409413：P1 受管发射 selector 仅服务 Linux CUDA，Mac 支=
+    统一内存单一资源域，独立段接线；engines 白名单消费面据此拒发射，
+    不落 legacy、不宣称 Mac 受管发射已通）。"""
     runner = runner if runner is not None else subprocess.run
+    platform = platform if platform is not None else sys.platform
     dev = spec.get("device") if isinstance(spec, dict) else None
     if not isinstance(dev, dict) or not dev:
         return {"key": None, "reason": "no_device_declaration",
                 "normalized": None}
+    if platform == "darwin":
+        # Mac 票 8184409413：uuid/index selector 仅服务 Linux CUDA；darwin
+        # 声明 unsupported 失败关闭（engines 消费面拒发射，不落 legacy）
+        return {"key": None, "reason": "device_selector_unsupported_on_darwin",
+                "normalized": None}
     uuid_ = dev.get("uuid")
     if uuid_ is not None:
-        # uuid 直声明（与 index 分开解析）
-        if not (isinstance(uuid_, str) and uuid_.strip()):
+        # uuid 直声明（与 index 分开解析）；语法白名单+代词独立拒绝
+        # （R4b 票④：CUDA_VISIBLE_DEVICES=all 可把整宿主 GPU 绑进一份租约）
+        if not (isinstance(uuid_, str) and is_valid_device_uuid(uuid_.strip())):
             return {"key": None, "reason": "malformed_declaration",
                     "normalized": None}
         u = uuid_.strip()
@@ -94,6 +123,11 @@ def spec_device_key(spec, *, runner=None) -> dict:
         return {"key": None, "reason": "index_unresolved",
                 "normalized": None}
     u = matches[0]
+    # F4 R4b 增补：index 查询返回的 UUID 与直声明同白名单——非 canonical
+    # 形（如 MIG 标识）不入键，失败关闭
+    if not is_valid_device_uuid(u):
+        return {"key": None, "reason": "index_unresolved",
+                "normalized": None}
     return {"key": f"gpu:{u}", "reason": "declared_index_resolved",
             "normalized": {"selector": "index", "uuid": u,
                            "declared_index": idx}}
@@ -183,11 +217,52 @@ def binding_in_launch(argv, env, key) -> bool:
     return binding_verdict(argv, env, key)["binding"] == "bound"
 
 
-def stat_start_time(pid):
-    """Linux /proc/<pid>/stat 字段 22（starttime，clock ticks → 秒）；
-    不可读/非 Linux → None（unknown 不猜）。R4b 发射链 holder 证据采集面
-    （生产缺省；测试/异平台注入）。"""
-    return _default_stat_start_time(pid)
+def stat_start_time(pid, *, platform=None, runner=None):
+    """进程实例启动时间（holder 双核证据源，单一事实源）：
+    Linux —— /proc/<pid>/stat 字段 22（starttime，clock ticks → 秒）；
+    darwin —— `ps -p <pid> -o lstart=`（本地墙钟 → epoch 秒；Mac 票
+    8184409413 阻塞①，测试注入 runner/platform 不依赖真机）。
+    不可读/畸形/其他平台 → None（unknown 不猜）。发射记账与 holder
+    核验/resolve/reconcile 共用本源；秒级精度平台差在 R4c verifier 以
+    argv/身份复核补偿。"""
+    # PID 形白名单先行（Mac 票 8185168657，复用 holder 形）：非 bool int
+    # ∈ [1, _PID_MAX]——bool/非 int/越界一律 None 且采集面零调用
+    #（int(True)=1 会变 `ps -p 1` 探测 init）
+    if (not isinstance(pid, int) or isinstance(pid, bool)
+            or not 1 <= pid <= _PID_MAX):
+        return None
+    platform = platform if platform is not None else sys.platform
+    if platform.startswith("linux"):
+        return _default_stat_start_time(pid)
+    if platform == "darwin":
+        runner = runner if runner is not None else subprocess.run
+        try:
+            # PID 形 + 显式列形 + LC_ALL=C（整体层 8185042524：lstart 文本
+            # 格式随 locale 漂移会打断 strptime——C 固定列式）
+            proc = runner(["ps", "-p", str(int(pid)), "-o", "lstart="],
+                          capture_output=True, text=True, timeout=5,
+                          env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                               "LC_ALL": "C"})
+            out = (getattr(proc, "stdout", "") or "").strip()
+            if getattr(proc, "returncode", None) != 0 or not out:
+                return None
+            return time.mktime(
+                time.strptime(" ".join(out.split()),
+                              "%a %b %d %H:%M:%S %Y"))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+    return None
+
+
+def _parse_proc_stat(text, clk):
+    """/proc/<pid>/stat 字段 22 解析（纯函数，可测）：comm 含空格/括号时
+    rpartition(')') 后取 starttime；clk<=0/畸形 → None。"""
+    try:
+        fields = text.rpartition(")")[2].split()
+        ticks = int(fields[19])          # 字段 22（1 基）去掉 pid/comm 后
+        return ticks / clk if clk > 0 else None
+    except (IndexError, ValueError, TypeError):
+        return None
 
 
 def external_occupancy_verdict(evidence) -> str:
@@ -232,19 +307,14 @@ def _default_exists(pid) -> bool | None:
 
 def _default_stat_start_time(pid):
     """Linux /proc/<pid>/stat 字段 22（starttime，clock ticks → 秒）；
-    不可读/非 Linux → None（unknown，不猜测）。"""
+    不可读 → None（unknown，不猜测）。"""
     try:
         with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
             text = f.read()
+        clk = os.sysconf("SC_CLK_TCK")
     except (OSError, ValueError):
         return None
-    try:
-        fields = text.rpartition(")")[2].split()
-        ticks = int(fields[19])          # 字段 22（1 基）去掉 pid/comm 后
-        clk = os.sysconf("SC_CLK_TCK")
-        return ticks / clk if clk > 0 else None
-    except (IndexError, ValueError, OSError):
-        return None
+    return _parse_proc_stat(text, clk)
 
 
 def holder_verdict(pid, start_time, *, exists=None, stat_reader=None) -> str:

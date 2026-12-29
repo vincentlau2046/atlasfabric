@@ -284,8 +284,7 @@ def converge_orphan_uninstalls(root: Path, mgr) -> list[str]:
                 plan.append((pid, rec, "failed", None))  # 声明保留（不 pop）
                 continue
             if es is not None:
-                entry = mgr.store.read()["engines"].get(pid) or {}
-                if entry.get("device_key"):
+                if mgr.is_managed_object(pid):
                     # R4b 停止条件票：受管对象不经旧卸载收敛破坏性路径——
                     # 声明/账本/租约保留（统一 pending_reclaim），R4c 处置
                     from .engines import PENDING_RECLAIM_CODE

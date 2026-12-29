@@ -30,12 +30,15 @@ class SpecDeviceKeyTest(_Base):
             calls.append(argv)
             raise AssertionError("uuid 直声明不得探测")
 
-        r = dc.spec_device_key({"device": {"uuid": "GPU-aaaa-1111"}},
-                               runner=run)
-        self.assertEqual(r, {"key": "gpu:GPU-aaaa-1111",
-                             "reason": "declared_uuid",
-                             "normalized": {"selector": "uuid",
-                                            "uuid": "GPU-aaaa-1111"}})
+        r = dc.spec_device_key(
+            {"device": {"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"}},
+            runner=run)
+        self.assertEqual(
+            r, {"key": "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01",
+                "reason": "declared_uuid",
+                "normalized": {"selector": "uuid",
+                               "uuid": "GPU-12345678-abcd-ef01-2345-"
+                                       "6789abcdef01"}})
         self.assertEqual(calls, [])
 
     def test_index_declaration_resolves_via_single_probe(self):
@@ -45,15 +48,18 @@ class SpecDeviceKeyTest(_Base):
             calls.append(list(argv))
             class _R:
                 returncode = 0
-                stdout = "0, GPU-zero\n1, GPU-one\n"
+                stdout = ("0, GPU-12345678-abcd-ef01-2345-6789abcdef01\n"
+                          "1, GPU-22345678-abcd-ef01-2345-6789abcdef02\n")
             return _R()
 
         r = dc.spec_device_key({"device": {"index": 1}}, runner=run)
-        self.assertEqual(r, {"key": "gpu:GPU-one",
-                             "reason": "declared_index_resolved",
-                             "normalized": {"selector": "index",
-                                            "uuid": "GPU-one",
-                                            "declared_index": 1}})
+        self.assertEqual(
+            r, {"key": "gpu:GPU-22345678-abcd-ef01-2345-6789abcdef02",
+                "reason": "declared_index_resolved",
+                "normalized": {
+                    "selector": "index",
+                    "uuid": "GPU-22345678-abcd-ef01-2345-6789abcdef02",
+                    "declared_index": 1}})
         self.assertEqual(len(calls), 1)
         self.assertIn("--query-gpu=index,uuid", calls[0])
         self.assertIn("--format=csv,noheader", calls[0])
@@ -63,7 +69,9 @@ class SpecDeviceKeyTest(_Base):
         def run(argv, **kw):
             class _R:
                 returncode = 0
-                stdout = "0, GPU-a\n1, GPU-b\n1, GPU-c\n"
+                stdout = ("0, GPU-12345678-abcd-ef01-2345-6789abcdef01\n"
+                          "1, GPU-22345678-abcd-ef01-2345-6789abcdef02\n"
+                          "1, GPU-32345678-abcd-ef01-2345-6789abcdef03\n")
             return _R()
 
         r = dc.spec_device_key({"device": {"index": 1}}, runner=run)
@@ -81,6 +89,65 @@ class SpecDeviceKeyTest(_Base):
         self.assertIsNone(r["key"])
         self.assertEqual(r["reason"], "index_unresolved")
 
+    def test_index_resolved_uuid_must_pass_same_whitelist(self):
+        # F4 R4b 增补：index 查询返回的 UUID 走同一白名单——nvidia-smi 返回
+        # 非 canonical 形（如 MIG 标识）不得入键，失败关闭拒发射
+        def run(argv, **kw):
+            class _R:
+                returncode = 0
+                stdout = ("1, MIG-GPU-12345678-abcd-ef01-2345-"
+                          "6789abcdef01/1/0\n")
+            return _R()
+
+        r = dc.spec_device_key({"device": {"index": 1}}, runner=run)
+        self.assertIsNone(r["key"])
+        self.assertEqual(r["reason"], "index_unresolved")
+
+    def test_uuid_declaration_pronoun_and_noncanonical_rejected(self):
+        # 票④负例矩阵：代词（all/0/void）与非 canonical 形均 malformed——
+        # CUDA_VISIBLE_DEVICES=all 可把整宿主 GPU 绑进一份租约
+        for bad in ("all", "0", "void", "GPU-aaaa-1111",
+                    "MIG-GPU-12345678-abcd-ef01-2345-6789abcdef01/1/0",
+                    "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01",
+                    "GPU-12345678-abcd-ef01-2345"):
+            r = dc.spec_device_key({"device": {"uuid": bad}})
+            self.assertIsNone(r["key"], bad)
+            self.assertEqual(r["reason"], "malformed_declaration", bad)
+
+    def test_uuid_declaration_canonical_forms_accepted(self):
+        # 白名单正例：canonical 8-4-4-4-12 hex、大小写 hex、首尾空白容忍
+        for good in ("GPU-12345678-abcd-ef01-2345-6789abcdef01",
+                     "GPU-ABCDEF01-2345-5678-9ABC-DEF012345678",
+                     "  GPU-12345678-abcd-ef01-2345-6789abcdef01  "):
+            r = dc.spec_device_key({"device": {"uuid": good}})
+            self.assertEqual(r["reason"], "declared_uuid", good)
+            self.assertEqual(r["key"], "gpu:" + good.strip(), good)
+
+    def test_darwin_device_declaration_unsupported(self):
+        # Mac 票 8184409413：darwin 上 uuid/index 声明不进受管链——显式
+        # unsupported 失败关闭（白名单/探测之前），不宣称 Mac 受管发射已通；
+        # engines 白名单消费面将该 reason 拒发射（不落 legacy）
+        for decl in ({"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"},
+                     {"index": 0}):
+            r = dc.spec_device_key({"device": decl}, platform="darwin")
+            self.assertIsNone(r["key"], decl)
+            self.assertEqual(r["reason"],
+                             "device_selector_unsupported_on_darwin", decl)
+            self.assertIsNone(r["normalized"], decl)
+
+    def test_darwin_no_declaration_legacy_unchanged(self):
+        # 无声明 legacy 逐字不变（darwin 同）：零探测、no_device_declaration
+        calls = []
+
+        def run(argv, **kw):
+            calls.append(argv)
+            raise AssertionError("无声明不得探测")
+
+        r = dc.spec_device_key({"type": "vllm"}, runner=run,
+                               platform="darwin")
+        self.assertEqual(r["reason"], "no_device_declaration")
+        self.assertEqual(calls, [])
+
     def test_no_declaration_must_not_default_first_card(self):
         # 首卡反例（F4：首卡 RED 保留为「不得默认」负例）——GPU 宿主上无声明
         # 不得自动选卡：探测零发起、键 None
@@ -90,7 +157,7 @@ class SpecDeviceKeyTest(_Base):
             calls.append(argv)
             class _R:
                 returncode = 0
-                stdout = "0, GPU-zero\n"
+                stdout = ("0, GPU-12345678-abcd-ef01-2345-6789abcdef01\n")
             return _R()
 
         r = dc.spec_device_key({"type": "vllm"}, runner=run)
@@ -114,13 +181,13 @@ class SpecDeviceKeyTest(_Base):
         def run_a(argv, **kw):
             class _R:
                 returncode = 0
-                stdout = "1, GPU-one\n"
+                stdout = "1, GPU-12345678-abcd-ef01-2345-6789abcdef01\n"
             return _R()
 
         def run_b(argv, **kw):
             class _R:
                 returncode = 0
-                stdout = "1, GPU-other\n"
+                stdout = "1, GPU-22345678-abcd-ef01-2345-6789abcdef02\n"
             return _R()
 
         na = dc.spec_device_key(base, runner=run_a)["normalized"]
@@ -132,6 +199,121 @@ class SpecDeviceKeyTest(_Base):
     def test_unified_memory_domain_constant(self):
         # darwin 单一资源域固定键（R4b 发射接线消费）
         self.assertEqual(dc.UNIFIED_MEMORY_DOMAIN, "darwin-unified-memory")
+
+
+class StatStartTimeTest(_Base):
+    """Mac 票 8184409413 阻塞①：平台感知 stat reader——Linux /proc 字段 22、
+    darwin `ps -o lstart=`（本地墙钟 → epoch 秒）；单一事实源供发射记账与
+    holder 双核共用；测试注入 runner/platform，不依赖真机 /proc。"""
+
+    def test_parse_proc_stat_pure(self):
+        # Linux 解析纯函数：comm 含空格/括号仍按字段 22 取 starttime
+        # （rpartition(')') 后字段 3..22 共 20 项，starttime=fields[19]）
+        line = ("42 (llama-ser) 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+                " 12345 0 0")
+        self.assertAlmostEqual(dc._parse_proc_stat(line, 100.0), 123.45)
+        self.assertIsNone(dc._parse_proc_stat("42 (x) short", 100.0))
+        self.assertIsNone(dc._parse_proc_stat("42 (x) a b", 0))
+
+    def test_darwin_lstart_to_epoch(self):
+        from datetime import datetime
+
+        seen = {}
+
+        def run(argv, **kw):
+            seen.update(kw)
+            self.assertEqual(argv[:3], ["ps", "-p", "42"])
+            self.assertIn("lstart=", " ".join(argv))
+            class _R:
+                returncode = 0
+                stdout = "Mon Dec 29 10:23:45 2026\n"
+            return _R()
+
+        v = dc.stat_start_time(42, platform="darwin", runner=run)
+        self.assertAlmostEqual(
+            v, datetime(2026, 12, 29, 10, 23, 45).timestamp(), places=0)
+        # 整体层 8185042524：lstart 文本格式钉 LC_ALL=C（locale 漂移会打断
+        # strptime）；PID 形 + 显式列形
+        self.assertEqual((seen.get("env") or {}).get("LC_ALL"), "C")
+
+    def test_darwin_lstart_day_space_padded(self):
+        from datetime import datetime
+
+        def run(argv, **kw):
+            class _R:
+                returncode = 0
+                stdout = "Fri Dec  4 08:00:01 2026\n"
+            return _R()
+
+        v = dc.stat_start_time(7, platform="darwin", runner=run)
+        self.assertAlmostEqual(
+            v, datetime(2026, 12, 4, 8, 0, 1).timestamp(), places=0)
+
+    def test_darwin_failures_none(self):
+        # 非零 rc / 空输出 / 畸形 / 探测异常 → None（unknown 不猜）
+        class _R:
+            def __init__(self, rc, out):
+                self.returncode, self.stdout = rc, out
+
+        for run in (lambda a, **k: _R(1, ""),
+                    lambda a, **k: _R(0, ""),
+                    lambda a, **k: _R(0, "not-a-date\n"),
+                    lambda a, **k: (_ for _ in ()).throw(OSError("boom"))):
+            self.assertIsNone(dc.stat_start_time(42, platform="darwin",
+                                                 runner=run))
+
+    def test_stat_start_time_pid_shape_guard(self):
+        # Mac 票 8185168657：PID 形白名单先行（复用 holder 形——非 bool int
+        # ∈ [1, _PID_MAX]）——bool/非 int/越界一律 None 且 runner 零调用
+        #（不探测 init/任意调用面）
+        def run(argv, **kw):
+            raise AssertionError(f"runner 不得被调用: {argv}")
+
+        for bad in (True, False, "42", 0, -1, 1.5, None,
+                    dc._PID_MAX + 1):
+            self.assertIsNone(dc.stat_start_time(
+                bad, platform="darwin", runner=run), bad)
+            self.assertIsNone(dc.stat_start_time(
+                bad, platform="linux", runner=run), bad)
+        # 边界内到达 runner：1 与 _PID_MAX（darwin 注入面）
+        for good in (1, dc._PID_MAX):
+            def run2(argv, **kw):
+                class _R:
+                    returncode = 0
+                    stdout = "Mon Dec 29 10:00:00 2026\n"
+                return _R()
+            self.assertIsNotNone(dc.stat_start_time(
+                good, platform="darwin", runner=run2), good)
+
+    def test_platform_dispatch(self):
+        # 分派：linux 走 /proc 面、darwin 走 lstart 面（互不串）、未知平台 None
+        calls = []
+
+        class _R:
+            def __init__(self, rc, out):
+                self.returncode, self.stdout = rc, out
+
+        def fake_linux(pid):
+            calls.append(("linux", pid))
+            return 55.0
+
+        def run(argv, **kw):
+            return _R(0, "Mon Dec 29 10:00:00 2026\n")
+
+        orig = dc._default_stat_start_time
+        dc._default_stat_start_time = fake_linux
+        try:
+            self.assertAlmostEqual(
+                dc.stat_start_time(42, platform="linux"), 55.0)
+            self.assertEqual(calls, [("linux", 42)])
+            v = dc.stat_start_time(42, platform="darwin", runner=run)
+            self.assertGreater(v, 1_700_000_000)   # epoch 形
+            self.assertEqual(calls, [("linux", 42)])   # darwin 不碰 /proc 面
+            self.assertIsNone(dc.stat_start_time(42, platform="win32"))
+            self.assertIsNone(dc.stat_start_time(42, platform="darwin",
+                                                 runner=lambda a, **k: _R(1, "")))
+        finally:
+            dc._default_stat_start_time = orig
 
 
 class SelectorThreadingTest(_Base):

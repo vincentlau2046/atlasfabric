@@ -166,3 +166,21 @@
 - **Mac 默认**：算力效率优先，仅选约 **4B 参数的当代 SOTA 聊天模型**，经 llama.cpp/Metal 实机选型；未登记具体 GGUF、量化、来源和摘要前不得发射，不杜撰具体模型名。
 - **vince-pc 默认**：采用所选 AtlasInfer 制品/接入流程的默认模型，L01 核对其版本、served name、资产摘要和真机就绪；不套用 Mac 的 4B 限制。
 - **顺序**：0.1.70/P1 按原预授权完成整版发布，**发布后停止，不自动开工 0.1.71/P2**。P2 的具体资产、模型选择与默认推荐以本增量为基础复核，实施开工须后续确认；P3/P4 不因 P2 暂停而提前开工。
+
+### R4b 阻塞修复轮（整体层 8184042132 三项 + 补充票 8184093922 六项 + Mac 8184409413 两项，单提交）
+
+**整体层三阻塞**：①占用闸/现场证据按**目标 UUID 过滤**（`row.get("uuid")==value`，同 PID 多 GPU 行按行计——他卡占用不阻断本卡；正反例齐）；②容器形 `launch_txn.launch(validator=…)` 接入锁内重采样（barrier 同形）；③`is_managed_object` 统一判定（entry.device_key ∨ 实例记录在；**记录不可读=阻断非忽略**；记录与 entry 身份不符=阻断不自动接管）——stop/reconcile 进程与 docker/adopt 顶部守卫/孤儿卸载收敛/睡眠面全部走它（adopt 写点③重写后仍被记录面阻断，交错负例在）。
+
+**补充票六阻塞**：④UUID 语法白名单 `is_valid_device_uuid`（canonical `GPU-8-4-4-4-12 hex`；代词 all/void/裸序号/MIG 标识/gpu: 前缀形/旧 fixture 值全拒；**index 解析返回值同白名单**，非 canonical（如 MIG-*）→ index_unresolved 拒发射）——uuid 分支接入 spec_device_key；⑤缺省 compute 采集器非空行畸形（短行/非整数 pid/**空 uuid 列**）→ None（unknown），不静默 continue 误判 clear；⑥现场证据**有界重试窗**（attempts=5/poll=0.2/sleep_fn 注入；definite mismatch 与目标卡外部占用即断不重试；absent/不可观测窗内重试，窗尽未证→RuntimeError 阻断留证；窗≤预留 TTL 量级）；⑦进程 launcher `Popen` 同步 OSError→LaunchNotStarted（可证 pre-spawn，预留撤销零账零进程零 entry）；⑧docker 阻断面改真异常类 `LaunchEvidenceUnknown`+`_block` 工厂（修 `except _block` TypeError 死捕错）；inspect rc≠0/异常**原始 stderr 诊断保留**；⑨容器形锁内 LeaseConflict→StartFailed（零写零容器，不误报 pending_verify）。
+
+**Mac 票 8184409413（平台感知）**：
+- **stat reader 单一事实源**：`device_contract.stat_start_time(pid, *, platform, runner)`——Linux /proc 字段 22（解析抽 `_parse_proc_stat` 纯函数）；darwin `ps -p <pid> -o lstart=`（**PID 形+显式列形+LC_ALL=C**（整体层 8185042524），本地墙钟→epoch 秒；畸形/非零 rc/OSError→None 不猜）；EngineManager 增 `stat_reader` 注入（缺省=契约函数），进程/容器 holder 采集两处同源；holder_verdict 既有 stat_reader 注入面对齐。**resolve/reconcile 双核同源接线登记为 R4c 强制项**（见下）。
+- **darwin 设备声明门**：`spec_device_key(platform)`——darwin 上 uuid/index 声明→`device_selector_unsupported_on_darwin` 失败关闭（白名单/探测之前；engines 白名单消费面拒发射**不落 legacy**，零 spawn 零账负例在）。整体层 8185042524/F4 8185013518 认可：此门正确且**不缩减 P1 Mac 范围**——Mac 受管剩余门独立列清单（见 R4c/P1 登记）。
+- **生命周期入口全核**：sleep 新增受管守卫（pending_reclaim 409——其唯一出口 wake=kill+重部署被 stop 阻断，入睡前阻断避免滞留）；wake 失败关闭负例（不重部署不杀进程租约保留）；idle reaper 命中受管→stop 阻断被吞记重试（进程不杀租约保留负例）；孤儿卸载收敛 failed/pending_reclaim（stub mgr 断言旧 stop 零调用）。
+- **Mac 占用面策略（登记）**：macOS 无 nvidia-smi→缺省采集器 OSError→None→闸 unknown 拒发射（失败关闭）；darwin 受管入口已被声明门闭合，无 NVIDIA 合同宣称面。
+
+**R4c/P1 整版强制清单（登记，双席 8185013518/8185042524）**：①resolve/reconcile holder 双核与回收核验**同源接线**（stat_reader 实接，非注释）；②Mac 统一内存域键+预算账本（峰值/系统保留/实际预算，首期至多一个重任务=M02）；③Mac holder 双核（ps lstart 同源 reader）在回收 verifier 内真接；④真实 Metal 证据（M01，验收窗口）；⑤allow_reclaim=True 字面调用静态断言；⑥lease 删除入 R4c 完整 verifier。不以 Linux selector 通过称 Mac 完成。
+
+**测试面**：契约 49（+10：index 白名单 RED→GREEN、代词/非 canonical 负例矩阵、canonical 正例、darwin 声明门+legacy 不变、stat reader 平台感知 7 例含 LC_ALL=C 钉）；wiring 42（+19：目标卡过滤正反例/同 PID 多行/缺省采集器畸形行/现场窗三态/Popen OSError 撤销/darwin 拒发射/stat_reader 注入/adopt 守卫+交错/记录不可读/身份不符/reaper/sleep/wake/孤儿收敛/docker inspect 诊断+锁内冲突）；受影响八套件 246p+2sub exit=0。
+
+- **Mac 平台范围票 8185168657 补强（推前小修）**：`stat_start_time` PID 形白名单先行（复用 holder 形：非 bool int ∈ [1, _PID_MAX]）——bool/非 int/越界一律 None 且**采集面零调用**（RED 实证：int(True)=1 会变 `ps -p 1` 探测 init；负例 8 形×双平台 + 边界 1/_PID_MAX 到达 runner 正例）。跨 reader 语义登记：darwin lstart=本地墙钟→epoch 秒、Linux=时钟 ticks→秒，**记录与核验同 reader 同源故可比较**（不跨 reader 对读）；resolve/reconcile 同源接线=R4c 强制（上文清单①）。契约 50 + wiring 42 exit=0；全量 **r19（最终树）** 见 `.superpowers/sdd/plan/pytest-full-r19.log`（r18 中途作废：树变更前停跑，其进度线中段一枚 F 不可归因——若 r19 复现将带明细归因）。
