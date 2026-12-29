@@ -265,3 +265,15 @@
 
 - **Mac 定稿票 8190175564 四项并入**：①§3.1 净 budget 式与 §4 同式（requested+observed occupancy+uncounted commitments≤net budget，承诺不重复计）；②§2 状态图/R4c-b 表三态（正常 stop 完成保留身份记录/恢复 CAS 阻断/显式孤儿处置；无 lease 无 entry 有记录不自动当 orphan——须先核无同代 CAS）；③§3.1 恢复语义重写（每次恢复重核同代身份+实际退出+资源可用+同代 CAS；action/attempt 三态=未发/结果不明/已核退场，不凭收据推断；无收据可撤位或保留阻断但绝不删除/重发许可）+§6 补三类恢复负例+CAS 冲突/新代负例；④DeviceIDs 形状守卫（本身 list+各项非空 str，迭代前 _block；State.Pid 形状由 _valid_holder 门）。
 - **Mac 8190080656 原三红/reader/异常已核销**；§3.2 证据窗独立小票未签不纳入已修。
+
+### 终段票（整体层 8191110563）：R4b 全部收口 + R4c v2.1 设计定稿通过
+
+- 覆盖 46abfed（代码 4bc119a、mainline exit=0，四套件 177p）：R4b 两小修核销；v2.1 恢复语义完整定稿（每次恢复重核四件/action-attempt 三态/不凭收据推断/置位前双前置/净 budget 全篇同式）。
+- **R4c-a 开工门剩余**：§3.2 证据窗独立小票（双席签）+ CI/Mac 同头（Mac 三红复验+Mac v2.1 完整票）。
+- R4c-b 排版小疵随点核修不扩范围；P2 不开。
+
+### §3.2 证据窗独立小设计票签核（整体层 8191181818）
+
+- 六条全同意：**三时域独立**——单调 deadline（≤ready_timeout 证据等待窗）≠账本 TTL 300s（预留寿命）≠锁退避 10s，deadline 不能替代 TTL；对象未就绪不得写 lease 或可路由；进程提前退出立即留证不空等。
+- **切片顺序裁决：§3.2 一次性 commit 重排为 R4c-a 前置**（先重排 commit 时序再写 verifier，避免 lease 状态机二次返工）→ R4c-a → R4c-b。
+- 本切片不含生产回收行为；回收开工仍以双席设计票+CI/Mac 同头为门。
