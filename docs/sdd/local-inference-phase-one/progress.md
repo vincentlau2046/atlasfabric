@@ -255,3 +255,13 @@
 - **①③核销，R4b 段收口**（整体层实机探针复核：大写声明+小写占用行→拒；八套件 290p）。
 - **v2 有保留同意→v2.1**：预算口径统一为**净口径全链只扣一次**——budget_bytes=可用推理预算（已扣 reserved），闸=`requested+同域已有占用+在途承诺 ≤ budget_bytes`；毛→净换算仅在 budget_reader 内部一次；§3.1 补恢复两态定形（标记+收据=裁决已落只幂等删行不重跑 verifier；仅标记=裁决未落回滚保留阻断）。
 - 开工门（整体层 8189936780）：预算口径统一 ✓（本提交）+双席点核+CI/Mac 同头。
+
+### 追加票两小修 + v2.1 定稿增补（整体层 8189978360/8190058714）
+
+- **①docker inspect 嵌套证据形状先校验**：State/Config/HostConfig/NetworkSettings 非 dict 与 DeviceRequests 条目非 dict → _block（inspect 嵌套形状畸形——pending_reclaim 409），.get 链 AttributeError 不再逃逸兜底（RED：四字段+条目矩阵）。
+- **②CUDA env 冲突判定 _same_uuid 同源**：用户 env 大写同卡≠冲突（canonical 载体覆盖发射），异卡仍拒（RED 实证：大写同卡误拒→修后通过）。
+- **v2.1 定稿增补（§3.1）**：reclaiming 置位前双前置（identity 双核先验+信号前状态持久化 action/attempt+资源观测同原子写）；恢复不得仅凭收据假定 stop/rm 已发/对象已退——先核退出+资源可用两独立证据再账面完成，任一 unknown 撤销标记保留阻断（原 lease 不删）；信号只随首次裁决，恢复不重复不补发信号。
+- 验证：九套件受影响面全绿（r29 全量见 pytest-full-r29.log）；两提交分推（docs 定稿 / 代码两修）。
+
+- **Mac 定稿票 8190175564 四项并入**：①§3.1 净 budget 式与 §4 同式（requested+observed occupancy+uncounted commitments≤net budget，承诺不重复计）；②§2 状态图/R4c-b 表三态（正常 stop 完成保留身份记录/恢复 CAS 阻断/显式孤儿处置；无 lease 无 entry 有记录不自动当 orphan——须先核无同代 CAS）；③§3.1 恢复语义重写（每次恢复重核同代身份+实际退出+资源可用+同代 CAS；action/attempt 三态=未发/结果不明/已核退场，不凭收据推断；无收据可撤位或保留阻断但绝不删除/重发许可）+§6 补三类恢复负例+CAS 冲突/新代负例；④DeviceIDs 形状守卫（本身 list+各项非空 str，迭代前 _block；State.Pid 形状由 _valid_holder 门）。
+- **Mac 8190080656 原三红/reader/异常已核销**；§3.2 证据窗独立小票未签不纳入已修。
