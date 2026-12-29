@@ -383,6 +383,33 @@ class DetectPlatformTest(unittest.TestCase):
         self.assertEqual(packs.detect_platform(os_name="freebsd", arch="amd64"),
                          "unknown")
 
+    def test_missing_binary_is_none_not_unknown(self):
+        """分列票①：命令缺失=驱动确定无 NVIDIA→"none"（基线语义恢复；
+        塌缩成 unknown 曾使 linux-cpu 包从放行变 409 platform_unverified）。"""
+        from unittest.mock import patch as _patch
+        with _patch("atlasfabric_gateway.device.host_facts",
+                    return_value={"profile": {"source": "nvidia-smi",
+                                              "state": "unknown"},
+                                  "gpu_present": False,
+                                  "gpu_signal": "absent",
+                                  "gpu_reason": "nvidia-smi 缺失"}):
+            self.assertEqual(packs._nvidia_state(), "none")
+
+    def test_detect_platform_cpu_only_allowed_when_binary_missing(self):
+        """CPU-only 放行负例：缺二进制宿主 detect_platform=linux-cpu
+        （非 unknown——unknown 才 409 platform_unverified）。"""
+        from unittest.mock import patch as _patch
+        with _patch("atlasfabric_gateway.packs._nvidia_state",
+                    return_value="none"):
+            self.assertEqual(
+                packs.detect_platform(os_name="linux", arch="x86_64"),
+                "linux-cpu")
+        with _patch("atlasfabric_gateway.packs._nvidia_state",
+                    return_value="unknown"):
+            self.assertEqual(
+                packs.detect_platform(os_name="linux", arch="x86_64"),
+                "unknown")
+
     def test_nvidia_state_probe_fail_is_unknown_not_none(self):
         # K02 单源迁移：探测失败经 host_facts 画像降级 → unknown（非 none）
         from unittest.mock import patch as _patch

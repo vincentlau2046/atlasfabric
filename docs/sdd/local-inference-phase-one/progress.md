@@ -74,3 +74,10 @@
 - ③test_deploy_wizard.py 五用例迁统一探测入口（成功有卡/空列表/非零/缺二进制/超时一一保留）；**has_nvidia 参数退役**（与画像双源并存的最后残端；HTTP 契约不变——handler 从不传参）；default 路径断言改 host_facts 单调用。
 - ④K02 实质缺口：packs._nvidia_state（安装前平台键第三探测）迁 host_facts 同源——三态映射 nvidia/none/unknown 保留、失败=unknown 不抛不猜纪律保留；select_platform_key 注入面不动（真实平台键选择行为断言原样）。
 - 七文件分列退出码：host_leases 31/31、host_facts 8/8、deploy_wizard 21/21、deploy_wizard_http 6/6、device 16+2subtests、packs 44/44、packs_http 24/24——全 exit=0。跨平台浏览器保持待验标注；未接发射路径。
+
+### RED-2 分列票修复（8175161257：K02 两项 + RED-1 通过核销）
+
+- ①缺二进制语义塌缩修复：host_facts 增加 gpu_signal 三态（present/absent/unknown）——降级路径分类探测：nvidia-smi **缺失**=确定性无卡（absent→packs "none"→linux-cpu 放行，基线语义恢复）；**探测失败**才 unknown（409 面）。packs._nvidia_state 映射 absent→none。CPU-only 放行负例（detect_platform→linux-cpu vs unknown）入测试。正常路径仍单探测（分类探针仅在降级路径触发）。
+- ②test_block9_s5_catalog.py:243 漏迁点修复（has_nvidia=True→GPU 画像注入；属漏迁清单已认领，根因=迁移巡检以 grep has_nvidia 为界但未全量跑受影响套件——处置：推前本地全量 pytest 成为固定门）。
+- 全量网关 pytest（现树）：**2021 passed / 1 skipped，exit=0**（748s）。
+- 待验项维持：安装预检/工作台/跨端浏览器（验收窗口）。

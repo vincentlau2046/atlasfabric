@@ -149,20 +149,37 @@ def host_facts(platform: str | None = None, machine: str | None = None,
     GPU 在场与理由、统一内存预算——部署建议（deploy_options）、安装预检与
     工作台消费同一份，消除各自独立探测的重复与不一致。profile 即
     host_profile() 原形（旧 API 字段保留）；本函数同样不外抛。"""
+    probe_runner = runner or subprocess.run
     profile = host_profile(platform, machine, runner)
     state = profile.get("state")
     gpus = profile.get("gpus") if isinstance(profile.get("gpus"), list) else []
     gpu_present = state == "ok" and bool(gpus)
     if gpu_present:
+        gpu_signal = "present"
         gpu_reason = (f"检测到 NVIDIA GPU（{len(gpus)} 卡，"
                       f"画像 source={profile.get('source')}）")
     elif state == "ok":
+        gpu_signal = "absent"
         gpu_reason = "画像正常但未检测到 NVIDIA GPU"
     else:
-        gpu_reason = (f"宿主画像不可用（state={state}）——GPU 在场未知，"
-                      "按未检测到处理")
+        # 降级分类（分列票 8175161257①）：nvidia-smi **缺失**=驱动确定无
+        # NVIDIA（gpu_signal="absent"→下游 "none"→linux-cpu 放行，基线语义）；
+        # **探测失败**才 "unknown"（拒绝分配/409 面）——两者不得塌缩。
+        try:
+            probe_runner(["nvidia-smi", "-L"], capture_output=True,
+                         text=True, timeout=3.0)
+            gpu_signal = "unknown"   # 命令在场但画像查询失败=探测失败
+        except FileNotFoundError:
+            gpu_signal = "absent"
+        except Exception:
+            gpu_signal = "unknown"
+        if gpu_signal == "absent":
+            gpu_reason = "nvidia-smi 缺失——确定性无 NVIDIA GPU"
+        else:
+            gpu_reason = (f"宿主画像不可用（state={state}）——GPU 在场未知，"
+                          "按未检测到处理")
     return {"profile": profile, "gpu_present": gpu_present,
-            "gpu_reason": gpu_reason}
+            "gpu_signal": gpu_signal, "gpu_reason": gpu_reason}
 
 
 def host_profile(platform: str | None = None, machine: str | None = None,

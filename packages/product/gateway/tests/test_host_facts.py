@@ -57,6 +57,29 @@ class HostFactsProjectionTest(unittest.TestCase):
         self.assertFalse(facts["gpu_present"])
         self.assertTrue(facts["gpu_reason"])
 
+    def test_missing_binary_is_deterministic_absent_not_unknown(self):
+        """分列票 8175161257①：nvidia-smi 缺失=确定性无 NVIDIA（absent），
+        不得塌缩进 unknown——基线语义 none→linux-cpu 放行的前提。"""
+        def no_binary(argv, capture_output=True, text=True, timeout=None):
+            raise FileNotFoundError("nvidia-smi")
+        facts = device_mod.host_facts(platform="linux", machine="x86_64",
+                                      runner=no_binary)
+        self.assertEqual(facts["profile"]["state"], "unknown")
+        self.assertFalse(facts["gpu_present"])
+        self.assertEqual(facts["gpu_signal"], "absent")
+        self.assertIn("缺失", facts["gpu_reason"])
+
+    def test_probe_failure_stays_unknown(self):
+        """分列票①：探测失败（非缺失）→ unknown——unknown 仅留探测失败。"""
+        facts = device_mod.host_facts(platform="linux", machine="x86_64",
+                                      runner=_linux_broken_runner)
+        self.assertEqual(facts["gpu_signal"], "unknown")
+
+    def test_present_signal_on_gpu_host(self):
+        facts = device_mod.host_facts(platform="linux", machine="x86_64",
+                                      runner=_linux_gpu_runner)
+        self.assertEqual(facts["gpu_signal"], "present")
+
     def test_shape_darwin_unified_memory(self):
         """darwin 统一内存：预算入投影（M02 账本接线锚点）；gpu 面如实。"""
         def runner(argv, capture_output=True, text=True, timeout=None):

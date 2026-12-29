@@ -374,7 +374,9 @@ def _nvidia_state() -> str:
     facts = device_mod.host_facts()
     if facts["profile"].get("state") == "ok":
         return "nvidia" if facts["gpu_present"] else "none"
-    return "unknown"
+    # 缺二进制=确定性无卡（gpu_signal="absent"）→ "none"（基线：linux-cpu
+    # 放行）；探测失败才 "unknown"（分列票 8175161257①）
+    return "none" if facts.get("gpu_signal") == "absent" else "unknown"
 
 
 def detect_platform(*, os_name: str | None = None, arch: str | None = None,

@@ -57,7 +57,7 @@ def _darwin_native_pack_ids() -> list[str]:
 def deploy_options(engines: dict, *,
                    os_name: str | None = None, arch: str | None = None,
                    host_profile: dict | None = None) -> dict:
-    """向导首屏选项；engines/has_nvidia/平台参数/host_profile 注入供测试
+    """向导首屏选项；engines/平台参数/host_profile 注入供测试
     （默认真实探测）。
 
     块11 O5 缺口2（S2）宿主感知：host_profile 缺省调 device.host_profile()
