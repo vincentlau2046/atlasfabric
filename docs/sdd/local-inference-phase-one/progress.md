@@ -286,3 +286,8 @@
 - 验证：wiring+engine_manager 77p exit=0；全量 r31 见 pytest-full-r31.log。
 
 - **r31 一败点名归因（test-only 稳定化，随段）**：`test_metrics_api.py::DailySeriesEndpointTest::test_rows_bucket_by_local_day_and_gaps_filled`——「4 天前 30 分」戳距 days=5 窗最旧日边界仅 30 分钟，**每日 00:00–00:30 本地时运行即落窗外**（r30 00:30:xx 恰边界内过/r31 00:4x 落窗外败，非 R4b diff 面）；修=戳移 3.5 天前窗内中部（test-only 不触生产）。metrics 面 59p+16sub exit=0。
+
+### 开工前小修点核票通过（整体层 8192656363）
+
+- 覆盖 050b025（代码 7f1b2a2、mainline exit=0，五套件 236p+16sub）：①inspect 六负例在案②§3/§5 三桶统一③metrics 稳定化生产未动。
+- **门=本头双票+CI 绿，齐后先开 §3.2 切片**（顺序已签核：§3.2→R4c-a→R4c-b，不含生产回收）。整体层 ✓+CI ✓（mainline）——**待 Mac 同头**（v2.1 完整票/§3.2 Mac 小票/三红复验）。Mac 三红另轮；P2 暂停不变。
