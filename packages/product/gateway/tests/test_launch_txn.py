@@ -659,6 +659,98 @@ class PendingResolutionTest(_TmpDirTestCase):
                     clock=lambda: 2000.0)
                 self.assertEqual(r["decision"], "busy", entry)
 
+    def test_alive_mixed_cards_refused_both_entries(self):
+        # F4 486e3e1 复核①：holder 同 PID 混合目标卡+他卡行——两入口均拒
+        #（mine 全行 UUID 均属目标卡；resolve/reconcile 同构）
+        GA = "GPU-aaaa0000-0000-0000-0000-00000000000a"
+        GB = "GPU-bbbb0000-0000-0000-0000-00000000000b"
+        K = "gpu:" + GA
+        obs = {"instance_id": "i", "generation": 1, "port": 1,
+               "config_fingerprint": "0123456789abcdef",
+               "device_key": K}
+
+        def _seed(s):
+            host_leases.reserve(s, root="/rA", resource_key=K,
+                                instance_id="i", port=1, generation=1,
+                                clock=_CLK)
+            with self.assertRaises(host_leases.LeaseConflict):
+                host_leases.commit(s, root="/rA", resource_key=K,
+                                   instance_id="i", generation=1,
+                                   holder={"pid": 4242, "start_time": 55.0},
+                                   clock=lambda: 2000.0)
+
+        s = _state(self._tmp + "/mixed-resolve")
+        _seed(s)
+        before = _ledger_bytes(s)
+        r = launch_txn.resolve_pending(
+            s, resource_key=K, root="/rA", instance_id="i", generation=1,
+            holder={"pid": 4242, "start_time": 55.0},
+            liveness=lambda h: "alive", stat_reader=lambda pid: 55.0,
+            exists=lambda pid: True,
+            occupancy_prober=lambda: [{"pid": 4242, "uuid": GA},
+                                      {"pid": 4242, "uuid": GB}],
+            expected_fingerprint="0123456789abcdef",
+            observed_identity=obs, clock=_CLK)
+        self.assertEqual(r["resolved"], "unknown")
+        self.assertEqual(_ledger_bytes(s), before)
+
+        s = _state(self._tmp + "/mixed-reconcile")
+        _seed(s)
+        before = _ledger_bytes(s)
+        r = launch_txn.reconcile_pending(
+            s, K, holder={"pid": 4242, "start_time": 55.0},
+            liveness=lambda h: "alive", stat_reader=lambda pid: 55.0,
+            exists=lambda pid: True,
+            occupancy_prober=lambda: [{"pid": 4242, "uuid": GA},
+                                      {"pid": 4242, "uuid": GB}],
+            expected_fingerprint="0123456789abcdef",
+            observed_identity=obs, clock=lambda: 2000.0)
+        self.assertEqual(r["decision"], "unknown")
+        self.assertEqual(_ledger_bytes(s), before)
+
+    def test_alive_invalid_target_uuid_refused_both_entries(self):
+        # 整体层 8203178145②/Mac 8203271649：resource_key 非法 UUID
+        #（gpu:not-a-uuid）+同文观测——_same_uuid 同文不构成合法设备证据，
+        # is_valid_device_uuid 先行——两入口均 unknown
+        for entry in ("resolve", "reconcile"):
+            s = _state(self._tmp + f"/bad-uuid-{entry}")
+            host_leases.reserve(s, root="/rA", resource_key="gpu:not-a-uuid",
+                                instance_id="i", port=1, generation=1,
+                                clock=_CLK)
+            with self.assertRaises(host_leases.LeaseConflict):
+                host_leases.commit(s, root="/rA",
+                                   resource_key="gpu:not-a-uuid",
+                                   instance_id="i", generation=1,
+                                   holder={"pid": 4242, "start_time": 55.0},
+                                   clock=lambda: 2000.0)
+            obs = {"instance_id": "i", "generation": 1, "port": 1,
+                   "config_fingerprint": "0123456789abcdef",
+                   "device_key": "gpu:not-a-uuid"}
+            if entry == "resolve":
+                r = launch_txn.resolve_pending(
+                    s, resource_key="gpu:not-a-uuid", root="/rA",
+                    instance_id="i", generation=1,
+                    holder={"pid": 4242, "start_time": 55.0},
+                    liveness=lambda h: "alive",
+                    stat_reader=lambda pid: 55.0, exists=lambda pid: True,
+                    occupancy_prober=lambda: [{"pid": 4242,
+                                               "uuid": "not-a-uuid"}],
+                    expected_fingerprint="0123456789abcdef",
+                    observed_identity=obs, clock=_CLK)
+                self.assertEqual(r["resolved"], "unknown", entry)
+            else:
+                r = launch_txn.reconcile_pending(
+                    s, "gpu:not-a-uuid",
+                    holder={"pid": 4242, "start_time": 55.0},
+                    liveness=lambda h: "alive",
+                    stat_reader=lambda pid: 55.0, exists=lambda pid: True,
+                    occupancy_prober=lambda: [{"pid": 4242,
+                                               "uuid": "not-a-uuid"}],
+                    expected_fingerprint="0123456789abcdef",
+                    observed_identity=obs,
+                    clock=lambda: 2000.0)
+                self.assertEqual(r["decision"], "unknown", entry)
+
     def test_resolve_row_key_mismatch_refused_zero_write(self):
         # Mac 8201542924①：持锁读取后核原行 rec.resource_key 与查找键
         # 一致——缺失/不符不得晋升或删行（齐套证据也零写，原账不变）
@@ -910,11 +1002,11 @@ class ReconcilePendingTest(_TmpDirTestCase):
                                     lambda: (_ for _ in ()).throw(
                                         RuntimeError("bad")))):
             s = _state(self._tmp + f"/r-{i}")
-            host_leases.reserve(s, root="/rA", resource_key="k",
+            host_leases.reserve(s, root="/rA", resource_key=self._KEY,
                                 instance_id="i", port=1, generation=1,
                                 clock=_CLK)
             with self.assertRaises(host_leases.LeaseConflict):
-                host_leases.commit(s, root="/rA", resource_key="k",
+                host_leases.commit(s, root="/rA", resource_key=self._KEY,
                                    instance_id="i", generation=1,
                                    holder={"pid": 4242, "start_time": 1.0},
                                    clock=lambda: 2000.0)  # TTL→pending+holder
@@ -926,7 +1018,7 @@ class ReconcilePendingTest(_TmpDirTestCase):
                 return _p()
 
             r = launch_txn.reconcile_pending(
-                s, "k", holder={"pid": 4242, "start_time": 1.0},
+                s, self._KEY, holder={"pid": 4242, "start_time": 1.0},
                 liveness=lambda h: "exited",
                 stat_reader=lambda pid: 1.0, exists=lambda pid: False,
                 occupancy_prober=counting_prober,
@@ -937,6 +1029,11 @@ class ReconcilePendingTest(_TmpDirTestCase):
                 clock=lambda: 2000.0)
             self.assertEqual(calls["n"], 1, prober)      # 实际到达 reader
             self.assertEqual(r["decision"], "unknown", prober)
+            # F4 486e3e1 复核②：原因断言——verifier unknown 非 前置门伪绿
+            self.assertEqual(r.get("reason"),
+                             "reclaim_verifier_not_satisfied", prober)
+            self.assertTrue(any("occupancy" in x
+                                for x in r.get("reasons", [])), prober)
             self.assertEqual(_ledger_bytes(s), before)
 
     def test_reconcile_alive_doublecore_mismatch_unknown(self):

@@ -250,8 +250,39 @@ def _safe_occupancy_rows(prober):
             return None
         if not isinstance(uuid, str) or not uuid.strip():
             return None
+        # Mac 8203271649/整体层 8203178145②：观测 uuid 须 canonical 合法
+        # 设备 UUID（同文字符串不构成合法设备证据）
+        if not device_contract.is_valid_device_uuid(uuid):
+            return None
         out.append({"pid": pid, "uuid": uuid})
     return out
+
+
+def _alive_occupancy_verdict(occupancy_prober, holder_pid,
+                             resource_key) -> str | None:
+    """alive 面共享全量占用核（Mac 第三头+F4 复核+整体层 8203178145①②：
+    两入口同构单点）——None=通过；str=未成立 reason。holder **所有行**
+    UUID 均属声明卡（resource_key 的 gpu:<uuid> 目标，目标与观测均须
+    is_valid_device_uuid canonical 合法）+无外部 compute 行+观测可读。"""
+    if occupancy_prober is None:
+        return "no_occupancy_reader"
+    live_rows = _safe_occupancy_rows(occupancy_prober)
+    if not live_rows:
+        return "live_occupancy_unobservable"
+    target_uuid = resource_key[len("gpu:"):] \
+        if resource_key.startswith("gpu:") else ""
+    if not target_uuid \
+            or not device_contract.is_valid_device_uuid(target_uuid):
+        return "target_uuid_invalid"
+    mine_rows = [r for r in live_rows if r["pid"] == holder_pid]
+    if not mine_rows:
+        return "holder_not_on_compute_face"
+    if any(not device_contract._same_uuid(r["uuid"], target_uuid)
+           for r in mine_rows):
+        return "holder_on_wrong_device"
+    if any(r["pid"] != holder_pid for r in live_rows):
+        return "external_compute_pid_present"
+    return None
 
 
 def _safe_holder_verdict(pid, start_time, *, exists, stat_reader):
@@ -346,40 +377,13 @@ def resolve_pending(state_dir: str, *, resource_key: str, root: str,
                         "reason": "holder_doublecore_not_alive",
                         "reasons": [f"holder={hv_alive!r}"]}  # 零写
             # 整体层复核①+Mac 第三头①：alive 晋升核现场归属/外部占用
-            #（不是回收，不要求 resource.free）——holder 实际占用**声明
-            # 卡**（resource_key 的 gpu:<uuid> 目标，_same_uuid 同口径）
-            # 且无他卡/外部 compute 行；观测缺/空=现场证据不齐 unknown
-            if occupancy_prober is not None:
-                live_rows = _safe_occupancy_rows(occupancy_prober)
-                if not live_rows:
-                    return {"resolved": "unknown", "observed_at": now,
-                            "reason": "live_occupancy_unknown",
-                            "reasons": ["live_occupancy_unobservable"]}
-                target_uuid = resource_key[len("gpu:"):] \
-                    if resource_key.startswith("gpu:") else ""
-                if not target_uuid:
-                    return {"resolved": "unknown", "observed_at": now,
-                            "reason": "live_occupancy_unknown",
-                            "reasons": ["target_uuid_unresolvable"]}
-                mine_rows = [r for r in live_rows
-                             if r["pid"] == evidence["pid"]]
-                if not mine_rows:
-                    return {"resolved": "unknown", "observed_at": now,
-                            "reason": "live_occupancy_unknown",
-                            "reasons": ["holder_not_on_compute_face"]}
-                if any(not device_contract._same_uuid(r["uuid"], target_uuid)
-                       for r in mine_rows):
-                    return {"resolved": "unknown", "observed_at": now,
-                            "reason": "live_occupancy_unknown",
-                            "reasons": ["holder_on_wrong_device"]}
-                if any(r["pid"] != evidence["pid"] for r in live_rows):
-                    return {"resolved": "unknown", "observed_at": now,
-                            "reason": "live_occupancy_unknown",
-                            "reasons": ["external_compute_pid_present"]}
-            else:
+            #（共享全量核，见 _alive_occupancy_verdict）
+            occ_face = _alive_occupancy_verdict(
+                occupancy_prober, evidence["pid"], resource_key)
+            if occ_face is not None:
                 return {"resolved": "unknown", "observed_at": now,
                         "reason": "live_occupancy_unknown",
-                        "reasons": ["no_occupancy_reader"]}
+                        "reasons": [occ_face]}
             expected_alive = {"instance_id": rec.get("instance_id"),
                               "generation": rec.get("generation"),
                               "device_key": rec.get("resource_key"),
@@ -497,24 +501,14 @@ def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
             if hv_alive != "alive":
                 return {"decision": "unknown", "observed_at": now,
                         "reason": "holder_doublecore_not_alive"}
-            # 整体层复核①+Mac 第三头①：reconcile alive/busy 面同源——
-            # 声明卡归属+外部 compute 行/缺现场证据 → unknown（非 busy）
-            if occupancy_prober is not None:
-                live_rows = _safe_occupancy_rows(occupancy_prober)
-                target_uuid = resource_key[len("gpu:"):] \
-                    if resource_key.startswith("gpu:") else ""
-                if (not live_rows or not target_uuid
-                        or not any(r["pid"] == evidence["pid"]
-                                   and device_contract._same_uuid(
-                                       r["uuid"], target_uuid)
-                                   for r in live_rows)
-                        or any(r["pid"] != evidence["pid"]
-                               for r in live_rows)):
-                    return {"decision": "unknown", "observed_at": now,
-                            "reason": "live_occupancy_unknown"}
-            else:
+            # 整体层复核①+Mac 第三头①+F4 复核：reconcile alive/busy 面
+            # 同源（共享全量核，见 _alive_occupancy_verdict）
+            occ_face = _alive_occupancy_verdict(
+                occupancy_prober, evidence["pid"], resource_key)
+            if occ_face is not None:
                 return {"decision": "unknown", "observed_at": now,
-                        "reason": "live_occupancy_unknown"}
+                        "reason": "live_occupancy_unknown",
+                        "reasons": [occ_face]}
             # F4 8201321800①两入口：reconcile alive 现场 identity 同核
             #（与 resolve alive 同面——缺失/不符→unknown 非 busy）
             expected_alive = {"instance_id": rec.get("instance_id"),

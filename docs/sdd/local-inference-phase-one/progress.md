@@ -420,3 +420,16 @@
 - **alive 正例全迁 gpu: 键形**（声明卡归属核新语义——非 gpu: 键 target 不可解析保守 unknown）：promotes/own_occupancy/expired_busy/doublecore_busy/full_verifier×2/matching_row/card_binding 统一 `_KEY/_UUID` 类常量。
 - 整体层撤回 78442 通过（补充票 8202539842）——本头覆盖其两项复现。
 - 验证：launch_txn 61p+device_contract 58p+十套件 362p+2sub exit=0；全量 r45 见 pytest-full-r45.log。
+
+### R4c-a 复核残留：reconcile alive 混合卡+reason 断言（F4 486e3e1 静态核对）
+
+- **reconcile alive mine 全行集同构**：与 resolve 同构——holder **所有行** UUID 均属声明卡（混合目标卡+他卡行拒）+无外部 compute 行+缺现场证据 → unknown 非 busy。负例=两入口同 PID 混合卡（GPU-A+GPU-B 行并存）零写。
+- **reader 用例原因断言**：reconcile prober 异常用例补 `reason=="reclaim_verifier_not_satisfied"`+reasons 含 occupancy 不可观测（防前置门伪绿；断言在树即过=真到达）。
+- 验证：launch_txn 62p+device_contract 58p exit=0；十套件+全量 r46 见 pytest-full-r46.log。
+
+### R4c-a 第五头：共享 alive 占用全量核+UUID canonical 校验（整体层 8203178145 + Mac 8203271649 合流）
+
+- **共享 alive occupancy 全量核**：`_alive_occupancy_verdict(prober, holder_pid, resource_key)` 单点——两入口（resolve alive/reconcile busy）同构：holder **所有行** UUID 均属声明卡（混合目标卡+他卡行拒）+无外部 compute 行+观测可读；reconcile 混行 A+B/B+A 负例两入口。
+- **UUID canonical 校验**：`is_valid_device_uuid` 先行——目标（resource_key 的 gpu:<uuid>）与观测行 uuid 均须 canonical 合法（`gpu:not-a-uuid`+同文观测两入口负例；`_safe_occupancy_rows` 观测行 uuid 非法→None→unknown）——_same_uuid 同文比较不构成合法设备证据。
+- **reader 夹具键统一**（Mac 8203271649 测试有效性）：reconcile prober 异常用例账键/observed 键统一合法 GPU 键——identity 不再保底短路，reason="reclaim_verifier_not_satisfied"+reasons 含 occupancy 不可观测断言有效。
+- 验证：launch_txn 63p+device_contract 58p+十套件 364p+2sub exit=0；全量 r47 见 pytest-full-r47.log。
