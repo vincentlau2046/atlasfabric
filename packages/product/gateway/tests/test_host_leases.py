@@ -4,6 +4,7 @@
 # 租约账本按资源键区分设备（Linux GPU UUID / Mac 统一内存单一资源域）。
 # 三定形点（台账 Ruling）：锁忙退避上限 10s / 单一决定锁+按键账本（不设每设备
 # 锁文件）/ 预留 TTL 300s——均以本文件断言定形，state_dir 可注入（测试隔离）。
+import json
 import os
 import stat
 import subprocess
@@ -76,6 +77,34 @@ class DecisionLockShapeTest(_TmpDirTestCase):
             self.assertLess(time.monotonic() - t0, 2.0)
         finally:
             host_leases.release_decision_lock(fd)
+
+    def test_backoff_bounded_by_deadline_simulated_clock(self):
+        """③模拟时钟证明：休眠受剩余窗口约束、重试前查截止、到点后不再
+        尝试获锁（总休眠恰等于窗口，无过冲）。"""
+        s = _state(self._tmp)
+        holder_fd = host_leases.acquire_decision_lock(s, timeout_s=0.2)
+        try:
+            t = {"now": 100.0}
+            sleeps = []
+
+            def clock():
+                return t["now"]
+
+            def sleep_fn(d):
+                sleeps.append(d)
+                t["now"] += d
+
+            with self.assertRaises(host_leases.OwnershipBusy):
+                host_leases.acquire_decision_lock(s, timeout_s=5.0,
+                                                  poll_s=1.0,
+                                                  clock=clock,
+                                                  sleep_fn=sleep_fn)
+            self.assertEqual(t["now"], 105.0)  # 到点即止，无过冲
+            self.assertLessEqual(sum(sleeps), 5.0)
+            for d in sleeps:
+                self.assertLessEqual(d, 1.0)  # 每段休眠 ≤ poll 且 ≤ 剩余
+        finally:
+            host_leases.release_decision_lock(holder_fd)
 
 
 def _hold_lock_in_subprocess(state_dir: str, signal_self: bool):
@@ -150,14 +179,48 @@ class LeaseLedgerTest(_TmpDirTestCase):
             host_leases.lookup(self.s, "gpu-UUID-A")["root"],
             "/tmp/af-root-a")
 
-    def test_reservation_ttl_expiry_frees_key(self):
-        """定形点③：预留 TTL 300s——过期后同资源可被另一根预留。"""
+    def test_expired_reservation_is_not_free_evidence(self):
+        """定形点③修正（复核票 8172936500）：TTL 过期≠资源空闲——B 根在
+        过期预留上 reserve → 只读拒绝（冲突+待核验理由），**原账字节不变、
+        行不转态**（转态权仅限同一预留身份迟到提交或专门核验路径；
+        K03/M03：拒绝方零写账零信号）。"""
+        import json as _json
         self._reserve_a()
-        rec = host_leases.reserve(
-            self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-A",
-            instance_id="af-local-2", port=18902, generation=1,
-            now=self.now + 301.0, ttl_s=300.0)
-        self.assertEqual(rec["root"], "/tmp/af-root-b")
+        path = Path(self.s) / "leases.json"
+        before = path.read_bytes()
+        with self.assertRaises(host_leases.LeaseConflict) as ctx:
+            host_leases.reserve(
+                self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-A",
+                instance_id="af-local-2", port=18902, generation=1,
+                now=self.now + 301.0, ttl_s=300.0)
+        self.assertIn("待核验", str(ctx.exception))
+        self.assertEqual(path.read_bytes(), before)  # B 零写账
+        self.assertEqual(
+            host_leases.lookup(self.s, "gpu-UUID-A")["state"], "reserved")
+
+    def test_cross_root_boundary_reserve_rejects_readonly(self):
+        """复核票追补负例：now == expires_at 跨根 reserve——只读拒绝、
+        原账字节不变；与 A 自身迟到提交（转 pending_verify）相区分。"""
+        self._reserve_a()
+        path = Path(self.s) / "leases.json"
+        before = path.read_bytes()
+        with self.assertRaises(host_leases.LeaseConflict):
+            host_leases.reserve(
+                self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-A",
+                instance_id="af-local-2", port=18902, generation=1,
+                now=self.now + 300.0, ttl_s=300.0)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(
+            host_leases.lookup(self.s, "gpu-UUID-A")["state"], "reserved")
+        # 对照：同一预留身份（A）在边界的迟到提交才转 pending_verify
+        with self.assertRaises(host_leases.LeaseConflict):
+            host_leases.commit(
+                self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
+                instance_id="af-local-1", generation=1,
+                holder=self._VALID_HOLDER, now=self.now + 300.0)
+        self.assertEqual(
+            host_leases.lookup(self.s, "gpu-UUID-A")["state"],
+            "pending_verify")
 
     def test_commit_promotes_reservation_to_lease(self):
         self._reserve_a()
@@ -183,6 +246,153 @@ class LeaseLedgerTest(_TmpDirTestCase):
             liveness=lambda h: "alive")
         self.assertEqual(rec["resource_key"], "gpu-UUID-A")
         self.assertEqual(rec["observed_at"], self.now)
+
+    # ── 复核票修复批（comment 8172936500）：①账本三态 ②commit 收紧 ──
+
+    _VALID_HOLDER = {"pid": 4242, "start_time": 999.0}
+
+    def test_missing_ledger_initializes(self):
+        """①仅确实不存在才可初始化（现有行为钉死）。"""
+        rec = self._reserve_a()
+        self.assertEqual(rec["state"], "reserved")
+
+    def test_corrupted_ledger_rejects_and_preserves_bytes(self):
+        """①损坏账本：拒绝分配，原件字节不变。"""
+        import os as _os
+        _os.makedirs(self.s, mode=0o700)
+        path = Path(self.s) / "leases.json"
+        path.write_bytes(b"{not-json")
+        with self.assertRaises(host_leases.LedgerUnusable):
+            self._reserve_a()
+        with self.assertRaises(host_leases.LedgerUnusable):
+            host_leases.commit(
+                self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
+                instance_id="af-local-1", generation=1,
+                holder=self._VALID_HOLDER, now=self.now + 1)
+        self.assertEqual(path.read_bytes(), b"{not-json")
+
+    def test_illegal_toplevel_structure_rejects(self):
+        """①顶层非法结构（JSON 数组）：整账本拒绝分配。"""
+        path = Path(self.s) / "leases.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        raw = json.dumps(["nope"])
+        path.write_text(raw, encoding="utf-8")
+        with self.assertRaises(host_leases.LedgerUnusable):
+            self._reserve_a()
+        self.assertEqual(path.read_text(encoding="utf-8"), raw)
+
+    def test_illegal_row_rejects_that_key_only(self):
+        """①行级非法：该键拒绝分配，他键不受累、非法行原样保留。"""
+        path = Path(self.s) / "leases.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"gpu-UUID-A": 5}), encoding="utf-8")
+        with self.assertRaises(host_leases.LeaseConflict):
+            self._reserve_a()
+        self.assertEqual(host_leases.lookup(self.s, "gpu-UUID-A"), 5)
+        rec = host_leases.reserve(
+            self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-B",
+            instance_id="af-local-2", port=18902, generation=1,
+            now=self.now, ttl_s=300.0)
+        self.assertEqual(rec["state"], "reserved")
+        self.assertEqual(host_leases.lookup(self.s, "gpu-UUID-A"), 5)
+
+    def test_unreadable_ledger_rejects(self):
+        """①读错（权限）：拒绝分配，原件字节不变。"""
+        import os as _os
+        _os.makedirs(self.s, mode=0o700)
+        path = Path(self.s) / "leases.json"
+        raw = json.dumps({"gpu-UUID-A": {"state": "lease"}})
+        path.write_text(raw, encoding="utf-8")
+        path.chmod(0o000)
+        try:
+            with self.assertRaises(host_leases.LedgerUnusable):
+                host_leases.reserve(
+                    self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-C",
+                    instance_id="x", port=1, generation=1,
+                    now=self.now, ttl_s=300.0)
+        finally:
+            path.chmod(0o600)
+        # 字节比对在权限恢复后（chmod 000 也挡测试自身的读）
+        self.assertEqual(path.read_text(encoding="utf-8"), raw)
+
+    def test_commit_rejects_invalid_holder(self):
+        """②只允许有效 holder 提交：空/非 dict/pid 形异常/超界 PID 拒绝，
+        行不晋升。"""
+        self._reserve_a()
+        bad_holders = [None, {}, "x", {"pid": "abc"},
+                       {"pid": 0, "start_time": 1.0},
+                       {"pid": -1, "start_time": 1.0},
+                       {"pid": 2 ** 40, "start_time": 1.0},
+                       {"pid": 4242}]
+        for bad in bad_holders:
+            with self.assertRaises(host_leases.LeaseConflict,
+                                   msg=f"holder={bad!r} 应拒绝"):
+                host_leases.commit(
+                    self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
+                    instance_id="af-local-1", generation=1,
+                    holder=bad, now=self.now + 1)
+        self.assertEqual(
+            host_leases.lookup(self.s, "gpu-UUID-A")["state"], "reserved")
+
+    def test_commit_does_not_probe_holder(self):
+        """②提交面零探测（活性核验归 RED-3 发射后核验）：畸形 holder 走
+        形状拒绝，os.kill 零调用。"""
+        from unittest import mock
+        self._reserve_a()
+        with mock.patch("os.kill", side_effect=AssertionError("不得探测")):
+            with self.assertRaises(host_leases.LeaseConflict):
+                host_leases.commit(
+                    self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
+                    instance_id="af-local-1", generation=1,
+                    holder={}, now=self.now + 1)
+
+    def test_commit_at_ttl_boundary_rejected_marks_pending_verify(self):
+        """②默认 300s 边界：now == expires_at 即过期——拒绝晋升，行转
+        pending_verify 留痕。"""
+        self._reserve_a()
+        with self.assertRaises(host_leases.LeaseConflict):
+            host_leases.commit(
+                self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
+                instance_id="af-local-1", generation=1,
+                holder=self._VALID_HOLDER, now=self.now + 300.0)
+        self.assertEqual(
+            host_leases.lookup(self.s, "gpu-UUID-A")["state"],
+            "pending_verify")
+
+    def test_late_commit_marks_pending_verify_and_blocks_reserve(self):
+        """②已发射迟到待核验：过期后提交 → 行持久转 pending_verify；
+        其上 reserve 仍被阻塞（TTL 非空闲证据）。"""
+        self._reserve_a()
+        with self.assertRaises(host_leases.LeaseConflict):
+            host_leases.commit(
+                self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
+                instance_id="af-local-1", generation=1,
+                holder=self._VALID_HOLDER, now=self.now + 301.0)
+        self.assertEqual(
+            host_leases.lookup(self.s, "gpu-UUID-A")["state"],
+            "pending_verify")
+        with self.assertRaises(host_leases.LeaseConflict):
+            host_leases.reserve(
+                self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-A",
+                instance_id="af-local-2", port=18902, generation=1,
+                now=self.now + 302.0, ttl_s=300.0)
+        self.assertEqual(
+            host_leases.lookup(self.s, "gpu-UUID-A")["state"],
+            "pending_verify")
+
+    def test_default_liveness_abnormal_pid_unknown_without_probe(self):
+        """②异常 PID 按 unknown 不探测：形状窗（1..pid_max）外零 os.kill。"""
+        from unittest import mock
+        with mock.patch("os.kill",
+                        side_effect=AssertionError("异常 PID 不得探测")):
+            for bad in ({"pid": -5}, {"pid": 0}, {"pid": 2 ** 40}, {}):
+                self.assertEqual(
+                    host_leases._default_liveness(bad), "unknown")
+        seen = []
+        with mock.patch("os.kill", side_effect=lambda p, s: seen.append(p)):
+            self.assertEqual(
+                host_leases._default_liveness({"pid": 12345}), "alive")
+        self.assertEqual(seen, [12345])
 
 
 if __name__ == "__main__":

@@ -38,3 +38,11 @@
   2. 多设备分锁时机：**P1 单一归属决定锁 + 按键账本行**（Linux GPU UUID / Mac 统一内存单一资源域），不设每设备锁文件——设备级并行仲裁俟真实多卡并发需求另审；
   3. 预留 TTL **300s**（过期失活跃阻断；租约不受 TTL 约束——回收由三态现场证据驱动，待核验态安全）。
 - **待验范围**：RED-2 device 宿主事实统一投影（K02）；RED-3 实例身份/配置指纹/运行代+发射预留→核验→提交事务（K03/K06）；RED-4 旧 adopt/stop/reconcile/卸载/孤儿收敛归一（K03）。M02/M03/L03 为真机项，代码面只备测试与证据钩子，真机执行归对应端。既有回归锚点：test_engine_manager / test_block9_s4_docker_engine / test_packs_http / test_a07_dual_root_drill / test_device / test_deploy_wizard_http。
+
+### RED-1 复核修复（comment 8172936500；追补 K03/M03 冲突修正）
+
+- ①账本三态：仅缺失可初始化；损坏/不可读/顶层非法→`LedgerUnusable`（LeaseConflict 子类）拒绝分配且原件字节不变；行级非法→该键拒绝分配（他键不受累、非法行原样保留）。
+- ②commit 收紧：同一未过期预留+有效 holder（pid 整数∈[1,pid_max]+start_time）才晋升；空/畸形/超界拒绝；提交面零探测（os.kill 零调用断言）；now≥expires_at（含边界）→同一预留身份迟到提交转 pending_verify 留痕（已发射迟到待核验）。
+- ③退避纪律：重试前查截止、休眠受剩余窗口约束（min(poll, remaining)）、到点后不再尝试获锁；clock/sleep_fn 注入+模拟时钟证明（总休眠恰等窗口无过冲）。
+- ④**TTL 非空闲证据**（K03/M03 冲突修正，F4 追补票）：过期预留上新 reserve→**只读拒绝、原账字节不变、行不转态**（拒绝方零写账零信号）；pending_verify 转态权=同一预留身份迟到提交或专门核验路径（RED-3/4）。now==expires_at 跨根拒绝无写负例已补，与 A 自身迟到提交相区分。
+- 测试 10→22 例全绿（12 红→GREEN）；单锁按键账本保留；K04 完整验声明收回——K03 交错及活/未知占用不发射不写账不发信号留 RED-3/4 实证。
