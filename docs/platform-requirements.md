@@ -102,3 +102,7 @@ OPEN 代码栈 #3→#19 共 **14 节点**逐节点验收完成（Vitest 全量 +
 | 容器工具 | Docker Engine 29.1.3，NVIDIA Container Toolkit CLI 1.20.1。 |
 | AtlasInfer 制品 | 参考 v0.2.9；待固定 OCI 摘要，并核对该镜像声明的最低驱动/CUDA 条件、实际容器 CUDA runtime、模型格式与服务版本。宿主驱动值不能代替镜像运行时证据。 |
 | P2 真机门槛 | 确认设备和运行组合、管理与数据口实际端点，再在获准的 GPU 窗口执行 L01/L02。镜像兼容性及独占窗口当前待验。 |
+
+### 2026-12-29 外部上游复测
+
+同一驱动和工具组合下，Ubuntu 26.04.1、cgroup v2、RTX 5090 D（计算能力 12.0）已完成 [AtlasInfer 0.3.0 固定镜像接入](sdd/local-inference-phase-one/atlasinfer-external.md)。容器实查 libcudart 13.1.80、cuBLAS 13.2.2.2，构建工具 nvcc 13.1.115。Docker CLI 验证通过，测试机未安装 Compose 插件。本次只证明此组合可以运行，尚未建立最低驱动范围或完成 P2 的受管部署验收。
