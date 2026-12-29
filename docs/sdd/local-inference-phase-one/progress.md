@@ -287,7 +287,15 @@
 
 - **r31 一败点名归因（test-only 稳定化，随段）**：`test_metrics_api.py::DailySeriesEndpointTest::test_rows_bucket_by_local_day_and_gaps_filled`——「4 天前 30 分」戳距 days=5 窗最旧日边界仅 30 分钟，**每日 00:00–00:30 本地时运行即落窗外**（r30 00:30:xx 恰边界内过/r31 00:4x 落窗外败，非 R4b diff 面）；修=戳移 3.5 天前窗内中部（test-only 不触生产）。metrics 面 59p+16sub exit=0。
 
-### 开工前小修点核票通过（整体层 8192656363）
+### 开工前小修点核票通过（整体层 8192656366）
 
 - 覆盖 050b025（代码 7f1b2a2、mainline exit=0，五套件 236p+16sub）：①inspect 六负例在案②§3/§5 三桶统一③metrics 稳定化生产未动。
 - **门=本头双票+CI 绿，齐后先开 §3.2 切片**（顺序已签核：§3.2→R4c-a→R4c-b，不含生产回收）。整体层 ✓+CI ✓（mainline）——**待 Mac 同头**（v2.1 完整票/§3.2 Mac 小票/三红复验）。Mac 三红另轮；P2 暂停不变。
+
+### §3.2 一次性 commit 切片（CI 四绿+Mac 同头门齐开工；8191181818/8191445106/8191254203）
+
+- **重排**：launcher 锁外承担 spawn→holder 双核→onsite 有界证据（封顶共享 deadline）→ready 门→**同代终检**（进程=port_owner 归本 pid；容器=inspect 二检同 id/标签/端口/设备）→重取锁 commit（TTL 面由 commit 定形）；launcher 内迟到查（`self._monotonic() >= deadline` 恰到期拒→LaunchEvidenceUnknown）。**entry/health 只在 commit 成功后发布可路由**（对象未就绪不写 lease 或可路由）。
+- **三时域独立**：证据/就绪共享单调 deadline（`self._monotonic` 注入 seam；不在 ready 重置）≠账本 TTL 300s≠锁退避；docker inspect 全字段核提取 `_inspect_verify()`——run 后首检+ready 后二检。
+- **迁移负例六组**：进程/docker 就绪失败迁 pre-commit pending_verify（无 lease 无 entry 不可路由，对象/容器保留）；迟到 commit 不晋升（slow probe 越窗）；恰到期（>=拒）；等待期提前退出立即留证（不空等满窗）；B 接管屏障（port_owner 终检）；未就绪不路由（嵌入迁移面）。
+- **实现注记**：docker launcher 的 `pid` 改由 `_inspect_verify()` 返回 holder 取回（局部作用域迁移）；早退负例在实现前已 emergent 绿（stub 即退与 holder 读竞速——pre-commit 留证路径同形），重排后语义钉死。
+- 验证：wiring 63p（六组负例+迁移全绿）+受影响九套件 306p+18sub exit=0；全量 r33 见 pytest-full-r33.log。
