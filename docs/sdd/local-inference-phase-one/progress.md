@@ -235,3 +235,17 @@
 - 旧入口矩阵九格（stop/sleep/wake/uninstall worker/converge/reconcile 进程+docker/adopt/idle reaper）同一 verifier；adopt 恒拒候补请整体层确认；静态 allow_reclaim=True 生产零字面入 CI 门。
 - Mac M02：统一内存域键+预算账本（峰值/系统保留/实际预算；域级互斥=单 lease 行自然互斥；预算未知拒发射）；darwin 声明形（domain 显式声明 vs 自动入域）与 darwin 现场证据最低充分集**请双席/Mac 票确认**。
 - 断链残留处置：verifier 为唯一删行面；孤儿记录默认保留+orphan_record 可见不静默。
+
+### R4b 补充票三项必修（整体层 8188515400 实机实证；R4c 开工前置）
+
+- **①UUID canonicalize（实机实证方向修正：nvidia-smi 实出小写 hex）**：`canonicalize_device_uuid`（GPU- 前缀保留+hex 全小写）入 spec_device_key uuid/index 两分支——键/normalized/carrier 统一规范形；`_same_uuid` casefold 覆盖 gate/onsite 全行集/others/锁内 validator/容器 DeviceRequests 五面双向免疫；binding_verdict 载体比较 casefold（用户 env 大写同卡=bound 不误断链，他卡仍断）；`_device_decl_equal` legacy entry 同义大小写不误报 drift（负例=大写声明+小写实占同卡拒发射；正例=大写声明发射 env 载体 canonical 小写）。**键形迁移**：新 canonical 键；现无生产租约存量；旧混合键不自动回收条款留 R4c verifier（台账登记）。
+- **③post-spawn 证据面窄化兜底**：onsite（mismatch/外部占用/窗尽）与 holder 不可读统一抛 `LaunchEvidenceUnknown`（docker 局部 _block 工厂同步改类，修遮蔽）；两形 except 链尾（LaunchNotStarted/CommitConflict/LeaseConflict 之后）→ pending_reclaim 409，`__cause__` 原始类型断言；任意裸 RuntimeError 不兜底（编程错误照常上抛）；reserve 面 StartFailed 不变。旧 RuntimeError 断言 9 处按票面迁移 EngineOpError/pending_reclaim。
+- **②窗口收口=小设计票**（不改码）：launcher 一次性 commit 重排入 r4c-design.md §3.2——launcher 未返回前不持宿主锁等待 ready/CUDA；预留持续阻断；ready/证据失败同身份 pending_verify 留证；迟到 commit 不晋升（TTL+证据窗校验→CommitConflict 409）；迁移负例显式（旧就绪失败 pending_reclaim 用例迁 pre-commit pending_verify 面）；待双席小设计票批后随 R4c-a 落。
+- **R4c 设计稿 v2**（F4 8188592136 五点增量并入）：§3.1 可恢复回收事务（先标记 CAS→收据+账面→物理删行；不可先删唯一租约）；adopt 恒拒零写零信号不隐式清孤儿；§3.3 进程 identity 补端口+配置指纹；§4 Mac 退出与预算释放独立对账（最低充分集待 Mac 票）；§5.1 裸 exited seam 不用于生产回收（liveness 注入仅测试面）。
+- 验证：契约+wiring+engine_manager+device 143p+2sub exit=0；全量 r27 见 `.superpowers/sdd/plan/pytest-full-r27.log`。
+
+### Mac 三红根因落地 + v2 对齐（Mac 8189232282 实证 / 8189293667 v1 方向同意）
+
+- **三红根因（实机实证）**：夹具 `_capture_popen` 以 env 非 None 判引擎——macOS 上 ps/subprocess 探测也带 env 被误记 _spawned（非 lsof）。修：**按明确引擎 stub argv 捕获**（保留真实 Popen 身份，不宽泛过滤）；teardown 直接清本测登记 pid（SIGTERM，不经旧 stop 绕过生产保护，防孤儿泄漏）；夹具注入受控 stat_reader（platform=linux 面；darwin 真实 reader=契约层专项+Mac 同头复验，避免伪平台/真 reader 混合）；头注释旧文案回滚更新（⑥语义迁移/⑤异常分流/⑨夹具注记）。
+- **v2 设计稿对齐五项（逐项入 §3.1/§4）**：先验归属再信号（归属未证不发破坏性动作）；stop 不删声明（声明摘除属 uninstall/reconcile 面）；CAS 后最后解阻断（删行/解阻断为最后一步）；多次同信号不算独立证据（「≥2 独立探针」之独立=异源）；净 budget 不重复扣 reserved。
+- **两个提交**：①R4b UUID/异常+Mac 夹具（代码）；②R4c v2 设计（docs）。分别回执。不开生产回收。

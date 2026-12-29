@@ -1,9 +1,9 @@
-# R4c 设计：回收 verifier、旧入口归一、Mac 统一内存域（设计票送审件）
+# R4c 设计：回收 verifier、旧入口归一、Mac 统一内存域（设计票送审件 v2）
 
-> 状态：**设计稿 v1**（F4 8188… 授权设计阶段；不直接生产回收）。
-> 送审：整体层（语义/边界）+ Mac（交接面/平台）。实现开工等双席设计票 + 当前 CI/Mac 同头门。
-> 依据：plan.md §3（宿主资源事务/受管对象旧入口归一）、acceptance.md、R4a 契约六边界、
-> R4b 强制清单六项（progress.md）。
+> 状态：**v2**（v1 + 整体层 8188568499 三点明确 + F4 8188592136 五点增量；
+> 实现开工=R4b 补充票三项必修点核 + 本稿双席点核 + CI/Mac 同头门）。
+> 送审：整体层（语义/边界）+ Mac（交接面/平台）。不直接生产回收。
+> 依据：plan.md §3、acceptance.md、R4a 契约六边界、R4b 强制清单六项。
 
 ## 0. 分段与验收
 
@@ -85,45 +85,115 @@ reserve ──launcher ok──▶ lease ──stop/reconcile 命中受管──
 1. `is_managed_object`（R4b 票③统一判定，哨兵语义不变）不成立→旧路径逐字；
 2. 取实例记录+租约行（记录不可读/行缺→pending_reclaim 阻断，不猜）；
 3. `reclaim_verdict`（同源 reader）；
-4. 三证据齐 → 删租约行 + 孤儿实例记录清理（原子，先账后记录）+ 按入口语义继续
-   （stop→停机完成回执；uninstall→removed；adopt→仍拒（受管不接管，语义独立）；
-   reconcile→defer 解除）；
+4. 三证据齐 → **可恢复事务删行**（§3.1）+ 按入口语义继续（stop→停机完成
+   回执；uninstall→removed；reconcile→defer 解除）；
 5. 不齐 → 现状维持：EngineOpError(pending_reclaim, 409)/managed_deferred/
    failed+pending_reclaim（各入口既有 R4b 形），**B 零写零信号**。
 
-入口覆盖矩阵（每格一个用例）：stop / sleep(维持阻断) / wake / uninstall worker /
-converge_orphan_uninstalls / reconcile 进程面 / reconcile docker 面 / adopt /
-idle reaper。adopt 语义裁决候补：受管对象 adopt 恒拒（接管语义与回收独立）——
-verifier 通过也不接管，仅解除「孤儿记录」残留（**请整体层确认**）。
+**adopt 恒拒（F4 8188592136② 落实，整体层 8188568499① 同意）**：受管对象
+adopt **零写零信号恒拒**——接管与回收语义独立，verifier 通过也**不隐式清孤儿
+记录**；孤儿记录处置走 §5 显式路径（orphan_record 动作可见，默认保留）。
 
-**静态断言**（CI 门）：`scripts/` 或测试内 grep 生产模块 `allow_reclaim=True`
-零字面（R4a 票⑥）；测试注入出口仅 `tests/`。
+入口覆盖矩阵（每格一个用例）：stop / sleep(维持阻断) / wake / uninstall worker /
+converge_orphan_uninstalls / reconcile 进程面 / reconcile docker 面 / adopt(恒拒) /
+idle reaper。**静态断言**（CI 门）：生产模块 `allow_reclaim=True` 零字面（R4a 票⑥）；
+测试注入出口仅 `tests/`。
+
+### 3.1 可恢复回收事务（F4 8188592136①）
+
+**不可先删唯一租约后写账失败**。序（单文件域内原子）：
+1. 行内 CAS 标记 `reclaiming`（state==lease/pending_* 且身份匹配才置位；
+   同键并发=LeaseConflict 零写）；
+2. 写收据（reclaim 收据：时间/verdict reasons/actor）与引擎账面变更
+   （stop→entry 摘除；uninstall→removed）——顺序=先收据后账面，各自原子写；
+   任一失败→重试幂等（收据在即可恢复，行不丢）；
+3. 收据+账面落定后物理删租约行；
+4. 孤儿实例记录清理为**独立显式动作**（§5），不在本事务内隐式执行。
+崩溃恢复：见 `reclaiming` 标记+收据→完成删行；无收据→回滚标记（保留阻断）。
+
+**五项对齐（Mac v1 设计票 8189293667 + F4，逐项入规）**：
+- **先验归属再信号**：verifier 序=identity 归属核（is_managed+记录/账/租约
+  同源一致）**先行**，通过后才发生任何信号（kill/rm/删行）——归属未证不发
+  任何破坏性动作；
+- **stop 不删声明**：stop 经 verifier 只解除租约与进程面（entry 摘除），
+  device 声明与实例记录**保留**（声明摘除属 uninstall/reconcile 面）——
+  停机≠弃权，防误回收后无法追溯；
+- **CAS 后最后解阻断**：`reclaiming` 标记（CAS）置位后，物理删行/解阻断是
+  **最后一步**（收据与账面写均在其前）——阻断解除之前一切可恢复；
+- **多次同信号不算独立证据**：resource_available 的「≥2 独立探针」之
+  「独立」=**异源**（不同命令/机制，如端口探针+compute-apps+设备级查询）；
+  同一探针重复 N 次不构成 ≥2（R4a 边界⑤的定形细化）；
+- **净 budget 不重复扣 reserved**：Mac 预算闸用净值
+  `requested ≤ budget_bytes − system_reserved_bytes`；账本登记净值口径，
+  回收对账时 system_reserved 不二次扣减（§4 预算面与 holder 面独立对账）。
+
+### 3.2 一次性 commit 重排（F4 8188592136②/整体层②，小设计票）
+
+现结构：reserve→launcher(spawn→holder→onsite)→commit(lease)→ready 门
+（就绪失败=pending_reclaim）。**问题**：租约先于就绪（lease 时服务未证实）；
+证据窗拉长后与 TTL 关系含混。
+
+新序（launcher 统一预创建→有界证据+ready→一次性 commit）：
+
+```
+reserve(pending 行,持续阻断) → launcher[锁外]: spawn → holder 双核
+  → onsite 有界证据（窗≤min(ready_timeout, TTL 裕量)；definite 即断）
+  → ready 门 → [重取锁] commit(lease)  ← 一次性
+```
+
+- **launcher 未返回前不持宿主锁等待 ready/CUDA**（避免全局死锁）——等待全程
+  在 launcher（锁外），pending 行持续阻断他发射；无第二 phase。
+- **ready/证据失败同身份转 pending_verify 留证**（对象在跑保留，不 kill）；
+  进程退出/设备/端口/预算残局由 R4c verifier 回收（§2）——不再有 post-commit
+  就绪失败面。
+- **超 ready_timeout 或 TTL 的迟到 commit 不晋升**：commit 时校验预留年龄
+  ≤TTL 且证据时间戳在窗内，超限→CommitConflict（post-spawn→pending_reclaim
+  409 保留对象），不静默晋升。
+- **迁移负例（不得以「语义等价」略过）**：旧「就绪失败 pending_reclaim」用例
+  显式迁移为「就绪失败 pre-commit pending_verify+对象/声明/账面/预留行保留」
+  面；新增「迟到 commit 不晋升」「等待期进程退出留证」负例。
+- API 兼容：launch_txn.launch 形不变（launcher 内部承担等待）；HTTP 面无暴露。
+
+### 3.3 进程 identity 面（整体层 8188568499②）
+
+进程形回收 identity=**device_key + instance_id + generation + 端口一致 +
+配置指纹一致**（防同 instance 漂移后误回收新代）；容器形=四元组+DeviceRequests
+（已足）。指纹比对用 R4b normalized 指纹（`entry.spec_fp`/记录 `config_fingerprint`）。
 
 ## 4. Mac 统一内存域（R4c-c 机制面；真机另窗）
 
-- 资源键：`darwin-unified-memory` 单域（R4a 常量）；**无 uuid/index selector**
-  （R4b 已失败关闭）。声明选入面：darwin spec 增 `device: {"domain": "darwin-unified-memory"}`
-  （**请双席确认声明形**；亦可为「darwin+heavy 类引擎自动入域」——与「不得自动
-  选卡」裁决不冲突，因域唯一无选择，但仍倾向显式声明）。
-- 预算账本（M02）：launch 前 `budget_reader()` → `{"peak_bytes", "system_reserved_bytes",
-  "budget_bytes"}`；闸：`requested ≤ budget − system_reserved` 且域级互斥
-  （首期同域至多一个重任务=单 lease 行自然互斥）；预算未知→拒发射（失败关闭，
-  「内存探测未知拒绝重负载启动」）。
-- holder：PID+ps lstart 双核（R4b reader 已就位）；现场证据面：darwin 无 compute-apps，
-  改「进程存活+内存行」口径（**请 Mac 票确认 darwin 现场证据的最低充分集**）。
-- 预算行入租约账（同 resource key）；回收 verifier 同 §2（resource 面=预算释放证据）。
+- 资源键：`darwin-unified-memory` 单域（R4a 常量）；**显式声明形**
+  （整体层 8188568499 同意）：darwin spec `device: {"domain": "darwin-unified-memory"}`；
+  无 uuid/index selector（R4b 失败关闭维持）。
+- 预算账本（M02）：launch 前 `budget_reader()` → `{"peak_bytes",
+  "system_reserved_bytes", "budget_bytes"}`；闸：`requested ≤ budget −
+  system_reserved` 且域级互斥（首期同域至多一个重任务=单 lease 行自然互斥）；
+  预算未知→拒发射（失败关闭）。
+- **holder 退出与预算释放独立对账（F4 8188592136④）**：回收 verifier 的
+  holder 面（ps lstart 双核 exited）与 resource 面（预算释放证据）**两独立
+  证据**——不得以「进程存活+内存行」当退出后可用；darwin 现场证据最低充分集
+  =holder 双核+预算释放证据+实例/代标签（**待 Mac 票定稿**）。
+- 预算行入租约账（同 resource key）；回收 verifier 同 §2。
 
 ## 5. 断链残留运营处置路径
 
 残留形态（R4b 实证窗口）：a) Popen OSError 后孤儿实例记录+已撤销预留；
 b) inspect/run 异常的 pending_verify+容器在；c) 提交冲突的 pending_verify+进程在。
-处置：R4c-b verifier 为**唯一删行面**；孤儿记录清理仅随 verifier 通过执行；
-`reconcile` 显式收敛时对「记录在+无行+无 entry」孤儿记录输出
-`orphan_record: <id>` 动作（可见不静默），人工或后续票裁决是否清理（**默认保留**，
-不猜）。
+处置：R4c-b verifier 为**唯一删行面**（§3.1 可恢复事务）；孤儿实例记录清理为
+独立显式动作——`reconcile` 对「记录在+无行+无 entry」输出 `orphan_record: <id>`
+动作（可见不静默），**默认保留**、不随 adopt/回收隐式清理（F4②）；
+人工或后续票裁决是否清理。
+
+### 5.1 reader 与不完整 liveness（F4 8188592136⑤）
+
+同源 reader（§1）替换的是 `_default_liveness`（PID-only，显式不完整）——
+**裸 exited 判定不用于生产回收**：resolve/reconcile 的 liveness 注入参数保留
+仅作测试 seam，生产路径一律走完整 verifier（holder 双核+资源+identity 三面）；
+测试须含「注入 liveness=exited 但资源/identity 不齐→仍不回收」负例。
 
 ## 6. 测试面与不变量
 
 - 不变量（负例矩阵）：单证据不删行 / unknown 保留 / 身份不符零写 / B 零信号 /
-  verifier 通过才删 / API 形不变语义收紧回归 / 静态 allow_reclaim 断言。
+  verifier 通过才删 / 可恢复事务（删行前收据在）/ API 形不变语义收紧回归
+  （旧 exited 删行测试 RED 迁移）/ 静态 allow_reclaim 断言 / 迟到 commit 不晋升。
 - 每段 RED→GREEN；最终树全量固定门+真实退出码；Mac 同头复验（含三红清零）。
