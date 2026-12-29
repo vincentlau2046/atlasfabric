@@ -63,8 +63,8 @@ def _ensure_dir(state_dir: str) -> None:
 def acquire_decision_lock(state_dir: str,
                           timeout_s: float = OWNERSHIP_LOCK_TIMEOUT_S,
                           poll_s: float = OWNERSHIP_LOCK_POLL_S,
-                          clock=time.monotonic,
-                          sleep_fn=time.sleep) -> int:
+                          clock=None,
+                          sleep_fn=None) -> int:
     """取得同用户共享的归属决定锁（返回 fd；调用方负责 release）。
 
     定形点①：忙等上限 timeout_s（缺省 10s），超限抛 OwnershipBusy；
@@ -72,6 +72,11 @@ def acquire_decision_lock(state_dir: str,
     退避纪律（复核票③）：重试前查截止（到点后不再尝试获锁）；休眠受剩余
     窗口约束（min(poll_s, remaining)，无过冲）；clock/sleep_fn 可注入
     （模拟时钟证明）。"""
+    # 锁退避恒单调域（复核票③①：账本墙钟不得喂给退避——墙钟回拨会使
+    # remaining 恒正导致永等）；clock/sleep_fn 缺省 None → lazy 解析单调用
+    # 域（注入面留给退避自测）。
+    clock = clock if clock is not None else time.monotonic
+    sleep_fn = sleep_fn if sleep_fn is not None else time.sleep
     _ensure_dir(state_dir)
     path = os.path.join(state_dir, "ownership.lock")
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -128,10 +133,22 @@ def _load_leases(state_dir: str) -> dict:
     return data
 
 
+_MAX_TIMEVALUE = 10 ** 12  # 量级上界（≈公元 3.3 万年）——JSON 可解析的任意
+# 精度大整数（如 10**400）按区间受控拒绝，不经 float(isfinite) 触发 OverflowError
+
+
 def _finite_num(v) -> bool:
-    """有限数值（bool 不算数；null/inf/nan/字符串全拒）。"""
-    return (isinstance(v, (int, float)) and not isinstance(v, bool)
-            and math.isfinite(v))
+    """有限数值（bool 不算数；null/inf/nan/字符串全拒）。int 精确无溢出
+    ——量级合法性由 _MAX_TIMEVALUE 区间检查承担（复核票③②）。"""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    if isinstance(v, float):
+        return math.isfinite(v)
+    return True
+
+
+def _legal_timevalue(v) -> bool:
+    return _finite_num(v) and 0 <= v <= _MAX_TIMEVALUE
 
 
 def _valid_row(rec) -> bool:
@@ -145,8 +162,7 @@ def _valid_row(rec) -> bool:
             and rec.get("instance_id")):
         return False
     if rec.get("state") == "reserved":
-        exp = rec.get("expires_at")
-        if not _finite_num(exp) or exp < 0:
+        if not _legal_timevalue(rec.get("expires_at")):
             return False
     return True
 
@@ -180,7 +196,7 @@ def reserve(state_dir: str, *, root: str, resource_key: str,
     """发射前预留（同锁段内写账）：键被他根活跃预留/租约占用 → LeaseConflict
     且本函数不产生任何写入（B 零写账）。返回预留行副本。时点纪律（复核票②）：
     now 在**持锁内**从可注入 clock 采样（与锁期限同基准）——入锁前读数不作数。"""
-    fd = acquire_decision_lock(state_dir, clock=clock)
+    fd = acquire_decision_lock(state_dir)   # 退避=单调域（与账本墙钟解耦）
     try:
         now = clock()
         leases = _load_leases(state_dir)
@@ -230,7 +246,7 @@ def _valid_holder(holder) -> bool:
             and isinstance(holder.get("pid"), int)
             and not isinstance(holder.get("pid"), bool)
             and 1 <= holder["pid"] <= _PID_MAX
-            and _finite_num(st) and st >= 0)
+            and _legal_timevalue(st))
 
 
 def commit(state_dir: str, *, resource_key: str, root: str,
@@ -242,7 +258,7 @@ def commit(state_dir: str, *, resource_key: str, root: str,
     pending_verify（已发射迟到待核验留痕）后拒绝——跨根拒绝方零写账零信号
     （K03/M03）。提交面零探测（活性核验归发射后核验路径）。时点纪律：晋升/
     过期判定以**持锁内采样**的 clock 为准——299s 请求、301s 获锁按过期处置。"""
-    fd = acquire_decision_lock(state_dir, clock=clock)
+    fd = acquire_decision_lock(state_dir)   # 退避=单调域（与账本墙钟解耦）
     try:
         now = clock()
         leases = _load_leases(state_dir)

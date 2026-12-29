@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from atlasfabric_gateway import deploy_wizard as dw
+from atlasfabric_gateway import device as device_mod
 
 
 def _engine(eid="my-vllm", etype="vllm"):
@@ -14,7 +15,9 @@ def _engine(eid="my-vllm", etype="vllm"):
 
 class OptionsTest(unittest.TestCase):
     def test_shape_full(self):
-        o = dw.deploy_options({}, has_nvidia=False, os_name="darwin", arch="arm64")
+        o = dw.deploy_options({}, os_name="darwin", arch="arm64",
+                              host_profile={"source": "sysctl+vm_stat",
+                                            "state": "unknown"})
         self.assertEqual(o["capabilities"], ["llm", "embedding", "tts", "asr", "ocr"])
         # R-O3-6：容器形态引擎 id 入列（块9 O3 S5）
         self.assertEqual([e["id"] for e in o["engines"]],
@@ -27,41 +30,56 @@ class OptionsTest(unittest.TestCase):
 
     def test_available_from_declared_types(self):
         engines = {"my-vllm": {"type": "vllm"}, "stub": {"type": "generic"}}
-        o = dw.deploy_options(engines, has_nvidia=True, os_name="linux", arch="x86_64")
+        o = dw.deploy_options(engines, os_name="linux", arch="x86_64",
+                              host_profile={"source": "nvidia-smi",
+                                            "state": "ok",
+                                            "gpus": [{"name": "synth",
+                                                      "used_mb": 1,
+                                                      "total_mb": 2,
+                                                      "util_pct": 0}]})
         av = {e["id"]: e["available"] for e in o["engines"]}
         self.assertEqual(av, {"llama_cpp": False, "vllm": True, "sglang": False,
                               "docker": False})
         self.assertEqual(o["platform"]["nvidia"], True)
 
     def test_labels_present(self):
-        o = dw.deploy_options({}, has_nvidia=False, os_name="darwin", arch="arm64")
+        o = dw.deploy_options({}, os_name="darwin", arch="arm64",
+                              host_profile={"source": "sysctl+vm_stat",
+                                            "state": "unknown"})
         for e in o["engines"]:
             self.assertTrue(e["label"])
 
 
-class NvidiaProbeTest(unittest.TestCase):
-    def _probe(self, rc=0, out=""):
-        fake = SimpleNamespace(returncode=rc, stdout=out, stderr="")
-        with patch.object(dw.subprocess, "run", return_value=fake):
-            return dw._probe_nvidia()
+class UnifiedProbeTest(unittest.TestCase):
+    """K02 单源迁移（整体层票 8173522135③）：原 _probe_nvidia 五行为并入
+    统一探测入口 device.host_facts——独立 nvidia-smi -L 已退场，行为语义
+    一一保留（成功有卡=True；空列表/非零/缺二进制/超时=False）。"""
+
+    def _facts(self, rc=0, out="", raise_exc=None):
+        def runner(argv, capture_output=True, text=True, timeout=None):
+            if raise_exc is not None:
+                raise raise_exc
+            return SimpleNamespace(returncode=rc, stdout=out, stderr="")
+        return device_mod.host_facts(platform="linux", machine="x86_64",
+                                     runner=runner)
 
     def test_gpu_lines_true(self):
-        self.assertTrue(self._probe(0, "GPU 0: NVIDIA RTX 5090\n"))
+        self.assertTrue(self._facts(0, "NVIDIA RTX 5090, 100, 8192, 0\n")
+                        ["gpu_present"])
 
     def test_nonzero_exit_false(self):
-        self.assertIs(self._probe(1, "GPU 0"), False)
+        self.assertIs(self._facts(1, "GPU 0")["gpu_present"], False)
 
     def test_no_gpu_lines_false(self):
-        self.assertIs(self._probe(0, ""), False)
+        self.assertIs(self._facts(0, "")["gpu_present"], False)
 
     def test_missing_binary_false(self):
-        with patch.object(dw.subprocess, "run", side_effect=FileNotFoundError()):
-            self.assertIs(dw._probe_nvidia(), False)
+        self.assertIs(self._facts(raise_exc=FileNotFoundError())
+                      ["gpu_present"], False)
 
     def test_timeout_false(self):
-        with patch.object(dw.subprocess, "run",
-                          side_effect=subprocess.TimeoutExpired(cmd="nvidia-smi", timeout=3)):
-            self.assertIs(dw._probe_nvidia(), False)
+        self.assertIs(self._facts(raise_exc=subprocess.TimeoutExpired(
+            cmd="nvidia-smi", timeout=3))["gpu_present"], False)
 
 
 class HostAwareOptionsTest(unittest.TestCase):
@@ -81,7 +99,7 @@ class HostAwareOptionsTest(unittest.TestCase):
     LINUX_NOGPU_PROFILE = {"source": "nvidia-smi", "state": "unknown"}
 
     def _options(self, os_name, profile):
-        return dw.deploy_options({}, has_nvidia=False, os_name=os_name,
+        return dw.deploy_options({}, os_name=os_name,
                                  arch="arm64" if os_name == "darwin" else "x86_64",
                                  host_profile=profile)
 
@@ -119,13 +137,16 @@ class HostAwareOptionsTest(unittest.TestCase):
                                "sglang": False, "docker": False})
         self.assertIn("未检测到", o["platform_note"])
 
-    def test_default_host_profile_from_device_module(self):
-        # 缺省注入路径：host_profile 未传 → 调 device.host_profile()
-        with patch.object(dw.device_mod, "host_profile",
-                          return_value=self.LINUX_GPU_PROFILE) as hp:
-            o = dw.deploy_options({}, has_nvidia=True, os_name="linux",
-                                  arch="x86_64")
-        hp.assert_called_once_with()
+    def test_default_facts_from_device_module(self):
+        # 缺省注入路径（K02 单源）：host_profile 未传 → 调 device.host_facts()
+        # 一次取全（画像+GPU 结论同源）；不恢复双探测。
+        facts = {"profile": self.LINUX_GPU_PROFILE, "gpu_present": True,
+                 "gpu_reason": "检测到 NVIDIA GPU（合成）"}
+        with patch.object(dw.device_mod, "host_facts",
+                          return_value=facts) as hf:
+            o = dw.deploy_options({}, os_name="linux", arch="x86_64")
+        hf.assert_called_once_with()
+        self.assertTrue(o["platform"]["nvidia"])
         self.assertIn("检测到 NVIDIA GPU", o["platform_note"])
 
 

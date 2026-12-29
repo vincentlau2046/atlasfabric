@@ -365,22 +365,16 @@ def write_policy(root: Path, policy: dict[str, int]) -> None:
 _PARAM_GATED = ("llm", "vl")
 
 
-def _nvidia_state(run=None) -> str:
-    """有界 nvidia-smi 探测（IF platform.pack_probe 纪律同构：失败=unknown
-    不抛不猜）。返回 "nvidia" | "none" | "unknown"——命令缺失=驱动确定
-    不存在（none）；超时/非零退出/异常=事实不足（unknown）。"""
-    import subprocess
-    run = run or subprocess.run
-    try:
-        r = run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=3)
-    except FileNotFoundError:
-        return "none"
-    except Exception:  # noqa: BLE001 — 超时/OSError 等 = 事实不足，保守 unknown
-        return "unknown"
-    if getattr(r, "returncode", 1) != 0:
-        return "unknown"
-    return "nvidia" if any(ln.strip().startswith("GPU")
-                           for ln in (r.stdout or "").splitlines()) else "none"
+def _nvidia_state() -> str:
+    """统一探测入口（K02 单源，本地推理 P1）：host_facts 画像派生——
+    ok+有卡→"nvidia"、ok+无卡→"none"、画像不可用→"unknown"（IF
+    platform.pack_probe 纪律同构：失败=unknown 不抛不猜；原独立
+    nvidia-smi -L 探测退场，行为语义见 test_packs/test_deploy_wizard）。"""
+    from . import device as device_mod
+    facts = device_mod.host_facts()
+    if facts["profile"].get("state") == "ok":
+        return "nvidia" if facts["gpu_present"] else "none"
+    return "unknown"
 
 
 def detect_platform(*, os_name: str | None = None, arch: str | None = None,

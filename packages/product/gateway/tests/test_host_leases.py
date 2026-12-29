@@ -285,8 +285,8 @@ class LeaseLedgerTest(_TmpDirTestCase):
     def test_commit_samples_clock_inside_lock_299_301(self):
         """②299s 请求→301s 获锁：晋升判定以**持锁内采样**为准——入锁前未
         过期不豁免，获锁时已过期 → 同身份迟到 pending_verify。"""
-        seq = iter([self.now + 299.0, self.now + 299.0,   # reserve: 锁期限+采样
-                    self.now + 299.0, self.now + 601.0])  # commit: 锁期限+采样
+        seq = iter([self.now + 299.0,    # reserve 持锁采样（解耦后每操作一次）
+                    self.now + 601.0])   # commit 持锁采样：获锁时已过期
         host_leases.reserve(
             self.s, root="/tmp/af-root-a", resource_key="gpu-UUID-A",
             instance_id="af-local-1", port=18901, generation=1,
@@ -302,12 +302,101 @@ class LeaseLedgerTest(_TmpDirTestCase):
 
     def test_reserve_samples_clock_inside_lock(self):
         """②reserve 时点同纪律：expires_at 以持锁内采样为准。"""
-        seq = iter([self.now, self.now + 100.0])  # 锁期限采样、账本采样
+        seq = iter([self.now + 100.0])  # 持锁采样（解耦后每操作一次）
         rec = host_leases.reserve(
             self.s, root="/tmp/af-root-a", resource_key="gpu-UUID-A",
             instance_id="af-local-1", port=18901, generation=1,
             clock=lambda: next(seq), ttl_s=300.0)
         self.assertEqual(rec["expires_at"], self.now + 100.0 + 300.0)
+
+    # ── 复核票③（8173522135）：时钟域解耦与溢出受控 ──
+
+    def test_entry_lock_backoff_uses_monotonic_domain(self):
+        """①墙钟回拨不进锁退避：账本墙钟序列回拨 + 锁忙 → 单调域有界
+        OwnershipBusy（若墙钟驱动退避，回拨使 remaining 恒正 → 永不终止）。"""
+        from unittest import mock
+        s = _state(self._tmp)
+        holder_fd = host_leases.acquire_decision_lock(s, timeout_s=0.2)
+        try:
+            mono = {"v": 0.0}
+
+            def fake_mono():
+                mono["v"] += 1.0
+                return mono["v"]
+
+            wall = {"v": 1000.0}
+
+            def rolling_wall():
+                wall["v"] -= 100.0
+                return wall["v"]
+
+            with mock.patch("atlasfabric_gateway.host_leases.time.monotonic",
+                            fake_mono):
+                with self.assertRaises(host_leases.OwnershipBusy):
+                    host_leases.reserve(
+                        self.s, root="/tmp/af-root-b",
+                        resource_key="gpu-UUID-A", instance_id="x",
+                        port=1, generation=1, clock=rolling_wall)
+            self.assertLessEqual(mono["v"], 12.0)  # 单调域到点即止
+        finally:
+            host_leases.release_decision_lock(holder_fd)
+
+    def test_release_after_deadline_still_rejected(self):
+        """①10.1s 放锁仍拒绝：截止后释放不回滚判定（真实时钟时序）。"""
+        import threading
+        import time as _t
+        s = _state(self._tmp)
+        holder_fd = host_leases.acquire_decision_lock(s, timeout_s=0.2)
+        released_at = []
+
+        def release_late():
+            _t.sleep(10.1)
+            host_leases.release_decision_lock(holder_fd)
+            released_at.append(_t.monotonic())
+
+        th = threading.Thread(target=release_late, daemon=True)
+        th.start()
+        try:
+            t0 = _t.monotonic()
+            with self.assertRaises(host_leases.OwnershipBusy):
+                host_leases.reserve(
+                    self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-A",
+                    instance_id="x", port=1, generation=1,
+                    clock=lambda: self.now)
+            busy_at = _t.monotonic()
+            self.assertLess(busy_at - t0, 10.05)   # 截止即拒（10.0s 域）
+            th.join(timeout=15)
+            self.assertTrue(released_at and released_at[0] > busy_at)
+        finally:
+            if not released_at:
+                host_leases.release_decision_lock(holder_fd)
+
+    def test_huge_int_expiry_rejects_without_overflow(self):
+        """②JSON 可解析 10**400：math.isfinite 溢出崩溃修复——受控拒绝且
+        原账字节不变。"""
+        row = json.dumps({"gpu-UUID-A": {
+            "state": "reserved", "root": "/tmp/af-root-a",
+            "instance_id": "af-local-1", "expires_at": 10 ** 400}})
+        path = self._write_raw(row)
+        raw = path.read_bytes()
+        with self.assertRaises(host_leases.LeaseConflict):
+            host_leases.reserve(
+                self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-A",
+                instance_id="af-local-2", port=18902, generation=1,
+                clock=lambda: self.now + 1, ttl_s=300.0)
+        self.assertEqual(path.read_bytes(), raw)
+
+    def test_huge_int_start_time_rejects(self):
+        """②start_time 同面：10**400 受控拒绝，不晋升、不写账。"""
+        self._reserve_a()
+        with self.assertRaises(host_leases.LeaseConflict):
+            host_leases.commit(
+                self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
+                instance_id="af-local-1", generation=1,
+                holder={"pid": 4242, "start_time": 10 ** 400},
+                clock=lambda: self.now + 1)
+        self.assertEqual(
+            host_leases.lookup(self.s, "gpu-UUID-A")["state"], "reserved")
 
     def test_start_time_malformed_rejects(self):
         """③start_time 拒负数/非有限/畸形：不晋升、原账不变。"""

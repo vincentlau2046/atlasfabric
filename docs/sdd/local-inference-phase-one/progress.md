@@ -66,3 +66,11 @@
 - 回归：test_device/test_deploy_wizard_http/全 LocalWorkbench 套件 + typecheck/lint 干净。
 
 **跨端浏览器验收安排**（K02「经另一平台浏览器访问仍展示网关宿主」）：真双端浏览器走验收窗口执行——Mac 浏览器访问 Linux 网关（本机 9200 或隔离根实例）核对部署建议/工作台显示 Linux 宿主事实（服务端真值已由 HTTP 断言钉死语义，浏览器实测核 UI 呈现）；安排随 M/L 真机验收段（对应端执行、双端回执），P1 代码面已完成其可前置部分。
+
+### RED-1/RED-2 复核修复第三轮（整体层票 8173522135 + F4 追补 test_packs/test_packs_http 加跑）
+
+- ①时钟域解耦：acquire 恒单调域（lazy 解析 clock/sleep_fn 缺省）；reserve/commit 不再把账本墙钟透传给退避——入口级负例：墙钟回拨序列+锁忙 → 单调域有界 OwnershipBusy（模拟单调钟 ≤12 刻度即止）；10.1s 放锁仍拒绝（真实时钟时序：busy 先于 release）。
+- ②溢出受控：int 免 math.isfinite（10**400 触发 OverflowError 实测修漏）+ _MAX_TIMEVALUE=10**12 量级区间；expires_at 与 start_time 双面受控拒绝、原账字节不变。
+- ③test_deploy_wizard.py 五用例迁统一探测入口（成功有卡/空列表/非零/缺二进制/超时一一保留）；**has_nvidia 参数退役**（与画像双源并存的最后残端；HTTP 契约不变——handler 从不传参）；default 路径断言改 host_facts 单调用。
+- ④K02 实质缺口：packs._nvidia_state（安装前平台键第三探测）迁 host_facts 同源——三态映射 nvidia/none/unknown 保留、失败=unknown 不抛不猜纪律保留；select_platform_key 注入面不动（真实平台键选择行为断言原样）。
+- 七文件分列退出码：host_leases 31/31、host_facts 8/8、deploy_wizard 21/21、deploy_wizard_http 6/6、device 16+2subtests、packs 44/44、packs_http 24/24——全 exit=0。跨平台浏览器保持待验标注；未接发射路径。

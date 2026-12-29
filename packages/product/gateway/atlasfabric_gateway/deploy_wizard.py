@@ -54,7 +54,7 @@ def _darwin_native_pack_ids() -> list[str]:
         return []
 
 
-def deploy_options(engines: dict, *, has_nvidia: bool | None = None,
+def deploy_options(engines: dict, *,
                    os_name: str | None = None, arch: str | None = None,
                    host_profile: dict | None = None) -> dict:
     """向导首屏选项；engines/has_nvidia/平台参数/host_profile 注入供测试
@@ -74,16 +74,13 @@ def deploy_options(engines: dict, *, has_nvidia: bool | None = None,
         arch = platform.machine().lower()
     # K02 单一事实源（本地推理 P1）：GPU 结论与画像同源——缺省走
     # host_facts() 一次取全（画像查询即探测，独立 nvidia-smi -L 退场）；
-    # 注入画像时 nvidia 旗标从同一画像派生（消除旗标与理由不同源）。
+    # 注入画像时 nvidia 旗标从同一画像派生。has_nvidia 参数退役（0.1.70
+    # 复核票③：与画像双源并存的最后残端；HTTP 契约不变——handler 从不传参）。
     if host_profile is None:
         facts = device_mod.host_facts()
         host_profile = facts["profile"]
-        derived_gpu = facts["gpu_present"]
-    else:
-        derived_gpu = _gpu_present(
-            host_profile if isinstance(host_profile, dict) else {})
-    if has_nvidia is None:
-        has_nvidia = derived_gpu
+    has_nvidia = _gpu_present(
+        host_profile if isinstance(host_profile, dict) else {})
     profile = host_profile if isinstance(host_profile, dict) else {}
     extra: dict = {}
     if os_name == "darwin":

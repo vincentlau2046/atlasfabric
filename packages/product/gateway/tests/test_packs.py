@@ -384,10 +384,16 @@ class DetectPlatformTest(unittest.TestCase):
                          "unknown")
 
     def test_nvidia_state_probe_fail_is_unknown_not_none(self):
-        # 有界探测纪律（IF pack_probe）：失败 = unknown，绝不抛、绝不猜 none
-        def boom(argv, **kw):
-            raise RuntimeError("hung")
-        self.assertEqual(packs._nvidia_state(run=boom), "unknown")
+        # K02 单源迁移：探测失败经 host_facts 画像降级 → unknown（非 none）
+        from unittest.mock import patch as _patch
+        with _patch("atlasfabric_gateway.device.host_facts",
+                    return_value={"profile": {"source": "nvidia-smi",
+                                              "state": "unknown"},
+                                  "gpu_present": False,
+                                  "gpu_reason": "画像不可用"}):
+            self.assertEqual(packs._nvidia_state(), "unknown")
+        # 有界探测纪律（IF pack_probe）：失败=unknown 绝不抛绝不猜 none；
+        # runner 级异常由 host_facts 画像契约吸收（device.py 红线：不外抛）。
 
 
 class DetectMemoryTest(unittest.TestCase):

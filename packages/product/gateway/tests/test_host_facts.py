@@ -132,7 +132,6 @@ class DeployOptionsSingleProbeTest(unittest.TestCase):
         """旧 API 字段保留（K02「保留旧 API 字段」）：linux 键集不变。"""
         out = deploy_wizard.deploy_options({}, os_name="linux",
                                            arch="x86_64",
-                                           has_nvidia=False,
                                            host_profile={"source": "nvidia-smi",
                                                          "state": "unknown"})
         self.assertEqual(set(out),
