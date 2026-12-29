@@ -249,3 +249,9 @@
 - **三红根因（实机实证）**：夹具 `_capture_popen` 以 env 非 None 判引擎——macOS 上 ps/subprocess 探测也带 env 被误记 _spawned（非 lsof）。修：**按明确引擎 stub argv 捕获**（保留真实 Popen 身份，不宽泛过滤）；teardown 直接清本测登记 pid（SIGTERM，不经旧 stop 绕过生产保护，防孤儿泄漏）；夹具注入受控 stat_reader（platform=linux 面；darwin 真实 reader=契约层专项+Mac 同头复验，避免伪平台/真 reader 混合）；头注释旧文案回滚更新（⑥语义迁移/⑤异常分流/⑨夹具注记）。
 - **v2 设计稿对齐五项（逐项入 §3.1/§4）**：先验归属再信号（归属未证不发破坏性动作）；stop 不删声明（声明摘除属 uninstall/reconcile 面）；CAS 后最后解阻断（删行/解阻断为最后一步）；多次同信号不算独立证据（「≥2 独立探针」之独立=异源）；净 budget 不重复扣 reserved。
 - **两个提交**：①R4b UUID/异常+Mac 夹具（代码）；②R4c v2 设计（docs）。分别回执。不开生产回收。
+
+### R4b 段收口（整体层 8189936780 并案票）+ R4c v2.1
+
+- **①③核销，R4b 段收口**（整体层实机探针复核：大写声明+小写占用行→拒；八套件 290p）。
+- **v2 有保留同意→v2.1**：预算口径统一为**净口径全链只扣一次**——budget_bytes=可用推理预算（已扣 reserved），闸=`requested+同域已有占用+在途承诺 ≤ budget_bytes`；毛→净换算仅在 budget_reader 内部一次；§3.1 补恢复两态定形（标记+收据=裁决已落只幂等删行不重跑 verifier；仅标记=裁决未落回滚保留阻断）。
+- 开工门（整体层 8189936780）：预算口径统一 ✓（本提交）+双席点核+CI/Mac 同头。

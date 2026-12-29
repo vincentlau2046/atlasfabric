@@ -1,6 +1,7 @@
 # R4c 设计：回收 verifier、旧入口归一、Mac 统一内存域（设计票送审件 v2）
 
-> 状态：**v2**（v1 + 整体层 8188568499 三点明确 + F4 8188592136 五点增量；
+> 状态：**v2.1**（v2 + 整体层 8189936780 预算净口径统一+恢复两态定形；
+> v1 + 整体层 8188568499 三点明确 + F4 8188592136 五点增量；
 > 实现开工=R4b 补充票三项必修点核 + 本稿双席点核 + CI/Mac 同头门）。
 > 送审：整体层（语义/边界）+ Mac（交接面/平台）。不直接生产回收。
 > 依据：plan.md §3、acceptance.md、R4a 契约六边界、R4b 强制清单六项。
@@ -109,7 +110,10 @@ idle reaper。**静态断言**（CI 门）：生产模块 `allow_reclaim=True` �
    任一失败→重试幂等（收据在即可恢复，行不丢）；
 3. 收据+账面落定后物理删租约行；
 4. 孤儿实例记录清理为**独立显式动作**（§5），不在本事务内隐式执行。
-崩溃恢复：见 `reclaiming` 标记+收据→完成删行；无收据→回滚标记（保留阻断）。
+崩溃恢复两态定形：**标记+收据在**=「reclaim 已裁决、删行待完成」——恢复
+路径只做「完成删行」幂等重试，**不重跑 verifier**（verdict 收据即裁决）；
+**仅标记无收据**=「裁决未落」——回滚标记保留阻断，下轮 verifier 重跑
+（重复同信号不构成新证据，见上）。
 
 **五项对齐（Mac v1 设计票 8189293667 + F4，逐项入规）**：
 - **先验归属再信号**：verifier 序=identity 归属核（is_managed+记录/账/租约
@@ -165,10 +169,13 @@ reserve(pending 行,持续阻断) → launcher[锁外]: spawn → holder 双核
 - 资源键：`darwin-unified-memory` 单域（R4a 常量）；**显式声明形**
   （整体层 8188568499 同意）：darwin spec `device: {"domain": "darwin-unified-memory"}`；
   无 uuid/index selector（R4b 失败关闭维持）。
-- 预算账本（M02）：launch 前 `budget_reader()` → `{"peak_bytes",
-  "system_reserved_bytes", "budget_bytes"}`；闸：`requested ≤ budget −
-  system_reserved` 且域级互斥（首期同域至多一个重任务=单 lease 行自然互斥）；
-  预算未知→拒发射（失败关闭）。
+- 预算账本（M02，**净口径全链只扣一次**——整体层 8189936780 定形）：
+  launch 前 `budget_reader()` → `{"total_bytes", "system_reserved_bytes",
+  "budget_bytes"}`，其中 `budget_bytes` = 可用推理预算（总量−系统预留，
+  **已含 reserved 扣减**）；闸：`requested + 同域已有占用 + 在途承诺 ≤
+  budget_bytes`。毛→净换算（total−reserved）只在 budget_reader 内部一次，
+  不外泄；账本登记与回收对账均用净口径，**不再二次减 system_reserved**
+  （「净 budget 不重复扣 reserved」的正形）。预算未知→拒发射（失败关闭）。
 - **holder 退出与预算释放独立对账（F4 8188592136④）**：回收 verifier 的
   holder 面（ps lstart 双核 exited）与 resource 面（预算释放证据）**两独立
   证据**——不得以「进程存活+内存行」当退出后可用；darwin 现场证据最低充分集
