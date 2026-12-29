@@ -138,6 +138,29 @@
 - **R4c 强制项（入账，接线段执行）**：①生产模块**不得出现 allow_reclaim=True 字面调用**（R4c 静态断言钉住）；②launch_txn 旧 exited→删行路径（resolve_pending/reconcile_pending 注入 liveness 面）改 reclaim_verdict 合成，并声明 API 兼容处置——测试 seam 保留（显式注入），生产缺省面恒 default_reclaim_guard（禁回收）直至完整 verifier 接线；③基线 origin/main 前进至 b70914f（#258），R4b 前 merge+check-mainline+受影响套件复验。
 - 验证：契约+三域 107 passed/2 subtests exit=0（device_contract 24/launch_txn 30/host_leases 35/device 16+2sub，RED=ImportError 实测；Mac 票增补后契约 33）；**全量网关 pytest 2100 passed/1 skipped/111 subtests exit=0**（738.78s，r12 重跑）；分段票修复后五域 139p+2sub exit=0（RED 6 实测）+合并树 r13 **2103 passed/1 skipped/111 subtests exit=0**（738.34s）+check-mainline exit=0（2fb2f85 含 b70914f）。UNIFIED_MEMORY_DOMAIN="darwin-unified-memory"（R4b 消费）。
 
+### RED-4 R4b：发射链接线（声明选入受管形；legacy 逐字不变）
+
+**开工门**：Mac 同头票 8181197215 + CI 四项绿（c7304e6，test-build 13m32s）+整体层修复轮通过（8181016240）。F4 相容读法确认：无声明→legacy 原路径，device 声明选入受管形；两钉=①carrier 就投影裸 UUID（gpu: 前缀仅内部资源键）②binding_verdict 权威面分形（容器双载体合法映射）。
+
+- **Slice A（进程形）**：`_start_managed`——normalized selector 入实例指纹（实例记录 `<root>/data/engine-instances/<id>.json`，instance_id 稳定+运行代每发射递增；launch_txn 原子形）；env 载体投影**裸 UUID**（CUDA_VISIBLE_DEVICES 精确单值）；断链前置（构造终形 binding_in_launch 不 bound→LaunchNotStarted 撤销预留）；绑定冲突（用户 env 与声明不一致）→ 拒发射不静默覆盖；launch_txn 事务 reserve→spawn→commit（holder=PID+/proc stat 22 双核，device_contract.stat_start_time 公有采集面）；uuid 直声明零采集面触碰（负例）。
+- **Slice B（容器形）**：`_start_docker_managed`——`--gpus device=<裸值>` 替换 gpu_role 的 `--gpus all`（声明选入覆盖）+受管标签（af.managed/af.instance/af.generation/af.device）；断链前置同形；run 失败=LaunchNotStarted（撤销预留，零容器零账）；StatePid/start_time 不可读=已创建失败→pending_verify 阻断留证、**容器保留不杀未核对象**（rm 零调用断言）；就绪门失败=rm 容器+同身份 `release_lease`（新增：自有回滚/stop 面最强退出证据，他身份/非 lease 行零写）。
+- **stop/回滚租约对齐**：stop 两分支（already_stopped/kill 后）对带 device_key 的 entry 同身份释放租约；回滚路径同。
+- **binding_verdict 分形改造（R4a 契约修订，F4 预授权）**：carrier 值=裸 UUID（selector_value 投影）；form=None 自动（argv 含 --gpus→docker）/显式；docker 形权威=argv --gpus（容器内 NVIDIA_VISIBLE_DEVICES runtime 注入序号=合法共现不断链；nvd 在而 --gpus 缺=断链）；process 形权威=CUDA_VISIBLE_DEVICES（nvd 非权威面，在而 CUDA 缺=断链）。R4a 契约测试同步改投影形。
+- **Ruling（声明选入解释）**：无声明=legacy（不入受管形故无「无声明拒发射」面）；受管形内声明畸形/映射缺证/重名=拒发射——与 F4「不必新增强制声明策略，留真机 AtlasInfer/Metal 模板」一致；GPU 框架硬性强制声明策略留真机模板段。**Ruling（键形投影）**：carrier=裸 UUID、账本键=gpu:<uuid>——错则真实 CUDA/Docker 拒收载体值，投影测试钉死；darwin 统一内存域键消费归 M02 真机段。
+- 验证：wiring 10 例（进程 6+docker 4）+契约 39 全绿；受影响七套件 219p+2sub exit=0；全量 r14 见下行。
+
+### R4b 停止条件票修订（F4 8181999483 + 整体层 8182027647 + Mac 8182291301，WIP 前版被推翻重做）
+
+**修订要点**（中检 WIP 不作验收；r14 作废未推）：
+- **范围收缩**：stop 接线与 lease 删除全部移出 R4b→R4c；`launch_txn.release_lease` 原语**整体移除**（Mac 冻结「不留可调用死路径」——含私有形；静态零调用核验=全仓 0 提及）。就绪失败专属回滚事务随移除：**过渡期就绪失败=不 kill/不清账/不删租约**——对象/声明/账本/租约全保留（lease 恒活跃阻断），统一 `pending_reclaim` reason_code（stop 守卫/reconcile 文案/卸载收敛 error/就绪失败 EngineOpError 五处同词汇；legacy 返回兼容不变）。回收归 R4c 完整 verifier。
+- **受管对象旧入口阻断**：stop（code=pending_reclaim 409）、reconcile 进程面（managed_deferred 跳过清账）、reconcile docker 面（实例记录在=受管→跳过孤儿收编）、`converge_orphan_uninstalls`（managed→failed+pending_reclaim，plan 四元组带 error）——声明/账本/租约保留，legacy 对象逐字不变。
+- **占用闸锁内事务**（F4 钉：采样→reserve 同一决定锁）：`host_leases.reserve` 增可选 `validator` 回调（持锁后写账前调用，只读有界核验，抛 LeaseConflict→零写拒绝）；锁外采样仅优化（fast-fail），**持锁内必须重采样**闭合 TOCTOU；barrier 负例=B 在采样与预留间抢占→A 拒零写 launcher 零调用；legacy reserve（validator=None）语义不变。
+- **提交前现场证据**（构造 env≠现场证据）：进程=compute-apps 注入探针核 pid→uuid≡声明裸值+外部占用 clear；容器=inspect 全字段核——完整 64-hex Id≡run stdout、State.Running/Pid、Config.Labels container_verdict（instance/generation/port）、**HostConfig.DeviceRequests 与目标 UUID 唯一对应**（af.device 标签仅辅助不替代）、HostPort≡声明端口、holder 双核、现场占用 clear——任一不足→pending_verify 阻断留证。
+- **创建未知不 cancel**：DockerUnavailable/run 非零/inspect/compute 异常≠未创建——一律 post-spawn 阻断（pending_verify，容器保留不杀未核对象）；仅构造终形断链这类可证 pre-spawn 才 LaunchNotStarted 撤销预留（静态面：engines 3 处全在断链前置）。
+- **R4c 强制项结转**：allow_reclaim=True 字面调用静态断言（本轮实测生产模块零调用，仅 device_contract docstring 提及）；lease 删除在 R4c 完整 verifier 内实现；Mac post-spawn 默认 pending（无临时端口/内存空闲判据）。
+- **验证**：wiring 23 例（进程 12+容器 11，含 barrier/锁内 unknown/现场漂移/ID-标签-DeviceRequests-HostPort 各阻断/run 失败与 daemon 掉线阻断/就绪失败全保留/stop-reconcile 阻断）+受影响八套件 234p+2sub exit=0；全量 r15 见下行。
+- **r15 边界 flake（点名+test-only 稳定化，随段）**：`test_pools_dataplane.py::PoolDryRunHintTest::test_hint_preserves_response_shape_and_zero_side_effect`——两次 dry-run 跨秒时 hint 内 `evidence.previewed_at` 各自取时点致整 dict 不等（r15 实证 1 failed/2128p；与 R4b diff 无关，单测隔离恒过）。修=稳定性比较剔除 previewed_at 时点字段（投影确定性意图不变，shape/零副作用断言全保留）；test-only 不触生产。全量 r16（flake 修复验证）**2129p/1s/111sub exit=0**（748.54s）；docstring 漂移修正后最终树 r17 **2129p/1s/111sub exit=0**（746.86s）。
+
 ### P2 模型差异化与开工闸门（2026-12-29，用户裁决）
 
 - **Mac 默认**：算力效率优先，仅选约 **4B 参数的当代 SOTA 聊天模型**，经 llama.cpp/Metal 实机选型；未登记具体 GGUF、量化、来源和摘要前不得发射，不杜撰具体模型名。

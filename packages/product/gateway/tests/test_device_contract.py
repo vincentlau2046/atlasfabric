@@ -143,17 +143,26 @@ class SelectorThreadingTest(_Base):
         self.assertNotEqual(_spec_fp(a), _spec_fp(b))
         self.assertNotEqual(_spec_fp(a), _spec_fp(base))
 
+    def test_selector_value_projects_bare_uuid(self):
+        # F4 R4b 钉①：gpu: 前缀仅内部资源键——carrier 投影裸 UUID
+        self.assertEqual(dc.selector_value("gpu:GPU-aaaa-1111"),
+                         "GPU-aaaa-1111")
+        self.assertIsNone(dc.selector_value(dc.UNIFIED_MEMORY_DOMAIN))
+        self.assertEqual(dc.selector_value("GPU-raw"), "GPU-raw")
+
     def test_binding_in_launch_docker_form(self):
-        key = "gpu:GPU-aaaa-1111"
+        key = "gpu:GPU-aaaa-1111"           # 内部键形
+        raw = "GPU-aaaa-1111"               # carrier 裸值（投影）
         self.assertTrue(dc.binding_in_launch(
-            ["docker", "run", "--gpus", f"device={key}", "-d"], None, key))
+            ["docker", "run", "--gpus", f"device={raw}", "-d"], None, key))
         self.assertTrue(dc.binding_in_launch(
-            ["docker", "run", f"--gpus=device={key}", "-d"], None, key))
+            ["docker", "run", f"--gpus=device={raw}", "-d"], None, key))
 
     def test_binding_in_launch_env_form(self):
         key = "gpu:GPU-aaaa-1111"
         self.assertTrue(dc.binding_in_launch(
-            ["llama-server"], {"CUDA_VISIBLE_DEVICES": key}, key))
+            ["llama-server"], {"CUDA_VISIBLE_DEVICES": "GPU-aaaa-1111"},
+            key))
 
     def test_binding_missing_or_mismatch_fail_closed(self):
         key = "gpu:GPU-aaaa-1111"
@@ -161,7 +170,7 @@ class SelectorThreadingTest(_Base):
         self.assertFalse(dc.binding_in_launch(
             ["docker", "run", "--gpus", "all", "-d"], None, key))
         self.assertFalse(dc.binding_in_launch(
-            ["docker", "run", "--gpus", "device=gpu:GPU-bbbb", "-d"], None,
+            ["docker", "run", "--gpus", "device=GPU-bbbb", "-d"], None,
             key))
         self.assertFalse(dc.binding_in_launch(
             ["llama-server"], {"CUDA_VISIBLE_DEVICES": "0"}, key))
@@ -170,35 +179,51 @@ class SelectorThreadingTest(_Base):
 
 
 class BindingVerdictCarrierTest(_Base):
-    """Mac 设计票 8179757548：per-engine 证据载体/比对字段/断链判据入契约
-    ——进程形 CUDA_VISIBLE_DEVICES、docker 形 --gpus device 与
-    NVIDIA_VISIBLE_DEVICES；载体错键/语义代词（all/void/裸数字）=断链；
-    零载体=unverifiable（无证据）。"""
+    """Mac 设计票 8179757548 + F4 R4b 钉②：per-engine 证据载体/比对字段/
+    断链判据+**权威面分形**——docker 形权威=argv --gpus（容器内
+    NVIDIA_VISIBLE_DEVICES 由 runtime 注入序号属合法共现，不断链；但
+    nvd 意图载体在而 --gpus 缺=断链）；进程形权威=CUDA_VISIBLE_DEVICES。
+    载体错键/语义代词（all/void/裸序号/他设备）=断链；零载体=unverifiable。"""
 
     _key = "gpu:GPU-aaaa-1111"
+    _raw = "GPU-aaaa-1111"
 
     def test_bound_via_each_carrier(self):
-        k = self._key
+        k, raw = self._key, self._raw
         self.assertEqual(dc.binding_verdict(
-            ["docker", "run", "--gpus", f"device={k}"], None, k),
+            ["docker", "run", "--gpus", f"device={raw}"], None, k),
             {"binding": "bound", "carriers": ["docker_gpus"]})
         self.assertEqual(dc.binding_verdict(
-            None, {"CUDA_VISIBLE_DEVICES": k}, k),
+            None, {"CUDA_VISIBLE_DEVICES": raw}, k),
             {"binding": "bound", "carriers": ["cuda_visible_devices"]})
-        self.assertEqual(dc.binding_verdict(
-            None, {"NVIDIA_VISIBLE_DEVICES": k}, k),
-            {"binding": "bound", "carriers": ["nvidia_visible_devices"]})
+
+    def test_docker_runtime_ordinal_coexistence_is_legal(self):
+        # F4 钉②：docker --gpus 已绑 UUID + 容器内 NVIDIA_VISIBLE_DEVICES=0
+        # （runtime 注入）→ bound，不得误判错键
+        v = dc.binding_verdict(
+            ["docker", "run", "--gpus", f"device={self._raw}"],
+            {"NVIDIA_VISIBLE_DEVICES": "0"}, self._key)
+        self.assertEqual(v["binding"], "bound")
+        self.assertIn("docker_gpus", v["carriers"])
+
+    def test_nvidia_visible_devices_intent_without_docker_gpus_broken(self):
+        # nvd 意图载体在而 --gpus 缺 → 断链（GPU 绑定意图无独占绑定）
+        v = dc.binding_verdict(["docker", "run", "-d"],
+                               {"NVIDIA_VISIBLE_DEVICES": "all"}, self._key)
+        self.assertEqual(v["binding"], "broken")
+        v = dc.binding_verdict(["llama-server"],
+                               {"NVIDIA_VISIBLE_DEVICES": self._raw},
+                               self._key)
+        self.assertEqual(v["binding"], "broken")   # 进程形 nvd 非权威面
 
     def test_broken_carrier_semantic_placeholders(self):
-        k = self._key
+        k, raw = self._key, self._raw
         for argv, env in (
                 (["docker", "run", "--gpus", "all"], None),      # 代词
                 (["docker", "run", "--gpus", "device=GPU-bbbb"], None),
                 (None, {"CUDA_VISIBLE_DEVICES": "0"}),           # 裸序号
-                (None, {"CUDA_VISIBLE_DEVICES": "gpu:GPU-bbbb"}),
-                (None, {"NVIDIA_VISIBLE_DEVICES": "all"}),
-                (None, {"NVIDIA_VISIBLE_DEVICES": "void"}),
-                (None, {"NVIDIA_VISIBLE_DEVICES": "1,2"}),       # 首卡代替
+                (None, {"CUDA_VISIBLE_DEVICES": "GPU-bbbb"}),
+                (None, {"CUDA_VISIBLE_DEVICES": f"gpu:{k.split(':', 1)[1]}"}),
         ):
             v = dc.binding_verdict(argv, env, k)
             self.assertEqual(v["binding"], "broken", (argv, env))
@@ -211,9 +236,9 @@ class BindingVerdictCarrierTest(_Base):
         self.assertEqual(v["binding"], "unverifiable")
 
     def test_binding_in_launch_wraps_bound_only(self):
-        k = self._key
+        k, raw = self._key, self._raw
         self.assertTrue(dc.binding_in_launch(
-            ["docker", "run", "--gpus", f"device={k}"], None, k))
+            ["docker", "run", "--gpus", f"device={raw}"], None, k))
         self.assertFalse(dc.binding_in_launch(
             ["docker", "run", "--gpus", "all"], None, k))     # broken≠bound
         self.assertFalse(dc.binding_in_launch(

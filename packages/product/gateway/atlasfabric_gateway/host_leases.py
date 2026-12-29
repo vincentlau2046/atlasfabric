@@ -200,10 +200,15 @@ def _active_record(rec, now: float):
 
 def reserve(state_dir: str, *, root: str, resource_key: str,
             instance_id: str, port: int, generation: int,
-            clock=time.time, ttl_s: float = RESERVATION_TTL_S) -> dict:
+            clock=time.time, ttl_s: float = RESERVATION_TTL_S,
+            validator=None) -> dict:
     """发射前预留（同锁段内写账）：键被他根活跃预留/租约占用 → LeaseConflict
     且本函数不产生任何写入（B 零写账）。返回预留行副本。时点纪律（复核票②）：
-    now 在**持锁内**从可注入 clock 采样（与锁期限同基准）——入锁前读数不作数。"""
+    now 在**持锁内**从可注入 clock 采样（与锁期限同基准）——入锁前读数不作数。
+    validator（R4b 锁内证据核验回调，可选）：持锁后在写账前调用——只做有界
+    只读证据核验（不 spawn/不等待）；抛 LeaseConflict → 预留拒绝且零写
+    （TOCTOU 闭合：锁外采样仅优化，持锁内必须重采样）。缺省 None=legacy
+    语义不变。"""
     fd = acquire_decision_lock(state_dir)   # 退避=单调域（与账本墙钟解耦）
     try:
         now = clock()
@@ -226,6 +231,9 @@ def reserve(state_dir: str, *, root: str, resource_key: str,
                 f"资源 {resource_key} 存在过期预留（root="
                 f"{existing.get('root')!r}）——现场未核验待核验，拒绝分配，"
                 "原件未改")
+        if validator is not None:
+            # 持锁证据核验（TOCTOU 闭合）：抛 LeaseConflict → 零写拒绝
+            validator()
         row = {"state": "reserved", "resource_key": resource_key,
                "root": root, "instance_id": instance_id, "port": port,
                "generation": generation, "reserved_at": now,

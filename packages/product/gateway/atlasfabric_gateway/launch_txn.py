@@ -60,8 +60,8 @@ def _note(exc: BaseException, text: str) -> None:
 
 def launch(state_dir: str, *, root: str, resource_key: str,
            instance_id: str, port: int, generation: int, launcher,
-           clock=time.time,
-           ttl_s: float = host_leases.RESERVATION_TTL_S) -> dict:
+           clock=time.time, ttl_s: float = host_leases.RESERVATION_TTL_S,
+           validator=None) -> dict:
     """发射事务：锁内预留 → launcher 发射（锁外）→ 重取锁核验提交。
 
     预留/租约/待核验冲突 → LeaseConflict 且 launcher 零调用零写账（B 面零
@@ -75,7 +75,8 @@ def launch(state_dir: str, *, root: str, resource_key: str,
     或清除占用——改不动的行原样保留（仍阻断）。"""
     host_leases.reserve(state_dir, root=root, resource_key=resource_key,
                         instance_id=instance_id, port=port,
-                        generation=generation, clock=clock, ttl_s=ttl_s)
+                        generation=generation, clock=clock, ttl_s=ttl_s,
+                        validator=validator)
     ctx = {"resource_key": resource_key, "root": root,
            "instance_id": instance_id, "port": port, "generation": generation}
     try:
@@ -189,6 +190,11 @@ def _resolve_evidence(holder, rec):
     if evidence is not None and not _valid_holder(evidence):
         evidence = None
     return evidence
+
+
+# Mac 票 8182291301②「冻结不留可调用死路径」：R4b 不提供任何租约删除
+# 原语（含私有形）——就绪失败专属回滚事务的账本对齐在 R4c 完整 verifier
+# 内实现；过渡期回滚未全证即保留阻断（lease 恒活跃，不误放资源）。
 
 
 def resolve_pending(state_dir: str, *, resource_key: str, root: str,

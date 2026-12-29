@@ -9,6 +9,7 @@ import json
 import os
 import signal
 import socket
+import re
 import stat
 import subprocess
 import sys
@@ -21,6 +22,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config
+from . import device_contract
+from . import host_leases
+from . import launch_txn
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -337,8 +341,13 @@ def _spec_fp(spec: dict) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
+PENDING_RECLAIM_CODE = "pending_reclaim"  # R4b 统一「待回收」reason_code
+
+
 class EngineManager:
-    def __init__(self, root: Path, *, runner=None, clock=None):
+    def __init__(self, root: Path, *, runner=None, clock=None,
+                 lease_state_dir=None, device_runner=None,
+                 occupancy_prober=None):
         self.root = Path(root)
         self.store = StateStore(root)
         self.lock = _LifecycleMutex()  # 生命周期互斥（R4/F4）；跨进程由 gateway.lock 保证
@@ -349,6 +358,11 @@ class EngineManager:
         # S4：docker CLI 子进程调用面（可注入；默认 subprocess.run）——仅容器
         # 发射路径使用，进程发射路径 subprocess.Popen 零改动（R-O3-5）
         self._runner = runner if runner is not None else subprocess.run
+        # R4b：设备声明解析采集面（可注入）、租约域（同用户共享；测试隔离
+        # 注入）、宿主 compute 占用只读观测面（可注入；None=缺省采集器）
+        self.device_runner = device_runner
+        self.lease_state_dir = lease_state_dir or host_leases.DEFAULT_STATE_DIR
+        self.occupancy_prober = occupancy_prober
         # S9：idle reaper 时基（epoch 秒，与账本 started_at 同一时间基）与
         # 数据面在途/活动记账（内存态，重启归零=重新计时）
         self._clock = clock if clock is not None else time.time
@@ -364,6 +378,66 @@ class EngineManager:
         # 目标身份（端口+health 路径）；S7b-1：新鲜度窗口（过期=未观测）。
         self._health_cache: dict[str, dict] = {}
         self.health_ttl_s: float = 90.0  # make_server 按 2×采集节拍覆写
+
+    def _probe_occupancy(self):
+        """宿主 compute 占用只读观测（缺省采集器）：nvidia-smi
+        --query-compute-apps=pid,uuid --format=csv,noheader →
+        [{"pid", "uuid"}]；不可观测/畸形 → None（unknown 不猜——调用方按
+        「占用未知不抢占/阻断留证」处置）。"""
+        prober = self.occupancy_prober
+        if prober is not None:
+            return prober()
+        try:
+            r = (self.device_runner or subprocess.run)(
+                ["nvidia-smi", "--query-compute-apps=pid,uuid",
+                 "--format=csv,noheader"], capture_output=True, text=True,
+                timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if getattr(r, "returncode", 1) != 0:
+            return None
+        rows = []
+        for ln in (r.stdout or "").splitlines():
+            if not ln.strip():
+                continue
+            parts = [c.strip() for c in ln.split(",")]
+            if len(parts) < 2 or not parts[0]:
+                continue
+            try:
+                rows.append({"pid": int(parts[0]), "uuid": parts[1]})
+            except ValueError:
+                return None
+        return rows
+
+    def _occupancy_gate_pre_reserve(self, value: str) -> None:
+        """发射前占用闸（F4 钉①：只读采集在 reserve 前完成；无租约行≠
+        GPU 空闲不抢占）：不可观测/外部占用 → StartFailed（零 spawn 零账）。"""
+        occ = self._probe_occupancy()
+        if occ is None:
+            raise StartFailed("宿主占用不可观测——不抢占（无租约行≠空闲）")
+        verdict = device_contract.external_occupancy_verdict(
+            {"compute_pids": [row["pid"] for row in occ],
+             "managed_pids": []})
+        if verdict != "clear":
+            raise StartFailed(
+                f"目标设备存在未收编占用（{verdict}）——不抢占")
+
+    def _onsite_evidence_check(self, pid: int, value: str) -> None:
+        """现场证据核（commit 前）：本进程 uuid≡声明裸值 + 外部占用 clear。
+        不可观测/不匹配/外部占用 → RuntimeError（已创建失败：阻断留证）。"""
+        occ = self._probe_occupancy()
+        if occ is None:
+            raise RuntimeError("现场占用不可观测——阻断留证（身份不足）")
+        mine = [row for row in occ if row["pid"] == pid]
+        if not mine or mine[0]["uuid"] != value:
+            raise RuntimeError(
+                "现场设备与声明不一致——阻断留证（不写未经验证的租约）")
+        verdict = device_contract.external_occupancy_verdict(
+            {"compute_pids": [row["pid"] for row in occ],
+             "managed_pids": [pid]})
+        if verdict != "clear":
+            raise RuntimeError(
+                f"现场存在外部占用（{verdict}）——阻断留证")
 
     # ---- 数据面在途/活动记账（S9；mgr 由 server 数据面喂给） ----
     def current_generation(self, engine_id: str) -> int:
@@ -562,6 +636,18 @@ class EngineManager:
             if kind == "foreign":
                 raise ForeignPort(f"端口 {spec['port']} 已被 PID {owner} 持有（非 AF 账本）",
                                   owner_pid=owner)
+            # R4b 声明选入（F4 相容读法）：spec.device 声明在 → 受管发射链
+            # （selector 贯穿+实例身份+资源租约，reserve/commit 同键）；无声明
+            # → legacy 路径逐字不变（gpu_role/--gpus all 不动、零租约行）；
+            # 声明畸形/映射缺证/重名 → 拒发射（StartFailed 族，零 spawn 零账）。
+            dev = device_contract.spec_device_key(
+                spec, runner=self.device_runner)
+            if dev["reason"] not in ("no_device_declaration", "declared_uuid",
+                                     "declared_index_resolved"):
+                raise StartFailed(
+                    f"设备声明不可用（{dev['reason']}）——拒发射")
+            if dev["key"] is not None:
+                return self._start_managed(engine_id, spec, dev)
             if spec.get("type") == "docker":
                 return self._start_docker(engine_id, spec)  # 锁内（RLock 重入面同 switch）
             # 块11 O5 缺口4（S4）：params 占位符替换在发射沿生效——改 params
@@ -595,6 +681,303 @@ class EngineManager:
             self.note_health(engine_id, health, spec=spec)
             return {"status": "started", "pid": proc.pid, "port": spec["port"],
                     "health": health}
+
+    def _managed_instance_record(self, engine_id: str, spec: dict,
+                                 dev: dict) -> dict:
+        """受管形实例身份（R4b）：instance_id 稳定、运行代每发射递增、
+        规范化 selector 入实例指纹（selector 贯穿指纹面）。持久于
+        <root>/data/engine-instances/<engine_id>.json（launch_txn 原子形）。"""
+        inst_path = str(self.root / "data" / "engine-instances"
+                        / f"{engine_id}.json")
+        norm_spec = {**spec, "device": dev["normalized"]}
+        fp = launch_txn.canonical_fingerprint(norm_spec)
+        rec = launch_txn.load_instance_record(inst_path)
+        rec = launch_txn.bump_generation(rec, fingerprint=fp,
+                                         clock=self._clock) if rec \
+            else launch_txn.new_instance_record(fp, clock=self._clock)
+        launch_txn.save_instance_record(inst_path, rec)
+        return rec
+
+    def _start_managed(self, engine_id: str, spec: dict, dev: dict) -> dict:
+        """受管发射链（R4b）：占用闸（reserve 前只读采集，外部占用/不可观测
+        不抢占）→ 锁内 reserve（validator 持锁重采样闭合 TOCTOU；实例/端口/
+        运行代/资源键）→ launcher 发射（断链前置拒绝；现场证据核：pid→uuid≡
+        声明 + 外部占用 clear；holder=PID+start_time 双核）→ 重取锁 commit
+        运行租约。就绪失败=不 kill/不清账/不删租约——对象/声明/账本/租约
+        全保留（pending_reclaim，R4c 完整 verifier 处置；Mac 冻结不留可调用
+        删除面）。Docker 形见 _start_docker_managed。"""
+        key = dev["key"]
+        if spec.get("type") == "docker":
+            return self._start_docker_managed(engine_id, spec, dev)
+        value = device_contract.selector_value(key)
+        user_env = dict((spec.get("launch") or {}).get("env") or {})
+        if "CUDA_VISIBLE_DEVICES" in user_env \
+                and user_env["CUDA_VISIBLE_DEVICES"] != value:
+            # 绑定冲突：拒绝静默覆盖（用户显式 env 与声明设备不一致）——
+            # 配置级拒绝，先于占用探针
+            raise StartFailed(
+                "绑定冲突：launch.env CUDA_VISIBLE_DEVICES 与声明设备不一致"
+                "——拒绝静默覆盖")
+        self._occupancy_gate_pre_reserve(value)
+        rec = self._managed_instance_record(engine_id, spec, dev)
+        ctx: dict = {}
+
+        def occupancy_validator():
+            """锁内证据核验（F4 钉：采样→reserve 同一决定锁事务；持锁后
+            必须重采样闭合 TOCTOU）：只做有界只读核验，不 spawn/不等待；
+            未知/外部占用 → LeaseConflict 零写（launcher 零调用）。"""
+            occ = self._probe_occupancy()
+            if occ is None:
+                raise host_leases.LeaseConflict(
+                    "宿主占用不可观测——不抢占（锁内复核）")
+            verdict = device_contract.external_occupancy_verdict(
+                {"compute_pids": [row["pid"] for row in occ],
+                 "managed_pids": []})
+            if verdict != "clear":
+                raise host_leases.LeaseConflict(
+                    f"目标设备存在未收编占用（{verdict}）——不抢占"
+                    "（锁内复核）")
+
+        def launcher(_ctx):
+            argv = resolve_launch_argv(spec["launch"]["argv"],
+                                       spec.get("params"))
+            env = {**os.environ, **user_env, "CUDA_VISIBLE_DEVICES": value}
+            # 断链前置（构造终形后核验；不通过=未创建运行对象——可证
+            # pre-spawn，唯一可撤销面）
+            if not device_contract.binding_in_launch(None, env, key):
+                raise launch_txn.LaunchNotStarted(
+                    "发射绑定断链（CUDA_VISIBLE_DEVICES 非声明裸值）")
+            log_dir = self.root / "logs" / "engines"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_file = log_dir / f"{engine_id}.log"
+            with open(log_file, "ab") as logf:
+                proc = subprocess.Popen(argv, env=env, stdout=logf,
+                                        stderr=subprocess.STDOUT,
+                                        start_new_session=True)
+            holder = {"pid": proc.pid,
+                      "start_time": device_contract.stat_start_time(proc.pid)}
+            if not host_leases._valid_holder(holder):
+                raise RuntimeError(
+                    "holder start_time 不可读——身份不足，阻断留证")
+            # 现场证据核（构造 env≠现场证据）：pid→uuid≡声明 + 外部占用
+            self._onsite_evidence_check(proc.pid, value)
+            ctx["proc"] = proc
+            ctx["holder"] = holder
+            return holder
+
+        try:
+            launch_txn.launch(self.lease_state_dir, root=str(self.root),
+                              resource_key=key,
+                              instance_id=rec["instance_id"],
+                              port=spec["port"],
+                              generation=rec["generation"],
+                              launcher=launcher, clock=self._clock,
+                              validator=occupancy_validator)
+        except launch_txn.LaunchNotStarted:
+            raise StartFailed(
+                "发射绑定断链——未创建运行对象（本次预留已撤销）") from None
+        except host_leases.LeaseConflict as e:
+            # 锁内 validator/提交面冲突：零写零信号语义（launcher 未调用或
+            # 未创建对象），转 StartFailed 保 HTTP 面
+            raise StartFailed(str(e)) from e
+        proc = ctx["proc"]
+        holder = ctx["holder"]
+        entry = {"pid": proc.pid, "port": spec["port"], "started_at": _now(),
+                 "spec_fp": rec["config_fingerprint"],   # normalized 有效配置
+                 "device_key": key, "device_declared": spec.get("device"),
+                 "device_normalized": dev["normalized"],
+                 "instance_id": rec["instance_id"],
+                 "generation": rec["generation"]}
+        self.store.set_engine(engine_id, entry)
+        try:
+            self._wait_ready(engine_id, spec, proc)
+            winner = port_owner(spec["port"])
+            if winner != proc.pid:
+                raise StartFailed(
+                    f"端口 {spec['port']} 就绪后归属异常（PID {winner} 抢先）",
+                    owner_pid=winner)
+        except EngineOpError as orig:
+            # R4b 停止条件票：就绪失败不 kill/不清账/不删租约——对象/声明/
+            # 账本/租约全保留（lease 恒活跃阻断），统一 pending_reclaim；
+            # 回收归 R4c 完整 verifier（Mac 冻结：不留可调用删除面）
+            raise EngineOpError(
+                f"{orig}——就绪失败：对象/声明/账本/租约保留待回收"
+                "（R4c 完整 verifier 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from orig
+        health = self.probe_health(spec)
+        self.note_health(engine_id, health, spec=spec)
+        return {"status": "started", "pid": proc.pid, "port": spec["port"],
+                "health": health, "device_key": key}
+
+    def _start_docker_managed(self, engine_id: str, spec: dict,
+                              dev: dict) -> dict:
+        """受管容器发射链（R4b）：占用闸（reserve 前，外部占用/不可观测不
+        抢占）→ `--gpus device=<裸值>` 替换 gpu_role `--gpus all`（声明选入
+        覆盖）+受管标签 → 断链前置（构造终形）→ launch_txn 事务：docker run
+        → **inspect 全字段核**（完整 64-hex Id≡run stdout、State.Running/
+        State.Pid、Config.Labels container_verdict、HostConfig.DeviceRequests
+        与目标 UUID 唯一对应——af.device 标签仅辅助不替代、HostPort≡声明
+        端口、holder 双核、现场占用 clear）→ commit。DockerUnavailable/
+        非零 rc/inspect/compute 异常≠未创建——一律按已创建失败阻断留证
+        （pending_verify，容器保留不杀未核对象）；仅断链前置这类可证
+        pre-spawn 才撤销预留。就绪失败=不 rm/不清账/不删租约——容器/声明/
+        账本/租约全保留（pending_reclaim，R4c 完整 verifier 处置）。卷校验与
+        legacy 同序同函数。"""
+        self._docker_alive()  # B5-15：CLI/daemon 缺失 fail-visible（pre-spawn 可证）
+        key = dev["key"]
+        value = device_contract.selector_value(key)
+        self._occupancy_gate_pre_reserve(value)
+        rec = self._managed_instance_record(engine_id, spec, dev)
+        port = spec["port"]
+        name = _container_name(engine_id)
+        for vol in spec.get("volumes") or []:
+            for field in ("host", "container"):
+                v = vol.get(field)
+                if not isinstance(v, str) or not v or not os.path.isabs(v):
+                    raise StartFailed(
+                        f"bind-mount {field} 必须是非空绝对路径（{v!r}）")
+                fi = mount_field_issue(v)
+                if fi:
+                    raise StartFailed(f"bind-mount {field} {fi}")
+            issues = bind_mount_launch_issues(vol["host"])
+            if issues:
+                raise StartFailed(
+                    f"bind-mount 安全检查未通过（{vol['host']}）："
+                    f"{'；'.join(issues)}")
+        argv = ["docker", "run", "-d", "--name", name, "-p",
+                f"{port}:{_container_port_of(spec)}"]
+        for vol in spec.get("volumes") or []:
+            source = os.path.realpath(vol["host"])
+            for field, v in (("source", source), ("target", vol["container"])):
+                fi = mount_field_issue(v)
+                if fi:
+                    raise StartFailed(f"bind-mount {field} {fi}")
+            mount = f"type=bind,source={source},target={vol['container']}"
+            if vol.get("ro"):
+                mount += ",readonly"
+            argv += ["--mount", mount]
+        env = spec.get("env") or {}
+        for k in sorted(env):  # 序稳定：同 spec 同命令形
+            argv += ["-e", f"{k}={env[k]}"]
+        # 受管 GPU 绑定：声明选入覆盖 gpu_role 的 --gpus all（R4b）
+        argv += ["--gpus", f"device={value}"]
+        # 受管标签（辅助声明面——DeviceRequests 才是设备绑定权威证据）
+        argv += ["--label", "af.managed=1",
+                 "--label", f"af.instance={rec['instance_id']}",
+                 "--label", f"af.generation={rec['generation']}",
+                 "--label", f"af.device={value}"]
+        if spec.get("synthetic_placeholder") or \
+                spec.get("pull_policy") == "never" or \
+                normalize_image_ref(spec.get("image")).startswith(
+                    SYNTHETIC_IMAGE_PREFIX):
+            argv += ["--pull=never"]
+        if device_contract.binding_verdict(argv, None, key,
+                                           form="docker")["binding"] \
+                != "bound":
+            # 断链前置：构造终形仍不携带声明裸值 → 拒发射（可证 pre-spawn，
+            # 唯一撤销面）
+            raise StartFailed("发射绑定断链（--gpus 非声明裸值）——拒发射")
+        argv.append(spec["image"])
+
+        def _block(reason: str) -> RuntimeError:
+            return RuntimeError(f"{reason}——创建未知/已创建：阻断留证")
+
+        ctx: dict = {}
+
+        def launcher(_ctx):
+            try:
+                run = self._docker(argv, timeout=None)
+            except DockerUnavailable as exc:
+                raise _block(f"docker run 不可证完成：{exc.detail}") from exc
+            except Exception as exc:  # noqa: BLE001 — 运行异常=创建未知
+                raise _block(f"docker run 异常：{exc}") from exc
+            if run.returncode != 0:
+                # 非零 rc≠未创建（可能是创建后失败）——阻断留证，不 cancel
+                raise _block(f"docker run 非零（exit={run.returncode}）："
+                             f"{(run.stderr or '').strip()[:300]}")
+            cid_out = (run.stdout or "").strip()
+            if not re.fullmatch(r"[0-9a-f]{64}", cid_out):
+                raise _block("容器 ID 形不完整（非 64-hex）")
+            try:
+                ins = self._docker(["docker", "inspect", "--format",
+                                    "{{json .}}", name])
+                if ins.returncode != 0:
+                    raise _block("inspect 不可读——现场证据缺失")
+                data = json.loads(ins.stdout or "{}")
+            except _block:
+                raise
+            except Exception as exc:  # noqa: BLE001 — inspect 异常=创建未知
+                raise _block(f"inspect 异常：{exc}") from exc
+            if data.get("Id") != cid_out:
+                raise _block("inspect Id 与 run stdout 不一致")
+            if not data.get("State", {}).get("Running"):
+                raise _block("容器未处于 running")
+            try:
+                pid = int(data.get("State", {}).get("Pid") or 0)
+            except (TypeError, ValueError):
+                pid = 0
+            labels = data.get("Config", {}).get("Labels") or {}
+            if device_contract.container_verdict(
+                    cid_out, labels, port,
+                    expect_instance=rec["instance_id"],
+                    expect_generation=rec["generation"],
+                    expect_port=port) != "verified":
+                raise _block("容器标签/端口与预留身份不一致")
+            # 设备绑定权威证据：DeviceRequests 与目标 UUID 唯一对应
+            requests = data.get("HostConfig", {}).get("DeviceRequests") or []
+            dev_ids = [d for req in requests
+                       for d in (req.get("DeviceIDs") or [])]
+            if dev_ids != [value]:
+                raise _block("DeviceRequests 与目标 UUID 非唯一对应")
+            ports = data.get("NetworkSettings", {}).get("Ports") or {}
+            binds = ports.get(f"{_container_port_of(spec)}/tcp") or []
+            host_ports = [b.get("HostPort") for b in binds
+                          if isinstance(b, dict)]
+            if str(port) not in host_ports:
+                raise _block("实际 HostPort 与声明端口不一致")
+            holder = {"pid": pid,
+                      "start_time": device_contract.stat_start_time(pid)
+                      if pid else None}
+            if not host_leases._valid_holder(holder):
+                raise _block("holder start_time 不可读——身份不足")
+            self._onsite_evidence_check(pid, value)
+            ctx["container_id"] = cid_out
+            ctx["pid"] = pid
+            ctx["holder"] = holder
+            return holder
+
+        try:
+            launch_txn.launch(self.lease_state_dir, root=str(self.root),
+                              resource_key=key,
+                              instance_id=rec["instance_id"],
+                              port=port, generation=rec["generation"],
+                              launcher=launcher, clock=self._clock)
+        except launch_txn.LaunchNotStarted:
+            raise StartFailed(
+                "发射绑定断链——未创建运行对象（本次预留已撤销）") from None
+        container_id = ctx["container_id"]
+        entry = {"container_id": container_id, "port": port,
+                 "started_at": _now(),
+                 "spec_fp": rec["config_fingerprint"],   # normalized 有效配置
+                 "pid": ctx["pid"], "device_key": key,
+                 "device_declared": spec.get("device"),
+                 "device_normalized": dev["normalized"],
+                 "instance_id": rec["instance_id"],
+                 "generation": rec["generation"]}
+        self.store.set_engine(engine_id, entry)
+        try:
+            self._wait_ready(engine_id, spec)
+        except EngineOpError as orig:
+            # R4b 停止条件票：就绪失败不 rm/不清账/不删租约——容器/声明/
+            # 账本/租约全保留（阻断留证），统一 pending_reclaim
+            raise EngineOpError(
+                f"{orig}——就绪失败：容器/声明/账本/租约保留待回收"
+                "（R4c 完整 verifier 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from orig
+        health = self.probe_health(spec)
+        self.note_health(engine_id, health, spec=spec)
+        return {"status": "started", "container_id": container_id,
+                "port": port, "health": health, "device_key": key}
 
     def _wait_ready(self, engine_id: str, spec: dict,
                     proc: subprocess.Popen | None = None) -> None:
@@ -776,9 +1159,16 @@ class EngineManager:
             if kind == "foreign":
                 raise ForeignPort(f"端口 {spec['port']} 由 PID {owner} 持有，非 AF 自有，拒绝停止",
                                   owner_pid=owner)
+            entry = self.store.read()["engines"].get(engine_id)
+            if entry and entry.get("device_key"):
+                # R4b 停止条件票：受管对象不经旧 stop 破坏性路径——保留
+                # 声明/账本/租约，报待核验（R4c verifier+受管 stop 接线）
+                raise EngineOpError(
+                    "受管对象：旧 stop 面不处置——保留声明/账本/租约待核验"
+                    "（R4c 受管停止接线）",
+                    code=PENDING_RECLAIM_CODE, http=409)
             if spec.get("type") == "docker":
                 return self._stop_docker(engine_id, spec)  # 锁内
-            entry = self.store.read()["engines"].get(engine_id)
             pid = entry.get("pid") if entry else None
             if not pid or not pid_alive(pid):
                 # 账本无在跑进程 → 已停（含声明被改后端口失配但进程已死的形态）
@@ -914,6 +1304,12 @@ class EngineManager:
                     actions.extend(self._reconcile_docker(eid, spec))
                     continue
                 entry = self.store.read()["engines"].get(eid)
+                if entry and entry.get("device_key"):
+                    # R4b 停止条件票：受管对象不经旧 reconcile 处置——
+                    # 保留声明/账本/租约（R4c verifier 接线）
+                    actions.append(
+                        f"managed_deferred: {eid} (pending_reclaim——声明/账本/租约保留，R4c 处置)")
+                    continue
                 if entry and not pid_alive(entry.get("pid")):
                     owner = port_owner(spec["port"])
                     if owner is None:
@@ -937,6 +1333,11 @@ class EngineManager:
             running = self._docker_inspect_running(_container_name(eid))
         except DockerUnavailable:
             return [f"docker_unavailable: {eid} (reconcile skipped)"]
+        if (self.root / "data" / "engine-instances"
+                / f"{eid}.json").exists():
+            # R4b 停止条件票：受管形（实例记录在）不经旧 reconcile 孤儿收编/
+            # 清账——保留声明/账本/租约，R4c verifier 处置
+            return [f"managed_deferred: {eid} (pending_reclaim——声明/账本/租约保留，R4c 处置)"]
         entry = self.store.read()["engines"].get(eid)
         if running:
             if entry and entry.get("container_id"):
@@ -1242,6 +1643,15 @@ class EngineManager:
         fp = entry.get("spec_fp")
         if not fp:
             return "unknown"  # 升级前存量：不假报 drift（评审必修①）
+        if entry.get("device_key"):
+            # 受管形（R4b 指纹统一）：entry.spec_fp=normalized 有效配置指纹
+            # ——声明漂移（原始 device 文本）面在此暴露；index→uuid 解析漂移
+            # 由发射沿重解析+换代暴露（view 面无探针，台账 Ruling）
+            if spec.get("device") != entry.get("device_declared"):
+                return "drift"
+            norm = {**spec, "device": entry.get("device_normalized")}
+            return "match" if fp == launch_txn.canonical_fingerprint(norm) \
+                else "drift"
         return "match" if fp == _spec_fp(spec) else "drift"
 
     # ---- Q04 D1：restart 原子动作（mgr 内 stop→start 组合，语义全继承） ----

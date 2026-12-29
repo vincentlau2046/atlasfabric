@@ -273,7 +273,7 @@ def converge_orphan_uninstalls(root: Path, mgr) -> list[str]:
     for _ in range(3):
         view = config.read_engines(root)
         engines = dict(view["engines"])
-        plan = []  # (pid, rec, outcome)：CAS 写成功后才落账（评审 F-2——
+        plan = []  # (pid, rec, outcome, error)：CAS 写成功后才落账（评审 F-2——
         #            写前改内存态会让冲突后静默跳过，账本与内存态分叉）
         for pid, rec in orphans.items():
             if rec.get("status") != "removing":
@@ -281,15 +281,22 @@ def converge_orphan_uninstalls(root: Path, mgr) -> list[str]:
             snap = rec.get("engine_spec")
             es = engines.get(pid)
             if es is not None and es != snap:
-                plan.append((pid, rec, "failed"))   # 声明保留（不 pop）
+                plan.append((pid, rec, "failed", None))  # 声明保留（不 pop）
                 continue
             if es is not None:
+                entry = mgr.store.read()["engines"].get(pid) or {}
+                if entry.get("device_key"):
+                    # R4b 停止条件票：受管对象不经旧卸载收敛破坏性路径——
+                    # 声明/账本/租约保留（统一 pending_reclaim），R4c 处置
+                    from .engines import PENDING_RECLAIM_CODE
+                    plan.append((pid, rec, "failed", PENDING_RECLAIM_CODE))
+                    continue
                 try:
                     mgr.stop(pid, es)  # 尽力停（仅 owned 生效）
                 except Exception:  # noqa: BLE001 — 已停/不存在均可收敛
                     pass
                 engines.pop(pid, None)
-            plan.append((pid, rec, "removed"))
+            plan.append((pid, rec, "removed", None))
         if not plan:
             break
         try:
@@ -298,11 +305,11 @@ def converge_orphan_uninstalls(root: Path, mgr) -> list[str]:
             # 重试轮把已改 removed 的记录跳过 = 静默不收敛，评审 F-2 同族）。
             if engines != view["engines"]:
                 config.write_engines(root, engines, view["revision"])
-            for pid, rec, outcome in plan:
+            for pid, rec, outcome, error in plan:
                 rec["status"] = outcome
                 rec["stage"] = outcome
                 if outcome == "failed":
-                    rec["error"] = "engine_modified_since_install"
+                    rec["error"] = error or "engine_modified_since_install"
                 actions.append(f"pack {pid}: orphan uninstall converged "
                                f"to {outcome}")
             write_state(root, state)

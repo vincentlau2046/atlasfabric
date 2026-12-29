@@ -33,8 +33,8 @@ from .host_leases import _legal_timevalue
 UNIFIED_MEMORY_DOMAIN = "darwin-unified-memory"
 _PID_MAX = 4194304
 
-__all__ = ["UNIFIED_MEMORY_DOMAIN", "spec_device_key", "binding_verdict",
-           "binding_in_launch", "external_occupancy_verdict",
+__all__ = ["UNIFIED_MEMORY_DOMAIN", "spec_device_key", "selector_value", "binding_verdict",
+           "binding_in_launch", "external_occupancy_verdict", "stat_start_time",
            "holder_verdict", "container_verdict", "resource_available_verdict",
            "reclaim_verdict", "default_reclaim_guard"]
 
@@ -99,43 +99,79 @@ def spec_device_key(spec, *, runner=None) -> dict:
                            "declared_index": idx}}
 
 
-def binding_verdict(argv, env, key) -> dict:
-    """发射绑定证据（Mac 设计票 8179757548：per-engine 证据载体/比对字段/
-    断链判据）。载体：docker argv `--gpus device=<key>`（两形）、env
-    `CUDA_VISIBLE_DEVICES` / `NVIDIA_VISIBLE_DEVICES`（均精确单值=键）。
-    断链判据：载体在但值非本键或语义代词（all/void/裸序号/他设备）→
-    broken（即便另有载体 bound 也断——单一权威载体错键即断）；零载体 →
+def selector_value(key):
+    """内部资源键 → 发射 carrier 裸值（F4 R4b 钉①：`gpu:` 前缀仅内部资源
+    键，carrier 在发射沿就投影裸 UUID，不等真机）。统一内存域键无裸值 →
+    None；无前缀键原样直通。"""
+    if not (isinstance(key, str) and key):
+        return None
+    if key == UNIFIED_MEMORY_DOMAIN:
+        return None
+    if key.startswith("gpu:"):
+        v = key[4:]
+        return v or None
+    return key
+
+
+def binding_verdict(argv, env, key, *, form=None) -> dict:
+    """发射绑定证据（Mac 设计票 8179757548 + F4 R4b 钉②权威面分形）。
+
+    form：None=自动（argv 含 `--gpus` → docker，否则 process）；docker 形
+    **权威=argv `--gpus device=<裸值>`**（两形）——容器内
+    NVIDIA_VISIBLE_DEVICES 由 runtime 注入序号属**合法共现不断链**，但 nvd
+    意图载体在而 --gpus 缺=断链（绑定意图无独占绑定）；process 形**权威=
+    CUDA_VISIBLE_DEVICES 精确单值=裸值**（nvd 非权威面——在而 CUDA 缺=
+    断链）。载体错键/语义代词（all/void/裸序号/他设备）=断链；零载体=
     unverifiable（无证据，不猜）。返回 {"binding": bound|broken|
     unverifiable, "carriers": [...]}。"""
+    value = selector_value(key)
+    if not value:
+        return {"binding": "unverifiable", "carriers": []}
+    if form is None:
+        form = "docker" if isinstance(argv, (list, tuple)) and any(
+            isinstance(a, str) and a.startswith("--gpus") for a in argv) \
+            else "process"
     carriers: list = []
     broken = False
-    if isinstance(argv, (list, tuple)):
-        for i, a in enumerate(argv):
-            if not isinstance(a, str):
-                continue
-            if a == "--gpus":
-                val = argv[i + 1] if i + 1 < len(argv) else None
-                carriers.append("docker_gpus")
-                if not (isinstance(val, str)
-                        and val == f"device={key}"):
-                    broken = True
-            elif a.startswith("--gpus="):
-                carriers.append("docker_gpus")
-                if a != f"--gpus=device={key}":
-                    broken = True
-    if isinstance(env, dict):
-        for name, cname in (("CUDA_VISIBLE_DEVICES", "cuda_visible_devices"),
-                            ("NVIDIA_VISIBLE_DEVICES",
-                             "nvidia_visible_devices")):
-            if name in env:
-                carriers.append(cname)
-                val = env.get(name)
-                if not (isinstance(val, str) and val.strip() == key):
-                    broken = True
+    has_authoritative = False
+    if form == "docker":
+        if isinstance(argv, (list, tuple)):
+            for i, a in enumerate(argv):
+                if not isinstance(a, str):
+                    continue
+                if a == "--gpus":
+                    val = argv[i + 1] if i + 1 < len(argv) else None
+                    carriers.append("docker_gpus")
+                    has_authoritative = True
+                    if not (isinstance(val, str)
+                            and val == f"device={value}"):
+                        broken = True
+                elif a.startswith("--gpus="):
+                    carriers.append("docker_gpus")
+                    has_authoritative = True
+                    if a != f"--gpus=device={value}":
+                        broken = True
+        if isinstance(env, dict) and "NVIDIA_VISIBLE_DEVICES" in env:
+            carriers.append("nvidia_visible_devices")
+            if not has_authoritative:
+                broken = True        # 绑定意图无独占 argv 绑定
+    else:  # process
+        if isinstance(env, dict) and "CUDA_VISIBLE_DEVICES" in env:
+            carriers.append("cuda_visible_devices")
+            has_authoritative = True
+            val = env.get("CUDA_VISIBLE_DEVICES")
+            if not (isinstance(val, str) and val.strip() == value):
+                broken = True
+        if isinstance(env, dict) and "NVIDIA_VISIBLE_DEVICES" in env:
+            carriers.append("nvidia_visible_devices")
+            if not has_authoritative:
+                broken = True        # nvd 非权威面：意图在权威缺
     if broken:
         return {"binding": "broken", "carriers": carriers}
-    if carriers:
+    if carriers and has_authoritative:
         return {"binding": "bound", "carriers": carriers}
+    if carriers:
+        return {"binding": "broken", "carriers": carriers}
     return {"binding": "unverifiable", "carriers": []}
 
 
@@ -145,6 +181,13 @@ def binding_in_launch(argv, env, key) -> bool:
     if not (isinstance(key, str) and key):
         return False
     return binding_verdict(argv, env, key)["binding"] == "bound"
+
+
+def stat_start_time(pid):
+    """Linux /proc/<pid>/stat 字段 22（starttime，clock ticks → 秒）；
+    不可读/非 Linux → None（unknown 不猜）。R4b 发射链 holder 证据采集面
+    （生产缺省；测试/异平台注入）。"""
+    return _default_stat_start_time(pid)
 
 
 def external_occupancy_verdict(evidence) -> str:
