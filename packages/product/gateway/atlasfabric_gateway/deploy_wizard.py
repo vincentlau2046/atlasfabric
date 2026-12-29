@@ -81,6 +81,10 @@ def deploy_options(engines: dict, *,
         if host_profile is None:
             facts = device_mod.host_facts()
             host_profile = facts["profile"]
+    elif host_profile is None:
+        # 补充票④（nit）：注入 facts 而画像缺省——自 facts["profile"] 回退
+        #（生产路径 facts=None 不变）
+        host_profile = facts.get("profile")
     profile = host_profile if isinstance(host_profile, dict) else {}
     if facts is not None:
         has_nvidia = facts.get("gpu_signal") == "present"

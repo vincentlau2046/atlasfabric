@@ -101,7 +101,7 @@ class LaunchWiringTest(unittest.TestCase):
                 rows.append({"pid": s_["pid"], "uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"})
             return rows
         kw = {"lease_state_dir": self.lease_dir,
-            "occupancy_prober": prober, "platform": "linux"}
+              "occupancy_prober": prober, "platform": "linux"}
         kw.update(over)
         return EngineManager(self.root, **kw)
 
@@ -390,6 +390,18 @@ class LaunchWiringTest(unittest.TestCase):
         self.assertIsNone(host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}"))
         self.assertNotIn("e1", self.mgr.store.read()["engines"])
 
+    def test_default_stat_reader_wiring_not_masked(self):
+        # engine 缺省 wiring 属性：stat_reader 缺省=生产契约函数，
+        # holder start_time 经其落账（darwin lstart 分派本体由契约层
+        # runner 注入用例覆盖；Mac 真机 ps 面随同头复验/真机验收）
+        with mock.patch.object(dc, "stat_start_time",
+                               return_value=91515.0) as fake:
+            mgr = self._make_mgr(platform="linux", stat_reader=None)
+            mgr.start("e1", spec(self.port, device={"uuid": GPU_A}))
+        self.assertTrue(fake.called)
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["holder"]["start_time"], 91515.0)
+
     def test_darwin_device_declaration_refused(self):
         # Mac 票 8184409413：darwin 上 uuid/index 声明显式 unsupported——
         # engines 消费面拒发射（不落 legacy、不宣称 Mac 受管发射已通）
@@ -515,26 +527,27 @@ class LaunchWiringTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(
             self.lease_dir, "leases.json")))
 
-    def test_onsite_target_row_precedence(self):
-        # 票③（F4 裁决 8186073205，覆盖安全扫描 F2 单值集诉求）：mine 逐行
-        # 目标优先——同 PID 多行**含目标行即设备一致**（混合行序不误拒），
-        # 无目标行（pid 挂他卡）才 definite mismatch；目标他 PID 占用另查
+    def test_onsite_undeclared_device_row_blocks(self):
+        # 整体层 8187195850 裁决（覆盖此前票③「目标行优先」）：mine 全行
+        # 集校验——任一行 uuid≠声明值即 holder_on_undeclared_device 阻断
+        #（目标行存在不足为凭：同一进程在他卡闸面即占用者，两处身份判定
+        # 不得矛盾；「驱动层不可能持他卡」是假设非证据；多设备需求另审）
         for rows in ([{"pid": 4242, "uuid": GPU_A},
                       {"pid": 4242, "uuid": GPU_C}],
                      [{"pid": 4242, "uuid": GPU_C},
                       {"pid": 4242, "uuid": GPU_A}],
-                     [{"pid": 4242, "uuid": GPU_A}]):
+                     [{"pid": 4242, "uuid": GPU_C}]):
             mgr = self._make_mgr(occupancy_prober=lambda r=rows: r)
-            mgr._onsite_evidence_check(4242, GPU_A, attempts=2, poll=0.01,
-                                       sleep_fn=lambda s: None)   # 不抛=过
-        for rows in ([{"pid": 4242, "uuid": GPU_C}],
-                     [{"pid": 4242, "uuid": GPU_C},
-                      {"pid": 4242, "uuid": GPU_B}]):
-            calls = {"n": 0}
-            mgr = self._make_mgr(occupancy_prober=lambda r=rows: r)
-            with self.assertRaises(RuntimeError):
-                mgr._onsite_evidence_check(4242, GPU_A, attempts=3,
-                                           poll=0.01, sleep_fn=lambda s: None)
+            with self.assertRaises(RuntimeError) as cm:
+                mgr._onsite_evidence_check(4242, GPU_A, attempts=2,
+                                           poll=0.01,
+                                           sleep_fn=lambda s: None)
+            self.assertIn("holder_on_undeclared_device", str(cm.exception))
+        # 单目标行正例：全行==声明值 → 现场证据成立
+        mgr = self._make_mgr(occupancy_prober=lambda: [
+            {"pid": 4242, "uuid": GPU_A}])
+        mgr._onsite_evidence_check(4242, GPU_A, attempts=2, poll=0.01,
+                                   sleep_fn=lambda s: None)   # 不抛=过
 
     def test_entryless_guard_loads_ledger_self(self):
         # 安全扫描 F3：entry 缺省时 helper 自读账本——device_key 在而实例
@@ -552,6 +565,37 @@ class LaunchWiringTest(unittest.TestCase):
         with self.assertRaises(EngineOpError) as cm2:
             self.mgr.sleep("e1", s)
         self.assertEqual(cm2.exception.code, "pending_reclaim")
+
+    def test_commit_conflict_post_spawn_pending_reclaim(self):
+        # 补充票8187298149①：post-spawn 提交面冲突=运行对象已在跑——转
+        # pending_reclaim 409（保留运行对象+账面行），不笼统 StartFailed
+        s = spec(self.port, device={"uuid": GPU_A})
+        with mock.patch("atlasfabric_gateway.host_leases.commit",
+                        side_effect=host_leases.LeaseConflict(
+                            "跨身份提交冲突")):
+            with self.assertRaises(EngineOpError) as cm:
+                self.mgr.start("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertTrue(self._spawned)                    # 运行对象保留
+        self.assertIsNotNone(host_leases.lookup(
+            self.lease_dir, f"gpu:{GPU_A}"))              # 账面行保留
+
+    def test_logprep_failure_revokes_reservation(self):
+        # 补充票③：log_dir.mkdir/open 在 Popen 前，OSError（含权限失败）
+        # 确定未创建 → LaunchNotStarted 撤销；已 spawn 后失败仍 pending
+        (self.root / "lease-state").mkdir(parents=True, exist_ok=True)
+        (self.root / "data" / "engine-instances").mkdir(parents=True,
+                                                        exist_ok=True)
+        os.chmod(self.root, 0o500)      # 根只读：新建 logs/ 必权限失败
+        try:
+            with self.assertRaises(StartFailed):
+                self.mgr.start("e1", spec(self.port,
+                                          device={"uuid": GPU_A}))
+        finally:
+            os.chmod(self.root, 0o700)
+        self.assertEqual(self._spawned, [])
+        self.assertIsNone(host_leases.lookup(self.lease_dir,
+                                             f"gpu:{GPU_A}"))
 
     def test_stop_managed_refused_preserves_all(self):
         # ⑦受管对象旧 stop 阻断：声明/账本/租约保留（统一 pending_reclaim）
@@ -748,7 +792,7 @@ class DockerManagedTest(unittest.TestCase):
                 return []
             return [{"pid": os.getpid(), "uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"}]
         kw = {"lease_state_dir": self.lease_dir,
-            "occupancy_prober": prober, "platform": "linux"}
+              "occupancy_prober": prober, "platform": "linux"}
         kw.update(over)
         return _HealthyManager(self.root, **kw)
 
@@ -953,6 +997,38 @@ class DockerManagedTest(unittest.TestCase):
         self.assertEqual(run_calls, [])
         self.assertFalse(os.path.exists(os.path.join(
             self.lease_dir, "leases.json")))
+
+    def test_reconcile_docker_defers_on_ledger_or_record(self):
+        # 补充票②：_reconcile_docker 顶部统一判定——entry.device_key 在而
+        # 实例记录缺失/损坏同 defer（零清账零收编）
+        mgr = self.make_mgr()
+        mgr._runner = self.runner()
+        s = self.dspec(device={"uuid": GPU_A})
+        mgr.start("e1", s)
+        rec_path = self.root / "data" / "engine-instances" / "e1.json"
+        rec_path.unlink()                     # 记录缺失而 device_key 在
+        actions = mgr.reconcile({"e1": s})["actions"]
+        self.assertTrue(any("managed_deferred" in a for a in actions),
+                        actions)
+        self.assertTrue(self.state["running"])     # 容器零收编处置
+        rec_path.write_bytes(b"\x00 junk")         # 损坏记录同阻断
+        actions = mgr.reconcile({"e1": s})["actions"]
+        self.assertTrue(any("managed_deferred" in a for a in actions))
+
+    def test_docker_managed_commit_conflict_pending_reclaim(self):
+        # 补充票①容器形同构：post-spawn 提交冲突 → pending_reclaim 409
+        #（容器保留、rm 零调用、账面行保留）
+        mgr = self.make_mgr()
+        mgr._runner = self.runner()
+        with mock.patch("atlasfabric_gateway.host_leases.commit",
+                        side_effect=host_leases.LeaseConflict(
+                            "跨身份提交冲突")):
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.start("e1", self.dspec(device={"uuid": GPU_A}))
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertFalse(any(c[1] == "rm" for c in mgr._runner.calls))
+        self.assertIsNotNone(host_leases.lookup(self.lease_dir,
+                                                f"gpu:{GPU_A}"))
 
     def test_docker_managed_ready_failure_preserves_all(self):
         # ⑥就绪失败：不 rm/不清账/不删租约——容器/声明/账本/租约全保留

@@ -32,7 +32,7 @@ class SpecDeviceKeyTest(_Base):
 
         r = dc.spec_device_key(
             {"device": {"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"}},
-            runner=run)
+            runner=run, platform="linux")
         self.assertEqual(
             r, {"key": "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01",
                 "reason": "declared_uuid",
@@ -166,7 +166,8 @@ class SpecDeviceKeyTest(_Base):
                 stdout = ("0, GPU-12345678-abcd-ef01-2345-6789abcdef01\n")
             return _R()
 
-        r = dc.spec_device_key({"type": "vllm"}, runner=run)
+        r = dc.spec_device_key({"type": "vllm"}, runner=run,
+                        platform="linux")
         self.assertIsNone(r["key"])
         self.assertEqual(r["reason"], "no_device_declaration")
         self.assertEqual(calls, [])
@@ -175,7 +176,8 @@ class SpecDeviceKeyTest(_Base):
         for bad in (None, {}, {"device": None}, {"device": "GPU-x"},
                     {"device": {"uuid": ""}}, {"device": {"index": "0"}},
                     {"device": {"index": True}}, {"device": {}}):
-            r = dc.spec_device_key(bad, runner=lambda a, **k: None)
+            r = dc.spec_device_key(bad, runner=lambda a, **k: None,
+                        platform="linux")
             self.assertIsNone(r["key"], bad)
             self.assertTrue(r["reason"], bad)
 

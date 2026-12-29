@@ -481,15 +481,17 @@ class EngineManager:
                 last = "现场占用不可观测"
             else:
                 mine = [row for row in occ if row["pid"] == pid]
-                # 票③（F4 裁决 8186073205，覆盖安全扫描 F2 单值集诉求）：
-                # 逐行目标优先——同 PID 多行**含目标行即设备一致**（混合行
-                # 不误拒）；无目标行=pid 挂他卡 definite mismatch 即断
-                if mine and not any(row.get("uuid") == value
-                                    for row in mine):
+                # 整体层 8187195850 + F4 同题独立裁决（覆盖此前票③「目标
+                # 行优先」）：mine 全行集校验——任一行 uuid≠声明值即
+                # holder_on_undeclared_device 阻断留证。目标行存在不足为
+                # 凭：同一进程在他卡闸面即占用者，两处身份判定不得矛盾；
+                # 「驱动层不可能持他卡」是假设非证据；多设备需求另审不动
+                if mine and any(row.get("uuid") != value for row in mine):
                     raise RuntimeError(
-                        "现场设备与声明不一致——阻断留证（不写未经验证的租约）")
-                if any(row.get("uuid") == value for row in mine):
-                    # 目标卡上他 PID 占用（同 PID 多 GPU 行按行计；他卡不阻断）
+                        "holder_on_undeclared_device：现场出现声明外设备"
+                        "占用行——阻断留证（不写未经验证的租约）")
+                if mine:
+                    # 全行==声明值：目标卡上他 PID 占用（他卡不阻断）
                     others = [row["pid"] for row in occ
                               if row.get("uuid") == value
                               and row["pid"] != pid]
@@ -854,10 +856,17 @@ class EngineManager:
             if not device_contract.binding_in_launch(None, env, key):
                 raise launch_txn.LaunchNotStarted(
                     "发射绑定断链（CUDA_VISIBLE_DEVICES 非声明裸值）")
-            log_dir = self.root / "logs" / "engines"
-            log_dir.mkdir(parents=True, exist_ok=True)
-            log_file = log_dir / f"{engine_id}.log"
-            with open(log_file, "ab") as logf:
+            try:
+                log_dir = self.root / "logs" / "engines"
+                log_dir.mkdir(parents=True, exist_ok=True)
+                log_file = log_dir / f"{engine_id}.log"
+                logf = open(log_file, "ab")
+            except OSError as exc:
+                # 补充票③：Popen 前日志面准备失败=确定未创建（可证
+                # pre-spawn）——撤销预留，不占 pending 阻断资源
+                raise launch_txn.LaunchNotStarted(
+                    f"日志面准备失败（未创建运行对象）：{exc}") from exc
+            with logf:
                 try:
                     proc = subprocess.Popen(argv, env=env, stdout=logf,
                                             stderr=subprocess.STDOUT,
@@ -888,9 +897,15 @@ class EngineManager:
         except launch_txn.LaunchNotStarted:
             raise StartFailed(
                 "发射绑定断链——未创建运行对象（本次预留已撤销）") from None
+        except launch_txn.CommitConflict as e:
+            # 补充票①：post-spawn 提交面冲突=运行对象已在跑——pending_reclaim
+            # 409（保留对象+预留/待核验行），不笼统 StartFailed
+            raise EngineOpError(
+                f"{e}——提交冲突：运行对象已创建，保留待回收（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from e
         except host_leases.LeaseConflict as e:
-            # 锁内 validator/提交面冲突：零写零信号语义（launcher 未调用或
-            # 未创建对象），转 StartFailed 保 HTTP 面
+            # 锁内 validator/预留面冲突：零写零信号语义（launcher 未调用），
+            # 转 StartFailed 保 HTTP 面
             raise StartFailed(str(e)) from e
         proc = ctx["proc"]
         holder = ctx["holder"]
@@ -1088,8 +1103,13 @@ class EngineManager:
                               port=port, generation=rec["generation"],
                               launcher=launcher, clock=self._clock,
                               validator=occupancy_validator)
+        except launch_txn.CommitConflict as e:
+            # 补充票①容器形同构：post-spawn 提交冲突 → pending_reclaim 409
+            raise EngineOpError(
+                f"{e}——提交冲突：容器已创建，保留待回收（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from e
         except host_leases.LeaseConflict as e:
-            # ⑨docker 面同形映射：锁内 validator/提交冲突 → StartFailed
+            # ⑨docker 面同形映射：锁内 validator/预留冲突 → StartFailed
             raise StartFailed(str(e)) from e
         except launch_txn.LaunchNotStarted as e:
             # 票②：实例身份持久化失败=可证 pre-spawn（容器零创建）——撤销
@@ -1481,12 +1501,11 @@ class EngineManager:
             running = self._docker_inspect_running(_container_name(eid))
         except DockerUnavailable:
             return [f"docker_unavailable: {eid} (reconcile skipped)"]
-        if (self.root / "data" / "engine-instances"
-                / f"{eid}.json").exists():
-            # R4b 停止条件票：受管形（实例记录在）不经旧 reconcile 孤儿收编/
-            # 清账——保留声明/账本/租约，R4c verifier 处置
-            return [f"managed_deferred: {eid} (pending_reclaim——声明/账本/租约保留，R4c 处置)"]
         entry = self.store.read()["engines"].get(eid)
+        if self.is_managed_object(eid, entry):
+            # R4b 停止条件票+补充票②：统一判定（device_key 在而记录缺失/
+            # 记录损坏同阻断）——不经旧 reconcile 孤儿收编/清账，R4c 处置
+            return [f"managed_deferred: {eid} (pending_reclaim——声明/账本/租约保留，R4c 处置)"]
         if running:
             if entry and entry.get("container_id"):
                 return [f"confirmed: {eid} "

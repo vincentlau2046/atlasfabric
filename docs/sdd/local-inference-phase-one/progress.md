@@ -197,3 +197,25 @@
 - 契约 50+wiring 49+守卫面五套件 178p exit=0；全量 r21（最终树）见 `.superpowers/sdd/plan/pytest-full-r21.log`（r20 因树变更中途停跑作废）。
 
 - **Mac 并案票 8186288304（测试平台依赖）**：`EngineManager` 增 `platform` 注入 seam（判定逻辑不变——缺省 sys.platform，与 stat_reader/device_runner 同族）；wiring 夹具 `_make_mgr`/`_HealthyManager`/`_Unhealthy` 全部固定 platform="linux"，darwin 用例改 `platform="darwin"` 注入（移除 sys.platform patch）；契约 index 正向/映射/白名单矩阵显式 platform="linux"。自查：spec_device_key 仅契约文件调用且全钉；无真实 nvidia-smi 依赖；不 skip；darwin unsupported 与 pre-spawn 零 reserve/launcher/账负例保留。契约 50+wiring 49 exit=0；全量 r22（最终树）见 `.superpowers/sdd/plan/pytest-full-r22.log`（r21 因树变更中途停跑作废）。
+
+### R4b 开放点裁决落地（整体层 8187195850 + F4 同题独立裁决收敛=判）
+
+- `_onsite_evidence_check` mine **全行集校验**：任一行 uuid≠声明值 → RuntimeError `holder_on_undeclared_device`（阻断留证）——覆盖此前票③「目标行优先」。裁决理由入注：目标行存在不足为凭（同一进程在他卡闸面即占用者，两处身份判定不得矛盾；「驱动层不可能持他卡」是假设非证据；多设备需求另审不动；不以 env 单值/C 卡闸可见性作放行理由）。
+- 测试：test_onsite_undeclared_device_row_blocks——目标+他卡两序混合均拒（断言 reason 令牌）+单目标行正例不变。RED 实证（前树混行放行→改后拒）。
+- 契约+wiring+engine_manager 115p exit=0（r23 因补充票并案停跑作废）。
+
+### R4b 补充票并案（整体层 8187298149 三项+nit④，F4 同头确认；与混行裁决同提交）
+
+- **①post-spawn 提交面冲突分流**：`launch_txn.CommitConflict(LeaseConflict)` 新类——launcher 证据形状不足（pending_verify 在账）与 `host_leases.commit` 冲突均属 post-spawn（运行对象已创建）；进程/容器两形 `except CommitConflict → EngineOpError(pending_reclaim 409)`（保留对象+账面行），reserve/validator 面（pre-spawn）仍 LeaseConflict→StartFailed。负例：mock commit 冲突→两形均 pending_reclaim、对象/容器保留（rm 零调用）、账面行在。
+- **②_reconcile_docker 顶部统一判定**：entry 预读+`is_managed_object(eid, entry)` 取代「实例文件存在」判定——device_key 在而记录缺失/记录损坏同 managed_deferred（零清账零收编）。
+- **③日志面准备失败**：launcher 内 log_dir.mkdir/open 包 try→OSError（含权限失败）→LaunchNotStarted（Popen 前确定未创建，撤销预留不占 pending 资源）；legacy 发射路径（reserve 前）语义不动。负例：根只读 chmod 0o500 实权限失败→StartFailed 零 spawn 零账。
+- **④nit**：deploy_wizard 注入 facts 而 host_profile 缺省时自 facts["profile"] 回退（生产 facts=None 路径不变；darwin 面预算 note 真触画像断言）。
+- 契约+wiring 50+wizard 23+txn 32 exit=0（r24 因 Mac 并案停跑作废）。
+
+### R4b Mac 同头票 8187415679 并案（四项）
+
+- **①平台钉定补漏**：test_device_contract.py uuid 直声明（多行形）与 no_declaration/malformed-spec 两处机械补齐 platform="linux"——契约 13 个 spec_device_key 调用点全显式；全目录自查零残留（spec_device_key 仅契约文件；wiring 夹具已全钉；无真实 nvidia-smi/proc 依赖）。
+- **②darwin 三例真实红（全链/onsite mismatch/ready-failure）根因处置**：共性=holder start_time 经真机 reader（缺省契约函数在 Mac 走真 ps 面）——夹具 `_make_mgr` 注入合成 stat_reader（1700000000.0+pid，平台无关化 holder 记账面，spawn 存活断言/路径不动、不 skip）；**不掩盖证明**=test_default_stat_reader_wiring_not_masked（缺省 wiring 经 device_contract.stat_start_time 落账，mock 断言 called+值落租约行）+契约层 darwin lstart 分派 runner 注入用例在；Mac 真机 ps 面随同头 d2d5973→新 SHA 复验（darwin 支发射本体 P1 Linux-only，engine 层 darwin 真发射不可达）。
+- 全量 r25（最终树）见 `.superpowers/sdd/plan/pytest-full-r25.log`。
+
+- **F4 裁定并入（8187854506）**：Mac 三红根因未证——合成 reader 夹具回退（猜测性修改不推），仅保留实证项：平台钉定（契约 13 调用点全显式 platform）、CommitConflict 分流、补充票三项+nit④、混行裁决。已请 Mac 提供三红完整 traceback/桩 argv/环境/存活观测/复跑命令（#256 comment-8187854506），证据到位后先根因定位再修，不用 skip。not-masked 用例重框为独立 wiring 属性（缺省 stat_reader=生产契约函数）。全量 r26（最终树）见 `.superpowers/sdd/plan/pytest-full-r26.log`（r25 含猜测性修改作废）。

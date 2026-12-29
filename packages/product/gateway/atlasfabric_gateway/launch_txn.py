@@ -30,10 +30,17 @@ from . import host_leases
 from .host_leases import (LeaseConflict, _default_liveness, _ensure_dir,
                           _HOLDER_FIELDS, _valid_holder)
 
-__all__ = ["LaunchNotStarted", "InstanceRecordUnusable", "launch",
+__all__ = ["LaunchNotStarted", "CommitConflict",
+           "InstanceRecordUnusable", "launch",
            "cancel_reservation", "resolve_pending", "reconcile_pending",
            "canonical_fingerprint", "new_instance_record",
            "save_instance_record", "load_instance_record", "bump_generation"]
+
+
+class CommitConflict(LeaseConflict):
+    """post-spawn 提交面冲突（补充票 8187298149①）：运行对象已创建——调用
+    方须按 pending_reclaim 处置（保留对象与账面），不得按未创建 StartFailed
+    分流。reserve/validator 面冲突仍是本类父级 LeaseConflict（pre-spawn）。"""
 
 
 class LaunchNotStarted(Exception):
@@ -114,12 +121,17 @@ def launch(state_dir: str, *, root: str, resource_key: str,
         else:
             detail = (f"pending 标记未完成（原预留仍阻断）："
                       f"{result.get('reason')}")
-        raise LeaseConflict(
+        raise CommitConflict(
             f"launcher 证据形状不足（{holder!r}）——{detail}")
-    return host_leases.commit(state_dir, resource_key=resource_key,
-                              root=root, instance_id=instance_id,
-                              generation=generation, holder=holder,
-                              clock=clock)
+    try:
+        return host_leases.commit(state_dir, resource_key=resource_key,
+                                  root=root, instance_id=instance_id,
+                                  generation=generation, holder=holder,
+                                  clock=clock)
+    except LeaseConflict as exc:
+        # 补充票 8187298149①：post-spawn 提交面冲突=运行对象已创建——
+        # 调用方按 pending_reclaim 处置（保留对象与账面），不笼统 StartFailed
+        raise CommitConflict(str(exc)) from exc
 
 
 def cancel_reservation(state_dir: str, *, resource_key: str, root: str,

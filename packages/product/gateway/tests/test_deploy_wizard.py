@@ -261,6 +261,22 @@ class FactsLegacyPathAgreementTest(unittest.TestCase):
         self.assertEqual(c["platform"], d["platform"])
         self.assertEqual(c["platform_note"], d["platform_note"])
 
+    def test_injected_facts_profile_fallback(self):
+        # 补充票④（8187298149 nit）：注入 facts 而 host_profile 缺省——
+        # 画像自 facts["profile"] 回退（darwin 面预算 note 真触画像内容）；
+        # 生产路径 facts=None 不变
+        profile_ok = {"state": "ok", "gpus": [{"index": 0, "name": "n"}],
+                      "inference_budget_bytes": 8 * 1024 ** 3}
+        facts = {"gpu_signal": "present", "gpu_present": True,
+                 "gpu_reason": "r", "profile": profile_ok}
+        a = dw.deploy_options({}, os_name="darwin", arch="arm64",
+                              facts=facts)
+        b = dw.deploy_options({}, os_name="darwin", arch="arm64",
+                              host_profile=profile_ok)
+        self.assertEqual(a["platform"], b["platform"])
+        self.assertEqual(a["platform_note"], b["platform_note"])
+        self.assertIn("8 GB", b["platform_note"])   # 前置：note 真含画像内容
+
 
 if __name__ == "__main__":
     unittest.main()
