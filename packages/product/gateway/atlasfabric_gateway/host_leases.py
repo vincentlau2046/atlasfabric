@@ -24,6 +24,7 @@ from __future__ import annotations
 import errno
 import fcntl
 import json
+import math
 import os
 import time
 import uuid
@@ -31,6 +32,8 @@ import uuid
 OWNERSHIP_LOCK_TIMEOUT_S = 10.0
 OWNERSHIP_LOCK_POLL_S = 0.05
 RESERVATION_TTL_S = 300.0
+# 期限时钟域（Mac 票建议②）：expires_at 用宿主本机 wall clock——同机同用户
+# 跨根共享同一时钟域（无跨机比较）；单调域仅用于锁退避。跨机仲裁归后段另审。
 DEFAULT_STATE_DIR = os.path.expanduser(
     "~/.local/state/atlasfabric/resource-locks")
 
@@ -48,6 +51,8 @@ class LedgerUnusable(LeaseConflict):
     （仅确实不存在才可初始化；修复不得静默覆盖他人账本）。"""
 
 _PID_MAX = 4194304  # Linux 默认 pid_max 上限——形外 PID 按 unknown 不探测
+# （Mac 票建议①：darwin pid 上限更低，但超界 PID 经 os.kill 探测自然落
+#   exited/unknown——fail-safe 不误放行；平台化收敛归后段）
 
 
 def _ensure_dir(state_dir: str) -> None:
@@ -123,13 +128,27 @@ def _load_leases(state_dir: str) -> dict:
     return data
 
 
+def _finite_num(v) -> bool:
+    """有限数值（bool 不算数；null/inf/nan/字符串全拒）。"""
+    return (isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v))
+
+
 def _valid_row(rec) -> bool:
-    """行级合法性：dict + 受控 state + 非空身份串（非法行→该键拒绝分配）。"""
-    return (isinstance(rec, dict)
+    """行级合法性：dict + 受控 state + 非空身份串；reserved 行共用期限校验
+    ——expires_at 缺失/null/布尔/非有限/负数一律行非法（该键受控拒绝分配，
+    原账不变；键缺失与 JSON null 行在此区分：null 行是**非法行**非缺失键）。"""
+    if not (isinstance(rec, dict)
             and rec.get("state") in ("reserved", "lease", "pending_verify")
-            and isinstance(rec.get("root"), str) and bool(rec.get("root"))
+            and isinstance(rec.get("root"), str) and rec.get("root")
             and isinstance(rec.get("instance_id"), str)
-            and bool(rec.get("instance_id")))
+            and rec.get("instance_id")):
+        return False
+    if rec.get("state") == "reserved":
+        exp = rec.get("expires_at")
+        if not _finite_num(exp) or exp < 0:
+            return False
+    return True
 
 
 def _save_leases(state_dir: str, leases: dict) -> None:
@@ -139,6 +158,8 @@ def _save_leases(state_dir: str, leases: dict) -> None:
     tmp = f"{path}.tmp-{os.getpid()}-{uuid.uuid4().hex[:12]}"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(leases, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())  # replace 前落盘（Mac 票建议③）：防掉电丢账本序
     os.replace(tmp, path)
 
 
@@ -155,14 +176,17 @@ def _active_record(rec, now: float):
 
 def reserve(state_dir: str, *, root: str, resource_key: str,
             instance_id: str, port: int, generation: int,
-            now: float, ttl_s: float = RESERVATION_TTL_S) -> dict:
+            clock=time.time, ttl_s: float = RESERVATION_TTL_S) -> dict:
     """发射前预留（同锁段内写账）：键被他根活跃预留/租约占用 → LeaseConflict
-    且本函数不产生任何写入（B 零写账）。返回预留行副本。"""
-    fd = acquire_decision_lock(state_dir)
+    且本函数不产生任何写入（B 零写账）。返回预留行副本。时点纪律（复核票②）：
+    now 在**持锁内**从可注入 clock 采样（与锁期限同基准）——入锁前读数不作数。"""
+    fd = acquire_decision_lock(state_dir, clock=clock)
     try:
+        now = clock()
         leases = _load_leases(state_dir)
         existing = leases.get(resource_key)
-        if existing is not None:
+        if resource_key in leases:
+            # 键缺失与 JSON null 行在此区分：null 行=非法行（受控拒绝）
             if not _valid_row(existing):
                 raise LeaseConflict(
                     f"资源 {resource_key} 账本行非法——拒绝分配该键，"
@@ -194,30 +218,36 @@ def lookup(state_dir: str, resource_key: str):
     return _load_leases(state_dir).get(resource_key)
 
 
+_HOLDER_FIELDS = ("pid", "start_time")  # 白名单：额外键不入账本（Mac 票建议④）
+
+
 def _valid_holder(holder) -> bool:
-    """holder 证据形状：dict + pid 整数且在 [1, _PID_MAX] + start_time 数值
-    （空/畸形/超界拒绝——异常 PID 的活性判定归三态面按 unknown 不探测）。"""
+    """holder 证据形状：dict + pid 整数且在 [1, _PID_MAX] + start_time 有限
+    非负数值（负数/非有限/畸形/布尔全拒——异常 PID 的活性判定归三态面按
+    unknown 不探测）。"""
+    st = holder.get("start_time") if isinstance(holder, dict) else None
     return (isinstance(holder, dict)
             and isinstance(holder.get("pid"), int)
             and not isinstance(holder.get("pid"), bool)
             and 1 <= holder["pid"] <= _PID_MAX
-            and isinstance(holder.get("start_time"), (int, float))
-            and not isinstance(holder.get("start_time"), bool))
+            and _finite_num(st) and st >= 0)
 
 
 def commit(state_dir: str, *, resource_key: str, root: str,
            instance_id: str, generation: int, holder: dict,
-           now: float) -> dict:
+           clock=time.time) -> dict:
     """发射后核验提交（决定锁内）：只允许**同一未过期预留**+**有效 holder**
     晋升。预留缺失/行非法/身份不符/holder 畸形 → 只读拒绝（原账不变）；
     同一预留身份的**迟到提交**（now ≥ expires_at，含边界）→ 行持久转
     pending_verify（已发射迟到待核验留痕）后拒绝——跨根拒绝方零写账零信号
-    （K03/M03）。提交面零探测（活性核验归发射后核验路径）。"""
-    fd = acquire_decision_lock(state_dir)
+    （K03/M03）。提交面零探测（活性核验归发射后核验路径）。时点纪律：晋升/
+    过期判定以**持锁内采样**的 clock 为准——299s 请求、301s 获锁按过期处置。"""
+    fd = acquire_decision_lock(state_dir, clock=clock)
     try:
+        now = clock()
         leases = _load_leases(state_dir)
         rec = leases.get(resource_key)
-        if rec is None:
+        if resource_key not in leases:
             raise LeaseConflict(
                 f"资源 {resource_key} 无预留——核验提交须与发射预留同身份")
         if not _valid_row(rec):
@@ -244,7 +274,8 @@ def commit(state_dir: str, *, resource_key: str, root: str,
             raise LeaseConflict(
                 f"资源 {resource_key} 预留已过期——已发射迟到待核验：行转"
                 " pending_verify 留痕，晋升拒绝")
-        row = {**rec, "state": "lease", "holder": dict(holder),
+        row = {**rec, "state": "lease",
+               "holder": {k: holder[k] for k in _HOLDER_FIELDS},
                "committed_at": now}
         row.pop("expires_at", None)
         leases[resource_key] = row

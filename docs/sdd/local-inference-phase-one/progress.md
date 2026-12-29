@@ -46,3 +46,11 @@
 - ③退避纪律：重试前查截止、休眠受剩余窗口约束（min(poll, remaining)）、到点后不再尝试获锁；clock/sleep_fn 注入+模拟时钟证明（总休眠恰等窗口无过冲）。
 - ④**TTL 非空闲证据**（K03/M03 冲突修正，F4 追补票）：过期预留上新 reserve→**只读拒绝、原账字节不变、行不转态**（拒绝方零写账零信号）；pending_verify 转态权=同一预留身份迟到提交或专门核验路径（RED-3/4）。now==expires_at 跨根拒绝无写负例已补，与 A 自身迟到提交相区分。
 - 测试 10→22 例全绿（12 红→GREEN）；单锁按键账本保留；K04 完整验声明收回——K03 交错及活/未知占用不发射不写账不发信号留 RED-3/4 实证。
+
+### RED-1 复核修复第二轮（comment 8173216759 + Mac 8173326077 四建议）
+
+- ①键缺失 vs JSON null 行区分（`key in leases`）；共用期限校验（`_finite_num`：null/布尔/非有限/负数 expires_at → 行非法该键受控拒绝，原账字节不变）。
+- ②时点纪律：reserve/commit 弃用调用方 now——**持锁内采样**同基准可注入 clock（与锁期限同源透传）；299s 请求→301s 获锁按过期处置（同身份迟到 pending_verify）；reserve 时点同纪律（expires_at=持锁采样+TTL）。
+- ③start_time 严格化：负数/非有限/畸形/布尔全拒，不晋升。
+- Mac 票四建议处置：③replace 前 flush+fsync **随修**；④holder 白名单（pid/start_time 外键不入账本）**随修**；①PID 上限跨平台差异 **台账标注**（Linux pid_max 定界；darwin 超界 PID 经探测自然落 exited/unknown——fail-safe 不误放行，平台化收敛归后段）；②跨根期限时钟域 **台账标注**（expires_at=宿主本机 wall clock，同机同用户共享时钟域无跨机比较；单调域仅锁退避；跨机仲裁归后段另审）。
+- 测试 22→27 例全绿（12 RED→GREEN；键缺失/null 行区分实测修漏）。真实身份与交错归后段（RED-3/4），未接发射路径。

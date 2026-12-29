@@ -154,7 +154,7 @@ class LeaseLedgerTest(_TmpDirTestCase):
         return host_leases.reserve(
             self.s, root="/tmp/af-root-a", resource_key=key,
             instance_id="af-local-1", port=18901, generation=1,
-            now=self.now, ttl_s=300.0)
+            clock=lambda: self.now, ttl_s=300.0)
 
     def test_reserve_then_lookup_shape(self):
         rec = self._reserve_a()
@@ -174,7 +174,7 @@ class LeaseLedgerTest(_TmpDirTestCase):
             host_leases.reserve(
                 self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-A",
                 instance_id="af-local-2", port=18902, generation=1,
-                now=self.now + 1, ttl_s=300.0)
+                clock=lambda: self.now + 1, ttl_s=300.0)
         self.assertEqual(
             host_leases.lookup(self.s, "gpu-UUID-A")["root"],
             "/tmp/af-root-a")
@@ -192,7 +192,7 @@ class LeaseLedgerTest(_TmpDirTestCase):
             host_leases.reserve(
                 self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-A",
                 instance_id="af-local-2", port=18902, generation=1,
-                now=self.now + 301.0, ttl_s=300.0)
+                clock=lambda: self.now + 301.0, ttl_s=300.0)
         self.assertIn("待核验", str(ctx.exception))
         self.assertEqual(path.read_bytes(), before)  # B 零写账
         self.assertEqual(
@@ -208,7 +208,7 @@ class LeaseLedgerTest(_TmpDirTestCase):
             host_leases.reserve(
                 self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-A",
                 instance_id="af-local-2", port=18902, generation=1,
-                now=self.now + 300.0, ttl_s=300.0)
+                clock=lambda: self.now + 300.0, ttl_s=300.0)
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(
             host_leases.lookup(self.s, "gpu-UUID-A")["state"], "reserved")
@@ -217,7 +217,7 @@ class LeaseLedgerTest(_TmpDirTestCase):
             host_leases.commit(
                 self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
                 instance_id="af-local-1", generation=1,
-                holder=self._VALID_HOLDER, now=self.now + 300.0)
+                holder=self._VALID_HOLDER, clock=lambda: self.now + 300.0)
         self.assertEqual(
             host_leases.lookup(self.s, "gpu-UUID-A")["state"],
             "pending_verify")
@@ -227,7 +227,8 @@ class LeaseLedgerTest(_TmpDirTestCase):
         rec = host_leases.commit(
             self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
             instance_id="af-local-1", generation=1,
-            holder={"pid": 4242, "start_time": 999.0}, now=self.now + 2)
+            holder={"pid": 4242, "start_time": 999.0},
+            clock=lambda: self.now + 2)
         self.assertEqual(rec["state"], "lease")
         self.assertEqual(rec["holder"], {"pid": 4242, "start_time": 999.0})
 
@@ -246,6 +247,81 @@ class LeaseLedgerTest(_TmpDirTestCase):
             liveness=lambda h: "alive")
         self.assertEqual(rec["resource_key"], "gpu-UUID-A")
         self.assertEqual(rec["observed_at"], self.now)
+
+    # ── 复核票②（8173216759）：键缺失 vs null 行、共用期限校验、持锁采样 ──
+
+    def _write_raw(self, raw: str):
+        path = Path(self.s) / "leases.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(raw, encoding="utf-8")
+        return path
+
+    def test_null_row_rejects_that_key_readonly(self):
+        """①JSON null 行≠键缺失：该键受控拒绝、原账字节不变；他键不受累。"""
+        path = self._write_raw(json.dumps({"gpu-UUID-A": None}))
+        raw = path.read_bytes()
+        with self.assertRaises(host_leases.LeaseConflict):
+            self._reserve_a()
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertIsNone(host_leases.lookup(self.s, "gpu-UUID-A"))
+
+    def test_reserved_row_illegal_expiry_rejects(self):
+        """①共用期限校验：缺失/null/布尔/非有限/负数 expires_at → 行非法
+        该键拒绝分配（原账不变）。"""
+        for bad in ("null", "true", "Infinity", "NaN", "-5"):
+            row = json.dumps({"gpu-UUID-A": {"state": "reserved", "root":
+                              "/tmp/af-root-a", "instance_id": "af-local-1",
+                              "expires_at": json.loads(bad)}})
+            path = self._write_raw(row)
+            raw = path.read_bytes()
+            with self.assertRaises(host_leases.LeaseConflict,
+                                   msg=f"expires_at={bad} 应拒绝"):
+                host_leases.reserve(
+                    self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-A",
+                    instance_id="af-local-2", port=18902, generation=1,
+                    clock=lambda: self.now + 1, ttl_s=300.0)
+            self.assertEqual(path.read_bytes(), raw)
+
+    def test_commit_samples_clock_inside_lock_299_301(self):
+        """②299s 请求→301s 获锁：晋升判定以**持锁内采样**为准——入锁前未
+        过期不豁免，获锁时已过期 → 同身份迟到 pending_verify。"""
+        seq = iter([self.now + 299.0, self.now + 299.0,   # reserve: 锁期限+采样
+                    self.now + 299.0, self.now + 601.0])  # commit: 锁期限+采样
+        host_leases.reserve(
+            self.s, root="/tmp/af-root-a", resource_key="gpu-UUID-A",
+            instance_id="af-local-1", port=18901, generation=1,
+            clock=lambda: next(seq), ttl_s=300.0)
+        with self.assertRaises(host_leases.LeaseConflict):
+            host_leases.commit(
+                self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
+                instance_id="af-local-1", generation=1,
+                holder=self._VALID_HOLDER, clock=lambda: next(seq))
+        self.assertEqual(
+            host_leases.lookup(self.s, "gpu-UUID-A")["state"],
+            "pending_verify")  # 若用入锁前 now（299<599）将错误晋升为租约
+
+    def test_reserve_samples_clock_inside_lock(self):
+        """②reserve 时点同纪律：expires_at 以持锁内采样为准。"""
+        seq = iter([self.now, self.now + 100.0])  # 锁期限采样、账本采样
+        rec = host_leases.reserve(
+            self.s, root="/tmp/af-root-a", resource_key="gpu-UUID-A",
+            instance_id="af-local-1", port=18901, generation=1,
+            clock=lambda: next(seq), ttl_s=300.0)
+        self.assertEqual(rec["expires_at"], self.now + 100.0 + 300.0)
+
+    def test_start_time_malformed_rejects(self):
+        """③start_time 拒负数/非有限/畸形：不晋升、原账不变。"""
+        self._reserve_a()
+        for bad_st in (-1.0, float("inf"), float("nan"), "x", None, True):
+            with self.assertRaises(host_leases.LeaseConflict,
+                                   msg=f"start_time={bad_st!r} 应拒绝"):
+                host_leases.commit(
+                    self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
+                    instance_id="af-local-1", generation=1,
+                    holder={"pid": 4242, "start_time": bad_st},
+                    clock=lambda: self.now + 1)
+        self.assertEqual(
+            host_leases.lookup(self.s, "gpu-UUID-A")["state"], "reserved")
 
     # ── 复核票修复批（comment 8172936500）：①账本三态 ②commit 收紧 ──
 
@@ -268,7 +344,7 @@ class LeaseLedgerTest(_TmpDirTestCase):
             host_leases.commit(
                 self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
                 instance_id="af-local-1", generation=1,
-                holder=self._VALID_HOLDER, now=self.now + 1)
+                holder=self._VALID_HOLDER, clock=lambda: self.now + 1)
         self.assertEqual(path.read_bytes(), b"{not-json")
 
     def test_illegal_toplevel_structure_rejects(self):
@@ -292,7 +368,7 @@ class LeaseLedgerTest(_TmpDirTestCase):
         rec = host_leases.reserve(
             self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-B",
             instance_id="af-local-2", port=18902, generation=1,
-            now=self.now, ttl_s=300.0)
+            clock=lambda: self.now, ttl_s=300.0)
         self.assertEqual(rec["state"], "reserved")
         self.assertEqual(host_leases.lookup(self.s, "gpu-UUID-A"), 5)
 
@@ -309,7 +385,7 @@ class LeaseLedgerTest(_TmpDirTestCase):
                 host_leases.reserve(
                     self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-C",
                     instance_id="x", port=1, generation=1,
-                    now=self.now, ttl_s=300.0)
+                    clock=lambda: self.now, ttl_s=300.0)
         finally:
             path.chmod(0o600)
         # 字节比对在权限恢复后（chmod 000 也挡测试自身的读）
@@ -330,7 +406,7 @@ class LeaseLedgerTest(_TmpDirTestCase):
                 host_leases.commit(
                     self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
                     instance_id="af-local-1", generation=1,
-                    holder=bad, now=self.now + 1)
+                    holder=bad, clock=lambda: self.now + 1)
         self.assertEqual(
             host_leases.lookup(self.s, "gpu-UUID-A")["state"], "reserved")
 
@@ -344,7 +420,7 @@ class LeaseLedgerTest(_TmpDirTestCase):
                 host_leases.commit(
                     self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
                     instance_id="af-local-1", generation=1,
-                    holder={}, now=self.now + 1)
+                    holder={}, clock=lambda: self.now + 1)
 
     def test_commit_at_ttl_boundary_rejected_marks_pending_verify(self):
         """②默认 300s 边界：now == expires_at 即过期——拒绝晋升，行转
@@ -354,7 +430,7 @@ class LeaseLedgerTest(_TmpDirTestCase):
             host_leases.commit(
                 self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
                 instance_id="af-local-1", generation=1,
-                holder=self._VALID_HOLDER, now=self.now + 300.0)
+                holder=self._VALID_HOLDER, clock=lambda: self.now + 300.0)
         self.assertEqual(
             host_leases.lookup(self.s, "gpu-UUID-A")["state"],
             "pending_verify")
@@ -367,7 +443,7 @@ class LeaseLedgerTest(_TmpDirTestCase):
             host_leases.commit(
                 self.s, resource_key="gpu-UUID-A", root="/tmp/af-root-a",
                 instance_id="af-local-1", generation=1,
-                holder=self._VALID_HOLDER, now=self.now + 301.0)
+                holder=self._VALID_HOLDER, clock=lambda: self.now + 301.0)
         self.assertEqual(
             host_leases.lookup(self.s, "gpu-UUID-A")["state"],
             "pending_verify")
@@ -375,7 +451,7 @@ class LeaseLedgerTest(_TmpDirTestCase):
             host_leases.reserve(
                 self.s, root="/tmp/af-root-b", resource_key="gpu-UUID-A",
                 instance_id="af-local-2", port=18902, generation=1,
-                now=self.now + 302.0, ttl_s=300.0)
+                clock=lambda: self.now + 302.0, ttl_s=300.0)
         self.assertEqual(
             host_leases.lookup(self.s, "gpu-UUID-A")["state"],
             "pending_verify")
