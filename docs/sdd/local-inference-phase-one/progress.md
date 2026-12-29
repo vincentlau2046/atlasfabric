@@ -136,4 +136,10 @@
 - **Mac 设计票 8179757548 增补**：①binding_verdict 载体枚举入契约——进程形 CUDA_VISIBLE_DEVICES、docker 形 --gpus device（两形）与 NVIDIA_VISIBLE_DEVICES，均精确单值=键；断链判据=载体在但值非本键或语义代词（all/void/裸序号/他设备）→ broken（单一权威载体错键即断，即便另有载体 bound）；零载体=unverifiable 不猜；binding_in_launch 仅认 bound。②external_occupancy_verdict——无受管行但 legacy/external compute 占卡 → occupied（**分配与回收都拒绝、无受管行不豁免**）；空观测=clear；观测失败/畸形=unknown（资源可用合成须并入其 clear）。③发射后断链残留只阻断留证、不杀未核对象——R4b/R4c 接线行为，运营面解除路径入台账（接线段执行）。④index→UUID 映射边界（重名/缺证/行号不作序号）已并 spec_device_key。
 - **R4a 分段票修复（整体层 8180466803 三处合同门小修，单提交）**：①container_verdict 增 **expect_port 比对**（错端口/缺 expect=unknown——修前同 labels 任意端口 verified 探针实锤）；②external_occupancy managed_pids 非 list/tuple/含畸形项/缺键=形状非法即 unknown（compute=[] 也不得 clear 吞畸形观测）；③resource_available **确定 False=occupied 先于 unknown**（与文档统一——修前 {False,None} 落 unknown）。
 - **R4c 强制项（入账，接线段执行）**：①生产模块**不得出现 allow_reclaim=True 字面调用**（R4c 静态断言钉住）；②launch_txn 旧 exited→删行路径（resolve_pending/reconcile_pending 注入 liveness 面）改 reclaim_verdict 合成，并声明 API 兼容处置——测试 seam 保留（显式注入），生产缺省面恒 default_reclaim_guard（禁回收）直至完整 verifier 接线；③基线 origin/main 前进至 b70914f（#258），R4b 前 merge+check-mainline+受影响套件复验。
-- 验证：契约+三域 107 passed/2 subtests exit=0（device_contract 24/launch_txn 30/host_leases 35/device 16+2sub，RED=ImportError 实测；Mac 票增补后契约 33）；**全量网关 pytest 2100 passed/1 skipped/111 subtests exit=0**（738.78s，r12 重跑）。UNIFIED_MEMORY_DOMAIN="darwin-unified-memory"（R4b 消费）。
+- 验证：契约+三域 107 passed/2 subtests exit=0（device_contract 24/launch_txn 30/host_leases 35/device 16+2sub，RED=ImportError 实测；Mac 票增补后契约 33）；**全量网关 pytest 2100 passed/1 skipped/111 subtests exit=0**（738.78s，r12 重跑）；分段票修复后五域 139p+2sub exit=0（RED 6 实测）+合并树 r13 **2103 passed/1 skipped/111 subtests exit=0**（738.34s）+check-mainline exit=0（2fb2f85 含 b70914f）。UNIFIED_MEMORY_DOMAIN="darwin-unified-memory"（R4b 消费）。
+
+### P2 模型差异化与开工闸门（2026-12-29，用户裁决）
+
+- **Mac 默认**：算力效率优先，仅选约 **4B 参数的当代 SOTA 聊天模型**，经 llama.cpp/Metal 实机选型；未登记具体 GGUF、量化、来源和摘要前不得发射，不杜撰具体模型名。
+- **vince-pc 默认**：采用所选 AtlasInfer 制品/接入流程的默认模型，L01 核对其版本、served name、资产摘要和真机就绪；不套用 Mac 的 4B 限制。
+- **顺序**：0.1.70/P1 按原预授权完成整版发布，**发布后停止，不自动开工 0.1.71/P2**。P2 的具体资产、模型选择与默认推荐以本增量为基础复核，实施开工须后续确认；P3/P4 不因 P2 暂停而提前开工。
