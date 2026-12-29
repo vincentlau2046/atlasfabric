@@ -431,8 +431,13 @@ def resource_available_verdict(probes) -> str:
     items = list(probes)
     if len(items) < 2:
         return "unknown"
+    # R4c-a 复核④（8201321800）：确定 False **完整采集**先于 source/shape
+    # unknown 归并——重复 source/畸形形状不得提前吞 False（occupied 保守
+    # 方向优先；运营 reason 遵守定形）
+    for item in items:
+        if isinstance(item, dict) and item.get("free") is False:
+            return "occupied"
     sources: list[str] = []
-    definite_false = False
     read_failed = False
     for item in items:
         if not isinstance(item, dict):
@@ -441,17 +446,17 @@ def resource_available_verdict(probes) -> str:
         free = item.get("free")
         if not isinstance(src, str) or not src.strip():
             return "unknown"
-        if src in sources:
-            return "unknown"          # source 重复：同源重复不构成异源
-        sources.append(src)
+        # R4c-a 复核③：strip 归一判重/存储——空白别名不得伪装异源
+        #（casefold 归一并封大小写别名；注册名固定映射归 R4c-b）
+        norm = src.strip().casefold()
+        if norm in sources:
+            return "unknown"          # 同源重复不构成异源
+        sources.append(norm)
         if free is True:
             continue
         if free is False:
-            definite_false = True
-            continue
+            continue                  # 已在遍 1 采集（不可达，守卫保留）
         read_failed = True            # free=None/缺失=读取失败
-    if definite_false:
-        return "occupied"
     if read_failed:
         return "unknown"
     return "available"

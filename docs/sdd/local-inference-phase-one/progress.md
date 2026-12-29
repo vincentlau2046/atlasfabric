@@ -389,3 +389,12 @@
 - **负例组合**：显式 PID 冲突/start_time 冲突/reconcile 同面→零写+行内 holder 未动；组合正例=显式=行内+资源齐+identity 现核→reclaimed（绑定成立不误伤）。
 - r41 全量 1 failed 归因：test_packs_http T7a HTTP e2e 面断言——与十套件**并发执行**端口竞争（单独复跑 passed），非产品回归（本段 diff 生产零调用点）；r42 单独跑核。
 - 验证：launch_txn 51p+device_contract 55p+十套件 349p+2sub exit=0；全量 r42 见 pytest-full-r42.log。
+
+### R4c-a 复核修复轮（整体层 8201321800 四项残留 + F4 同票合流）
+
+- **①alive 面核现场归属/外部占用**：resolve alive 晋升+reconcile busy 面同源——holder 双核后核 occupancy（自身 PID 之外的 compute 行=外部占用拒；观测缺/None/空行集=现场证据不齐 unknown；无 reader=unknown——不要求 resource.free，不是回收）；现场 identity 同核（observed_identity 白名单）。用例=自身占用可晋升/外部占用拒/缺现场 unknown 两入口。
+- **②row_holder 缺失/畸形→unknown 零写**：显式证据不得单独替代账面身份（两入口齐资源/identity 也不得 reclaimed，reason="row_holder_missing_or_malformed"）；绑定检查限定写路径（reconcile busy/unknown 读面零写不拦，reserved 原语义保留）；正例统一有效行内 holder（显式省略或一致），无行内 holder 正例删除。
+- **③source 归一判重**：strip+casefold 归一后判重/存储——"same" 与 " same " 不得两源；注册名固定映射归 R4c-b。
+- **④False 完整采集优先**：遍 1 完整扫确定 free=False→occupied（短路先于一切形状归并）；遍 2 才归并 source/shape unknown——False 前/后×重复 source×free=None 交叉顺序负例（occupied 恒定）。
+- 排版小疵：test_reconcile_alive_external_occupancy_unknown 落在 PendingResolutionTest 类内（归属随点核修）。
+- 验证：launch_txn 55p+device_contract 57p exit=0；全量 r43 见 pytest-full-r43.log。

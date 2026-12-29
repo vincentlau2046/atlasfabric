@@ -622,6 +622,29 @@ class ResourceAvailableVerdictTest(_Base):
             [{"source": "a", "free": True},
              {"source": "b", "free": "yes"}]), "unknown")     # free 非 bool
 
+    def test_source_normalized_alias_not_distinct(self):
+        # R4c-a 复核③：strip 归一判重——空白别名不得伪装异源
+        self.assertEqual(dc.resource_available_verdict(
+            [{"source": "same", "free": True},
+             {"source": " same ", "free": True}]), "unknown")
+        self.assertEqual(dc.resource_available_verdict(
+            [{"source": "same", "free": True},
+             {"source": "  same", "free": True}]), "unknown")
+
+    def test_definite_false_collected_before_shape_merge(self):
+        # R4c-a 复核④：确定 False 完整采集先于 source/shape unknown 归并
+        #（重复 source 不得提前吞 False；False 前/后×重复×None 交叉）
+        for probes in (
+                [{"source": "same", "free": False},
+                 {"source": "same", "free": True}],
+                [{"source": "same", "free": True},
+                 {"source": "same", "free": False}],
+                [{"source": "same", "free": False},
+                 {"source": "same", "free": None}],
+                [{"source": "a", "free": False}, "not-a-dict"]):
+            self.assertEqual(dc.resource_available_verdict(probes),
+                             "occupied", probes)
+
     def test_arbitrary_bool_keys_no_longer_available(self):
         # 旧 dict 形（任意布尔键）不再构成证据；单源/非列表同拒
         self.assertEqual(dc.resource_available_verdict(

@@ -301,18 +301,22 @@ def resolve_pending(state_dir: str, *, resource_key: str, root: str,
         if evidence is None:
             return {"resolved": "unknown", "observed_at": now,
                     "reason": "no_valid_evidence"}  # 零写，仍阻断
-        # Mac 8200193721：holder 证据绑定待回收行——显式 holder 与有效
-        # 行内 holder 的 PID/start_time 任一冲突=零写零信号（不得借无关
-        # 已退出对象删行内旧 holder 的行；退出确认与身份记录分开）
+        # Mac 8200193721+整体层复核②：holder 证据绑定待回收行——行内
+        # holder 缺失/畸形=无账面身份绑定，显式证据不得单独替代（unknown
+        # 零写）；有效行内 holder 与显式的 PID/start_time 任一冲突=零写
+        # 零信号（不得借无关已退出对象删行内旧 holder 的行）
         row_holder = rec.get("holder")
-        if isinstance(row_holder, dict) \
-                and host_leases._valid_holder(row_holder):
-            if evidence.get("pid") != row_holder.get("pid") \
-                    or evidence.get("start_time") \
-                    != row_holder.get("start_time"):
-                return {"resolved": "unknown", "observed_at": now,
-                        "reason": "holder_not_bound_to_row",
-                        "reasons": ["holder_conflicts_with_row_holder"]}
+        if not isinstance(row_holder, dict) \
+                or not host_leases._valid_holder(row_holder):
+            return {"resolved": "unknown", "observed_at": now,
+                    "reason": "holder_not_bound_to_row",
+                    "reasons": ["row_holder_missing_or_malformed"]}
+        if evidence.get("pid") != row_holder.get("pid") \
+                or evidence.get("start_time") \
+                != row_holder.get("start_time"):
+            return {"resolved": "unknown", "observed_at": now,
+                    "reason": "holder_not_bound_to_row",
+                    "reasons": ["holder_conflicts_with_row_holder"]}
         verdict = (liveness or _default_liveness)(evidence)
         if verdict not in ("alive", "exited", "unknown"):
             verdict = "unknown"
@@ -329,6 +333,35 @@ def resolve_pending(state_dir: str, *, resource_key: str, root: str,
                 return {"resolved": "unknown", "observed_at": now,
                         "reason": "holder_doublecore_not_alive",
                         "reasons": [f"holder={hv_alive!r}"]}  # 零写
+            # 整体层复核①：alive 晋升核现场归属/外部占用（不是回收，不
+            # 要求 resource.free）——自身 PID 之外的 compute 行=外部占用
+            # 拒；观测缺/空=现场证据不齐 unknown；现场 identity 同核
+            if occupancy_prober is not None:
+                live_pids = _safe_occupancy_pids(occupancy_prober)
+                if not live_pids:
+                    return {"resolved": "unknown", "observed_at": now,
+                            "reason": "live_occupancy_unknown",
+                            "reasons": ["live_occupancy_unobservable"]}
+                if any(p != evidence["pid"] for p in live_pids):
+                    return {"resolved": "unknown", "observed_at": now,
+                            "reason": "live_occupancy_unknown",
+                            "reasons": ["external_compute_pid_present"]}
+            else:
+                return {"resolved": "unknown", "observed_at": now,
+                        "reason": "live_occupancy_unknown",
+                        "reasons": ["no_occupancy_reader"]}
+            expected_alive = {"instance_id": instance_id,
+                              "generation": generation,
+                              "device_key": resource_key,
+                              "port": rec.get("port"),
+                              "config_fingerprint": expected_fingerprint}
+            iv_alive = device_contract.reclaim_identity_verdict(
+                expected_alive, observed_identity) \
+                if observed_identity is not None else "unknown"
+            if iv_alive != "match":
+                return {"resolved": "unknown", "observed_at": now,
+                        "reason": "live_identity_not_matched",
+                        "reasons": [f"identity={iv_alive!r}"]}
             row = {**rec, "state": "lease",
                    "holder": {k: evidence[k] for k in _HOLDER_FIELDS},
                    "resolved_at": now}
@@ -411,15 +444,6 @@ def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
         if evidence is None:
             return {"decision": "unknown", "observed_at": now,
                     "reason": "no_valid_evidence"}  # 零写，拒绝回收
-        # Mac 8200193721：holder 绑定检查（与 resolve 同面）
-        row_holder = rec.get("holder")
-        if isinstance(row_holder, dict) \
-                and host_leases._valid_holder(row_holder):
-            if evidence.get("pid") != row_holder.get("pid") \
-                    or evidence.get("start_time") \
-                    != row_holder.get("start_time"):
-                return {"decision": "unknown", "observed_at": now,
-                        "reason": "holder_not_bound_to_row"}
         verdict = (liveness or _default_liveness)(evidence)
         if verdict not in ("alive", "exited", "unknown"):
             verdict = "unknown"
@@ -435,8 +459,32 @@ def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
             if hv_alive != "alive":
                 return {"decision": "unknown", "observed_at": now,
                         "reason": "holder_doublecore_not_alive"}
+            # 整体层复核①：reconcile alive/busy 面同源——外部 compute
+            # PID/缺现场证据 → unknown（非 busy，不构成在跑证据）
+            if occupancy_prober is not None:
+                live_pids = _safe_occupancy_pids(occupancy_prober)
+                if not live_pids or any(p != evidence["pid"]
+                                        for p in live_pids):
+                    return {"decision": "unknown", "observed_at": now,
+                            "reason": "live_occupancy_unknown"}
+            else:
+                return {"decision": "unknown", "observed_at": now,
+                        "reason": "live_occupancy_unknown"}
             return {"decision": "busy", "observed_at": now}
         if verdict == "exited":
+            # Mac 8200193721+整体层复核②：holder 绑定检查（回收写路径）
+            # ——行内 holder 缺失/畸形=无账面身份绑定，显式证据不得单独
+            # 替代；有效行内与显式 PID/start_time 任一冲突=零写零信号
+            row_holder = rec.get("holder")
+            if not isinstance(row_holder, dict) \
+                    or not host_leases._valid_holder(row_holder):
+                return {"decision": "unknown", "observed_at": now,
+                        "reason": "holder_not_bound_to_row"}
+            if evidence.get("pid") != row_holder.get("pid") \
+                    or evidence.get("start_time") \
+                    != row_holder.get("start_time"):
+                return {"decision": "unknown", "observed_at": now,
+                        "reason": "holder_not_bound_to_row"}
             # R4c-a（§2/§5.1）：单证据不删行——完整回收 verifier；缺
             # reader/探针=unknown 保留（失败关闭）
             if exists is not None and stat_reader is not None:
