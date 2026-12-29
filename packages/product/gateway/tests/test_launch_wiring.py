@@ -202,10 +202,12 @@ class LaunchWiringTest(unittest.TestCase):
             with self.assertRaises(EngineOpError) as cm:
                 unhealthy.start("e1", s)
         self.assertEqual(cm.exception.code, "pending_reclaim")
-        entry = unhealthy.store.read()["engines"]["e1"]
-        self.assertEqual(entry["device_key"], "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01")   # 声明保留
+        # §3.2 一次性 commit：就绪失败发生在 commit 前——对象/声明/实例
+        # 记录保留，但 lease 未写（pending_verify）、entry 未发布（不可
+        # 路由）——「未就绪不写 lease 或可路由」（8191181818）
+        self.assertNotIn("e1", unhealthy.store.read()["engines"])
         row = host_leases.lookup(self.lease_dir, "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01")
-        self.assertEqual(row["state"], "lease")               # 租约保留
+        self.assertEqual(row["state"], "pending_verify")      # 预留转待核验
         self.assertTrue(self._spawned)
         try:
             os.kill(self._spawned[-1]["pid"], 0)   # 对象保留（未杀）
@@ -700,6 +702,83 @@ class LaunchWiringTest(unittest.TestCase):
                                      "GPU-FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"}})
         with self.assertRaises(StartFailed):
             self.mgr.start("e2", s_bad)
+
+    def test_late_commit_not_promoted(self):
+        # §3.2（8191181818/Mac 8191445106）：就绪通过但窗已尽——迟到 commit
+        # 不晋升（恰到期 >= 拒），行转 pending_verify、entry 不发布
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=1)
+
+        def _slow_probe(spec, *, budget=None):
+            import time as _t
+            _t.sleep(1.2)                        # 探测起点在窗内、返回已越窗
+            return "healthy"
+
+        mgr = self._make_mgr()
+        with mock.patch.object(mgr, "probe_health", side_effect=_slow_probe):
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.start("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertIn("迟到" , str(cm.exception))
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["state"], "pending_verify")
+        self.assertNotIn("e1", mgr.store.read()["engines"])
+
+    def test_early_exit_leaves_evidence_immediately(self):
+        # §3.2：等待窗内进程提前退出立即留证（不空等 ready_timeout）
+        import time as _t
+        port2 = fresh_port()
+        s = spec(port2, device={"uuid": GPU_A}, ready_timeout=10,
+                 launch={"argv": [sys.executable, "-c",
+                                  "import sys; sys.exit(3)"]})
+        t0 = _t.monotonic()
+        with self.assertRaises(EngineOpError) as cm:
+            self.mgr.start("e1", s)
+        elapsed = _t.monotonic() - t0
+        self.assertLess(elapsed, 5)                  # 不等满 10s
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["state"], "pending_verify")
+
+    def test_port_takeover_barrier_precommit(self):
+        # §3.2：ready 后同代终检——B 抢注端口 → 留证阻断（commit 前屏障）
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=3)
+        flag = {"ready": False}
+        real_po = port_owner if False else None   # noqa — 真件经 mock 自动透传
+        def _fake_po(port, _real=None):
+            if flag["ready"]:
+                return 999999                     # B 接管面（ready 后）
+            try:
+                from atlasfabric_gateway.engines import port_owner as _po
+            except Exception:
+                return None
+            # 真件已被打补丁——classify 阶段端口本空闲，返回 None 语义
+            return None
+        class _FlagReady(_HealthyManager):
+            def probe_health(self, spec, *, budget=None):
+                flag["ready"] = True
+                return "healthy"
+        def prober():
+            rows = []
+            for s_ in self._spawned:
+                try:
+                    os.kill(s_["pid"], 0)
+                except OSError:
+                    continue
+                rows.append({"pid": s_["pid"], "uuid": GPU_A})
+            return rows
+
+        mgr = _FlagReady(self.root, lease_state_dir=self.lease_dir,
+                         occupancy_prober=prober, platform="linux",
+                         stat_reader=lambda pid: 1700000000.0 + pid)
+        with mock.patch("atlasfabric_gateway.engines.port_owner",
+                        side_effect=_fake_po):
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.start("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertIn("同代终检", str(cm.exception))
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["state"], "pending_verify")
+        self.assertNotIn("e1", mgr.store.read()["engines"])
 
     def test_stop_managed_refused_preserves_all(self):
         # ⑦受管对象旧 stop 阻断：声明/账本/租约保留（统一 pending_reclaim）
@@ -1293,8 +1372,8 @@ class DockerManagedTest(unittest.TestCase):
         self.assertEqual(cm.exception.code, "pending_reclaim")
         self.assertFalse(any(c[1] == "rm" for c in runner.calls))  # 容器保留
         row = host_leases.lookup(self.lease_dir, "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01")
-        self.assertEqual(row["state"], "lease")                    # 租约保留
-        self.assertIn("e1", mgr.store.read()["engines"])           # 声明保留
+        self.assertEqual(row["state"], "pending_verify")           # pre-commit 待核验
+        self.assertNotIn("e1", mgr.store.read()["engines"])        # 未发布 entry
 
 
 class OrphanConvergeManagedTest(unittest.TestCase):

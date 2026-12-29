@@ -383,6 +383,9 @@ class EngineManager:
         # Mac 并案票 8186288304：平台注入 seam（判定逻辑不变——缺省仍
         # sys.platform；测试固定 linux/darwin 不依赖真机平台）
         self._platform = platform if platform is not None else sys.platform
+        # §3.2（8191181818）：单调时钟 seam（注入面）——证据/就绪共享
+        # deadline 用单调基（immune 墙钟跳变），测试注入受控时钟
+        self._monotonic = time.monotonic
         # S9：idle reaper 时基（epoch 秒，与账本 started_at 同一时间基）与
         # 数据面在途/活动记账（内存态，重启归零=重新计时）
         self._clock = clock if clock is not None else time.time
@@ -467,13 +470,20 @@ class EngineManager:
 
     def _onsite_evidence_check(self, pid: int, value: str, *,
                                attempts: int = 5, poll: float = 0.2,
-                               sleep_fn=None) -> None:
+                               sleep_fn=None, deadline=None) -> None:
         """现场证据核（commit 前；R4b 票⑥有界重试窗）：CUDA 上下文延迟出现
         属正常——absent/不可观测在窗内重试（窗≤预留 TTL 量级；不固定 sleep
         单样本、不无限等）；**definite mismatch（pid 挂他卡）与目标卡外部
         占用即断**（确定证据不重试）。窗尽未证 → RuntimeError 阻断留证
         （pending）。"""
         sleep_fn = sleep_fn if sleep_fn is not None else time.sleep
+        # §3.2（Mac 8191445106）：现场窗封顶于共享单调 deadline——不重置、
+        # 不越界（remaining<poll 时至少保留一次采样）
+        if deadline is not None:
+            remaining = deadline - self._monotonic()
+            attempts = max(1, min(attempts,
+                                  int(remaining / poll) if poll > 0
+                                  else attempts))
         last = "无观测"
         for attempt in range(max(1, attempts)):
             occ = self._probe_occupancy()
@@ -884,8 +894,24 @@ class EngineManager:
             if not host_leases._valid_holder(holder):
                 raise LaunchEvidenceUnknown(
                     "holder start_time 不可读——身份不足，阻断留证")
+            # §3.2（8191181818）：同一单调 deadline 贯穿现场/就绪——不在
+            # ready 重置；现场窗封顶于剩余预算
+            deadline = self._monotonic() + float(spec.get("ready_timeout", 60))
             # 现场证据核（构造 env≠现场证据）：pid→uuid≡声明 + 外部占用
-            self._onsite_evidence_check(proc.pid, value)
+            self._onsite_evidence_check(proc.pid, value, deadline=deadline)
+            # ready 门（锁外等待；窗内提前退出立即留证）
+            self._wait_ready(engine_id, spec, proc, deadline=deadline,
+                             error_factory=LaunchEvidenceUnknown)
+            # 同代终检（B 接管屏障）：就绪后端口仍归本进程
+            winner = port_owner(spec["port"])
+            if winner != proc.pid:
+                raise LaunchEvidenceUnknown(
+                    f"端口 {spec['port']} 同代终检失败（PID {winner} 抢先）"
+                    "——阻断留证")
+            # 迟到 commit 不晋升（恰到期 >= 拒）——TTL 面由 commit 定形
+            if self._monotonic() >= deadline:
+                raise LaunchEvidenceUnknown(
+                    "证据/就绪窗尽——迟到 commit 不晋升（恰到期拒）")
             ctx["proc"] = proc
             ctx["holder"] = holder
             return holder
@@ -920,6 +946,9 @@ class EngineManager:
                 code=PENDING_RECLAIM_CODE, http=409) from e
         proc = ctx["proc"]
         holder = ctx["holder"]
+        # §3.2 一次性 commit：至此 lease 已提交（ready/同代终检在 commit
+        # 前完成）——entry/health 此刻才发布可路由面（对象未就绪不写
+        # lease 或可路由）
         entry = {"pid": proc.pid, "port": spec["port"], "started_at": _now(),
                  "spec_fp": rec["config_fingerprint"],   # normalized 有效配置
                  "device_key": key, "device_declared": spec.get("device"),
@@ -927,21 +956,6 @@ class EngineManager:
                  "instance_id": rec["instance_id"],
                  "generation": rec["generation"]}
         self.store.set_engine(engine_id, entry)
-        try:
-            self._wait_ready(engine_id, spec, proc)
-            winner = port_owner(spec["port"])
-            if winner != proc.pid:
-                raise StartFailed(
-                    f"端口 {spec['port']} 就绪后归属异常（PID {winner} 抢先）",
-                    owner_pid=winner)
-        except EngineOpError as orig:
-            # R4b 停止条件票：就绪失败不 kill/不清账/不删租约——对象/声明/
-            # 账本/租约全保留（lease 恒活跃阻断），统一 pending_reclaim；
-            # 回收归 R4c 完整 verifier（Mac 冻结：不留可调用删除面）
-            raise EngineOpError(
-                f"{orig}——就绪失败：对象/声明/账本/租约保留待回收"
-                "（R4c 完整 verifier 处置）",
-                code=PENDING_RECLAIM_CODE, http=409) from orig
         health = self.probe_health(spec)
         self.note_health(engine_id, health, spec=spec)
         return {"status": "started", "pid": proc.pid, "port": spec["port"],
@@ -1056,87 +1070,104 @@ class EngineManager:
             cid_out = (run.stdout or "").strip()
             if not re.fullmatch(r"[0-9a-f]{64}", cid_out):
                 raise _block("容器 ID 形不完整（非 64-hex）")
-            try:
-                ins = self._docker(["docker", "inspect", "--format",
-                                    "{{json .}}", name])
-                if ins.returncode != 0:
-                    # 原始诊断保留（R4b 票⑧）：rc≠0 也携带 stderr/stdout
-                    diag = (ins.stderr or "").strip() or \
-                           (ins.stdout or "").strip()
-                    raise _block(
-                        f"inspect 不可读（rc={ins.returncode}）"
-                        f"{('：' + diag) if diag else ''}"
-                        "——现场证据缺失")
-                data = json.loads(ins.stdout or "{}")
-            except LaunchEvidenceUnknown:
-                raise
-            except Exception as exc:  # noqa: BLE001 — inspect 异常=创建未知
-                # 原始诊断保留（R4b 票⑧：不以工厂函数当异常类掩蔽）
-                raise _block(f"inspect 异常：{exc}") from exc
-            # 8189978360①+Mac 8191254203①：根与嵌套证据形状先校验——
-            # 非 dict 走 _block，不让 .get 链 AttributeError/TypeError 逃逸
-            # pending_reclaim 兜底（不泛异常兜底）
-            if not isinstance(data, dict):
-                raise _block("inspect 根形状畸形（非对象）")
-            for _f in ("State", "Config", "HostConfig", "NetworkSettings"):
-                if not isinstance(data.get(_f), dict):
-                    raise _block(f"inspect 嵌套形状畸形（{_f} 非对象）")
-            if data.get("Id") != cid_out:
-                raise _block("inspect Id 与 run stdout 不一致")
-            if not data.get("State", {}).get("Running"):
-                raise _block("容器未处于 running")
-            try:
-                pid = int(data.get("State", {}).get("Pid") or 0)
-            except (TypeError, ValueError):
-                pid = 0
-            labels = data.get("Config", {}).get("Labels") or {}
-            if device_contract.container_verdict(
-                    cid_out, labels, port,
-                    expect_instance=rec["instance_id"],
-                    expect_generation=rec["generation"],
-                    expect_port=port) != "verified":
-                raise _block("容器标签/端口与预留身份不一致")
-            # 设备绑定权威证据：DeviceRequests 与目标 UUID 唯一对应
-            requests = data.get("HostConfig", {}).get("DeviceRequests") or []
-            if not isinstance(requests, list) or any(
-                    not isinstance(r, dict) for r in requests):
-                raise _block("inspect 嵌套形状畸形（DeviceRequests 条目）")
-            for req in requests:
-                ids = req.get("DeviceIDs")
-                # 8190175564④：DeviceIDs 本身 list 且各项非空字符串——
-                # 非 list/非 str/空串走 _block（迭代前形状守卫）
-                if not isinstance(ids, list) or any(
-                        not isinstance(d, str) or not d.strip()
-                        for d in ids):
-                    raise _block("inspect 嵌套形状畸形（DeviceIDs 形）")
-            dev_ids = [d for req in requests for d in req["DeviceIDs"]]
-            if len(dev_ids) != 1 or not device_contract._same_uuid(
-                    dev_ids[0], value):
-                raise _block("DeviceRequests 与目标 UUID 非唯一对应")
-            ports = data.get("NetworkSettings", {}).get("Ports")
-            # Mac 8191254203①：Ports 必须 dict；目标 port 绑定必须 list 且
-            # 逐项 dict/HostPort 有效；缺/空按已定义失败关闭
-            if not isinstance(ports, dict):
-                raise _block("inspect 嵌套形状畸形（Ports 非对象）")
-            binds = ports.get(f"{_container_port_of(spec)}/tcp")
-            if not isinstance(binds, list) or not binds:
-                raise _block("inspect 嵌套形状畸形（目标端口绑定缺失/空）")
-            host_ports = []
-            for b in binds:
-                if not isinstance(b, dict):
-                    raise _block("inspect 嵌套形状畸形（绑定项非对象）")
-                hp = b.get("HostPort")
-                if not isinstance(hp, str) or not hp.strip() \
-                        or not hp.strip().isdigit():
-                    raise _block("inspect 嵌套形状畸形（HostPort 无效）")
-                host_ports.append(hp)
-            if str(port) not in host_ports:
-                raise _block("实际 HostPort 与声明端口不一致")
-            holder = {"pid": pid,
-                      "start_time": self._stat_reader(pid) if pid else None}
-            if not host_leases._valid_holder(holder):
-                raise _block("holder start_time 不可读——身份不足")
-            self._onsite_evidence_check(pid, value)
+            # §3.2（Mac 8191445106 补强）：inspect 全字段核提取为同代
+            # 终检函数——run 后首检 + ready 后二检（同 id/标签/端口/设备）
+            def _inspect_verify():
+                try:
+                    ins = self._docker(["docker", "inspect", "--format",
+                                        "{{json .}}", name])
+                    if ins.returncode != 0:
+                        # 原始诊断保留（R4b 票⑧）：rc≠0 也携带 stderr/stdout
+                        diag = (ins.stderr or "").strip() or \
+                               (ins.stdout or "").strip()
+                        raise _block(
+                            f"inspect 不可读（rc={ins.returncode}）"
+                            f"{('：' + diag) if diag else ''}"
+                            "——现场证据缺失")
+                    data = json.loads(ins.stdout or "{}")
+                except LaunchEvidenceUnknown:
+                    raise
+                except Exception as exc:  # noqa: BLE001 — inspect 异常=创建未知
+                    # 原始诊断保留（R4b 票⑧：不以工厂函数当异常类掩蔽）
+                    raise _block(f"inspect 异常：{exc}") from exc
+                # 8189978360①+Mac 8191254203①：根与嵌套证据形状先校验——
+                # 非 dict 走 _block，不让 .get 链 AttributeError/TypeError 逃逸
+                # pending_reclaim 兜底（不泛异常兜底）
+                if not isinstance(data, dict):
+                    raise _block("inspect 根形状畸形（非对象）")
+                for _f in ("State", "Config", "HostConfig", "NetworkSettings"):
+                    if not isinstance(data.get(_f), dict):
+                        raise _block(f"inspect 嵌套形状畸形（{_f} 非对象）")
+                if data.get("Id") != cid_out:
+                    raise _block("inspect Id 与 run stdout 不一致")
+                if not data.get("State", {}).get("Running"):
+                    raise _block("容器未处于 running")
+                try:
+                    pid = int(data.get("State", {}).get("Pid") or 0)
+                except (TypeError, ValueError):
+                    pid = 0
+                labels = data.get("Config", {}).get("Labels") or {}
+                if device_contract.container_verdict(
+                        cid_out, labels, port,
+                        expect_instance=rec["instance_id"],
+                        expect_generation=rec["generation"],
+                        expect_port=port) != "verified":
+                    raise _block("容器标签/端口与预留身份不一致")
+                # 设备绑定权威证据：DeviceRequests 与目标 UUID 唯一对应
+                requests = data.get("HostConfig", {}).get("DeviceRequests") or []
+                if not isinstance(requests, list) or any(
+                        not isinstance(r, dict) for r in requests):
+                    raise _block("inspect 嵌套形状畸形（DeviceRequests 条目）")
+                for req in requests:
+                    ids = req.get("DeviceIDs")
+                    # 8190175564④：DeviceIDs 本身 list 且各项非空字符串——
+                    # 非 list/非 str/空串走 _block（迭代前形状守卫）
+                    if not isinstance(ids, list) or any(
+                            not isinstance(d, str) or not d.strip()
+                            for d in ids):
+                        raise _block("inspect 嵌套形状畸形（DeviceIDs 形）")
+                dev_ids = [d for req in requests for d in req["DeviceIDs"]]
+                if len(dev_ids) != 1 or not device_contract._same_uuid(
+                        dev_ids[0], value):
+                    raise _block("DeviceRequests 与目标 UUID 非唯一对应")
+                ports = data.get("NetworkSettings", {}).get("Ports")
+                # Mac 8191254203①：Ports 必须 dict；目标 port 绑定必须 list 且
+                # 逐项 dict/HostPort 有效；缺/空按已定义失败关闭
+                if not isinstance(ports, dict):
+                    raise _block("inspect 嵌套形状畸形（Ports 非对象）")
+                binds = ports.get(f"{_container_port_of(spec)}/tcp")
+                if not isinstance(binds, list) or not binds:
+                    raise _block("inspect 嵌套形状畸形（目标端口绑定缺失/空）")
+                host_ports = []
+                for b in binds:
+                    if not isinstance(b, dict):
+                        raise _block("inspect 嵌套形状畸形（绑定项非对象）")
+                    hp = b.get("HostPort")
+                    if not isinstance(hp, str) or not hp.strip() \
+                            or not hp.strip().isdigit():
+                        raise _block("inspect 嵌套形状畸形（HostPort 无效）")
+                    host_ports.append(hp)
+                if str(port) not in host_ports:
+                    raise _block("实际 HostPort 与声明端口不一致")
+                holder = {"pid": pid,
+                          "start_time": self._stat_reader(pid) if pid else None}
+                if not host_leases._valid_holder(holder):
+                    raise _block("holder start_time 不可读——身份不足")
+                return holder
+
+            deadline = self._monotonic() + float(spec.get("ready_timeout", 60))
+            holder = _inspect_verify()          # 首检（run 后）
+            pid = holder["pid"]
+            self._onsite_evidence_check(pid, value, deadline=deadline)
+            # ready 门（锁外等待；同一单调 deadline 不在 ready 重置）
+            self._wait_ready(engine_id, spec, deadline=deadline,
+                             error_factory=LaunchEvidenceUnknown)
+            holder = _inspect_verify()          # 同代终检（ready 后二检）
+            pid = holder["pid"]
+            # 迟到 commit 不晋升（恰到期 >= 拒）——TTL 面由 commit 定形
+            if self._monotonic() >= deadline:
+                raise LaunchEvidenceUnknown(
+                    "证据/就绪窗尽——迟到 commit 不晋升（恰到期拒）")
             ctx["container_id"] = cid_out
             ctx["pid"] = pid
             ctx["holder"] = holder
@@ -1168,6 +1199,8 @@ class EngineManager:
                 f"{e}——已创建容器证据不足：保留待回收（R4c 处置）",
                 code=PENDING_RECLAIM_CODE, http=409) from e
         container_id = ctx["container_id"]
+        # §3.2 一次性 commit：至此 lease 已提交（ready/同代终检在 commit
+        # 前完成）——entry/health 此刻才发布可路由面
         entry = {"container_id": container_id, "port": port,
                  "started_at": _now(),
                  "spec_fp": rec["config_fingerprint"],   # normalized 有效配置
@@ -1177,22 +1210,14 @@ class EngineManager:
                  "instance_id": rec["instance_id"],
                  "generation": rec["generation"]}
         self.store.set_engine(engine_id, entry)
-        try:
-            self._wait_ready(engine_id, spec)
-        except EngineOpError as orig:
-            # R4b 停止条件票：就绪失败不 rm/不清账/不删租约——容器/声明/
-            # 账本/租约全保留（阻断留证），统一 pending_reclaim
-            raise EngineOpError(
-                f"{orig}——就绪失败：容器/声明/账本/租约保留待回收"
-                "（R4c 完整 verifier 处置）",
-                code=PENDING_RECLAIM_CODE, http=409) from orig
         health = self.probe_health(spec)
         self.note_health(engine_id, health, spec=spec)
         return {"status": "started", "container_id": container_id,
                 "port": port, "health": health, "device_key": key}
 
     def _wait_ready(self, engine_id: str, spec: dict,
-                    proc: subprocess.Popen | None = None) -> None:
+                    proc: subprocess.Popen | None = None, *,
+                    deadline=None, error_factory=None) -> None:
         """就绪门（A-ENG2，IF health_checker.py@8c9f490:28-35 同构）：ready_timeout
         内等「端口监听 ∧ probe_health==healthy」；超时 = 部署失败（StartFailed）。
         旧判据「TCP 端口监听即提交」与 IF 健康口径不一致，删除（config-lifecycle A2；
@@ -1200,20 +1225,29 @@ class EngineManager:
         A-ENG4（excluded A-3）：等待窗内进程退出立即失败（不等满 ready_timeout），
         失败 detail 附引擎日志尾（IF 启动轮询 poll 立即退出 + 错误带日志尾同构）。"""
         timeout = int(spec.get("ready_timeout", 60))
-        deadline = time.monotonic() + timeout
+        # §3.2（8191181818）：deadline 可注入（受管形与 holder/现场共享
+        # 同一单调 deadline，不在 ready 重置）；缺省=legacy 自建窗
+        if deadline is None:
+            deadline = time.monotonic() + timeout
+        factory = error_factory if error_factory is not None else StartFailed
         last = "unreachable"
-        while time.monotonic() < deadline:
+        while self._monotonic() < deadline:
             if proc is not None and proc.poll() is not None:
-                raise StartFailed(f"引擎进程启动早期退出（exit={proc.returncode}）"
-                                  f"{self._log_tail_block(engine_id)}")
-            # A-ENG5 安全评审 M2③：探测绝对截止 = ready_timeout 剩余预算——
+                # §3.2：等待窗内提前退出立即留证（不空等满窗）
+                raise factory(f"引擎进程启动早期退出（exit={proc.returncode}）"
+                              f"{self._log_tail_block(engine_id)}")
+            # A-ENG5 安全评审 M2③：探测绝对截止 = 窗剩余预算——
             # 探针自身不得拖穿启动预算（多端点/慢响应累计同样受钳）
-            last = self.probe_health(spec, budget=deadline - time.monotonic())
+            last = self.probe_health(spec,
+                                     budget=deadline - self._monotonic())
             if last == "healthy":
                 return
             time.sleep(0.2)
         reason = (f"端口 {spec['port']} 未监听" if last == "unreachable"
                   else f"端口 {spec['port']} 已监听但 HTTP 健康未就绪")
+        if error_factory is not None:   # 受管形：pre-commit 留证（§3.2）
+            raise error_factory(f"就绪门超时（{reason}）"
+                                f"{self._log_tail_block(engine_id)}")
         raise StartFailed(f"引擎 {timeout}s 内未就绪（{reason}）"
                           f"{self._log_tail_block(engine_id)}")
 
