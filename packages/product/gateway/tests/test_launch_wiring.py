@@ -718,7 +718,10 @@ class LaunchWiringTest(unittest.TestCase):
             with self.assertRaises(EngineOpError) as cm:
                 mgr.start("e1", s)
         self.assertEqual(cm.exception.code, "pending_reclaim")
-        self.assertIn("迟到" , str(cm.exception))
+        # 两脸皆拒晋升：slow probe 越窗 → 终检刷新窗尽 或 迟到 commit
+        #（锁内 commit_validator 兜底）；共用「不晋升+留证」语义
+        msg = str(cm.exception)
+        self.assertTrue(("迟到" in msg) or ("窗尽" in msg), msg)
         row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
         self.assertEqual(row["state"], "pending_verify")
         self.assertNotIn("e1", mgr.store.read()["engines"])
@@ -779,6 +782,111 @@ class LaunchWiringTest(unittest.TestCase):
         row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
         self.assertEqual(row["state"], "pending_verify")
         self.assertNotIn("e1", mgr.store.read()["engines"])
+
+    def test_onsite_deadline_window_no_count_truncation(self):
+        # Mac 8194160325①：deadline 模式以共享单调窗为唯一上限——1.2s 出现
+        # 的证据在 2s 窗内不因旧 5 次截断而 0.8s 误拒（受控单调时钟注入）
+        class _StepClock:
+            """每次调用 +0.05s（循环每轮 3 次采样）；deadline=2.0s。"""
+            n = 0
+
+            def __call__(self):
+                _StepClock.n += 1
+                return (_StepClock.n - 1) * 0.05
+
+        calls = {"n": 0}
+
+        def prober():
+            calls["n"] += 1
+            if calls["n"] < 5:               # t≈0.7s（第 5 采样）才出现
+                return []
+            return [{"pid": 4242, "uuid": GPU_A}]
+
+        mgr = self._make_mgr(occupancy_prober=prober)
+        mgr._monotonic = _StepClock()
+        # 窗内出现（0.7s < 2.0s）→ 通过；旧 5 次截断会在此前误拒
+        mgr._onsite_evidence_check(4242, GPU_A, deadline=2.0,
+                                   sleep_fn=lambda s: None)
+        # 合计超时负例：现场恒不出现 → 窗尽（采样次数 >5 证明不截断）
+        calls2 = {"n": 0}
+
+        def prober_empty():
+            calls2["n"] += 1
+            return []
+
+        mgr2 = self._make_mgr(occupancy_prober=prober_empty)
+        mgr2._monotonic = _StepClock()
+        with self.assertRaises(LaunchEvidenceUnknown) as cm:
+            mgr2._onsite_evidence_check(4242, GPU_A, deadline=2.0,
+                                        sleep_fn=lambda s: None)
+        self.assertIn("窗尽", str(cm.exception))
+        self.assertGreater(calls2["n"], 5)          # 不受 5 次截断
+
+    def test_process_terminal_recheck_resamples(self):
+        # 整体层 8194631122①/Mac 8194160325②：提交前 ready 窗内终检重采样
+        #——holder 双核一致+port 同一+同卡外部占用变化拒；观测丢失拒
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=3)
+        external = {"on": False}
+
+        def prober():
+            rows = []
+            for s_ in self._spawned:
+                try:
+                    os.kill(s_["pid"], 0)
+                except OSError:
+                    continue
+                rows.append({"pid": s_["pid"], "uuid": GPU_A})
+            if external["on"]:
+                rows.append({"pid": 222222, "uuid": GPU_A})   # 同卡外部占用
+            return rows
+
+        mgr = self._make_mgr(occupancy_prober=prober)
+        flag = {"ready": False}
+
+        class _Ready(_HealthyManager):
+            def probe_health(self, spec, *, budget=None):
+                flag["ready"] = True
+                external["on"] = True            # ready 后外部占用漂移
+                return "healthy"
+
+        mgr.__class__ = _Ready
+
+        def _po(port):
+            # port 真实监听时序竞态屏蔽：终检语义=「端口仍归本进程」
+            if self._spawned:
+                return self._spawned[-1]["pid"]
+            return None
+
+        with mock.patch("atlasfabric_gateway.engines.port_owner",
+                        side_effect=_po):
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.start("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertIn("外部占用", str(cm.exception))
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["state"], "pending_verify")
+        # 观测丢失（None）同拒（unknown 不放行）
+        external["on"] = False
+        mgr2 = self._make_mgr(occupancy_prober=lambda: None)
+        with self.assertRaises(EngineOpError):
+            mgr2.start("e2", spec(fresh_port(), device={"uuid": GPU_A},
+                                  ready_timeout=2))
+
+    def test_health_failure_no_healthy_entry_residue(self):
+        # 整体层 8194631122②/Mac 8194160325④：note 失败 → entry/health
+        # 一并 pending_reclaim——路由面无 healthy 残留（lease/对象保留）
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=3)
+        mgr = self._make_mgr()
+        with mock.patch.object(mgr, "note_health",
+                               side_effect=OSError("sink down (synthetic)")):
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.start("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        entry = mgr.store.read()["engines"].get("e1") or {}
+        self.assertNotEqual(entry.get("health"), "healthy")   # 无 healthy 残留
+        self.assertTrue(entry.get("pending_reclaim"))         # 标志面
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["state"], "lease")               # lease/对象保留
 
     def test_stop_managed_refused_preserves_all(self):
         # ⑦受管对象旧 stop 阻断：声明/账本/租约保留（统一 pending_reclaim）
@@ -1013,6 +1121,8 @@ class DockerManagedTest(unittest.TestCase):
                 if self.state["inspect_fail"]:
                     return (1, "", "No such object")
                 if fmt == "{{.State.Running}}":
+                    if self.state.get("container_died"):
+                        return (0, "false\n", "")
                     return (0, "true\n", "")
                 if not self.state["running"]:
                     return (1, "", "No such object")
@@ -1350,6 +1460,66 @@ class DockerManagedTest(unittest.TestCase):
             with self.assertRaises(EngineOpError) as cm:
                 mgr.start("e_dr2", self.dspec(device={"uuid": GPU_A}))
             self.assertEqual(cm.exception.code, "pending_reclaim")
+
+    def test_docker_holder_substitution_rejected(self):
+        # 安全扫描②（§3.2 推送后）：首检 holder 不可变——二检 pid/start_time
+        # 任一变更（容器重启换进程）= 同代终检失败，不悄悄接受替换进程
+        runner = self.runner()
+        orig = runner.script
+
+        def script(argv, _orig=orig):
+            out = _orig(argv)
+            if isinstance(out, tuple) and out[0] == 0 and argv[1] == "inspect" \
+                    and argv[argv.index("--format") + 1] == "{{json .}}":
+                import json as _json
+                data = _json.loads(out[1])
+                n = sum(1 for c in runner.calls if c[1] == "inspect"
+                        and "{{json .}}" in " ".join(c))
+                if n >= 2:
+                    # 二检：容器重启换 pid（首检 pid+1）
+                    data["State"]["Pid"] = data["State"]["Pid"] + 1
+                return (0, _json.dumps(data), "")
+            return out
+
+        runner.script = script
+        mgr = self.make_mgr()
+        mgr._runner = runner
+        with self.assertRaises(EngineOpError) as cm:
+            mgr.start("e1", self.dspec(device={"uuid": GPU_A}))
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertIn("更替", str(cm.exception))
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["state"], "pending_verify")
+
+    def test_container_exit_leaves_evidence_immediately(self):
+        # Mac 8194160325③：容器确证 State.Running=False → 立即留证
+        #（exit_check 回调有界 inspect，不等满窗、不高频 docker）
+        import time as _t
+        self.state["container_died"] = True
+        runner = self.runner()
+
+        class _Unhealthy(_HealthyManager):
+            def probe_health(self, spec, *, budget=None):
+                return "unreachable"
+
+        def prober():
+            # phase-aware：run 后现场=容器 StatePid（本进程代称）+声明
+            if not self.state["running"]:
+                return []
+            return [{"pid": os.getpid(), "uuid": GPU_A}]
+
+        mgr = _Unhealthy(self.root, lease_state_dir=self.lease_dir,
+                         occupancy_prober=prober, platform="linux")
+        mgr._runner = runner
+        t0 = _t.monotonic()
+        with self.assertRaises(EngineOpError) as cm:
+            mgr.start("e1", self.dspec(device={"uuid": GPU_A},
+                                       ready_timeout=10))
+        elapsed = _t.monotonic() - t0
+        self.assertLess(elapsed, 8)                  # 不等满 10s 窗
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["state"], "pending_verify")
 
     def test_docker_managed_ready_failure_preserves_all(self):
         # ⑥就绪失败：不 rm/不清账/不删租约——容器/声明/账本/租约全保留

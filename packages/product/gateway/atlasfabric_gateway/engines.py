@@ -420,7 +420,7 @@ class EngineManager:
             out.append({"pid": pid_, "uuid": uuid_})
         return out
 
-    def _probe_occupancy(self):
+    def _probe_occupancy(self, timeout_s: float = 5.0):
         """宿主 compute 占用只读观测（缺省采集器）：nvidia-smi
         --query-compute-apps=pid,uuid --format=csv,noheader →
         [{"pid", "uuid"}]；不可观测/畸形 → None（unknown 不猜——调用方按
@@ -432,7 +432,7 @@ class EngineManager:
             r = (self.device_runner or subprocess.run)(
                 ["nvidia-smi", "--query-compute-apps=pid,uuid",
                  "--format=csv,noheader"], capture_output=True, text=True,
-                timeout=5)
+                timeout=timeout_s)
         except (OSError, subprocess.SubprocessError):
             return None
         if getattr(r, "returncode", 1) != 0:
@@ -470,23 +470,36 @@ class EngineManager:
 
     def _onsite_evidence_check(self, pid: int, value: str, *,
                                attempts: int = 5, poll: float = 0.2,
-                               sleep_fn=None, deadline=None) -> None:
+                               sleep_fn=None, deadline=None,
+                               exit_check=None) -> None:
         """现场证据核（commit 前；R4b 票⑥有界重试窗）：CUDA 上下文延迟出现
         属正常——absent/不可观测在窗内重试（窗≤预留 TTL 量级；不固定 sleep
         单样本、不无限等）；**definite mismatch（pid 挂他卡）与目标卡外部
         占用即断**（确定证据不重试）。窗尽未证 → RuntimeError 阻断留证
         （pending）。"""
         sleep_fn = sleep_fn if sleep_fn is not None else time.sleep
-        # §3.2（Mac 8191445106）：现场窗封顶于共享单调 deadline——不重置、
-        # 不越界（remaining<poll 时至少保留一次采样）
-        if deadline is not None:
-            remaining = deadline - self._monotonic()
-            attempts = max(1, min(attempts,
-                                  int(remaining / poll) if poll > 0
-                                  else attempts))
+        # §3.2 实现票①（Mac 8194160325）：deadline 模式=共享单调窗为唯一
+        # 上限（不与 attempts 次数截断混用——1.2s 证据在 2s 窗内不 0.8s
+        # 误拒）；每轮 remaining 检查、探测 timeout 与 sleep 按剩余钳；
+        # attempts/poll seam 保留（legacy 次数窗）
+        window_mode = deadline is not None
+        attempt = 0
         last = "无观测"
-        for attempt in range(max(1, attempts)):
-            occ = self._probe_occupancy()
+        while True:
+            now = self._monotonic()
+            remaining = (deadline - now) if window_mode else None
+            if window_mode:
+                if remaining <= 0:
+                    break                          # 窗尽
+                if exit_check is not None and exit_check():
+                    # §3.2（8191181818）：等待窗内提前退出立即留证（不空等）
+                    raise LaunchEvidenceUnknown(
+                        "运行对象已退出——现场证据窗内立即留证"
+                        "（不空等）")
+            elif attempt >= max(1, attempts):
+                break
+            occ = self._probe_occupancy(
+                timeout_s=min(5.0, remaining) if window_mode else 5.0)
             if occ is None:
                 last = "现场占用不可观测"
             else:
@@ -513,7 +526,13 @@ class EngineManager:
                             f"目标设备存在外部占用（{verdict}）——阻断留证")
                     return                      # 现场证据成立
                 last = "本进程未见于 compute-apps（CUDA 上下文未初始化？）"
-            if attempt < attempts - 1:
+            attempt += 1
+            if window_mode:
+                remain2 = deadline - self._monotonic()
+                if remain2 <= 0:
+                    break
+                sleep_fn(min(poll, remain2))
+            elif attempt < attempts:
                 sleep_fn(poll)
         raise LaunchEvidenceUnknown(
             f"现场证据窗尽未证（{last}）——阻断留证（pending）")
@@ -898,7 +917,9 @@ class EngineManager:
             # ready 重置；现场窗封顶于剩余预算
             deadline = self._monotonic() + float(spec.get("ready_timeout", 60))
             # 现场证据核（构造 env≠现场证据）：pid→uuid≡声明 + 外部占用
-            self._onsite_evidence_check(proc.pid, value, deadline=deadline)
+            self._onsite_evidence_check(proc.pid, value, deadline=deadline,
+                                        exit_check=lambda: proc.poll()
+                                        is not None)
             # ready 门（锁外等待；窗内提前退出立即留证）
             self._wait_ready(engine_id, spec, proc, deadline=deadline,
                              error_factory=LaunchEvidenceUnknown)
@@ -908,12 +929,25 @@ class EngineManager:
                 raise LaunchEvidenceUnknown(
                     f"端口 {spec['port']} 同代终检失败（PID {winner} 抢先）"
                     "——阻断留证")
+            # 终检重采样（整体层 8194631122①/Mac 8194160325②）：提交前
+            # ready 窗内证据刷新——holder 双核一致+现场占用重采样（外部
+            # 同卡变更/观测丢失拒）；提交后长期监测归 R4c-a
+            holder_now = {"pid": proc.pid,
+                          "start_time": self._stat_reader(proc.pid)}
+            if holder_now != holder:
+                raise LaunchEvidenceUnknown(
+                    "同代终检失败：holder 双核变更——阻断留证")
+            self._onsite_evidence_check(proc.pid, value, deadline=deadline,
+                                        exit_check=lambda: proc.poll()
+                                        is not None)
             # 迟到 commit 不晋升（恰到期 >= 拒）——TTL 面由 commit 定形
             if self._monotonic() >= deadline:
                 raise LaunchEvidenceUnknown(
                     "证据/就绪窗尽——迟到 commit 不晋升（恰到期拒）")
             ctx["proc"] = proc
             ctx["holder"] = holder
+            ctx["deadline"] = deadline       # 尾段闭包通道
+            _ctx["deadline"] = deadline      # 事务 ctx（锁内 validator 用）
             return holder
 
         try:
@@ -923,7 +957,10 @@ class EngineManager:
                               port=spec["port"],
                               generation=rec["generation"],
                               launcher=launcher, clock=self._clock,
-                              validator=occupancy_validator)
+                              validator=occupancy_validator,
+                              commit_validator_factory=lambda c: (
+                                  lambda: self._monotonic()
+                                  < c.get("deadline")))
         except launch_txn.LaunchNotStarted:
             raise StartFailed(
                 "发射绑定断链——未创建运行对象（本次预留已撤销）") from None
@@ -955,9 +992,37 @@ class EngineManager:
                  "device_normalized": dev["normalized"],
                  "instance_id": rec["instance_id"],
                  "generation": rec["generation"]}
-        self.store.set_engine(engine_id, entry)
-        health = self.probe_health(spec)
-        self.note_health(engine_id, health, spec=spec)
+        # §3.2 实现票③（8194029034）：发布面失败分类——lease 已提交但
+        # entry 未发布=不可路由，pending_reclaim 409 明示恢复归 R4c；
+        # entry 写失败不清 lease/不杀对象
+        # §3.2 实现票③+④（8194029034/8194160325）：发布面分态——探测
+        # 失败=entry 不发布（不可路由）；写失败=409 不清 lease/不杀对象；
+        # note 失败=entry/health 一并 pending_reclaim（无 healthy 残留）
+        try:
+            health = self.probe_health(spec)
+        except Exception as exc:  # noqa: BLE001 — 发布失败不掩盖
+            raise EngineOpError(
+                f"lease 已提交但健康探测失败（{exc!r}）——entry 不发布、"
+                "不宣称健康，保留待回收（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from exc
+        entry = {**entry, "health": health}
+        try:
+            self.store.set_engine(engine_id, entry)
+        except Exception as exc:  # noqa: BLE001 — 发布失败不掩盖
+            raise EngineOpError(
+                f"lease 已提交但 entry 发布失败（{exc!r}）——不可路由，"
+                "保留待回收（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from exc
+        try:
+            self.note_health(engine_id, health, spec=spec)
+        except Exception as exc:  # noqa: BLE001 — 健康面失败不宣称路由健康
+            self.store.set_engine(engine_id, {**entry, "health": "unknown",
+                                              "pending_reclaim": True})
+            raise EngineOpError(
+                f"lease 已提交但 health 记账失败（{exc!r}）——entry/health "
+                "一并 pending_reclaim（无 healthy 残留），保留待回收"
+                "（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from exc
         return {"status": "started", "pid": proc.pid, "port": spec["port"],
                 "health": health, "device_key": key}
 
@@ -1159,11 +1224,38 @@ class EngineManager:
             holder = _inspect_verify()          # 首检（run 后）
             pid = holder["pid"]
             self._onsite_evidence_check(pid, value, deadline=deadline)
-            # ready 门（锁外等待；同一单调 deadline 不在 ready 重置）
+            # ready 门（锁外等待；同一单调 deadline 不在 ready 重置）；
+            # Mac 8194160325③：确证退场回调——有界 inspect 节流（≈1s 一次），
+            # 缺失/未知失败关闭（False 交窗尽），不等满窗不高频 docker
+            inspect_n = {"n": 0}
+
+            def _container_gone() -> bool:
+                inspect_n["n"] += 1
+                if inspect_n["n"] % 5 != 0:
+                    return False
+                try:
+                    ins_g = self._docker(["docker", "inspect", "--format",
+                                          "{{.State.Running}}", name])
+                except Exception:  # noqa: BLE001 — 缺失/未知失败关闭
+                    return False
+                if getattr(ins_g, "returncode", 1) != 0:
+                    return False
+                return (ins_g.stdout or "").strip() != "true"
+
             self._wait_ready(engine_id, spec, deadline=deadline,
-                             error_factory=LaunchEvidenceUnknown)
-            holder = _inspect_verify()          # 同代终检（ready 后二检）
+                             error_factory=LaunchEvidenceUnknown,
+                             exit_check=_container_gone)
+            holder2 = _inspect_verify()         # 同代终检（ready 后二检）
+            # 安全扫描②：首检 holder 不可变——pid/start_time 任一变更
+            # （容器重启换进程）= 同代终检失败，不悄悄接受替换进程
+            if holder2["pid"] != pid or \
+                    holder2["start_time"] != holder["start_time"]:
+                raise _block("同代终检失败：容器进程已更替"
+                             "（PID/start_time 变更）")
+            holder = holder2
             pid = holder["pid"]
+            # Mac 8194160325②：二检后现场占用刷新（外部同卡占用变更拒）
+            self._onsite_evidence_check(pid, value, deadline=deadline)
             # 迟到 commit 不晋升（恰到期 >= 拒）——TTL 面由 commit 定形
             if self._monotonic() >= deadline:
                 raise LaunchEvidenceUnknown(
@@ -1171,6 +1263,8 @@ class EngineManager:
             ctx["container_id"] = cid_out
             ctx["pid"] = pid
             ctx["holder"] = holder
+            ctx["deadline"] = deadline       # 尾段闭包通道
+            _ctx["deadline"] = deadline      # 事务 ctx（锁内 validator 用）
             return holder
 
         try:
@@ -1179,7 +1273,10 @@ class EngineManager:
                               instance_id=rec["instance_id"],
                               port=port, generation=rec["generation"],
                               launcher=launcher, clock=self._clock,
-                              validator=occupancy_validator)
+                              validator=occupancy_validator,
+                              commit_validator_factory=lambda c: (
+                                  lambda: self._monotonic()
+                                  < c.get("deadline")))
         except launch_txn.CommitConflict as e:
             # 补充票①容器形同构：post-spawn 提交冲突 → pending_reclaim 409
             raise EngineOpError(
@@ -1209,15 +1306,39 @@ class EngineManager:
                  "device_normalized": dev["normalized"],
                  "instance_id": rec["instance_id"],
                  "generation": rec["generation"]}
-        self.store.set_engine(engine_id, entry)
-        health = self.probe_health(spec)
-        self.note_health(engine_id, health, spec=spec)
+        # §3.2 实现票③+④：发布面分态（与进程形同构；health 入 entry）
+        try:
+            health = self.probe_health(spec)
+        except Exception as exc:  # noqa: BLE001 — 发布失败不掩盖
+            raise EngineOpError(
+                f"lease 已提交但健康探测失败（{exc!r}）——entry 不发布、"
+                "不宣称健康，保留待回收（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from exc
+        entry = {**entry, "health": health}
+        try:
+            self.store.set_engine(engine_id, entry)
+        except Exception as exc:  # noqa: BLE001 — 发布失败不掩盖
+            raise EngineOpError(
+                f"lease 已提交但 entry 发布失败（{exc!r}）——不可路由，"
+                "保留待回收（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from exc
+        try:
+            self.note_health(engine_id, health, spec=spec)
+        except Exception as exc:  # noqa: BLE001 — 健康面失败不宣称路由健康
+            self.store.set_engine(engine_id, {**entry, "health": "unknown",
+                                              "pending_reclaim": True})
+            raise EngineOpError(
+                f"lease 已提交但 health 记账失败（{exc!r}）——entry/health "
+                "一并 pending_reclaim（无 healthy 残留），保留待回收"
+                "（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from exc
         return {"status": "started", "container_id": container_id,
                 "port": port, "health": health, "device_key": key}
 
     def _wait_ready(self, engine_id: str, spec: dict,
                     proc: subprocess.Popen | None = None, *,
-                    deadline=None, error_factory=None) -> None:
+                    deadline=None, error_factory=None,
+                    exit_check=None) -> None:
         """就绪门（A-ENG2，IF health_checker.py@8c9f490:28-35 同构）：ready_timeout
         内等「端口监听 ∧ probe_health==healthy」；超时 = 部署失败（StartFailed）。
         旧判据「TCP 端口监听即提交」与 IF 健康口径不一致，删除（config-lifecycle A2；
@@ -1236,13 +1357,17 @@ class EngineManager:
                 # §3.2：等待窗内提前退出立即留证（不空等满窗）
                 raise factory(f"引擎进程启动早期退出（exit={proc.returncode}）"
                               f"{self._log_tail_block(engine_id)}")
+            if exit_check is not None and exit_check():
+                # Mac 8194160325③：确证退场立即留证（有界回调，不等满窗）
+                raise factory(f"运行对象确证退场——立即留证"
+                              f"{self._log_tail_block(engine_id)}")
             # A-ENG5 安全评审 M2③：探测绝对截止 = 窗剩余预算——
             # 探针自身不得拖穿启动预算（多端点/慢响应累计同样受钳）
             last = self.probe_health(spec,
                                      budget=deadline - self._monotonic())
             if last == "healthy":
                 return
-            time.sleep(0.2)
+            time.sleep(min(0.2, max(0.0, deadline - self._monotonic())))
         reason = (f"端口 {spec['port']} 未监听" if last == "unreachable"
                   else f"端口 {spec['port']} 已监听但 HTTP 健康未就绪")
         if error_factory is not None:   # 受管形：pre-commit 留证（§3.2）

@@ -267,7 +267,7 @@ def _valid_holder(holder) -> bool:
 
 def commit(state_dir: str, *, resource_key: str, root: str,
            instance_id: str, generation: int, holder: dict,
-           clock=time.time) -> dict:
+           clock=time.time, commit_validator=None) -> dict:
     """发射后核验提交（决定锁内）：只允许**同一未过期预留**+**有效 holder**
     晋升。预留缺失/行非法/身份不符/holder 畸形 → 只读拒绝（原账不变）；
     同一预留身份的**迟到提交**（now ≥ expires_at，含边界）→ 行持久转
@@ -309,6 +309,29 @@ def commit(state_dir: str, *, resource_key: str, root: str,
             raise LeaseConflict(
                 f"资源 {resource_key} 预留已过期——已发射迟到待核验：行转"
                 " pending_verify 留痕，晋升拒绝")
+        # §3.2 实现票①（8194029034/F4）：锁内晋升前重核 commit_validator
+        #（单调 deadline 贯穿到锁内——锁等待跨 deadline 而 TTL 未过时亦不
+        # 晋升）；无 validator legacy 形不变。拒绝=同身份转 pending_verify
+        # 留 holder（与 TTL 迟到同族路径），B 零接管。
+        if commit_validator is not None:
+            try:
+                ok = bool(commit_validator())
+            except Exception as exc:  # noqa: BLE001 — validator 异常=拒绝晋升
+                ok = False
+                validator_note = f"（validator 异常：{exc!r}）"
+            else:
+                validator_note = ""
+            if not ok:
+                rec["state"] = "pending_verify"
+                rec["pending_reason"] = "commit_validator_rejected"
+                rec["observed_at"] = now
+                rec["holder"] = {k: holder[k] for k in _HOLDER_FIELDS}
+                leases[resource_key] = rec
+                _save_leases(state_dir, leases)
+                raise LeaseConflict(
+                    "锁内晋升前重核未过——同身份转 pending_verify 留 holder"
+                    "（deadline 超窗/validator 拒绝"
+                    f"{validator_note}），晋升拒绝")
         row = {**rec, "state": "lease",
                "holder": {k: holder[k] for k in _HOLDER_FIELDS},
                "committed_at": now}

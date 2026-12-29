@@ -68,7 +68,8 @@ def _note(exc: BaseException, text: str) -> None:
 def launch(state_dir: str, *, root: str, resource_key: str,
            instance_id: str, port: int, generation: int, launcher,
            clock=time.time, ttl_s: float = host_leases.RESERVATION_TTL_S,
-           validator=None) -> dict:
+           validator=None,
+           commit_validator_factory=None) -> dict:
     """发射事务：锁内预留 → launcher 发射（锁外）→ 重取锁核验提交。
 
     预留/租约/待核验冲突 → LeaseConflict 且 launcher 零调用零写账（B 面零
@@ -123,11 +124,14 @@ def launch(state_dir: str, *, root: str, resource_key: str,
                       f"{result.get('reason')}")
         raise CommitConflict(
             f"launcher 证据形状不足（{holder!r}）——{detail}")
+    # §3.2 实现票①：锁内晋升前重核——commit_validator 由 factory 依 ctx
+    # 构造（engines 闭包持 deadline；host_leases.commit 持锁内、晋升前执行）
+    cv = commit_validator_factory(ctx) if commit_validator_factory else None
     try:
         return host_leases.commit(state_dir, resource_key=resource_key,
                                   root=root, instance_id=instance_id,
                                   generation=generation, holder=holder,
-                                  clock=clock)
+                                  clock=clock, commit_validator=cv)
     except LeaseConflict as exc:
         # 补充票 8187298149①：post-spawn 提交面冲突=运行对象已创建——
         # 调用方按 pending_reclaim 处置（保留对象与账面），不笼统 StartFailed

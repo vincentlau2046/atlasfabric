@@ -299,3 +299,22 @@
 - **迁移负例六组**：进程/docker 就绪失败迁 pre-commit pending_verify（无 lease 无 entry 不可路由，对象/容器保留）；迟到 commit 不晋升（slow probe 越窗）；恰到期（>=拒）；等待期提前退出立即留证（不空等满窗）；B 接管屏障（port_owner 终检）；未就绪不路由（嵌入迁移面）。
 - **实现注记**：docker launcher 的 `pid` 改由 `_inspect_verify()` 返回 holder 取回（局部作用域迁移）；早退负例在实现前已 emergent 绿（stub 即退与 holder 读竞速——pre-commit 留证路径同形），重排后语义钉死。
 - 验证：wiring 63p（六组负例+迁移全绿）+受影响九套件 306p+18sub exit=0；全量 r33 见 pytest-full-r33.log。
+
+### §3.2 实现票两必修+安全扫描三项（整体层 8194029034 + F4 + 自动安全扫描）
+
+- **①锁内晋升前重核（必修）**：`host_leases.commit` 增可选 `commit_validator`——**持锁内、身份核验后、晋升前**执行（launch_txn.launch 经 `commit_validator_factory(ctx)` 透传，engines 闭包持 deadline）；拒绝/异常=同身份转 pending_verify 留 holder（TTL 迟到同族路径）→CommitConflict→409；无 validator legacy 形不变。launcher 外提前查**撤除**（不能代替锁内重核）。屏障负例=计数时钟（launcher 面窗内通过、commit validator 面越窗→零接管）。
+- **③commit 后发布面失败分类（必修）**：entry 写失败→pending_reclaim 409「lease 已提交但 entry 发布失败——不可路由」（不清 lease/不杀对象）；health/note 失败→409「不宣称路由健康」。负例进程形两例（docker 同构面）。
+- **②裁定**：ready 后外部占用漂移归 R4c-a verifier/reconcile——本切片 docker 二检同代一致（pid/start_time 更替拒=安全扫描②）已足，不加 onsite 二核。
+- **安全扫描②**：docker 首检 holder 不可变——二检 pid/start_time 任一变更（容器重启换进程）=LaunchEvidenceUnknown「容器进程已更替」（负例=二检 pid+1 注入）。
+- **nit**：_wait_ready sleep=min(0.2, remaining) 防过冲。
+- **实现注记**：docker/进程两形 launcher 的 deadline 双写（闭包 ctx=尾段通道+_ctx=事务 ctx validator 用）；测试迁移一次 regex 截断事故（嵌套 def 匹配）已重建。
+- 验证：受影响十套件 370p+18sub exit=0；全量 r34 见 pytest-full-r34.log。
+
+### §3.2 Mac 票四项+双席收敛（8194160325/8194631122）
+
+- **①onsite deadline 窗模式重做**：deadline 模式=共享单调窗唯一上限（**不与 attempts 次数截断混用**——1.2s 证据 2s 窗内不 0.8s 误拒）；每轮 remaining 检查、探测 timeout（_probe_occupancy 增 timeout_s，缺省 5 不变）与 sleep 按剩余钳；attempts/poll seam 保留（legacy 次数窗）；受控单调时钟注入正例（0.7s 出现过）+合计超时负例（采样 >5 证明不截断）。
+- **②提交前窗内终检刷新**（整体层 8194631122① 分界：提交前窗内刷新属本切片/提交后长期漂移归 R4c-a）：进程=holder 双核一致+port_owner 同一+**现场占用重采样**（外部同卡变更/观测丢失拒）；docker=holder 不可变（更替拒）+二检后 onsite 刷新。负例=ready 后外部占用漂移拒+观测丢失拒。
+- **③容器确证退场立即留证**：_wait_ready 增 exit_check 回调（进程=proc.poll；docker=有界 inspect 节流 ≈1s 一次，缺失/未知失败关闭交窗尽）； onsite 窗内同接 exit_check（进程提前退出立即留证不空等）。负例=容器秒退 elapsed<8s（窗 10s）。
+- **④健康发布原子性**（health 失败无 healthy 残留）：三态——探测失败=entry 不发布不宣称健康；写失败=409 不清 lease/不杀对象；note 失败=**entry/health 一并标 pending_reclaim（health=unknown）**+409，lease/对象/实例记录保留 R4c 恢复。负例=note 失败后 entry.health!=healthy+pending_reclaim 标志在。
+- **迟到 commit 复合面**：slow probe 越窗 → 终检刷新窗尽或锁内 commit_validator 兜底——两脸皆「不晋升+留证」（断言复合）。
+- 验证：wiring 68p+受影响九套件 306p+18sub exit=0；全量 r35 见 pytest-full-r35.log。
