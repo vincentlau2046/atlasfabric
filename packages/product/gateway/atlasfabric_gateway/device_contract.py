@@ -51,7 +51,42 @@ def is_valid_device_uuid(u) -> bool:
     return _DEVICE_UUID_RE.fullmatch(u) is not None
 _PID_MAX = 4194304
 
-__all__ = ["UNIFIED_MEMORY_DOMAIN", "is_valid_device_uuid", "spec_device_key", "selector_value", "binding_verdict",
+
+def canonicalize_device_uuid(u: str) -> str:
+    """声明/观测 UUID 规范形（8188515400①，实机 nvidia-smi 实出小写 hex）：
+    GPU- 前缀保留 + hex 全小写——键/指纹/carrier 统一规范形；证据比较面
+    另用 _same_uuid casefold 双向免疫。"""
+    return "GPU-" + u[4:].lower() if u.startswith("GPU-") else u
+
+
+def _device_decl_equal(a, b) -> bool:
+    """device 声明同义比较（8188515400①：legacy entry 同义大小写不构成
+    漂移）：uuid 侧 canonical 规范形比较；非 dict/字段缺失=不等（漂移）；
+    index 侧整数精确比较。"""
+    if a is b:
+        return True
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return a == b
+    if set(a) != set(b):
+        return False
+    for k in a:
+        va, vb = a[k], b[k]
+        if k in ("uuid",) and isinstance(va, str) and isinstance(vb, str):
+            if not _same_uuid(canonicalize_device_uuid(va.strip()),
+                              canonicalize_device_uuid(vb.strip())):
+                return False
+        elif va != vb:
+            return False
+    return True
+
+
+def _same_uuid(a, b) -> bool:
+    """UUID 同义比较（8188515400①）：大小写不敏感——声明/观测/载体/标签
+    四面（gate/onsite/others/DeviceRequests）casefold 双向免疫。"""
+    return (isinstance(a, str) and isinstance(b, str)
+            and a.strip().casefold() == b.strip().casefold())
+
+__all__ = ["UNIFIED_MEMORY_DOMAIN", "is_valid_device_uuid", "canonicalize_device_uuid", "spec_device_key", "selector_value", "binding_verdict",
            "binding_in_launch", "external_occupancy_verdict", "stat_start_time",
            "holder_verdict", "container_verdict", "resource_available_verdict",
            "reclaim_verdict", "default_reclaim_guard"]
@@ -88,7 +123,7 @@ def spec_device_key(spec, *, runner=None, platform=None) -> dict:
         if not (isinstance(uuid_, str) and is_valid_device_uuid(uuid_.strip())):
             return {"key": None, "reason": "malformed_declaration",
                     "normalized": None}
-        u = uuid_.strip()
+        u = canonicalize_device_uuid(uuid_.strip())
         return {"key": f"gpu:{u}", "reason": "declared_uuid",
                 "normalized": {"selector": "uuid", "uuid": u}}
     idx = dev.get("index")
@@ -133,6 +168,7 @@ def spec_device_key(spec, *, runner=None, platform=None) -> dict:
     if not is_valid_device_uuid(u):
         return {"key": None, "reason": "index_unresolved",
                 "normalized": None}
+    u = canonicalize_device_uuid(u)
     return {"key": f"gpu:{u}", "reason": "declared_index_resolved",
             "normalized": {"selector": "index", "uuid": u,
                            "declared_index": idx}}
@@ -183,12 +219,15 @@ def binding_verdict(argv, env, key, *, form=None) -> dict:
                     carriers.append("docker_gpus")
                     has_authoritative = True
                     if not (isinstance(val, str)
-                            and val == f"device={value}"):
+                            and val.strip().startswith("device=")
+                            and _same_uuid(val.strip()[7:], value)):
                         broken = True
                 elif a.startswith("--gpus="):
                     carriers.append("docker_gpus")
                     has_authoritative = True
-                    if a != f"--gpus=device={value}":
+                    if not (a.startswith("--gpus=device=")
+                            and _same_uuid(a[len("--gpus=device="):],
+                                           value)):
                         broken = True
         if isinstance(env, dict) and "NVIDIA_VISIBLE_DEVICES" in env:
             carriers.append("nvidia_visible_devices")
@@ -199,7 +238,7 @@ def binding_verdict(argv, env, key, *, form=None) -> dict:
             carriers.append("cuda_visible_devices")
             has_authoritative = True
             val = env.get("CUDA_VISIBLE_DEVICES")
-            if not (isinstance(val, str) and val.strip() == value):
+            if not _same_uuid(val, value):
                 broken = True
         if isinstance(env, dict) and "NVIDIA_VISIBLE_DEVICES" in env:
             carriers.append("nvidia_visible_devices")

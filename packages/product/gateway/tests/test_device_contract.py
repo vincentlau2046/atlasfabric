@@ -119,6 +119,20 @@ class SpecDeviceKeyTest(_Base):
             self.assertIsNone(r["key"], bad)
             self.assertEqual(r["reason"], "malformed_declaration", bad)
 
+    def test_uuid_declaration_canonicalized_lowercase(self):
+        # 8188515400①（实机 nvidia-smi 实出小写 hex）：声明 canonicalize=
+        # GPU- 前缀保留+hex 全小写——键/normalized 统一；白名单仍收混合
+        # 大小写输入
+        r = dc.spec_device_key(
+            {"device": {"uuid": "GPU-ABCDEF01-2345-5678-9ABC-DEF012345678"}},
+            platform="linux")
+        self.assertEqual(
+            r, {"key": "gpu:GPU-abcdef01-2345-5678-9abc-def012345678",
+                "reason": "declared_uuid",
+                "normalized": {
+                    "selector": "uuid",
+                    "uuid": "GPU-abcdef01-2345-5678-9abc-def012345678"}})
+
     def test_uuid_declaration_canonical_forms_accepted(self):
         # 白名单正例：canonical 8-4-4-4-12 hex、大小写 hex、首尾空白容忍
         for good in ("GPU-12345678-abcd-ef01-2345-6789abcdef01",
@@ -127,7 +141,9 @@ class SpecDeviceKeyTest(_Base):
             r = dc.spec_device_key({"device": {"uuid": good}},
                         platform="linux")
             self.assertEqual(r["reason"], "declared_uuid", good)
-            self.assertEqual(r["key"], "gpu:" + good.strip(), good)
+            # 8188515400①：键=canonical 形（GPU- 前缀保留+hex 全小写）
+            self.assertEqual(r["key"], "gpu:" +
+                             dc.canonicalize_device_uuid(good.strip()), good)
 
     def test_darwin_device_declaration_unsupported(self):
         # Mac 票 8184409413：darwin 上 uuid/index 声明不进受管链——显式
@@ -209,6 +225,25 @@ class SpecDeviceKeyTest(_Base):
     def test_unified_memory_domain_constant(self):
         # darwin 单一资源域固定键（R4b 发射接线消费）
         self.assertEqual(dc.UNIFIED_MEMORY_DOMAIN, "darwin-unified-memory")
+
+
+    def test_binding_carrier_case_insensitive(self):
+        # 8188515400①：载体比较 casefold——用户 env 大写同卡 + canonical
+        # 键（小写 hex）=bound，不得误断链
+        self.assertTrue(dc.binding_in_launch(
+            ["llama-server"],
+            {"CUDA_VISIBLE_DEVICES": "GPU-ABCDEF01-2345-5678-9ABC-DEF012345678"},
+            "gpu:GPU-abcdef01-2345-5678-9abc-def012345678"))
+        self.assertTrue(dc.binding_verdict(
+            ["docker", "run", "--gpus",
+             "device=GPU-ABCDEF01-2345-5678-9ABC-DEF012345678"], None,
+            "gpu:GPU-abcdef01-2345-5678-9abc-def012345678",
+            form="docker")["binding"] == "bound")
+        # 他卡仍断链（casefold 不是放行）
+        self.assertFalse(dc.binding_in_launch(
+            ["llama-server"],
+            {"CUDA_VISIBLE_DEVICES": "GPU-FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"},
+            "gpu:GPU-abcdef01-2345-5678-9abc-def012345678"))
 
 
 class StatStartTimeTest(_Base):

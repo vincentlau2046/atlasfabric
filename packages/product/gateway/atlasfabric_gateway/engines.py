@@ -458,7 +458,7 @@ class EngineManager:
         # 按目标 UUID 过滤（R4b 票①）：他卡外部占用不阻断本卡分配；
         # 同 PID 多 GPU 行按行计——持目标卡即 occupied
         target_pids = [row["pid"] for row in occ
-                       if row.get("uuid") == value]
+                       if device_contract._same_uuid(row.get("uuid"), value)]
         verdict = device_contract.external_occupancy_verdict(
             {"compute_pids": target_pids, "managed_pids": []})
         if verdict != "clear":
@@ -486,25 +486,26 @@ class EngineManager:
                 # holder_on_undeclared_device 阻断留证。目标行存在不足为
                 # 凭：同一进程在他卡闸面即占用者，两处身份判定不得矛盾；
                 # 「驱动层不可能持他卡」是假设非证据；多设备需求另审不动
-                if mine and any(row.get("uuid") != value for row in mine):
-                    raise RuntimeError(
+                if mine and any(not device_contract._same_uuid(row.get("uuid"), value)
+                        for row in mine):
+                    raise LaunchEvidenceUnknown(
                         "holder_on_undeclared_device：现场出现声明外设备"
                         "占用行——阻断留证（不写未经验证的租约）")
                 if mine:
                     # 全行==声明值：目标卡上他 PID 占用（他卡不阻断）
                     others = [row["pid"] for row in occ
-                              if row.get("uuid") == value
+                              if device_contract._same_uuid(row.get("uuid"), value)
                               and row["pid"] != pid]
                     verdict = device_contract.external_occupancy_verdict(
                         {"compute_pids": others, "managed_pids": [pid]})
                     if verdict != "clear":
-                        raise RuntimeError(
+                        raise LaunchEvidenceUnknown(
                             f"目标设备存在外部占用（{verdict}）——阻断留证")
                     return                      # 现场证据成立
                 last = "本进程未见于 compute-apps（CUDA 上下文未初始化？）"
             if attempt < attempts - 1:
                 sleep_fn(poll)
-        raise RuntimeError(
+        raise LaunchEvidenceUnknown(
             f"现场证据窗尽未证（{last}）——阻断留证（pending）")
 
     # ---- 数据面在途/活动记账（S9；mgr 由 server 数据面喂给） ----
@@ -836,7 +837,7 @@ class EngineManager:
                 raise host_leases.LeaseConflict(
                     "宿主占用不可观测——不抢占（锁内复核）")
             target_pids = [row["pid"] for row in occ
-                           if row.get("uuid") == value]   # 目标卡口径
+                           if device_contract._same_uuid(row.get("uuid"), value)]   # 目标卡口径
             verdict = device_contract.external_occupancy_verdict(
                 {"compute_pids": target_pids, "managed_pids": []})
             if verdict != "clear":
@@ -878,7 +879,7 @@ class EngineManager:
             holder = {"pid": proc.pid,
                       "start_time": self._stat_reader(proc.pid)}
             if not host_leases._valid_holder(holder):
-                raise RuntimeError(
+                raise LaunchEvidenceUnknown(
                     "holder start_time 不可读——身份不足，阻断留证")
             # 现场证据核（构造 env≠现场证据）：pid→uuid≡声明 + 外部占用
             self._onsite_evidence_check(proc.pid, value)
@@ -907,6 +908,13 @@ class EngineManager:
             # 锁内 validator/预留面冲突：零写零信号语义（launcher 未调用），
             # 转 StartFailed 保 HTTP 面
             raise StartFailed(str(e)) from e
+        except LaunchEvidenceUnknown as e:
+            # 8188515400③：post-spawn 证据失败（holder/现场）统一
+            # pending_reclaim 409——保留对象与账面，原始异常链；reserve 面
+            # 不经此（LaunchNotStarted/CommitConflict/LeaseConflict 已分流）
+            raise EngineOpError(
+                f"{e}——已创建对象证据不足：保留待回收（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from e
         proc = ctx["proc"]
         holder = ctx["holder"]
         entry = {"pid": proc.pid, "port": spec["port"], "started_at": _now(),
@@ -1006,8 +1014,11 @@ class EngineManager:
             raise StartFailed("发射绑定断链（--gpus 非声明裸值）——拒发射")
         argv.append(spec["image"])
 
-        def _block(reason: str) -> RuntimeError:
-            return RuntimeError(f"{reason}——创建未知/已创建：阻断留证")
+        def _block(reason: str) -> LaunchEvidenceUnknown:
+            # 8188515400③：post-spawn 证据面统一 LaunchEvidenceUnknown
+            #（engines 兜底翻译 pending_reclaim 409；模块级工厂同型）
+            return LaunchEvidenceUnknown(
+                f"{reason}——创建未知/已创建：阻断留证")
 
         ctx: dict = {}
 
@@ -1018,7 +1029,7 @@ class EngineManager:
                 raise host_leases.LeaseConflict(
                     "宿主占用不可观测——不抢占（锁内复核）")
             target_pids = [row["pid"] for row in occ
-                           if row.get("uuid") == value]   # 目标卡口径
+                           if device_contract._same_uuid(row.get("uuid"), value)]   # 目标卡口径
             verdict = device_contract.external_occupancy_verdict(
                 {"compute_pids": target_pids, "managed_pids": []})
             if verdict != "clear":
@@ -1078,7 +1089,8 @@ class EngineManager:
             requests = data.get("HostConfig", {}).get("DeviceRequests") or []
             dev_ids = [d for req in requests
                        for d in (req.get("DeviceIDs") or [])]
-            if dev_ids != [value]:
+            if len(dev_ids) != 1 or not device_contract._same_uuid(
+                    dev_ids[0], value):
                 raise _block("DeviceRequests 与目标 UUID 非唯一对应")
             ports = data.get("NetworkSettings", {}).get("Ports") or {}
             binds = ports.get(f"{_container_port_of(spec)}/tcp") or []
@@ -1115,6 +1127,12 @@ class EngineManager:
             # 票②：实例身份持久化失败=可证 pre-spawn（容器零创建）——撤销
             # 预留转 StartFailed（同进程形）
             raise StartFailed(str(e)) from e
+        except LaunchEvidenceUnknown as e:
+            # 8188515400③容器形同构：post-spawn 证据失败（现场/_block）
+            # → pending_reclaim 409，原始异常链
+            raise EngineOpError(
+                f"{e}——已创建容器证据不足：保留待回收（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from e
         container_id = ctx["container_id"]
         entry = {"container_id": container_id, "port": port,
                  "started_at": _now(),
@@ -1821,8 +1839,11 @@ class EngineManager:
         if entry.get("device_key"):
             # 受管形（R4b 指纹统一）：entry.spec_fp=normalized 有效配置指纹
             # ——声明漂移（原始 device 文本）面在此暴露；index→uuid 解析漂移
-            # 由发射沿重解析+换代暴露（view 面无探针，台账 Ruling）
-            if spec.get("device") != entry.get("device_declared"):
+            # 由发射沿重解析+换代暴露（view 面无探针，台账 Ruling）。
+            # 8188515400①：同义大小写不构成漂移——uuid 比较走 canonical
+            # 规范形（GPU- 前缀保留+hex 全小写），其余字段精确比较
+            if not device_contract._device_decl_equal(
+                    spec.get("device"), entry.get("device_declared")):
                 return "drift"
             norm = {**spec, "device": entry.get("device_normalized")}
             return "match" if fp == launch_txn.canonical_fingerprint(norm) \

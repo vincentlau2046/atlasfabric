@@ -10,14 +10,19 @@
 #   （64-hex Id≡run stdout/State/Labels verdict/DeviceRequests 唯一对应/
 #   HostPort≡声明端口）+holder 双核+现场占用——任一不足→pending 阻断留证；
 # ⑤DockerUnavailable/非零 rc/inspect/compute 异常≠未创建——阻断留证不
-#   cancel；仅构造终形断链（可证 pre-spawn）撤销预留；
-# ⑥就绪失败=专属回滚事务（可证退出+端口释放→release；任一失败保留阻断
-#   全部，报待核验）；
+#   证据面（8188515400③：holder/现场/_block→LaunchEvidenceUnknown→
+#   pending_reclaim 409 原链保留）；reserve/提交冲突面分别 StartFailed/
+#   pending_reclaim 分流（CommitConflict）；
+# ⑥就绪失败=全保留阻断（对象/声明/账本/租约 pending_reclaim；R4c 处置；
+#   一次性 commit 重排=设计稿 §3.2 另票）；
 # ⑦受管对象旧 stop/reconcile/卸载收敛阻断（声明/账本/租约保留，R4c 处置）；
 # ⑧指纹统一：受管 entry.spec_fp=normalized 有效配置指纹；声明漂移在
-#   _spec_match 暴露（legacy entry 兼容不变）。
+#   _spec_match 暴露（同义大小写不漂移，8188515400①）；
+# ⑨测试夹具：引擎捕获按 stub argv（Mac 根因票 8189232282——macOS ps 带
+#   env 非引擎判据）；teardown 直接清本测登记 pid。
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -29,6 +34,7 @@ from pathlib import Path
 from atlasfabric_gateway import device_contract as dc
 from atlasfabric_gateway import host_leases, launch_txn
 from atlasfabric_gateway.engines import (EngineManager, EngineOpError,
+                                         LaunchEvidenceUnknown,
                                          StartFailed)
 
 STUB = str(Path(__file__).parent / "_stub_engine.py")
@@ -101,20 +107,33 @@ class LaunchWiringTest(unittest.TestCase):
                 rows.append({"pid": s_["pid"], "uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"})
             return rows
         kw = {"lease_state_dir": self.lease_dir,
-              "occupancy_prober": prober, "platform": "linux"}
+              "occupancy_prober": prober, "platform": "linux",
+              # Mac 票 8189232282：受控 stat_reader（避免伪平台/真 reader
+              # 混合；darwin 真实 ps 面由契约层专项用例与 Mac 同头复验）
+              "stat_reader": lambda pid: 1700000000.0 + pid}
         kw.update(over)
         return EngineManager(self.root, **kw)
 
     def _capture_popen(self, argv, **kw):
         proc = self._real_popen(argv, **kw)
-        if kw.get("env") is not None:   # 只记账引擎发射（lsof 探测无 env）
+        # Mac 根因票 8189232282（实机实证）：macOS 上 ps/subprocess 探测
+        # 也带 env——env 非 None 不是引擎判据；按明确引擎 stub argv 捕获
+        #（保留真实 Popen 返回身份；不宽泛过滤丢真实发射）
+        if any(isinstance(a, str) and "stub_engine" in a for a in argv):
             self._spawned.append({"argv": list(argv),
-                                  "env": dict(kw["env"]),
+                                  "env": dict(kw.get("env") or {}),
                                   "pid": proc.pid})
         return proc
 
     def tearDown(self):
         self._popen_patch.stop()
+        # Mac 票 8189232282：本测登记的真实受管子进程直接清理（不经旧
+        # stop 绕过生产保护；防 skip-device_key 面孤儿泄漏）
+        for s_ in self._spawned:
+            try:
+                os.kill(s_["pid"], signal.SIGTERM)
+            except OSError:
+                pass
         for eid, entry in list(self.mgr.store.read()["engines"].items()):
             if entry.get("device_key"):
                 continue      # 受管对象不经旧 stop（阻断语义本身在被测面）
@@ -267,9 +286,10 @@ class LaunchWiringTest(unittest.TestCase):
             return rows
 
         mgr = self._make_mgr(occupancy_prober=prober)
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(EngineOpError) as cm:
             mgr.start("e1", s)
         row = host_leases.lookup(self.lease_dir, "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01")
+        self.assertEqual(cm.exception.code, "pending_reclaim")
         self.assertEqual(row["state"], "pending_verify")
         self.assertNotIn("e1", mgr.store.read()["engines"])
         self.assertTrue(self._spawned)           # 对象已创建（保留不杀）
@@ -333,7 +353,9 @@ class LaunchWiringTest(unittest.TestCase):
             return [{"pid": 4242, "uuid": GPU_C}]
 
         mgr = self._make_mgr(occupancy_prober=prober)
-        with self.assertRaises(RuntimeError):
+        # 8188515400③：post-spawn 证据面异常类型=LaunchEvidenceUnknown
+        #（engines.start 兜底翻译 409；本单测断言证据面类型）
+        with self.assertRaises(LaunchEvidenceUnknown):
             mgr._onsite_evidence_check(4242, GPU_A, attempts=5, poll=0.01,
                                        sleep_fn=lambda s: None)
         self.assertEqual(calls["n"], 1)
@@ -597,6 +619,68 @@ class LaunchWiringTest(unittest.TestCase):
         self.assertIsNone(host_leases.lookup(self.lease_dir,
                                              f"gpu:{GPU_A}"))
 
+    def test_occupancy_gate_case_insensitive_blocks(self):
+        # 8188515400①（实机 nvidia-smi 实出小写 hex）：大写声明+同卡小写
+        # 实占行 → 拒发射（unsafe 放行堵住；比较 casefold 双向免疫）
+        upper = "GPU-12345678-ABCD-EF01-2345-6789ABCDEF01"
+        mgr = self._make_mgr(occupancy_prober=lambda: [
+            {"pid": 111111, "uuid": GPU_A}])
+        with self.assertRaises(StartFailed):
+            mgr.start("e1", spec(self.port, device={"uuid": upper}))
+        self.assertEqual(self._spawned, [])
+
+    def test_legacy_entry_case_insensitive_no_drift(self):
+        # 8188515400①：legacy 同义大小写 entry 比对不误报 drift——旧
+        # 混合形声明 entry vs 新 canonical 声明 spec = 一致
+        upper = "GPU-12345678-ABCD-EF01-2345-6789ABCDEF01"
+        s = spec(self.port, device={"uuid": upper})
+        self.mgr.start("e1", s)
+        entry = self.mgr.store.read()["engines"]["e1"]
+        self.assertEqual(entry["device_declared"], {"uuid": upper})
+        match = self.mgr._spec_match(
+            "e1", spec(self.port, device={"uuid": GPU_A}), "owned")
+        self.assertNotEqual(match, "drift")
+
+    def test_declared_case_carrier_canonical(self):
+        # ①canonical 全链：大写声明 → 键/normalized/carrier（env 载体）
+        # 全 canonical 小写——禁止声明大写时 env 仍大写
+        upper = "GPU-12345678-ABCD-EF01-2345-6789ABCDEF01"
+        r = self.mgr.start("e1", spec(self.port, device={"uuid": upper}))
+        self.assertEqual(r["status"], "started")
+        entry = self.mgr.store.read()["engines"]["e1"]
+        self.assertEqual(entry["device_key"], f"gpu:{GPU_A}")
+        spawned_env = self._spawned[-1]["env"]
+        self.assertEqual(spawned_env.get("CUDA_VISIBLE_DEVICES"), GPU_A)
+
+    def test_onsite_mismatch_pending_reclaim_409(self):
+        # 8188515400③：post-spawn 证据失败统一 pending_reclaim 409，
+        # 原始异常类型保留在 __cause__；reserve 面 StartFailed 不变
+        s = spec(self.port, device={"uuid": GPU_A})
+
+        def prober():
+            rows = [{"pid": s_["pid"], "uuid": GPU_A} for s_ in self._spawned]
+            if rows:
+                rows[-1]["uuid"] = GPU_C          # 现场漂移
+            return rows
+
+        mgr = self._make_mgr(occupancy_prober=prober)
+        with self.assertRaises(EngineOpError) as cm:
+            mgr.start("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertIsInstance(cm.exception.__cause__,
+                              LaunchEvidenceUnknown)
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["state"], "pending_verify")
+
+    def test_holder_unreadable_pending_reclaim_409(self):
+        # ③holder 不可读（post-spawn 证据面）同 409，不裸 RuntimeError
+        mgr = self._make_mgr(stat_reader=lambda pid: None)
+        with self.assertRaises(EngineOpError) as cm:
+            mgr.start("e1", spec(self.port, device={"uuid": GPU_A}))
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertIsInstance(cm.exception.__cause__,
+                              LaunchEvidenceUnknown)
+
     def test_stop_managed_refused_preserves_all(self):
         # ⑦受管对象旧 stop 阻断：声明/账本/租约保留（统一 pending_reclaim）
         s = spec(self.port, device={"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"})
@@ -792,7 +876,10 @@ class DockerManagedTest(unittest.TestCase):
                 return []
             return [{"pid": os.getpid(), "uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"}]
         kw = {"lease_state_dir": self.lease_dir,
-              "occupancy_prober": prober, "platform": "linux"}
+              "occupancy_prober": prober, "platform": "linux",
+              # Mac 票 8189232282：受控 stat_reader（避免伪平台/真 reader
+              # 混合；darwin 真实 ps 面由契约层专项用例与 Mac 同头复验）
+              "stat_reader": lambda pid: 1700000000.0 + pid}
         kw.update(over)
         return _HealthyManager(self.root, **kw)
 
@@ -888,9 +975,10 @@ class DockerManagedTest(unittest.TestCase):
         runner = self.runner()
         mgr = self.make_mgr()
         mgr._runner = runner
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(EngineOpError) as cm:
             mgr.start("e1", self.dspec(device={"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"}))
         row = host_leases.lookup(self.lease_dir, "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01")
+        self.assertEqual(cm.exception.code, "pending_reclaim")
         self.assertEqual(row["state"], "pending_verify")
         self.assertNotIn("e1", mgr.store.read()["engines"])
 
@@ -899,7 +987,7 @@ class DockerManagedTest(unittest.TestCase):
         self.state["daemon_down_on_run"] = True
         mgr = self.make_mgr()
         mgr._runner = self.runner()
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(EngineOpError) as cm:
             mgr.start("e1", self.dspec(device={"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"}))
         row = host_leases.lookup(self.lease_dir, "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01")
         self.assertEqual(row["state"], "pending_verify")
@@ -908,7 +996,7 @@ class DockerManagedTest(unittest.TestCase):
         self.state["id_mismatch"] = True
         mgr = self.make_mgr()
         mgr._runner = self.runner()
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(EngineOpError) as cm:
             mgr.start("e1", self.dspec(device={"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"}))
         row = host_leases.lookup(self.lease_dir, "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01")
         self.assertEqual(row["state"], "pending_verify")
@@ -917,7 +1005,7 @@ class DockerManagedTest(unittest.TestCase):
         self.state["label_mismatch"] = True
         mgr = self.make_mgr()
         mgr._runner = self.runner()
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(EngineOpError) as cm:
             mgr.start("e1", self.dspec(device={"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"}))
         row = host_leases.lookup(self.lease_dir, "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01")
         self.assertEqual(row["state"], "pending_verify")
@@ -928,7 +1016,7 @@ class DockerManagedTest(unittest.TestCase):
         self.state["device_mismatch"] = True
         mgr = self.make_mgr()
         mgr._runner = self.runner()
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(EngineOpError) as cm:
             mgr.start("e1", self.dspec(device={"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"}))
         row = host_leases.lookup(self.lease_dir, "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01")
         self.assertEqual(row["state"], "pending_verify")
@@ -937,7 +1025,7 @@ class DockerManagedTest(unittest.TestCase):
         self.state["hostport_mismatch"] = True
         mgr = self.make_mgr()
         mgr._runner = self.runner()
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(EngineOpError) as cm:
             mgr.start("e1", self.dspec(device={"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"}))
         row = host_leases.lookup(self.lease_dir, "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01")
         self.assertEqual(row["state"], "pending_verify")
@@ -947,9 +1035,10 @@ class DockerManagedTest(unittest.TestCase):
         self.state["state_pid"] = 999999999
         mgr = self.make_mgr()
         mgr._runner = self.runner()
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(EngineOpError) as cm:
             mgr.start("e1", self.dspec(device={"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"}))
         row = host_leases.lookup(self.lease_dir, "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01")
+        self.assertEqual(cm.exception.code, "pending_reclaim")
         self.assertEqual(row["state"], "pending_verify")
         self.assertNotIn("e1", mgr.store.read()["engines"])
 
@@ -971,10 +1060,11 @@ class DockerManagedTest(unittest.TestCase):
         self.state["inspect_fail"] = True
         mgr = self.make_mgr()
         mgr._runner = self.runner()
-        with self.assertRaises(RuntimeError) as cm:
+        with self.assertRaises(EngineOpError) as cm:
             mgr.start("e1", self.dspec(device={"uuid": GPU_A}))
         self.assertIn("No such object", str(cm.exception))
         row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(cm.exception.code, "pending_reclaim")
         self.assertEqual(row["state"], "pending_verify")
         self.assertNotIn("e1", mgr.store.read()["engines"])
 
