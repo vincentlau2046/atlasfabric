@@ -227,7 +227,7 @@ class PendingResolutionTest(_TmpDirTestCase):
         self._seed_pending(s)
         r = launch_txn.resolve_pending(s, resource_key="k", root="/rA",
                                        instance_id="i", generation=1,
-                                       holder=None,
+                                       holder={"pid": 4242, "start_time": 55.0},
                                        liveness=lambda h: "exited", clock=_CLK)
         self.assertEqual(r["resolved"], "reclaimed")
         self.assertIsNone(host_leases.lookup(s, "k"))
@@ -250,15 +250,19 @@ class PendingResolutionTest(_TmpDirTestCase):
         self.assertEqual(host_leases.lookup(s, "k")["state"], "pending_verify")
 
     def test_resolve_alive_but_malformed_holder_keeps_block(self):
-        # holder 证据形状边界：alive 但形状不足不晋升（仅有 PID 不足以核验）
+        # holder 证据形状边界：形状门先于 liveness——畸形入参=无证据，
+        # 不调 liveness、不晋升、零写（仅有 PID 不足以核验）
         s = _state(self._tmp)
         self._seed_pending(s)
         before = _ledger_bytes(s)
+        seen = []
         r = launch_txn.resolve_pending(s, resource_key="k", root="/rA",
                                        instance_id="i", generation=1,
                                        holder={"pid": 4242},
-                                       liveness=lambda h: "alive", clock=_CLK)
-        self.assertEqual(r["resolved"], "blocked")
+                                       liveness=lambda h:
+                                       (seen.append(h), "alive")[1], clock=_CLK)
+        self.assertEqual(r["resolved"], "unknown")   # 形状门拦截
+        self.assertEqual(seen, [])                   # liveness 零调用
         self.assertEqual(_ledger_bytes(s), before)
 
     def test_resolve_cross_identity_refused_zero_write(self):
@@ -296,8 +300,8 @@ class ReconcilePendingTest(_TmpDirTestCase):
         s = _state(self._tmp)
         self._seed_expired_reserved(s)
         r = launch_txn.reconcile_pending(
-            s, "k", holder=None, liveness=lambda h: "exited",
-            clock=lambda: 2000.0)
+            s, "k", holder={"pid": 4242, "start_time": 1.0},
+            liveness=lambda h: "exited", clock=lambda: 2000.0)
         self.assertEqual(r["decision"], "reclaimed")
         self.assertIsNone(host_leases.lookup(s, "k"))
         row = host_leases.reserve(s, root="/rA", resource_key="k",
@@ -315,7 +319,8 @@ class ReconcilePendingTest(_TmpDirTestCase):
             launch_txn.launch(s, root="/rA", resource_key="k",
                               instance_id="i", port=1, generation=1,
                               launcher=launcher, clock=_CLK)
-        r = launch_txn.reconcile_pending(s, "k", holder=None,
+        r = launch_txn.reconcile_pending(s, "k",
+                                         holder={"pid": 4242, "start_time": 1.0},
                                          liveness=lambda h: "exited",
                                          clock=lambda: 2000.0)
         self.assertEqual(r["decision"], "reclaimed")
@@ -332,9 +337,9 @@ class ReconcilePendingTest(_TmpDirTestCase):
                               instance_id="i", port=1, generation=1,
                               launcher=launcher, clock=_CLK)
         before = _ledger_bytes(s)
-        r = launch_txn.reconcile_pending(s, "k", holder={"pid": 4242},
-                                         liveness=lambda h: "unknown",
-                                         clock=lambda: 2000.0)
+        r = launch_txn.reconcile_pending(
+            s, "k", holder={"pid": 4242, "start_time": 5.0},
+            liveness=lambda h: "unknown", clock=lambda: 2000.0)
         self.assertEqual(r["decision"], "unknown")
         self.assertEqual(_ledger_bytes(s), before)
 
@@ -408,3 +413,137 @@ class InstanceIdentityTest(_TmpDirTestCase):
         self.assertEqual(rec2["generation"], 2)
         self.assertEqual(rec2["config_fingerprint"], "fp02")
         self.assertEqual(rec["generation"], 1)  # 原件不可变
+
+    def test_save_bare_filename_writes_without_dir_side_effect(self):
+        # Mac 票 8178517219 nit：裸文件名不触发 makedirs("")/chmod cwd
+        import os as _os
+        rec = launch_txn.new_instance_record("fp01", clock=_CLK)
+        cwd = _os.getcwd()
+        try:
+            _os.chdir(self._tmp)
+            launch_txn.save_instance_record("inst-bare.json", rec)
+            self.assertEqual(launch_txn.load_instance_record(
+                _os.path.join(self._tmp, "inst-bare.json")), rec)
+        finally:
+            _os.chdir(cwd)
+
+
+class CleanupExceptionMaskingTest(_TmpDirTestCase):
+    """分段票 8178444674①：清理路径失败不得顶替 launcher 原始异常——原异常
+    类型与 traceback 保留，清理失败只附加（__notes__）；改不动的行保留
+    （仍阻断），绝不因清理失败转回收或清除占用。"""
+
+    def test_cancel_ledger_failure_does_not_mask_launch_not_started(self):
+        from unittest import mock
+        s = _state(self._tmp)
+        real_load = host_leases._load_leases
+        calls = []
+
+        def flaky_load(sd):
+            calls.append(1)
+            if len(calls) >= 2:      # launch 自身 reserve 的读放行，cancel 的读炸
+                raise host_leases.LedgerUnusable("boom")
+            return real_load(sd)
+
+        def launcher(ctx):
+            raise launch_txn.LaunchNotStarted("未创建")
+
+        with mock.patch.object(host_leases, "_load_leases", flaky_load):
+            with self.assertRaises(launch_txn.LaunchNotStarted) as cm:
+                launch_txn.launch(s, root="/rA", resource_key="k",
+                                  instance_id="i", port=1, generation=1,
+                                  launcher=launcher, clock=_CLK)
+        self.assertTrue(any("撤销" in n
+                            for n in getattr(cm.exception, "__notes__", [])))
+        # 原行保留（改不动即保留阻断，不转回收）
+        self.assertEqual(host_leases.lookup(s, "k")["state"], "reserved")
+
+    def test_mark_pending_ledger_failure_does_not_mask_post_spawn_error(self):
+        from unittest import mock
+        s = _state(self._tmp)
+        real_load = host_leases._load_leases
+        calls = []
+
+        def flaky_load(sd):
+            calls.append(1)
+            if len(calls) >= 2:      # reserve 的读放行，mark 的读炸
+                raise host_leases.LedgerUnusable("boom")
+            return real_load(sd)
+
+        def launcher(ctx):
+            raise RuntimeError("健康检查超时")
+
+        with mock.patch.object(host_leases, "_load_leases", flaky_load):
+            with self.assertRaises(RuntimeError):
+                launch_txn.launch(s, root="/rA", resource_key="k",
+                                  instance_id="i", port=1, generation=1,
+                                  launcher=launcher, clock=_CLK)
+        # 原行保留（仍阻断）
+        self.assertEqual(host_leases.lookup(s, "k")["state"], "reserved")
+
+    def test_mark_lock_busy_does_not_mask_post_spawn_error(self):
+        from unittest import mock
+        s = _state(self._tmp)
+        real_acquire = host_leases.acquire_decision_lock
+        calls = []
+
+        def flaky_acquire(sd, **kw):
+            calls.append(1)
+            if len(calls) >= 2:      # reserve 的取锁放行，mark 的取锁忙
+                raise host_leases.OwnershipBusy("busy")
+            return real_acquire(sd, **kw)
+
+        def launcher(ctx):
+            raise RuntimeError("健康检查超时")
+
+        with mock.patch.object(host_leases, "acquire_decision_lock",
+                               flaky_acquire):
+            with self.assertRaises(RuntimeError):
+                launch_txn.launch(s, root="/rA", resource_key="k",
+                                  instance_id="i", port=1, generation=1,
+                                  launcher=launcher, clock=_CLK)
+        self.assertEqual(host_leases.lookup(s, "k")["state"], "reserved")
+
+
+class EvidenceGateTest(_TmpDirTestCase):
+    """分段票 8178444674②收严：证据形状门先于 liveness——无有效证据（无
+    入参且行内无/畸形 holder）=unknown 零写，**不调 liveness**（注入判定
+    也不得无证据回收，任意行内值不交 os.kill）。"""
+
+    def test_reconcile_without_evidence_never_calls_liveness_or_reclaims(self):
+        s = _state(self._tmp)
+
+        def launcher(ctx):
+            raise RuntimeError("boom")
+
+        with self.assertRaises(RuntimeError):
+            launch_txn.launch(s, root="/rA", resource_key="k",
+                              instance_id="i", port=1, generation=1,
+                              launcher=launcher, clock=_CLK)  # 行无 holder
+        before = _ledger_bytes(s)
+        seen = []
+        r = launch_txn.reconcile_pending(
+            s, "k", holder=None,
+            liveness=lambda h: (seen.append(h), "exited")[1],
+            clock=lambda: 2000.0)
+        self.assertEqual(r["decision"], "unknown")   # 无证据拒绝回收
+        self.assertEqual(seen, [])                   # liveness 零调用
+        self.assertEqual(_ledger_bytes(s), before)
+
+    def test_reconcile_malformed_row_holder_is_not_evidence(self):
+        from atlasfabric_gateway import host_leases as hl
+        s = _state(self._tmp)
+        hl.reserve(s, root="/rA", resource_key="k", instance_id="i",
+                   port=1, generation=1, clock=_CLK)
+        # 手工置畸形 holder 的过期预留行（模拟损坏面：形状门拦截）
+        p = __import__("os").path.join(s, "leases.json")
+        with open(p, encoding="utf-8") as f:
+            data = __import__("json").load(f)
+        data["k"]["holder"] = {"pid": 2 ** 40}   # 形外 PID
+        with open(p, "w", encoding="utf-8") as f:
+            __import__("json").dump(data, f)
+        before = _ledger_bytes(s)
+        r = launch_txn.reconcile_pending(s, "k", holder=None,
+                                         clock=lambda: 2000.0)
+        self.assertEqual(r["decision"], "unknown")   # 畸形=无证据，零写
+        self.assertEqual(_ledger_bytes(s), before)

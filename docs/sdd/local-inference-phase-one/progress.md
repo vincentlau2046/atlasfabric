@@ -111,3 +111,12 @@
 - **Mac 六票三建议**：①deploy_wizard 死导入 subprocess 删除；②facts/legacy 双路漂移钉（同源画像两路 platform/note 逐字一致——legacy 面改动不得偏离事实层判定）；③test_release_after_deadline 换注入钟逐刻度（cur==10.0 零过冲+截止后零 flock 尝试；省 10s 真实睡眠，生产上限不放宽）。
 - **Mac 增量票 8177504733（链测平台固定）**：首版 platform.system/machine patch 不覆盖 device.py:247 的 `sys.platform` 直读（F4 只读复跑 darwin 模拟实测 `unknown != none`）；修=chain() 内 `_patch(sys.platform,"linux")+machine patch` 覆盖整链（含 _nvidia_state/detect_platform 内部裸调），真实中层+3 探测断言+Darwin 对照保留不跳过。本机 darwin 模拟 RED→GREEN 复跑在案（/tmp/af-p1-darwin-sim-*.log）；**Mac 实机复跑待新头，跨端不报已修**。
 - 验证：四文件 127 passed exit=0（launch_txn 23/host_leases 34/deploy_wizard 22/packs 48）；**全量网关 pytest 2059 passed/1 skipped/111 subtests exit=0**（740.96s，r9 树变更废弃后重跑）。待验面维持：跨端浏览器/完整预检/工作台同源/整版验收。
+
+### RED-3 分段票修复（整体层 8178444674 两阻塞 + Mac 票 8178517219 nit）
+
+**放行面**：Mac @0ff788a 交接面票 8178517219 **通过**（非整版）；整体层分段票暂不通过两项小修；F4 读码确认并补语义（证据形状门先于 liveness；清理失败只附加不改异常类型/traceback；不将「确定未启动」变成回收或清除未知占用）。用户新裁决入账：0.1.70/P1 照常整版验收发布，发布后 P2 暂停不自动开工（Mac 默认 ~4B SOTA、vince-pc 用 AtlasInfer 默认模型）；本轮不开始 P2 代码或推荐。
+
+- **①清理路径异常掩蔽**：launch 内清理失败**只附加 `__notes__`**（PEP 678），原始异常类型与 traceback 原样传播——cancel_reservation 失败→「预留撤销未完成（行保留仍阻断，不转回收）」；_mark_pending 改**绝不抛出**（锁获取/读账/写盘全在保护内，fd=None 模式+release 守卫），未标记成功→「pending 标记未完成（原预留仍阻断）」。负例三连：LaunchNotStarted+账本炸、post-spawn+账本炸、post-spawn+锁忙——原异常均保留、行均 reserved 保留。
+- **②迟到提交丢 holder**：host_leases.commit 迟到路径将已过形状校验的 holder 白名单持久化进行内；resolve/reconcile 证据归并 `_resolve_evidence`：显式入参优先、**仅无入参才回退行内 holder**、形状门先于 liveness（无有效证据=unknown 零写、**liveness 零调用**——注入判定也不得无证据回收，任意行内值不交 os.kill）。语义收严联动：resolve/reconcile 的「exited 回收」用例补有效 holder 入参（原 holder=None+注入 exited 不再构成回收证据）；resolve 畸形入参=unknown 零写（原「blocked」态并入 unknown）。负例：无证据+liveness 注入 exited→unknown 零调用零写；行内畸形 holder（形外 PID）→unknown 零写。
+- **Mac nit**：save_instance_record 裸文件名（无目录段）跳过目录创建/改权（makedirs("") 炸、chmod cwd 越权副作用）——负例入测。
+- 验证：四文件 134 passed exit=0（launch_txn 29/host_leases 35/deploy_wizard 22/packs 48，RED 5 失败实测后 GREEN）；**全量网关 pytest 2066 passed/1 skipped/111 subtests exit=0**（733.21s，r10）。Ruling：无有效证据不构成回收/晋升证据（含注入 liveness）——错则无凭据回收活占用，代价=资源被错误释放，测试钉死 liveness 零调用。

@@ -289,10 +289,13 @@ def commit(state_dir: str, *, resource_key: str, root: str,
                 "（跨根/跨身份零写账零信号）")
         if now >= rec.get("expires_at", 0):
             # 同一预留身份迟到提交：行持久转 pending_verify（待核验留痕），
-            # 不晋升租约——现场身份不足的预留进入待核验（plan §3 P1）
+            # 不晋升租约——现场身份不足的预留进入待核验（plan §3 P1）。
+            # 已过形状校验的 holder 白名单持久化进行内（RED-3 分段票②）：
+            # 否则行内无证据，reconcile/resolve 恒 unknown 无法凭账回收/晋升。
             rec["state"] = "pending_verify"
             rec["pending_reason"] = "late_commit_after_ttl"
             rec["observed_at"] = now
+            rec["holder"] = {k: holder[k] for k in _HOLDER_FIELDS}
             leases[resource_key] = rec
             _save_leases(state_dir, leases)
             raise LeaseConflict(

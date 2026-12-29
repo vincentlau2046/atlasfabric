@@ -621,5 +621,24 @@ class FirstAttemptDeadlineTest(_TmpDirTestCase):
         self.assertEqual(calls, [])
 
 
+class LateCommitPreservesHolderTest(_TmpDirTestCase):
+    """RED-3 分段票 8178444674②：迟到提交的 holder 已过形状校验——持久化
+    进行内（reconcile/resolve 凭账回收/晋升的证据面），不得只留
+    state/pending_reason。"""
+
+    def test_late_commit_writes_validated_holder_into_pending_row(self):
+        s = _state(self._tmp)
+        host_leases.reserve(s, root="/rA", resource_key="k", instance_id="i",
+                            port=1, generation=1, clock=lambda: 1000.0)
+        with self.assertRaises(host_leases.LeaseConflict):
+            host_leases.commit(s, resource_key="k", root="/rA",
+                               instance_id="i", generation=1,
+                               holder={"pid": 4242, "start_time": 55.0},
+                               clock=lambda: 1301.0)
+        row = host_leases.lookup(s, "k")
+        self.assertEqual(row["state"], "pending_verify")
+        self.assertEqual(row["holder"], {"pid": 4242, "start_time": 55.0})
+
+
 if __name__ == "__main__":
     unittest.main()

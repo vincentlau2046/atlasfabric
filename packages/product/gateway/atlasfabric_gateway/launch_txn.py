@@ -46,6 +46,18 @@ class InstanceRecordUnusable(Exception):
     """实例记录损坏/不可读/顶层非法——拒绝使用，原件字节不变。"""
 
 
+def _note(exc: BaseException, text: str) -> None:
+    """附加留痕（PEP 678 __notes__）；附加失败不掩盖主异常。"""
+    try:
+        notes = getattr(exc, "__notes__", None)
+        if notes is None:
+            notes = []
+            exc.__notes__ = notes
+        notes.append(text)
+    except Exception:  # noqa: BLE001 — 留痕尽力而为
+        pass
+
+
 def launch(state_dir: str, *, root: str, resource_key: str,
            instance_id: str, port: int, generation: int, launcher,
            clock=time.time,
@@ -56,7 +68,11 @@ def launch(state_dir: str, *, root: str, resource_key: str,
     信号）；launcher 未创建即失败（LaunchNotStarted）→ 撤销本次预留后原样
     传播；已创建后失败/证据形状不足 → 同身份转 pending_verify 保留阻断证据
     后原样传播（写不进则原预留仍阻断）；提交面迟到（TTL 过期）→ 行转
-    pending_verify（host_leases.commit 定形）后拒绝。"""
+    pending_verify（host_leases.commit 定形）后拒绝。
+
+    清理路径纪律（RED-3 分段票①）：撤销/标记失败**只附加 __notes__**，绝不
+    顶替 launcher 原始异常（类型与 traceback 保留），也绝不因清理失败转回收
+    或清除占用——改不动的行原样保留（仍阻断）。"""
     host_leases.reserve(state_dir, root=root, resource_key=resource_key,
                         instance_id=instance_id, port=port,
                         generation=generation, clock=clock, ttl_s=ttl_s)
@@ -64,16 +80,25 @@ def launch(state_dir: str, *, root: str, resource_key: str,
            "instance_id": instance_id, "port": port, "generation": generation}
     try:
         holder = launcher(ctx)
-    except LaunchNotStarted:
-        cancel_reservation(state_dir, resource_key=resource_key, root=root,
-                           instance_id=instance_id, generation=generation)
+    except LaunchNotStarted as orig:
+        try:
+            cancel_reservation(state_dir, resource_key=resource_key,
+                               root=root, instance_id=instance_id,
+                               generation=generation)
+        except BaseException as cancel_exc:  # noqa: BLE001 — 原异常优先
+            _note(orig, f"预留撤销未完成（行保留仍阻断，不转回收）："
+                        f"{cancel_exc!r}")
         raise
-    except BaseException:
+    except BaseException as orig:
         # 已创建或未可知——保留阻断证据（同身份转待核验；写不进则原预留
-        # 仍阻断）。异常原样传播（不吞错）。
-        _mark_pending(state_dir, resource_key=resource_key, root=root,
-                      instance_id=instance_id, generation=generation,
-                      reason="launch_failed_after_spawn", clock=clock)
+        # 仍阻断）。_mark_pending 不抛；原始异常类型与 traceback 原样传播。
+        result = _mark_pending(state_dir, resource_key=resource_key,
+                               root=root, instance_id=instance_id,
+                               generation=generation,
+                               reason="launch_failed_after_spawn", clock=clock)
+        if not result.get("marked"):
+            _note(orig, f"pending 标记未完成（原预留仍阻断）："
+                        f"{result.get('reason')}")
         raise
     if not _valid_holder(holder):
         # 证据形状边界：身份不足=阻断证据转待核验（不晋升、不回收）
@@ -114,33 +139,49 @@ def cancel_reservation(state_dir: str, *, resource_key: str, root: str,
 def _mark_pending(state_dir: str, *, resource_key: str, root: str,
                   instance_id: str, generation: int, reason: str,
                   clock=time.time) -> dict:
-    """同身份 reserved→pending_verify（阻断证据留痕）。尽力而为：行已非
-    本次预留或账本不可写 → 不动并如实返回（原行仍阻断）——不得让标记失败
-    掩盖 launcher 原始异常。"""
-    fd = host_leases.acquire_decision_lock(state_dir)
+    """同身份 reserved→pending_verify（阻断证据留痕）。**绝不抛出**（RED-3
+    分段票①：锁获取/读账/写盘任一失败都不得顶替 launcher 原始异常）——失败
+    如实随返回值留痕，原行未被本函数改动即仍阻断。"""
+    fd = None
     try:
-        try:
-            now = clock()
-            leases = host_leases._load_leases(state_dir)
-            rec = leases.get(resource_key)
-            if (not host_leases._valid_row(rec)
-                    or rec.get("state") != "reserved"
-                    or rec.get("root") != root
-                    or rec.get("instance_id") != instance_id
-                    or rec.get("generation") != generation):
-                return {"marked": False,
-                        "reason": "not_own_active_reservation"}
-            rec["state"] = "pending_verify"
-            rec["pending_reason"] = reason
-            rec["observed_at"] = now
-            leases[resource_key] = rec
-            host_leases._save_leases(state_dir, leases)
-            return {"marked": True}
-        except Exception as e:  # noqa: BLE001 — 标记失败不掩盖原始异常；
-            # 原预留行（未被本函数改动）仍阻断，失败如实随返回值留痕
-            return {"marked": False, "reason": f"ledger_error:{e}"}
+        fd = host_leases.acquire_decision_lock(state_dir)
+        now = clock()
+        leases = host_leases._load_leases(state_dir)
+        rec = leases.get(resource_key)
+        if (not host_leases._valid_row(rec)
+                or rec.get("state") != "reserved"
+                or rec.get("root") != root
+                or rec.get("instance_id") != instance_id
+                or rec.get("generation") != generation):
+            return {"marked": False, "reason": "not_own_active_reservation"}
+        rec["state"] = "pending_verify"
+        rec["pending_reason"] = reason
+        rec["observed_at"] = now
+        leases[resource_key] = rec
+        host_leases._save_leases(state_dir, leases)
+        return {"marked": True}
+    except Exception as e:  # noqa: BLE001 — 标记失败不掩盖原始异常；
+        # 原预留行（未被本函数改动）仍阻断，失败如实随返回值留痕
+        return {"marked": False, "reason": f"ledger_error:{e}"}
     finally:
-        host_leases.release_decision_lock(fd)
+        if fd is not None:
+            try:
+                host_leases.release_decision_lock(fd)
+            except OSError:
+                pass
+
+
+def _resolve_evidence(holder, rec):
+    """证据归并（RED-3 分段票②收严）：显式入参优先；仅无入参才回退行内
+    holder；形状门先于 liveness——无效/畸形证据=None（不把任意行内值交给
+    os.kill，注入判定也无证据可用）。"""
+    evidence = holder if holder is not None else None
+    if evidence is None and isinstance(rec, dict):
+        rh = rec.get("holder")
+        evidence = rh if isinstance(rh, dict) else None
+    if evidence is not None and not _valid_holder(evidence):
+        evidence = None
+    return evidence
 
 
 def resolve_pending(state_dir: str, *, resource_key: str, root: str,
@@ -148,7 +189,8 @@ def resolve_pending(state_dir: str, *, resource_key: str, root: str,
                     clock=time.time, liveness=None) -> dict:
     """同身份待核验处置（三态）：现场 alive 且 holder 证据形状完整 → 晋升
     运行租约；确已退出 → 回收（行移除、资源可用——核实旧代结束才可回收，
-    回收不改新代）；unknown 或 alive 但证据形状不足 → 保留阻断零写。
+    回收不改新代）；无有效证据（无入参且行内无/畸形 holder——形状门先于
+    liveness，liveness 零调用）或 unknown → 保留阻断零写。
     跨身份/无待核验行 → LeaseConflict 零写。"""
     fd = host_leases.acquire_decision_lock(state_dir)
     try:
@@ -162,15 +204,16 @@ def resolve_pending(state_dir: str, *, resource_key: str, root: str,
                 or rec.get("generation") != generation):
             raise LeaseConflict(
                 f"资源 {resource_key} 无同身份待核验行——处置拒绝，原账未改")
-        verdict = (liveness or _default_liveness)(holder or {})
+        evidence = _resolve_evidence(holder, rec)
+        if evidence is None:
+            return {"resolved": "unknown", "observed_at": now,
+                    "reason": "no_valid_evidence"}  # 零写，仍阻断
+        verdict = (liveness or _default_liveness)(evidence)
         if verdict not in ("alive", "exited", "unknown"):
             verdict = "unknown"
         if verdict == "alive":
-            if not _valid_holder(holder):
-                return {"resolved": "blocked",
-                        "reason": "alive_but_holder_evidence_insufficient"}
             row = {**rec, "state": "lease",
-                   "holder": {k: holder[k] for k in _HOLDER_FIELDS},
+                   "holder": {k: evidence[k] for k in _HOLDER_FIELDS},
                    "resolved_at": now}
             row.pop("expires_at", None)
             row.pop("pending_reason", None)
@@ -190,9 +233,11 @@ def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
                       liveness=None, clock=time.time) -> dict:
     """他根核验面（K04：持锁进程死亡后另一根进入核验）：过期预留/待核验行
     按现场证据三态——alive → busy（零写）；确已退出 → 回收（行移除、资源
-    可用）；未知 → unknown（零写）。活跃预留（未过期）与租约恒 busy 零写
-    （租约处置归旧 adopt/stop/reconcile 接线段）；无记录 → no_record；
-    非法行 → unknown 零写（不修复不覆盖）。"""
+    可用）；未知 → unknown（零写）。证据纪律同 resolve_pending：显式入参
+    优先、无入参回退行内 holder、形状门先于 liveness——无有效证据=unknown
+    零写（liveness 零调用，注入判定也不得无证据回收）。活跃预留（未过期）
+    与租约恒 busy 零写（租约处置归旧 adopt/stop/reconcile 接线段）；无记录
+    → no_record；非法行 → unknown 零写（不修复不覆盖）。"""
     fd = host_leases.acquire_decision_lock(state_dir)
     try:
         now = clock()
@@ -200,9 +245,6 @@ def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
         if resource_key not in leases:
             return {"decision": "no_record", "observed_at": now}
         rec = leases.get(resource_key)
-        verdict = (liveness or _default_liveness)(holder or {})
-        if verdict not in ("alive", "exited", "unknown"):
-            verdict = "unknown"
         if not host_leases._valid_row(rec):
             return {"decision": "unknown", "observed_at": now}
         if rec.get("state") == "lease":
@@ -210,7 +252,14 @@ def reconcile_pending(state_dir: str, resource_key: str, *, holder=None,
         if (rec.get("state") == "reserved"
                 and now < rec.get("expires_at", 0)):
             return {"decision": "busy", "observed_at": now}
-        # 过期预留与待核验：现场三态
+        # 过期预留与待核验：证据形状门 → 现场三态
+        evidence = _resolve_evidence(holder, rec)
+        if evidence is None:
+            return {"decision": "unknown", "observed_at": now,
+                    "reason": "no_valid_evidence"}  # 零写，拒绝回收
+        verdict = (liveness or _default_liveness)(evidence)
+        if verdict not in ("alive", "exited", "unknown"):
+            verdict = "unknown"
         if verdict == "alive":
             return {"decision": "busy", "observed_at": now}
         if verdict == "exited":
@@ -240,8 +289,12 @@ def new_instance_record(config_fingerprint: str, clock=time.time) -> dict:
 
 
 def save_instance_record(path: str, rec: dict) -> None:
-    """原子写（唯一临时名+fsync+replace；失败清理 tmp 不留泄；0600）。"""
-    _ensure_dir(os.path.dirname(path))
+    """原子写（唯一临时名+fsync+replace；失败清理 tmp 不留泄；0600）。
+    裸文件名（无目录段）直接落当前目录、不做目录创建/改权（Mac nit
+    8178517219：makedirs("") 会炸，chmod cwd 是越权副作用）。"""
+    directory = os.path.dirname(path)
+    if directory:
+        _ensure_dir(directory)
     tmp = f"{path}.tmp-{os.getpid()}-{uuid.uuid4().hex[:12]}"
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
