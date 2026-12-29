@@ -209,9 +209,15 @@ reserve(pending 行,持续阻断) → launcher[锁外]: spawn → holder 双核
 残留形态（R4b 实证窗口）：a) Popen OSError 后孤儿实例记录+已撤销预留；
 b) inspect/run 异常的 pending_verify+容器在；c) 提交冲突的 pending_verify+进程在。
 处置：R4c-b verifier 为**唯一删行面**（§3.1 可恢复事务）；孤儿实例记录清理为
-独立显式动作——`reconcile` 对「记录在+无行+无 entry」输出 `orphan_record: <id>`
-动作（可见不静默），**默认保留**、不随 adopt/回收隐式清理（F4②）；
-人工或后续票裁决是否清理。
+独立显式动作，**默认保留**、不随 adopt/回收隐式清理（F4②）。
+
+**孤儿归类前置（Mac 8191445106②）**：「记录在+无 lease+无 entry」**不自动当
+orphan**——先按状态归类三桶：
+a) **同代完成记录**（正常 stop 完成/verifier 收据在）= 合法终态，非孤儿；
+b) **同代恢复中**（`reclaiming` 标记在 = 待恢复）= 不触碰，归 §3.1 恢复面；
+c) **未核实且不在 a/b** = 入显式 orphan 面——`reconcile` 输出
+   `orphan_record: <id>` 动作（可见不静默），人工或后续票裁决是否清理。
+§3 步骤 4 三态与 §5 归类同源同词汇（正常完成/恢复中/orphan 未核实）。
 
 ### 5.1 reader 与不完整 liveness（F4 8188592136⑤）
 

@@ -277,3 +277,12 @@
 - 六条全同意：**三时域独立**——单调 deadline（≤ready_timeout 证据等待窗）≠账本 TTL 300s（预留寿命）≠锁退避 10s，deadline 不能替代 TTL；对象未就绪不得写 lease 或可路由；进程提前退出立即留证不空等。
 - **切片顺序裁决：§3.2 一次性 commit 重排为 R4c-a 前置**（先重排 commit 时序再写 verifier，避免 lease 状态机二次返工）→ R4c-a → R4c-b。
 - 本切片不含生产回收行为；回收开工仍以双席设计票+CI/Mac 同头为门。
+
+### Mac 双票 8191254203+8191445106 两修（§3.2 小设计双席签核）
+
+- **①inspect 形状守卫加强**：根 JSON 必须 dict（clear+非对象负例）/NetworkSettings.Ports 必须 dict/目标 port 绑定必须 list 且逐项 dict+HostPort 非空数字串；缺/空=已定义失败关闭；六负例矩阵均 _block→pending_reclaim 409，不 AttributeError/TypeError、不泛异常兜底（RED 实证 :1114）。
+- **②§5 孤儿归类收紧**：无 lease 无 entry 有记录**不自动当 orphan**——三桶归类（同代完成记录=合法终态/同代恢复中=reclaiming 在不触碰/未核实且不在前两者=显式 orphan 默认保留）；§3 步骤 4 三态与 §5 同源同词汇。
+- **§3.2 Mac 补强四点**（共享单调 deadline 不在 ready 重置/持锁后双查 deadline+TTL 且 now==expires 拒/ready 同代终检后 commit 才发布可路由 entry+health/恰到期与 B 接管屏障负例）——纳入后续切片 RED→GREEN。
+- 验证：wiring+engine_manager 77p exit=0；全量 r31 见 pytest-full-r31.log。
+
+- **r31 一败点名归因（test-only 稳定化，随段）**：`test_metrics_api.py::DailySeriesEndpointTest::test_rows_bucket_by_local_day_and_gaps_filled`——「4 天前 30 分」戳距 days=5 窗最旧日边界仅 30 分钟，**每日 00:00–00:30 本地时运行即落窗外**（r30 00:30:xx 恰边界内过/r31 00:4x 落窗外败，非 R4b diff 面）；修=戳移 3.5 天前窗内中部（test-only 不触生产）。metrics 面 59p+16sub exit=0。
