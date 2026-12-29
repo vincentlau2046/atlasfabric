@@ -1,9 +1,11 @@
 # 本地推理 P1（0.1.70）RED-2：宿主事实统一投影（plan §3 P1 首句「汇聚
 # device.py 的宿主事实，部署建议、安装预检与工作台使用同一投影，保留旧 API
 # 字段」+ acceptance K02「同投影/理由的契约断言」）。
-# 现状缺陷：deploy_options 默认路径双探测（自带 _probe_nvidia 的 nvidia-smi -L
-# + device.host_profile 的画像查询各跑一次）——归一为单次 host_facts()。
-# 旧 API 字段全保留（deploy_options 输出键集 / /api/gpu profile 形不变）。
+# K02 单源：deploy_options 默认路径一次 host_facts() 取全（画像查询即探测，
+# 独立 nvidia-smi -L 退场）；分类在原 Linux 采集点保存（wrapper 原位记录
+# 概览结果），外层旧画像 state 语义保留；gpu_signal 四态
+# present/none/no_tool/unknown——none 与 no_tool 是**包选择信号，不证明
+# 物理无卡、不用于资源分配**（Task 3 硬约束：资源键只来自 ok 态实测 UUID）。
 import json
 import unittest
 from unittest import mock
@@ -32,9 +34,18 @@ def _linux_gpu_runner(argv, capture_output=True, text=True, timeout=None):
 
 
 def _linux_broken_runner(argv, capture_output=True, text=True, timeout=None):
-    """nvidia-smi 缺失/失败 → 画像降级 unknown（device.py 红线：不外抛）。"""
+    """探测失败（非零退出）→ 画像降级 unknown（device.py 红线：不外抛）。"""
     class _R:
         returncode = 1
+        stdout = ""
+    return _R()
+
+
+def _linux_broken_empty_ok_runner(argv, capture_output=True, text=True,
+                                  timeout=None):
+    """概览成功但空清单（rc=0、stdout 空）——确定性无卡事实源。"""
+    class _R:
+        returncode = 0
         stdout = ""
     return _R()
 
@@ -45,6 +56,7 @@ class HostFactsProjectionTest(unittest.TestCase):
                                       runner=_linux_gpu_runner)
         self.assertEqual(facts["profile"]["state"], "ok")
         self.assertTrue(facts["gpu_present"])
+        self.assertEqual(facts["gpu_signal"], "present")
         self.assertIsInstance(facts["gpu_reason"], str)
         self.assertTrue(facts["gpu_reason"])
 
@@ -57,17 +69,82 @@ class HostFactsProjectionTest(unittest.TestCase):
         self.assertFalse(facts["gpu_present"])
         self.assertTrue(facts["gpu_reason"])
 
-    def test_missing_binary_is_deterministic_absent_not_unknown(self):
-        """分列票 8175161257①：nvidia-smi 缺失=确定性无 NVIDIA（absent），
-        不得塌缩进 unknown——基线语义 none→linux-cpu 放行的前提。"""
+    def test_empty_overview_is_none_signal(self):
+        """汇总票①+F4 追补：概览成功+空清单=确定性无卡（none）——分类留
+        内部事实层，外层旧画像 state 语义保留（degraded）。"""
+        facts = device_mod.host_facts(platform="linux", machine="x86_64",
+                                      runner=_linux_broken_empty_ok_runner)
+        self.assertEqual(facts["profile"]["state"], "unknown")  # 旧语义保留
+        self.assertFalse(facts["gpu_present"])
+        self.assertEqual(facts["gpu_signal"], "none")           # 内部事实层
+
+    def test_cards_with_holders_failure_stays_present_not_no_tool(self):
+        """F4 追补：有卡后 holders 查询失败——不得误分类 no_tool 放行 CPU
+        （分类只看概览；外层 degraded 旧语义）。"""
+        calls = {"holders": 0}
+
+        def runner(argv, capture_output=True, text=True, timeout=None):
+            joined = " ".join(argv)
+            if "--query-gpu" in joined:
+                class _R:
+                    returncode = 0
+                    stdout = "NVIDIA Synth, 1, 2, 0\n"
+                return _R()
+            if "--query-compute-apps" in joined:
+                calls["holders"] += 1
+                raise FileNotFoundError("holders 消失（合成）")
+            class _R:
+                returncode = 1
+                stdout = ""
+            return _R()
+
+        facts = device_mod.host_facts(platform="linux", machine="x86_64",
+                                      runner=runner)
+        self.assertEqual(calls["holders"], 1)
+        self.assertEqual(facts["gpu_signal"], "present")   # 不误判 no_tool
+        self.assertEqual(facts["profile"]["state"], "unknown")  # 外层旧语义
+
+    def test_linux_degraded_single_probe(self):
+        """汇总票①：取消降级二次 -L——失败路径 runner 恰调用一次
+        （分类在原采集点保存，非追加探测）。"""
+        calls = {"n": 0}
+
+        def counting(argv, capture_output=True, text=True, timeout=None):
+            calls["n"] += 1
+            return _linux_broken_runner(argv, capture_output=capture_output,
+                                        text=text, timeout=timeout)
+
+        device_mod.host_facts(platform="linux", machine="x86_64",
+                              runner=counting)
+        self.assertEqual(calls["n"], 1)
+
+    def test_darwin_failure_zero_nvidia_calls_and_unknown(self):
+        """汇总票①：Darwin 失败零 nvidia-smi 调用（no_tool 不适用——
+        平台本无该工具），信号=unknown。"""
+        calls = {"nvidia": 0}
+
+        def darwin_runner(argv, capture_output=True, text=True, timeout=None):
+            if argv and argv[0] == "nvidia-smi":
+                calls["nvidia"] += 1
+            raise RuntimeError("sysctl 失败（合成）")
+
+        facts = device_mod.host_facts(platform="darwin", machine="arm64",
+                                      runner=darwin_runner)
+        self.assertEqual(calls["nvidia"], 0)
+        self.assertEqual(facts["gpu_signal"], "unknown")
+
+    def test_missing_binary_is_no_tool_not_unknown(self):
+        """分列票 8175161257①+F4 语义警示：nvidia-smi 缺失（含 PATH 不含）
+        → no_tool（按无工具链处理）——不得塌缩进 unknown；**不证明物理
+        无卡**，仅作包选择信号（基线 none→linux-cpu 放行）。"""
         def no_binary(argv, capture_output=True, text=True, timeout=None):
             raise FileNotFoundError("nvidia-smi")
         facts = device_mod.host_facts(platform="linux", machine="x86_64",
                                       runner=no_binary)
         self.assertEqual(facts["profile"]["state"], "unknown")
         self.assertFalse(facts["gpu_present"])
-        self.assertEqual(facts["gpu_signal"], "absent")
-        self.assertIn("缺失", facts["gpu_reason"])
+        self.assertEqual(facts["gpu_signal"], "no_tool")
+        self.assertIn("不证明物理无卡", facts["gpu_reason"])
 
     def test_probe_failure_stays_unknown(self):
         """分列票①：探测失败（非缺失）→ unknown——unknown 仅留探测失败。"""
@@ -116,7 +193,7 @@ class HostFactsProjectionTest(unittest.TestCase):
 
 class DeployOptionsSingleProbeTest(unittest.TestCase):
     """K02 核心：默认路径单一探测——host_facts() 一次取全（画像查询），
-    _probe_nvidia 的独立 nvidia-smi -L 退场；旧字段与注入参数全保留。"""
+    _probe_nvidia 的独立 nvidia-smi -L 退场；旧字段语义保留。"""
 
     def test_default_path_probes_once_via_profile(self):
         calls = {"profile": 0}
@@ -162,15 +239,10 @@ class DeployOptionsSingleProbeTest(unittest.TestCase):
                           "deployment_modes", "platform_note"})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class HostFactsHttpTest(unittest.TestCase):
-    """K02 HTTP 面（F4 复核追补）：部署选项与工作台 gpu 面同源且理由一致；
-    服务端真值（跨平台浏览器无客户端平台入参，仍显示网关宿主）；无 GPU/
-    探测失败时旧输出契约不变。环境自洽断言（CI 无 GPU 与本机有 GPU 均成立），
-    不夹带真实环境值。"""
+    """K02 HTTP 面（Mac 票 8175788371 修订）：Linux 场景显式固定服务端
+    OS/架构+画像（in-process 网关 patch 可达，任一宿主可复跑）；另留
+    **不依赖 mock 自证**的宿主真值一致性断言。"""
 
     def setUp(self):
         from tests._harness import GatewayFixture
@@ -186,36 +258,96 @@ class HostFactsHttpTest(unittest.TestCase):
         with urllib.request.urlopen(f"{self.base}{path}", timeout=10) as r:
             return r.status, json.loads(r.read())
 
-    def test_cross_surface_same_source_and_reason(self):
-        import platform as _platform
-        host = {"source": "nvidia-smi", "state": "ok",
-                "gpus": [{"name": "NVIDIA Synthetic-Test-GPU", "used_mb": 1,
-                          "total_mb": 2, "util_pct": 3}],
-                "external_hint": False}
-        # 单一 patch 覆盖两消费面（device 模块单例——同源的结构性保证）
+    _GPU_HOST = {"source": "nvidia-smi", "state": "ok",
+                 "gpus": [{"name": "NVIDIA Synthetic-Test-GPU", "used_mb": 1,
+                           "total_mb": 2, "util_pct": 3}],
+                 "external_hint": False}
+
+    def test_linux_scenario_pinned_end_to_end(self):
+        """Linux 场景固定：服务端 OS/架构（platform patch）+画像（单 patch
+        覆盖 /api/gpu 与 deploy options 两消费面）——任一宿主可复跑。"""
         with mock.patch("atlasfabric_gateway.device.host_profile",
-                        return_value=host):
+                        return_value=self._GPU_HOST), \
+             mock.patch("platform.system", return_value="Linux"), \
+             mock.patch("platform.machine", return_value="x86_64"):
             code, gpu = self._call("/api/gpu")
             code2, opts = self._call("/admin/deploy/options")
         self.assertEqual(code, 200)
         self.assertEqual(code2, 200)
-        self.assertEqual(gpu["host"], host)              # 工作台面：同一画像
-        self.assertTrue(opts["platform"]["nvidia"])      # 部署面：同源 GPU 结论
-        self.assertIn("检测到 NVIDIA GPU", opts["platform_note"])  # 理由一致
-        # 服务端真值：平台字段来自网关宿主（无客户端平台入参——跨平台浏览器
-        # 访问 Linux 网关仍显示 Linux 宿主）
-        self.assertEqual(opts["platform"]["os"],
-                         _platform.system().lower())
+        self.assertEqual(gpu["host"], self._GPU_HOST)     # 工作台面：同一画像
+        self.assertEqual(opts["platform"],
+                         {"os": "linux", "arch": "x86_64", "nvidia": True})
+        self.assertIn("检测到 NVIDIA GPU", opts["platform_note"])
 
-    def test_degraded_profile_keeps_old_contract(self):
+    def test_linux_degraded_keeps_old_contract(self):
         host = {"source": "nvidia-smi", "state": "unknown"}
         with mock.patch("atlasfabric_gateway.device.host_profile",
-                        return_value=host):
+                        return_value=host), \
+             mock.patch("platform.system", return_value="Linux"), \
+             mock.patch("platform.machine", return_value="x86_64"):
             code, gpu = self._call("/api/gpu")
             code2, opts = self._call("/admin/deploy/options")
-        self.assertEqual(gpu["host"], host)              # 降级原样透出
+        self.assertEqual(gpu["host"], host)
         self.assertFalse(opts["platform"]["nvidia"])
         self.assertIn("未检测到", opts["platform_note"])
         self.assertEqual(set(opts),
                          {"capabilities", "engines", "platform",
-                          "deployment_modes", "platform_note"})  # 旧键集不变
+                          "deployment_modes", "platform_note"})
+
+    def test_host_truth_without_mock(self):
+        """宿主真值（免 mock 自证）：平台=真宿主；nvidia 旗标 ⇔ 画像事实 ⇔
+        note 结论三面自洽（真实探测一次取全的结构性保证）。"""
+        import platform as _platform
+        code, gpu = self._call("/api/gpu")
+        code2, opts = self._call("/admin/deploy/options")
+        self.assertEqual(code, 200)
+        self.assertEqual(code2, 200)
+        self.assertEqual(opts["platform"]["os"],
+                         _platform.system().lower())
+        host = gpu.get("host") or {}
+        host_has_gpu = (host.get("state") == "ok"
+                        and bool(host.get("gpus")))
+        self.assertEqual(opts["platform"]["nvidia"], host_has_gpu)
+        if opts["platform"]["nvidia"]:
+            self.assertIn("检测到 NVIDIA", opts["platform_note"])
+        else:
+            self.assertNotIn("检测到 NVIDIA", opts["platform_note"])
+
+
+class DarwinScenarioTest(unittest.TestCase):
+    """独立 Darwin 场景（Mac 票 8175788371）：原生文案 + 降级零 NVIDIA 调用。"""
+
+    DARWIN_PROFILE = {"source": "sysctl+vm_stat", "state": "ok",
+                      "chip": "synth-chip",
+                      "mem_total_bytes": 16 * 1024 ** 3,
+                      "mem_used_bytes": 8 * 1024 ** 3,
+                      "inference_budget_bytes": 8 * 1024 ** 3}
+
+    def test_darwin_native_wording_and_budget(self):
+        o = deploy_wizard.deploy_options({}, os_name="darwin", arch="arm64",
+                                         host_profile=self.DARWIN_PROFILE)
+        self.assertIn("原生", o["platform_note"])
+        self.assertIn("统一内存可用推理预算 8 GB", o["platform_note"])
+        self.assertIn("CUDA", o["platform_note"])   # CUDA 形屏蔽说明
+        self.assertFalse(o["platform"]["nvidia"])
+
+    def test_darwin_degraded_zero_nvidia_calls(self):
+        calls = {"nvidia": 0}
+
+        def darwin_runner(argv, capture_output=True, text=True, timeout=None):
+            if argv and argv[0] == "nvidia-smi":
+                calls["nvidia"] += 1
+            raise RuntimeError("sysctl 失败（合成）")
+
+        facts = device_mod.host_facts(platform="darwin", machine="arm64",
+                                      runner=darwin_runner)
+        o = deploy_wizard.deploy_options({}, os_name="darwin", arch="arm64",
+                                         host_profile=facts["profile"])
+        self.assertEqual(calls["nvidia"], 0)        # 降级零 NVIDIA 调用
+        self.assertEqual(facts["gpu_signal"], "unknown")
+        self.assertFalse(o["platform"]["nvidia"])
+        self.assertIn("darwin 宿主", o["platform_note"])
+
+
+if __name__ == "__main__":
+    unittest.main()

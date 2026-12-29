@@ -81,3 +81,12 @@
 - ②test_block9_s5_catalog.py:243 漏迁点修复（has_nvidia=True→GPU 画像注入；属漏迁清单已认领，根因=迁移巡检以 grep has_nvidia 为界但未全量跑受影响套件——处置：推前本地全量 pytest 成为固定门）。
 - 全量网关 pytest（现树）：**2021 passed / 1 skipped，exit=0**（748s）。
 - 待验项维持：安装预检/工作台/跨端浏览器（验收窗口）。
+
+### 汇总票修复（8175594796 两阻塞 + Mac 8175788371 + F4 语义警示）
+
+- ①device.py 采集点修正：概览成功空清单恢复旧画像 state 语义（degraded，公开 API 不变）；分类改在**原 Linux 采集点**保存（wrapper 原位记录 --query-gpu 结果），取消降级二次 -L（失败路径恰一次探测）；Darwin 失败零 nvidia-smi 调用（no_tool 不适用，恒 unknown）。
+- ②gpu_signal 四态收口：**present**（ok+有卡，含有卡后 holders 失败——概览已定事实不误判 no_tool）/**none**（成功空清单——确定性无卡）/**no_tool**（工具缺失含 PATH——包选择信号，不证明物理无卡）/**unknown**（非零/超时/解析失败——409 面）。none 与 no_tool 均保持 CPU 包兼容且**不得作为资源回收依据**（Task 3 硬约束扩充）。
+- ③真实调用链对照：detect_platform→admit（缺二进制→linux-cpu→CPU 包 allowed；unknown→platform_unverified 拒绝）入测试；Linux 降级单探测负例（调用数==1）+Darwin 零 NVIDIA 调用负例入测试。
+- ④Mac 票：HostFactsHttpTest 修订——Linux 场景显式固定服务端 OS/架构+画像（platform patch，任一宿主可复跑）；独立 Darwin 场景（原生文案+统一内存预算+降级零 NVIDIA 调用）；**免 mock 自证宿主真值断言**（平台=真宿主、旗标⇔画像⇔note 三面自洽）。
+- ⑤F4 语义警示落地：信号值 absent→**no_tool**；文案「按无 NVIDIA 工具链处理（不证明物理无卡；不用于资源分配）」；越权核查=零（host_leases 零引用）。
+- 七文件分列退出码全 0（host_leases 31/host_facts 18/deploy_wizard 21/deploy_wizard_http 6/device 16+2sub/packs 48/packs_http 24）；**全量网关 pytest 2030 passed/1 skipped exit=0**（731s）。待验项维持：安装预检/工作台/跨端浏览器（验收窗口）。

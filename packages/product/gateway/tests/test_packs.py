@@ -384,16 +384,53 @@ class DetectPlatformTest(unittest.TestCase):
                          "unknown")
 
     def test_missing_binary_is_none_not_unknown(self):
-        """分列票①：命令缺失=驱动确定无 NVIDIA→"none"（基线语义恢复；
-        塌缩成 unknown 曾使 linux-cpu 包从放行变 409 platform_unverified）。"""
+        """分列票①+F4 语义警示：工具缺失→"none"（基线语义恢复——塌缩成
+        unknown 曾使 linux-cpu 包 409；包选择信号，非硬件缺席证明）。"""
         from unittest.mock import patch as _patch
         with _patch("atlasfabric_gateway.device.host_facts",
                     return_value={"profile": {"source": "nvidia-smi",
                                               "state": "unknown"},
                                   "gpu_present": False,
-                                  "gpu_signal": "absent",
+                                  "gpu_signal": "no_tool",
                                   "gpu_reason": "nvidia-smi 缺失"}):
             self.assertEqual(packs._nvidia_state(), "none")
+
+    def test_empty_overview_maps_to_none(self):
+        """汇总票①：成功空清单（none 信号）→ CPU 包兼容（同 no_tool）。"""
+        from unittest.mock import patch as _patch
+        with _patch("atlasfabric_gateway.device.host_facts",
+                    return_value={"profile": {"source": "nvidia-smi",
+                                              "state": "ok", "gpus": [],
+                                              "external_hint": False},
+                                  "gpu_present": False,
+                                  "gpu_signal": "none",
+                                  "gpu_reason": "概览成功空清单"}):
+            self.assertEqual(packs._nvidia_state(), "none")
+
+    def test_detect_platform_to_admit_cpu_pack_chain(self):
+        """汇总票①真实调用链对照：detect_platform→admit——缺二进制
+        （linux-cpu）→ CPU 包 allowed；unknown → platform_unverified 拒绝。
+        （manifest 沿用 DetectPlatformTest 合成形。）"""
+        from unittest.mock import patch as _patch
+        manifest = {"capability": "llm", "platforms": ["linux-cpu"],
+                    "resources": {"peak_memory_mb": 1024},
+                    "model": {"parameter_count_b": 1}}
+        policy = {"max_model_parameters_b": 32,
+                  "system_reserved_memory_mb": 8192}
+        with _patch("atlasfabric_gateway.packs._nvidia_state",
+                    return_value="none"):
+            plat = packs.detect_platform(os_name="linux", arch="x86_64")
+        verdict = packs.admit(manifest, policy, disk_free_mb=10 ** 6,
+                              platform=plat, total_memory_mb=16384)
+        self.assertTrue(verdict["allowed"], verdict)
+        with _patch("atlasfabric_gateway.packs._nvidia_state",
+                    return_value="unknown"):
+            plat = packs.detect_platform(os_name="linux", arch="x86_64")
+        verdict = packs.admit(manifest, policy, disk_free_mb=10 ** 6,
+                              platform=plat, total_memory_mb=16384)
+        self.assertFalse(verdict["allowed"])
+        self.assertEqual(verdict["decision"]["reason"],
+                         "platform_unverified")
 
     def test_detect_platform_cpu_only_allowed_when_binary_missing(self):
         """CPU-only 放行负例：缺二进制宿主 detect_platform=linux-cpu
