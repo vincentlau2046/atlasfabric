@@ -54,3 +54,15 @@
 - ③start_time 严格化：负数/非有限/畸形/布尔全拒，不晋升。
 - Mac 票四建议处置：③replace 前 flush+fsync **随修**；④holder 白名单（pid/start_time 外键不入账本）**随修**；①PID 上限跨平台差异 **台账标注**（Linux pid_max 定界；darwin 超界 PID 经探测自然落 exited/unknown——fail-safe 不误放行，平台化收敛归后段）；②跨根期限时钟域 **台账标注**（expires_at=宿主本机 wall clock，同机同用户共享时钟域无跨机比较；单调域仅锁退避；跨机仲裁归后段另审）。
 - 测试 22→27 例全绿（12 RED→GREEN；键缺失/null 行区分实测修漏）。真实身份与交错归后段（RED-3/4），未接发射路径。
+
+### RED-2 K02 证据矩阵（F4 追补：预检/工作台消费链核实+页面回归）
+
+**消费链核实**（已核源码）：LocalWorkbench ← `/admin/deploy/options`（platform_note 逐字渲染 testid=platform-note + native_packs 安装条目平台过滤=安装预检面）← deploy_options ← device.host_facts ← host_profile——单一事实源在网关侧闭合（工作台不直接消费 /api/gpu；gpu 面供状态页，同出一画像机制）。真实引擎资产接入（M01 登记条目/模板）留 P2。
+
+**已跑证据**：
+- 网关单测（test_host_facts.py 8/8）：单探测计数+结构探针（_probe_nvidia 退场）、同投影/理由一致、注入画像旗标同源派生、旧键集保留。
+- 网关 HTTP（同文件 2 例）：/api/gpu 与 /admin/deploy/options 同一 host_profile patch 下同源、服务端平台真值（无客户端平台入参）、降级旧契约（键集）不变。
+- 控制台页面（LocalWorkbench.test.tsx 15→17/17）：降级理由逐字渲染+安装预检旧契约（本机兼容集原样、darwin 条目默认隐藏）+零配置写（纯渲染零 PUT/POST）；服务端宿主真值过滤。
+- 回归：test_device/test_deploy_wizard_http/全 LocalWorkbench 套件 + typecheck/lint 干净。
+
+**跨端浏览器验收安排**（K02「经另一平台浏览器访问仍展示网关宿主」）：真双端浏览器走验收窗口执行——Mac 浏览器访问 Linux 网关（本机 9200 或隔离根实例）核对部署建议/工作台显示 Linux 宿主事实（服务端真值已由 HTTP 断言钉死语义，浏览器实测核 UI 呈现）；安排随 M/L 真机验收段（对应端执行、双端回执），P1 代码面已完成其可前置部分。
