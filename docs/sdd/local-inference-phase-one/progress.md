@@ -350,3 +350,8 @@
 - **⑤池快照准入同源（Mac ④/整体层小注③）**：pools_http._engine_runtime_states 快照组装处加 admission 同步——owned ∧ ¬admission_ready → health=None（候选/预览即时 not-ready，不等下一采集拍；发前闸与展示同源）。负例=账本行转 pending_verify（下一拍未到）时池快照 health=None。
 - _wait_ready 负预算面经上轮 probe 前窗尽 break 已闭合——本轮测试留作回归保护（绿灯）。
 - 验证：wiring 93p+launch_txn 32p+host_facts 12p+十套件 319p+2sub exit=0；全量 r38 见 pytest-full-r38.log。
+
+### a6c3d75 补充小注③（整体层 8198579476 + F4 同票确认）
+
+- **packs 孤儿卸载收敛受管守卫前置**：converge_orphan_uninstalls 原 `is_managed_object` 仅在 `es is not None` 分支内调用——es=None（声明被外部移除）但实例记录/租约在的受管对象落 removed（进程/租约仍在），绕过 R4b 停止条件票统一 pending_reclaim；修=判定前置到 es 分支之前，受管对象无论声明在否一律 failed/pending_reclaim 保留（声明/账本/租约/实例记录原件）。负例=es=None+实例记录在→converged to failed+status=failed+error=PENDING_RECLAIM_CODE+记录保留。
+- 验证：block5 25p+wiring 93p+launch_txn 32p+engine_manager+packs 203p exit=0；全量 r39 见 pytest-full-r39.log。

@@ -280,16 +280,19 @@ def converge_orphan_uninstalls(root: Path, mgr) -> list[str]:
                 continue
             snap = rec.get("engine_spec")
             es = engines.get(pid)
+            # 补充小注③（8198579476）：受管判定前置到 es 分支之前——
+            # es=None（声明被外部移除）但实例记录/租约在的受管对象同样
+            # 不经破坏性收敛（统一 pending_reclaim 保留，R4c 处置）
+            if mgr.is_managed_object(pid):
+                # R4b 停止条件票：受管对象不经旧卸载收敛破坏性路径——
+                # 声明/账本/租约保留（统一 pending_reclaim），R4c 处置
+                from .engines import PENDING_RECLAIM_CODE
+                plan.append((pid, rec, "failed", PENDING_RECLAIM_CODE))
+                continue
             if es is not None and es != snap:
                 plan.append((pid, rec, "failed", None))  # 声明保留（不 pop）
                 continue
             if es is not None:
-                if mgr.is_managed_object(pid):
-                    # R4b 停止条件票：受管对象不经旧卸载收敛破坏性路径——
-                    # 声明/账本/租约保留（统一 pending_reclaim），R4c 处置
-                    from .engines import PENDING_RECLAIM_CODE
-                    plan.append((pid, rec, "failed", PENDING_RECLAIM_CODE))
-                    continue
                 try:
                     mgr.stop(pid, es)  # 尽力停（仅 owned 生效）
                 except Exception:  # noqa: BLE001 — 已停/不存在均可收敛
