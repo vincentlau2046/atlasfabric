@@ -681,6 +681,26 @@ class LaunchWiringTest(unittest.TestCase):
         self.assertIsInstance(cm.exception.__cause__,
                               LaunchEvidenceUnknown)
 
+    def test_binding_conflict_case_insensitive_same_card(self):
+        # 8189978360②：用户 env 大写同卡 ≠ 绑定冲突（canonicalize 后
+        # value 全小写）——冲突判定 _same_uuid 同源；异卡仍拒
+        upper = "GPU-12345678-ABCD-EF01-2345-6789ABCDEF01"
+        s = spec(self.port, device={"uuid": GPU_A},
+                 launch={"argv": [sys.executable, STUB, str(self.port),
+                                  "healthy"],
+                         "env": {"CUDA_VISIBLE_DEVICES": upper}})
+        r = self.mgr.start("e1", s)
+        self.assertEqual(r["status"], "started")
+        # 异卡仍拒（casefold 不是放行）
+        port2 = fresh_port()
+        s_bad = spec(port2, device={"uuid": GPU_A},
+                     launch={"argv": [sys.executable, STUB, str(port2),
+                                      "healthy"],
+                             "env": {"CUDA_VISIBLE_DEVICES":
+                                     "GPU-FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"}})
+        with self.assertRaises(StartFailed):
+            self.mgr.start("e2", s_bad)
+
     def test_stop_managed_refused_preserves_all(self):
         # ⑦受管对象旧 stop 阻断：声明/账本/租约保留（统一 pending_reclaim）
         s = spec(self.port, device={"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"})
@@ -1119,6 +1139,87 @@ class DockerManagedTest(unittest.TestCase):
         self.assertFalse(any(c[1] == "rm" for c in mgr._runner.calls))
         self.assertIsNotNone(host_leases.lookup(self.lease_dir,
                                                 f"gpu:{GPU_A}"))
+
+    def test_docker_inspect_nested_shape_blocks(self):
+        # 8189978360①：inspect 嵌套证据（State/Config/HostConfig/
+        # NetworkSettings/DeviceRequests 条目）非 dict → 形状先校验走
+        # _block（pending_reclaim 409），不抛 AttributeError 逃逸兜底
+        for i, field in enumerate(("State", "Config", "HostConfig",
+                                   "NetworkSettings")):
+            eid = f"e_shape{i}"
+            # 独立场景：清上一迭代遗留的"运行容器"态（FakeDocker 共享 state）
+            self.state["running"] = False
+            self.state["labels"] = {}
+            runner = self.runner()
+            orig = runner.script
+
+            def script(argv, _f=field, _orig=orig):
+                out = _orig(argv)
+                if isinstance(out, tuple) and out[0] == 0 and \
+                        argv[1] == "inspect" and \
+                        argv[argv.index("--format") + 1] == "{{json .}}":
+                    import json as _json
+                    data = _json.loads(out[1])
+                    data[_f] = "not-a-dict"
+                    return (0, _json.dumps(data), "")
+                return out
+
+            runner.script = script
+            # 独立租约域：前迭代失败留 pending_verify 行会占住同键
+            mgr = self.make_mgr(lease_state_dir=str(
+                self.root / f"lease-state-{i}"))
+            mgr._runner = runner
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.start(eid, self.dspec(device={"uuid": GPU_A}))
+            self.assertEqual(cm.exception.code, "pending_reclaim")
+            self.assertIn("形状", str(cm.exception))
+        # DeviceRequests 条目非 dict 同面
+        runner = self.runner()
+        orig = runner.script
+
+        def script2(argv, _orig=orig):
+            out = _orig(argv)
+            if isinstance(out, tuple) and out[0] == 0 and argv[1] == "inspect" \
+                    and argv[argv.index("--format") + 1] == "{{json .}}":
+                import json as _json
+                data = _json.loads(out[1])
+                data["HostConfig"]["DeviceRequests"] = ["not-a-dict"]
+                return (0, _json.dumps(data), "")
+            return out
+
+        self.state["running"] = False
+        self.state["labels"] = {}
+        runner.script = script2
+        mgr = self.make_mgr(lease_state_dir=str(self.root / "lease-state-dr"))
+        mgr._runner = runner
+        with self.assertRaises(EngineOpError) as cm:
+            mgr.start("e_dr", self.dspec(device={"uuid": GPU_A}))
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        # 8190175564④：DeviceIDs 非 list / 空串项 → 形状拒（迭代前守卫）
+        for bad_ids in ("GPU-12345678-abcd-ef01-2345-6789abcdef01",
+                        ["GPU-12345678-abcd-ef01-2345-6789abcdef01", ""],
+                        [42]):
+            self.state["running"] = False
+            self.state["labels"] = {}
+
+            def script3(argv, _ids=bad_ids, _orig=orig):
+                out = _orig(argv)
+                if isinstance(out, tuple) and out[0] == 0 and argv[1] == "inspect" \
+                        and argv[argv.index("--format") + 1] == "{{json .}}":
+                    import json as _json
+                    data = _json.loads(out[1])
+                    data["HostConfig"]["DeviceRequests"] = [
+                        {"DeviceIDs": _ids}]
+                    return (0, _json.dumps(data), "")
+                return out
+
+            runner.script = script3
+            mgr = self.make_mgr(lease_state_dir=str(
+                self.root / f"lease-state-dr-{bad_ids}"))
+            mgr._runner = runner
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.start("e_dr2", self.dspec(device={"uuid": GPU_A}))
+            self.assertEqual(cm.exception.code, "pending_reclaim")
 
     def test_docker_managed_ready_failure_preserves_all(self):
         # ⑥就绪失败：不 rm/不清账/不删租约——容器/声明/账本/租约全保留

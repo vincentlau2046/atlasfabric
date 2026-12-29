@@ -818,7 +818,10 @@ class EngineManager:
         value = device_contract.selector_value(key)
         user_env = dict((spec.get("launch") or {}).get("env") or {})
         if "CUDA_VISIBLE_DEVICES" in user_env \
-                and user_env["CUDA_VISIBLE_DEVICES"] != value:
+                and not device_contract._same_uuid(
+                    user_env["CUDA_VISIBLE_DEVICES"], value):
+            # 8189978360②：冲突判定与 binding_verdict 同源（casefold）——
+            # 用户 env 大写同卡=同义不冲突（canonical 载体覆盖）；异卡仍拒
             # 绑定冲突：拒绝静默覆盖（用户显式 env 与声明设备不一致）——
             # 配置级拒绝，先于占用探针
             raise StartFailed(
@@ -1070,6 +1073,11 @@ class EngineManager:
             except Exception as exc:  # noqa: BLE001 — inspect 异常=创建未知
                 # 原始诊断保留（R4b 票⑧：不以工厂函数当异常类掩蔽）
                 raise _block(f"inspect 异常：{exc}") from exc
+            # 8189978360①：嵌套证据形状先校验——非 dict 走 _block，
+            # 不让 .get 链 AttributeError 逃逸 pending_reclaim 兜底
+            for _f in ("State", "Config", "HostConfig", "NetworkSettings"):
+                if not isinstance(data.get(_f), dict):
+                    raise _block(f"inspect 嵌套形状畸形（{_f} 非对象）")
             if data.get("Id") != cid_out:
                 raise _block("inspect Id 与 run stdout 不一致")
             if not data.get("State", {}).get("Running"):
@@ -1087,8 +1095,18 @@ class EngineManager:
                 raise _block("容器标签/端口与预留身份不一致")
             # 设备绑定权威证据：DeviceRequests 与目标 UUID 唯一对应
             requests = data.get("HostConfig", {}).get("DeviceRequests") or []
-            dev_ids = [d for req in requests
-                       for d in (req.get("DeviceIDs") or [])]
+            if not isinstance(requests, list) or any(
+                    not isinstance(r, dict) for r in requests):
+                raise _block("inspect 嵌套形状畸形（DeviceRequests 条目）")
+            for req in requests:
+                ids = req.get("DeviceIDs")
+                # 8190175564④：DeviceIDs 本身 list 且各项非空字符串——
+                # 非 list/非 str/空串走 _block（迭代前形状守卫）
+                if not isinstance(ids, list) or any(
+                        not isinstance(d, str) or not d.strip()
+                        for d in ids):
+                    raise _block("inspect 嵌套形状畸形（DeviceIDs 形）")
+            dev_ids = [d for req in requests for d in req["DeviceIDs"]]
             if len(dev_ids) != 1 or not device_contract._same_uuid(
                     dev_ids[0], value):
                 raise _block("DeviceRequests 与目标 UUID 非唯一对应")
