@@ -9,7 +9,6 @@
 # ③holder 双核=PID+系统启动时间（复用→unknown；缺省 PID-only 不构成完整证据）；
 # ④容器身份=ID+受管标签（实例/运行代）+端口，缺任一/mismatch → unknown；
 # ⑤回收=旧实例退出与资源可用**两独立证据同时成立**（单探针不足）；
-# ⑥生产缺省路径禁回收（注入 exited 也不删行；测试 seam=显式 allow_reclaim）。
 import os
 import unittest
 from unittest import mock
@@ -740,27 +739,6 @@ class ReclaimVerdictTest(_Base):
                          "match")
         self.assertEqual(dc.reclaim_identity_verdict(
             proc, cont), "unknown")                       # 跨形键集拒
-
-    def test_production_default_never_reclaims_even_injected_exited(self):
-        # 生产禁注入 exited：allow_reclaim 缺省 False——即便上游证据齐备也
-        # 不删行（R4b 过渡闸形不变；完整 verifier 生产接线归 R4c-b）
-        r = dc.default_reclaim_guard("exited", "available")
-        self.assertEqual(r["decision"], "unknown")
-        self.assertEqual(r["reason"], "production_verifier_incomplete")
-
-
-class ProductionDefaultGuardTest(_Base):
-    def test_production_default_never_reclaims_even_injected_exited(self):
-        # 生产禁注入 exited：allow_reclaim 缺省 False——即便上游证据齐备也
-        # 不删行（完整 verifier 就位前生产 reconcile 只许 unknown/保留阻断）
-        r = dc.default_reclaim_guard("exited", "available")
-        self.assertEqual(r["decision"], "unknown")
-        self.assertEqual(r["reason"], "production_verifier_incomplete")
-
-    def test_explicit_seam_allows_composition_for_tests(self):
-        r = dc.default_reclaim_guard("exited", "available", allow_reclaim=True)
-        self.assertEqual(r["decision"], "reclaimed")
-
 
 if __name__ == "__main__":
     unittest.main()

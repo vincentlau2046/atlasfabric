@@ -17,8 +17,6 @@ verifier+旧入口归一按段送审）。
   缺任一/mismatch → unknown（容器孤儿零信任）。
 ⑤回收=旧实例退出与资源可用**两独立证据同时成立**（资源可用须 ≥2 独立探针
   一致；端口 free/无 compute/gpu_signal none 单独均不证明空闲）。
-⑥生产缺省路径禁回收（default_reclaim_guard：allow_reclaim 缺省 False，
-  注入 exited 也不删行；测试 seam=显式 allow_reclaim=True）。
 
 本模块纯标准库；探针 runner/exists/stat_reader 全注入（生产接线在
 R4b/R4c；缺省实现仅 Linux /proc 形，非 Linux 落 unknown 不猜测）。
@@ -89,8 +87,7 @@ def _same_uuid(a, b) -> bool:
 __all__ = ["UNIFIED_MEMORY_DOMAIN", "is_valid_device_uuid", "canonicalize_device_uuid", "spec_device_key", "selector_value", "binding_verdict",
            "binding_in_launch", "external_occupancy_verdict", "stat_start_time",
            "holder_verdict", "container_verdict", "resource_available_verdict",
-           "reclaim_verdict", "reclaim_identity_verdict",
-           "default_reclaim_guard"]
+           "reclaim_verdict", "reclaim_identity_verdict"]
 
 
 def spec_device_key(spec, *, runner=None, platform=None) -> dict:
@@ -555,16 +552,4 @@ def reclaim_verdict(*, holder, resource, identity) -> dict:
     return {"verdict": "reclaimable", "reasons": []}
 
 
-def default_reclaim_guard(instance_verdict, resource_verdict, *,
-                          allow_reclaim=False) -> dict:
-    """生产缺省回收闸（边界⑥）：allow_reclaim 缺省 False——完整 verifier
-    （双核+容器身份+独立资源证据，R4c）就位前生产 reconcile 只许
-    unknown/保留阻断，注入 exited 也不删行；测试 seam=显式 allow_reclaim。"""
-    if not allow_reclaim:
-        return {"decision": "unknown",
-                "reason": "production_verifier_incomplete"}
-    if instance_verdict == "exited" and resource_verdict == "available":
-        return {"decision": "reclaimed", "reason": "exit_and_resource_free"}
-    return {"decision": "unknown",
-            "reason": f"instance={instance_verdict!r},"
-                      f"resource={resource_verdict!r}"}
+

@@ -69,6 +69,10 @@ jobs:
         run: |
           python3 -m pip install --user "pytest>=9,<10" "openai==3.66.0" "anthropic==2.19.0"
           python3 -m pytest tests -q
+      # R4c-b 静态门（设计 §3）：生产模块 allow_reclaim 零字面（可执行与
+      # 注释均不留——verifier 通过路径是唯一回收面，无 seam 旁路）
+      - name: allow-reclaim zero-literal gate
+        run: bash scripts/check-allow-reclaim.sh
       # 构建产物不在此上传/发布——dist 进 InferFabric 走 scripts/dist-sync.sh
       # （P0–P2 本地凭证；P3+ 演进 InferFabric 侧 repository_dispatch，§5.2）。
 

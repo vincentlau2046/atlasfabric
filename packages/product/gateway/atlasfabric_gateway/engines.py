@@ -2258,9 +2258,8 @@ class EngineManager:
             return [f"docker_unavailable: {eid} (reconcile skipped)"]
         entry = self.store.read()["engines"].get(eid)
         if self.is_managed_object(eid, entry):
-            # R4b 停止条件票+补充票②：统一判定（device_key 在而记录缺失/
-            # 记录损坏同阻断）——不经旧 reconcile 孤儿收编/清账，R4c 处置
-            return [f"managed_deferred: {eid} (pending_reclaim——声明/账本/租约保留，R4c 处置)"]
+            # R4c-b：受管 docker 面走统一回收面（恢复/收口/defer 维持）
+            return self._managed_reclaim_reconcile(eid, spec, entry)
         if running:
             if entry and entry.get("container_id"):
                 return [f"confirmed: {eid} "
