@@ -482,3 +482,7 @@
 - **⑤A handler 受管失败不吞**：engine_handlers uninstall stop 失败——pending_reclaim 或 is_managed_object=True→按 exc.http/code 显式回执（502 形负例）、包保持 removing 恢复态、声明保留；非受管 legacy 尽力语义不变。**⑤B packs removed 摘声明**：managed 成功分支 engines.pop（CAS 写成功后才落 removed 不变）+action="uninstall" 传入（与正常 stop 保声明区分，收据 action 面同记）。
 - **⑥ reconcile 损坏收据**：_ReceiptUnusable→`managed_deferred receipt_unusable`（保留现场不归 orphan）；有效 JSON 非 dict 同判不可读（_read_reclaim_receipt 形状核）。小项：reconcile 定位后尽早核 row identity（记录 vs 行同代同身份）——异身份先 defer 零现场探针。
 - 验证：RED 15 负例（host_leases 5+wiring 9+packs_http 1）全数先红后绿；host_leases 46p+wiring 158p+packs_http 25p+block5 exit=0；全量 r51 见 pytest-full-r51.log；静态门 allow_reclaim 零字面 OK。
+- **CI 返修（Mac F4 同头定点）**：96f55c1 product-e2e/test-build 红——reconcile
+  完成段回执 f-string 表达式跨行（PEP 701，3.11 内嵌运行时 SyntaxError，
+  本机 3.13 不可见）。38383d9 修：owner/reason 局部变量化；全 gateway 模块
+  +tests 以仓内 3.11.18 py_compile 全数通过（新增本机门禁手段）。
