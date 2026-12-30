@@ -1105,6 +1105,20 @@ class EngineManager:
                 raise EngineOpError(
                     "受管对象 entry 身份/指纹漂移——信号前阻断零信号",
                     code=PENDING_RECLAIM_CODE, http=409)
+        # ⑥安全复核：本次声明规范化指纹**恒重算**（陈旧 entry 存量不得
+        # 替代现声明核验）——与记录面不一致=声明漂移，零信号零写
+        dev_res = device_contract.spec_device_key(spec)
+        spec_fp_now = launch_txn.canonical_fingerprint(
+            {**spec, "device": dev_res["normalized"]}) \
+            if dev_res.get("normalized") else None
+        if (not spec_fp_now
+                or spec_fp_now != rec.get("config_fingerprint")
+                or (isinstance(entry, dict) and entry
+                    and entry.get("spec_fp")
+                    and entry["spec_fp"] != spec_fp_now)):
+            raise EngineOpError(
+                "受管对象声明规范化指纹与记录/entry 不一致——零信号阻断不猜",
+                code=PENDING_RECLAIM_CODE, http=409)
         # CAS：reclaiming 标记（同代重入幂等；他代/并发=冲突零写）
         try:
             mr = host_leases.mark_reclaiming(
@@ -1367,16 +1381,23 @@ class EngineManager:
             or device_contract.selector_value(key)
         container_id = (entry or {}).get("container_id") \
             or rec.get("container_id")
-        # 配置指纹绑定（F4 巡检：entry 缺失面不豁免）——本次声明规范化
-        # 指纹（entry 面=发射时绑定；无 entry=按声明重解析）；缺证=None
-        # →入口按 identity_fingerprint_mismatch 拒绝保留租约
-        if entry and entry.get("spec_fp"):
-            spec_fp_now = entry["spec_fp"]
-        else:
-            dev_res = device_contract.spec_device_key(spec)
-            spec_fp_now = launch_txn.canonical_fingerprint(
-                {**spec, "device": dev_res["normalized"]}) \
-                if dev_res.get("normalized") else None
+        # ⑥安全复核（完成面）：持久形 docker 而声明非 docker=形态漂移
+        # 拒绝（exited holder 不得绕过容器形态核验）；声明指纹已在 stop
+        # 预检恒重算核过（漂移零信号），此处不再用 entry 存量替代
+        persisted_docker = bool((entry or {}).get("container_id")
+                                or rec.get("container_id"))
+        if persisted_docker and not is_docker:
+            return False
+        # 声明指纹恒重算（reconcile 直达完成面同核）：与记录/entry 双核
+        dev_res = device_contract.spec_device_key(spec)
+        spec_fp_now = launch_txn.canonical_fingerprint(
+            {**spec, "device": dev_res["normalized"]}) \
+            if dev_res.get("normalized") else None
+        if (not spec_fp_now
+                or spec_fp_now != rec.get("config_fingerprint")
+                or (entry and entry.get("spec_fp")
+                    and entry["spec_fp"] != spec_fp_now)):
+            return False
 
         def ledger_stage(final_receipt: dict) -> bool:
             try:

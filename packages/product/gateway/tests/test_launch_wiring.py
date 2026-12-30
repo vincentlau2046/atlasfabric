@@ -1718,6 +1718,27 @@ class LaunchWiringTest(unittest.TestCase):
                           / "e1.reclaim.json").read_text(encoding="utf-8"))
         self.assertEqual(fr.get("signal_owner"), orig_owner)
 
+    def test_r4cb_spec_fingerprint_drift_zero_signal(self):
+        # ⑥安全复核：本次声明规范化指纹恒重算——同端口漂移声明（env 变更）
+        # 与记录/entry 不一致→零信号零写（陈旧 entry 存量不得替代现声明）
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        self.mgr.start("e1", s)
+        kills = {"n": 0}
+        drifted = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        drifted = {**drifted, "launch": {**drifted["launch"],
+                                         "env": {"AF_DRIFT": "1"}}}
+        with mock.patch.object(self.mgr, "_kill_process_group",
+                               side_effect=lambda pid, grace=3:
+                               kills.__setitem__("n", kills["n"] + 1)):
+            with self.assertRaises(EngineOpError) as cm:
+                self.mgr.stop("e1", drifted)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertEqual(kills["n"], 0)               # 零信号
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["state"], "lease")       # 零写（无标记）
+        self.assertNotIn("reclaiming", row)
+
+
     def test_r4cb_cold_start_row_present_not_already_stopped(self):
         # ⑥（8211658691①）：最终删行落盘失败→冷启动（重建 EngineManager）
         # stop 见同代行=恢复优先，不得凭 reclaim_completed 报
@@ -2636,6 +2657,26 @@ class DockerManagedTest(unittest.TestCase):
         self.assertTrue(any("managed_deferred" in a for a in acts), acts)
         self.assertIsNotNone(host_leases.lookup(self.lease_dir,
                                                 f"gpu:{GPU_B}"))
+    def test_r4cb_reconcile_form_drift_refused(self):
+        # ⑥安全复核：持久形 docker 而声明 process=形态漂移——完成拒绝
+        #（exited holder 不得绕过容器形态核验）
+        runner = self.runner()
+        mgr = self.make_mgr()
+        mgr._runner = runner
+        s = self.dspec(device={"uuid": GPU_A}, ready_timeout=3)
+        r = mgr.start("e1", s)
+        self.assertEqual(r["status"], "started")
+        proc_spec = {**s}
+        proc_spec.pop("type")
+        proc_spec["launch"] = {"argv": ["x"]}
+        mgr.store.set_engine("e1", {**mgr.store.read()["engines"]["e1"],
+                                    "pid": os.getpid()})
+        acts = mgr.reconcile({"e1": proc_spec})["actions"]
+        self.assertTrue(any("recovering" in a or "managed_deferred" in a
+                            for a in acts), acts)
+        self.assertIsNotNone(host_leases.lookup(self.lease_dir,
+                                                f"gpu:{GPU_A}"))
+
 
     def test_r4cb_stale_mark_zero_side_effects(self):
         # ⑤（8210729022②）：事务归属失守（mark 并发改写）→**全链零副作用**
