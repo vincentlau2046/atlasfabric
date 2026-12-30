@@ -528,4 +528,6 @@
 - **②rm 退出码/文案不构成证据**：容器阶段删除 rm stderr 文案判定（container_rm_failed 的 No such object/No such container 差异分支移除）——rm 异常/非零退出一律不裁决，缺席证明只由事后 inspect 给出；rm 后 inspect 仍见同 CID/不可判定=container_still_there 保留租约。评审隔离假件复现的「命令文案差异→永久回收阻断」闭合。
 - **③Mac 票 8215284301 并入（测试侧）**：reconcile 四元组夹具 craft 的 spec_device_key 补 platform="linux"（与测试 EngineManager 同源；darwin 默认解析 normalized=None→指纹漂移）；A 缺 CID/B 合法/C 身份不符三对照保持；生产平台边界未动。
 - **④docker 形删行失败冷恢复正例（wiring）**：首次完成 rm 成功→最终租约落盘失败（confirmed 保留）→重建 manager 重入→原 CID 缺席→**零 rm**→账面/身份核照走→删行释放。对旧代码实证 RED（重发 rm 1!=0）；entry 级正例（confirmed+已移除+冷恢复、零 rm 调用+账面照走+删行）与两不可判定负例（②退场核 daemon 错误零副作用保留 / rm 后 inspect 不可判定 container_still_there）同轮入。
-- 验证：RED 先红（entry 级 cold_recovery 正例复现 container_rm_failed；wiring 级零 rm 1!=0）后绿；wiring+leases 190p；全量 r59 见 pytest-full-r59.log；3.11.18 py_compile 全过；allow_reclaim 零字面门 OK。R4c-c 暂停。
+- 验证：RED 先红（entry 级 cold_recovery 正例复现 container_rm_failed；wiring 级零 rm 1!=0）后绿；wiring+leases 190p；全量 r59 为 2312 passed、1 skipped、111 subtests，exit 0；3.11.18 py_compile 全过；allow_reclaim 零字面门 OK。
+- **R4c-b 段收口（仅 a394c0cb3f94712d4ef57ad7102691a1c03d923d）**：整体层票 8216453183（独立五套件 332 passed；Docker 定向 41 passed，与前者重叠）；Mac 交接面票 8216571968（Darwin 原样七套件 397 passed，exit 0）；同头 CI 四绿。Mac 为隔离账本及 Docker 假件验证，不是真容器或真机验收。双票仅覆盖本段；R4c-c 仅允许迁前审视及方案细化，Darwin 现场证据最低充分集待双席确认后才接线；真机、合入、发布及 P2 均未放行。
+- **R4c-c 审视草案**：`r4cc-review-draft.md`，基点 a394c0c，状态草案／阻塞接线。依 F4 与整体层预审意见逐项列 A01–A12，分开发射预算与回收释放，明确静态净上限非实时余量；独立释放证据来源、同代去重及旧行兼容／回退均待双席裁决，未获许可不得接线。草案提交不代表设计定稿。
