@@ -1544,9 +1544,10 @@ class EngineManager:
                          "ts": self._clock()},
                 clock=self._clock)
             if not cl.get("claimed"):
+                # 3.11 兼容（PEP 701 前跨行 f-string 表达式非法）：局部变量
+                claim_who = cl.get("owner") or cl.get("reason")
                 return [f"managed_deferred: {engine_id} "
-                        f"(信号领取未得（{cl.get('owner')
-                          or cl.get('reason')}）——零写零收口)"]
+                        f"(信号领取未得（{claim_who}）——零写零收口)"]
             receipt = cl["receipt"]
         if self._finish_reclaim_transaction(engine_id, key, rec, row,
                                             actor="reconcile",
