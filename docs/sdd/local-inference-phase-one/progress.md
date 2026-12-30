@@ -433,3 +433,21 @@
 - **UUID canonical 校验**：`is_valid_device_uuid` 先行——目标（resource_key 的 gpu:<uuid>）与观测行 uuid 均须 canonical 合法（`gpu:not-a-uuid`+同文观测两入口负例；`_safe_occupancy_rows` 观测行 uuid 非法→None→unknown）——_same_uuid 同文比较不构成合法设备证据。
 - **reader 夹具键统一**（Mac 8203271649 测试有效性）：reconcile prober 异常用例账键/observed 键统一合法 GPU 键——identity 不再保底短路，reason="reclaim_verifier_not_satisfied"+reasons 含 occupancy 不可观测断言有效。
 - 验证：launch_txn 63p+device_contract 58p+十套件 364p+2sub exit=0；全量 r47 见 pytest-full-r47.log。
+
+### 3062dc7 CI 门复跑证据（整体层 8203918596 语义项通过+CI 红归因）
+
+- **首跑实红归因**（F4 8203922400 独立归因一致）：35e 掩码账号清单首红→限流桩占 9193→36h 继发相撞；本头 diff 无 OAuth/tray/启动器（生产无 R4c-a 调用点），非本头产品缺陷面。
+- **同 SHA failed-job 重跑**（run 52640097602）：product-e2e **pass 1m32s**（35e 不复现）——四项全绿：af-mainline ✓ / impl-line-gate ✓ / product-e2e ✓ / test-build ✓ 13m14s。
+- 待整体层同头 CI 点核；R4c-b/c 不开。
+
+### R4c-a 段收口进展（整体层段票通过）
+
+- **整体层同头 CI 点核通过+段票更新为通过**（8203918596 更新，直核同 SHA 3062dc70 attempt2 completed/success 四项全绿，PR head 未变）——段可收束。
+- **待 Mac 同头票**；R4c-b/c 不自动开工，后续合入遵守最终 watcher 门。
+
+### R4c-b 旧入口归一接线（开工；F4 8204112146+整体层段票+CI/Mac 同头门齐）
+
+- **范围**（r4c-design.md §0/1/3/3.1/3.3/5/6，F4 令）：统一 `_managed_reclaim_face` 与同源 reader（engines 调用点传 self._stat_reader/self.occupancy_prober）；入口矩阵 stop/uninstall worker/converge_orphan_uninstalls/reconcile 进程+Docker/idle/sleep/wake/adopt（受管 adopt 恒拒零写零信号）。可恢复回收事务（§3.1）：CAS reclaiming→收据→账面→物理删租约最后；恢复每次重核四件（同代身份/实际退出双核/资源 ≥2 异源/同代 CAS），不凭收据推断，绝不重发信号；收据三态（未发/结果不明/已核退场）。正常 stop 保留实例记录与 device 声明；显式 orphan 独立可见路径三态；记录在+无 lease/entry 不自动 orphan。进程 identity 五键/容器四元组+DeviceRequests。红线：无绕过 verifier 删除原语；allow_reclaim=True 生产可执行+注释零字面（device_contract 注释清理）。测试矩阵：崩溃点/重入/新代接管/畸形账/读器异常/收据三态/信号零重复。
+- R4c-c/真实硬件/整版发布不开。ETA：~4h（现状盘点 15m+设计 20m+入口矩阵 TDD 90m+事务/恢复矩阵 60m+全量/CI 30m）；分段提交，约半程巡检。
+
+- **分段提交 1（事务原语）**：host_leases `mark_reclaiming`（CAS：state==lease/pending_* ∧ 行身份匹配才置 reclaiming={generation,actor,marked_at}；同代已标=重入幂等 already=True；他代标记/异身份/无行/活跃预留=LeaseConflict 零写）+ `release_reclaimed`（**四重绑定**：行身份+标记属本代+**verifier 结论收据在案**（attempt=="confirmed_exit" ∧ 收据同代）才物理删；任一不符零写零删——新代接管后旧代恢复不动新代账）。负例=无标记/无收据/陈旧标记/他代冲突/异身份；正例=标记幂等+confirmed 删行+新代可再预留。

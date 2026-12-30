@@ -642,3 +642,115 @@ class LateCommitPreservesHolderTest(_TmpDirTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReclaimTransactionTest(_TmpDirTestCase):
+    """R4c-b §3.1：CAS reclaiming 标记+verifier 通过路径删行原语（非绕过
+    ——身份/标记/收据三重绑定才删；同键并发/他代=零写）。"""
+
+    def _seed_lease(self, s, key="k"):
+        host_leases.reserve(s, root="/rA", resource_key=key,
+                            instance_id="i", port=1, generation=1,
+                            clock=lambda: 1000.0)
+        host_leases.commit(s, root="/rA", resource_key=key,
+                           instance_id="i", generation=1,
+                           holder={"pid": 4242, "start_time": 999.0},
+                           clock=lambda: 1000.0)
+
+    def test_mark_reclaiming_cas_idempotent(self):
+        s = self._tmp + "/lease"
+        self._seed_lease(s)
+        r = host_leases.mark_reclaiming(s, resource_key="k", root="/rA",
+                                        instance_id="i", generation=1,
+                                        actor="stop", clock=lambda: 1000.0)
+        self.assertTrue(r["marked"])
+        row = host_leases.lookup(s, "k")
+        self.assertEqual(row["reclaiming"]["generation"], 1)
+        self.assertEqual(row["reclaiming"]["actor"], "stop")
+        # 重入幂等（同代）
+        r = host_leases.mark_reclaiming(s, resource_key="k", root="/rA",
+                                        instance_id="i", generation=1,
+                                        actor="stop", clock=lambda: 1000.0)
+        self.assertTrue(r["marked"])
+        self.assertTrue(r.get("already"))
+
+    def test_mark_reclaiming_cross_generation_conflict(self):
+        # 他代标记=冲突零写；无行/异身份=拒绝
+        s = self._tmp + "/lease"
+        self._seed_lease(s)
+        with self.assertRaises(host_leases.LeaseConflict):
+            host_leases.mark_reclaiming(s, resource_key="k", root="/rA",
+                                        instance_id="i", generation=2,
+                                        actor="stop", clock=lambda: 1000.0)
+        with self.assertRaises(host_leases.LeaseConflict):
+            host_leases.mark_reclaiming(s, resource_key="k", root="/rB",
+                                        instance_id="i", generation=1,
+                                        actor="stop", clock=lambda: 1000.0)
+
+    def test_release_reclaimed_requires_mark_and_identity(self):
+        s = self._tmp + "/lease"
+        self._seed_lease(s)
+        # 无标记=零删
+        r = host_leases.release_reclaimed(s, resource_key="k", root="/rA",
+                                          instance_id="i", generation=1,
+                                          mark={"generation": 1,
+                                                "actor": "stop"},
+                                          receipt={"attempt": "sent",
+                                                   "instance_id": "i",
+                                                   "generation": 1},
+                                          clock=lambda: 1000.0)
+        self.assertFalse(r["released"])
+        self.assertIsNotNone(host_leases.lookup(s, "k"))
+        # 标记同代但无 confirmed 收据 → 零删（收据=verifier 结论绑定）
+        host_leases.mark_reclaiming(s, resource_key="k", root="/rA",
+                                    instance_id="i", generation=1,
+                                    actor="stop", clock=lambda: 1000.0)
+        r = host_leases.release_reclaimed(s, resource_key="k", root="/rA",
+                                          instance_id="i", generation=1,
+                                          mark={"generation": 1,
+                                                "actor": "stop"},
+                                          receipt={"attempt": "sent",
+                                                   "instance_id": "i",
+                                                   "generation": 1},
+                                          clock=lambda: 1000.0)
+        self.assertFalse(r["released"])
+        self.assertEqual(r["reason"], "receipt_not_confirmed")
+        # confirmed_exit 收据（verifier 结论在案）→ 删行
+        r = host_leases.release_reclaimed(s, resource_key="k", root="/rA",
+                                          instance_id="i", generation=1,
+                                          mark={"generation": 1,
+                                                "actor": "stop"},
+                                          receipt={"attempt":
+                                                   "confirmed_exit",
+                                                   "instance_id": "i",
+                                                   "generation": 1},
+                                          clock=lambda: 1000.0)
+        self.assertTrue(r["released"])
+        self.assertIsNone(host_leases.lookup(s, "k"))
+        # 新代可再预留（回收不改新代）
+        row = host_leases.reserve(s, root="/rA", resource_key="k",
+                                  instance_id="i", port=1, generation=2,
+                                  clock=lambda: 1000.0)
+        self.assertEqual(row["state"], "reserved")
+
+    def test_release_reclaimed_stale_mark_zero_write(self):
+        # 陈旧标记（他代）→ 零删（新代接管后旧代恢复不得动新代账）
+        s = self._tmp + "/lease"
+        self._seed_lease(s)
+        host_leases.mark_reclaiming(s, resource_key="k", root="/rA",
+                                    instance_id="i", generation=1,
+                                    actor="stop", clock=lambda: 1000.0)
+        # 新代接管：generation 提升（模拟 bump——直接改行代核标记失配）
+        leases = host_leases._load_leases(s)
+        leases["k"]["generation"] = 2
+        host_leases._save_leases(s, leases)
+        r = host_leases.release_reclaimed(s, resource_key="k", root="/rA",
+                                          instance_id="i", generation=1,
+                                          mark={"generation": 1,
+                                                "actor": "stop"},
+                                          receipt={"attempt": "sent",
+                                                   "instance_id": "i",
+                                                   "generation": 1},
+                                          clock=lambda: 1000.0)
+        self.assertFalse(r["released"])
+        self.assertIsNotNone(host_leases.lookup(s, "k"))
