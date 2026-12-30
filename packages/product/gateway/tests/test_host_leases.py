@@ -1026,3 +1026,56 @@ class ReceiptStateTransitionTest(_TmpDirTestCase):
         self.assertTrue(r["persisted"])
         self.assertEqual(
             host_leases.lookup(s2, "k")["reclaiming"]["signal_owner"], "o2")
+
+
+class ConfirmedImmutableTest(_TmpDirTestCase):
+    """R4c-b 返修④轮（整体层 8209308884①）：confirmed 不可回退——已核退场
+    恢复=纯收口不重领信号；claim_and_persist 不得把 confirmed 改回 sent 换
+    owner（verifier 结论不可被写入面降级）。"""
+
+    def _seed_lease(self, s, key="k"):
+        host_leases.reserve(s, root="/rA", resource_key=key,
+                            instance_id="i", port=1, generation=1,
+                            clock=lambda: 1000.0)
+        host_leases.commit(s, root="/rA", resource_key=key,
+                           instance_id="i", generation=1,
+                           holder={"pid": 4242, "start_time": 999.0},
+                           clock=lambda: 1000.0)
+
+    def test_claim_and_persist_refuses_confirmed_row(self):
+        s = self._tmp + "/lease"
+        self._seed_lease(s)
+        host_leases.mark_reclaiming(s, resource_key="k", root="/rA",
+                                    instance_id="i", generation=1,
+                                    actor="stop", clock=lambda: 1000.0)
+        host_leases.claim_and_persist(
+            s, resource_key="k", owner="o1", root="/rA", instance_id="i",
+            generation=1,
+            receipt={"instance_id": "i", "generation": 1, "action": "stop",
+                     "attempt": "sent"},
+            clock=lambda: 1000.0)
+        r = host_leases.persist_receipt(
+            s, resource_key="k",
+            receipt={"instance_id": "i", "generation": 1, "action": "stop",
+                     "attempt": "confirmed_exit", "signal_owner": "o1"},
+            clock=lambda: 1000.0)
+        self.assertTrue(r["persisted"])
+        # confirmed 行上 claim_and_persist 换 owner → 拒绝零写（不回退 sent）
+        r = host_leases.claim_and_persist(
+            s, resource_key="k", owner="o2", root="/rA", instance_id="i",
+            generation=1,
+            receipt={"instance_id": "i", "generation": 1, "action": "stop",
+                     "attempt": "sent"},
+            clock=lambda: 1000.0)
+        self.assertFalse(r["claimed"])
+        row = host_leases.lookup(s, "k")
+        self.assertEqual(row["reclaim_receipt"]["attempt"],
+                         "confirmed_exit")
+        self.assertEqual(row["reclaim_receipt"]["signal_owner"], "o1")
+        self.assertEqual(row["reclaiming"]["signal_owner"], "o1")
+        # release 仍可用原始 owner 链完成（confirmed 未被破坏）
+        rel = host_leases.release_reclaimed(
+            s, resource_key="k", root="/rA", instance_id="i",
+            generation=1, mark=dict(row["reclaiming"]),
+            clock=lambda: 1000.0)
+        self.assertTrue(rel["released"])

@@ -486,3 +486,11 @@
   完成段回执 f-string 表达式跨行（PEP 701，3.11 内嵌运行时 SyntaxError，
   本机 3.13 不可见）。38383d9 修：owner/reason 局部变量化；全 gateway 模块
   +tests 以仓内 3.11.18 py_compile 全数通过（新增本机门禁手段）。
+
+### R4c-b 返修④轮（整体层 8209308884 三组 + F4 同票/追加 8209367197）
+
+- **① verifier 绑定与 confirmed 不可回退**：claim_and_persist 在 confirmed 行上拒绝（already_confirmed 零写——verifier 结论不可被领取面降级/换 owner）；reconcile confirmed 行恢复=纯收口（不重领信号不重写收据，owner 链保持——spy 负例钉死）；sent 行恢复同不重领（只重核退场）。完成段 release 用 **claim/标记时捕获的 mark_held** 全等核（并发改写 mark → release 拒绝零删可恢复；intruder 负例）——完成时不重读最新 mark 充当持有标记。Ruling：账本层无法自证 GPU 退场——verifier 约束落在统一事务路径（唯一写入 confirmed 的代码段）+原语层迁移/owner 链/捕获 mark 三重结构绑定。
+- **② docker 退场 fail-closed**：_docker_inspect_running 形状严格（{}/Running:null=ProbeError 退场不可判定，不解释为 False）；新共享 _docker_exit_verdict（按完整 CID inspect 全载荷+State dict/Running 显式布尔+四元组身份核 require_running=False）——stop 退场核与 reconcile 同判据（stop 畸形/不符=409 保留租约；reconcile=defer）；stop guard 面期望身份链=entry→记录持久 cid、目标 uuid=声明→记录 resource_key 派生（index→已核 UUID 映射；entry 缺失恢复面负例+正例）。已核 CID **首检即入实例记录**（提交前创建容器的恢复定位；写失败=恢复 defer fail-closed；提交后富集幂等）——OwnershipBusy 提交写失败用例证记录含 cid+reconcile 按 cid 寻址。受管完成段移除**已核停机容器**（rm 按 cid，confirmed 持久后、entry 摘除前；rm 失败=可恢复；恢复面 confirmed+对象不存在=已核退场一致态 allow_missing）——正常 stop 后同名重启用例（固定 --name 不被残留顶死）。
+- **③ 资源证据严格**：port_owner 退出码严格（rc=0 解析/rc=1 确定无占用/rc≥2 工具失败 ProbeError——rc=2 空输出不得当空闲，单测钉死）；_normalized_occupancy 拒非 canonical uuid 行（整面按不可观测 None——非法行不得当「他卡」放行）；stop=409 保留租约/reconcile=recovering 保留行（两入口负例）。
+- **④（F4 追加 8209367197）**：直接卸载 es=None 仍受管——handler 前置 is_managed 分流走 managed_reclaim（持久身份恢复；证据不足=pending_reclaim 409 保留可恢复态，不报 removed）；es=None 隔离 HTTP 回归（reclaim spy=1+409+removing）。5A 用例迁移为 patch managed_reclaim（handler 受管面已直连统一回收面）。
+- 验证：RED 12 负例先红后绿（host_leases 1/wiring 10/packs_http 1）；全量 r53 见 pytest-full-r53.log；3.11.18 py_compile 全过；allow_reclaim 零字面门 OK。R4c-c 暂停。

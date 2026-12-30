@@ -38,7 +38,7 @@ from atlasfabric_gateway import engines
 from atlasfabric_gateway import host_leases, launch_txn
 from atlasfabric_gateway.engines import (EngineManager, EngineOpError,
                                          LaunchEvidenceUnknown, pid_alive,
-                                         StartFailed)
+                                         ProbeError, StartFailed)
 
 STUB = str(Path(__file__).parent / "_stub_engine.py")
 _HEX64 = "ab" * 32
@@ -1678,6 +1678,119 @@ class LaunchWiringTest(unittest.TestCase):
             self.assertFalse(any("orphan_record" in a for a in acts),
                              (payload, acts))
 
+    # ---- R4c-b 返修④轮（整体层 8209308884 三组 + F4 追加）----
+
+    def test_r4cb_reconcile_confirmed_row_completes_without_reclaim(self):
+        # ④1：已核退场恢复=纯收口——不重领信号不重写收据（claim_and_persist
+        # 不得在 confirmed 行上被调用；owner 链保持原样）
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        self.mgr.start("e1", s)
+        entry = self.mgr.store.read()["engines"]["e1"]
+        with mock.patch.object(
+                host_leases, "release_reclaimed",
+                side_effect=lambda *a, **kw:
+                {"released": False, "reason": "injected"}):
+            with self.assertRaises(EngineOpError):
+                self.mgr.stop("e1", s)                # confirmed 在、release 败
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        orig_owner = row["reclaim_receipt"]["signal_owner"]
+        self.assertEqual(row["reclaim_receipt"]["attempt"], "confirmed_exit")
+
+        def forbidden(*a, **kw):
+            raise AssertionError("confirmed 行恢复不得重领信号"
+                                 "（claim_and_persist 被调用）")
+
+        for _ in range(50):
+            if not pid_alive(entry["pid"]):
+                break
+            time.sleep(0.02)
+        for _ in range(50):
+            try:
+                os.waitpid(entry["pid"], os.WNOHANG)
+            except ChildProcessError:
+                break
+            time.sleep(0.02)
+        with mock.patch.object(host_leases, "claim_and_persist",
+                               side_effect=forbidden):
+            acts = self.mgr.reconcile({"e1": s})["actions"]
+        self.assertTrue(any("reclaimed" in a for a in acts), acts)
+        self.assertIsNone(host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}"))
+        # 文件收据副本保持原 owner 链（未换 owner 重写）
+        import json as _json
+        fr = _json.loads((self.root / "data" / "engine-instances" / "receipts"
+                          / "e1.reclaim.json").read_text(encoding="utf-8"))
+        self.assertEqual(fr.get("signal_owner"), orig_owner)
+
+    def test_r4cb_finish_uses_mark_captured_at_claim(self):
+        # ④1：完成段 release 用**claim 时捕获的 mark**——claim 后 mark 被
+        # 并发改写（actor 篡位）→ release 全等失败零删，行保留可恢复
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        self.mgr.start("e1", s)
+        real_cap = host_leases.claim_and_persist
+
+        def intruder(*a, **kw):
+            r = real_cap(*a, **kw)
+            if r.get("claimed"):
+                leases = host_leases._load_leases(self.lease_dir)
+                leases[f"gpu:{GPU_A}"]["reclaiming"]["actor"] = "intruder"
+                host_leases._save_leases(self.lease_dir, leases)
+            return r
+
+        with mock.patch.object(host_leases, "claim_and_persist",
+                               side_effect=intruder):
+            with self.assertRaises(EngineOpError) as cm:
+                self.mgr.stop("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertIsNotNone(row)                     # 零删（mark 全等失败）
+        self.assertEqual(row["reclaiming"]["actor"], "intruder")
+
+    def test_r4cb_invalid_uuid_occupancy_blocks_reclaim(self):
+        # ④3：非法 UUID 观测行=不可归属——目标卡不可判 free，两入口
+        # 原租约不删（不得当「他卡」放行）
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        self.mgr.start("e1", s)
+        entry = self.mgr.store.read()["engines"]["e1"]
+        with mock.patch.object(
+                self.mgr, "occupancy_prober",
+                lambda: [{"pid": 999999, "uuid": "not-a-gpu-uuid"}]):
+            with self.assertRaises(EngineOpError) as cm:
+                self.mgr.stop("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertIsNotNone(row)                     # 原租约保留
+        self.assertEqual(row["state"], "lease")
+        # reconcile 入口同面：退场已证但观测不可归属 → recovering 保留行
+        #（首次 stop 已在资源门前发出信号——进程已亡，补 reap 即可）
+        if pid_alive(entry["pid"]):
+            os.kill(entry["pid"], signal.SIGKILL)
+        for _ in range(50):
+            try:
+                os.waitpid(entry["pid"], os.WNOHANG)
+            except ChildProcessError:
+                break
+            if not pid_alive(entry["pid"]):
+                break
+            time.sleep(0.02)
+        with mock.patch.object(
+                self.mgr, "occupancy_prober",
+                lambda: [{"pid": 999999, "uuid": "not-a-gpu-uuid"}]):
+            acts = self.mgr.reconcile({"e1": s})["actions"]
+        self.assertTrue(any("recovering" in a for a in acts), acts)
+        self.assertIsNotNone(host_leases.lookup(self.lease_dir,
+                                                f"gpu:{GPU_A}"))
+
+    def test_port_owner_rc2_is_probe_failure(self):
+        # ④3：lsof rc=2（工具失败）空输出=读失败非空闲——ProbeError，
+        # 不得解析成 None 放行
+        fake = subprocess.CompletedProcess(["lsof"], 2, stdout="",
+                                           stderr="lsof: warning")
+        with mock.patch.object(engines.subprocess, "run",
+                               return_value=fake), \
+             mock.patch("shutil.which", return_value="/usr/bin/lsof"):
+            with self.assertRaises(ProbeError):
+                engines.port_owner(12345)
+
     def test_reconcile_managed_deferred(self):
         # ⑦受管对象旧 reconcile 阻断：managed_deferred，账/租约保留
         s = spec(self.port, device={"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"})
@@ -2098,7 +2211,8 @@ class DockerManagedTest(unittest.TestCase):
                     if self.state.get("container_died"):
                         return (0, "false\n", "")
                     return (0, "true\n", "")
-                if not self.state["running"]:
+                if not self.state["running"] \
+                        and not self.state.get("exited_container"):
                     return (1, "", "No such object")
                 if fmt == "{{json .}}":
                     pid = self.state["state_pid"] or os.getpid()
@@ -2109,9 +2223,10 @@ class DockerManagedTest(unittest.TestCase):
                     instance = "inst-OTHER" if self.state["label_mismatch"] \
                         else self.state["labels"].get("af.instance")
                     ident = "b" * 64 if self.state["id_mismatch"] else _HEX64
+                    running = bool(self.state["running"])
                     return (0, json.dumps({
                         "Id": ident,
-                        "State": {"Running": True, "Pid": pid},
+                        "State": {"Running": running, "Pid": pid},
                         "Config": {"Labels": {
                             "af.managed": "1",
                             "af.instance": instance,
@@ -2374,6 +2489,137 @@ class DockerManagedTest(unittest.TestCase):
         self.assertTrue(any("managed_deferred" in a for a in acts), acts)
         self.assertIsNotNone(host_leases.lookup(self.lease_dir,
                                                 f"gpu:{GPU_B}"))
+
+    def test_docker_inspect_running_strict_shape(self):
+        # ④2：{}/Running:null=退场不可判定（fail-closed），不得解释为 False
+        for payload in ("{}", '{"Running": null}'):
+            self.state["running"] = True
+            runner = self.runner()
+            orig = runner.script
+
+            def script(argv, _o=orig, _p=payload):
+                if argv[1] == "inspect" and \
+                        argv[argv.index("--format") + 1] == "{{json .State}}":
+                    return (0, _p, "")
+                return _o(argv)
+
+            runner.script = script
+            mgr = self.make_mgr()
+            mgr._runner = runner
+            with self.assertRaises(ProbeError):
+                mgr._docker_inspect_running(_HEX64)
+
+    def test_r4cb_stop_malformed_exit_evidence_keeps_lease(self):
+        # ④2：stop 退场核畸形载荷（{}）→ 409 保留租约（不判退场不收口）
+        s = self.dspec(device={"uuid": GPU_A}, ready_timeout=3)
+        mgr = self.make_mgr()
+        mgr._runner = self.runner()
+        r = mgr.start("e1", s)
+        self.assertEqual(r["status"], "started")
+        entry = mgr.store.read()["engines"]["e1"]
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        host_leases.mark_reclaiming(
+            self.lease_dir, resource_key=f"gpu:{GPU_A}", root=str(self.root),
+            instance_id=entry["instance_id"],
+            generation=entry["generation"], actor="root1",
+            clock=mgr._clock)
+        host_leases.claim_and_persist(
+            self.lease_dir, resource_key=f"gpu:{GPU_A}", owner="root1-token",
+            root=str(self.root), instance_id=entry["instance_id"],
+            generation=entry["generation"],
+            receipt={"instance_id": entry["instance_id"],
+                     "generation": entry["generation"], "action": "stop",
+                     "attempt": "sent"},
+            clock=mgr._clock)
+        self.state["payload_override"] = {}           # 退场核见畸形载荷
+        with self.assertRaises(EngineOpError) as cm:
+            mgr.stop("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertIsNotNone(host_leases.lookup(self.lease_dir,
+                                                f"gpu:{GPU_A}"))
+        self.assertIsNotNone(mgr.store.read()["engines"].get("e1"))
+
+    def test_r4cb_stop_entryless_docker_uses_record_identity(self):
+        # ④2：entry 缺失的 docker stop——guard 面按记录持久 cid+记录
+        # resource_key 派生目标 uuid 核验，事务全序完成（不再 409 卡死）
+        s = self.dspec(device={"uuid": GPU_A}, ready_timeout=3)
+        mgr = self.make_mgr()
+        mgr._runner = self.runner()
+        r = mgr.start("e1", s)
+        self.assertEqual(r["status"], "started")
+        mgr.store.set_engine("e1", None)              # entry 缺失
+        rp = (self.root / "data" / "engine-instances" / "receipts"
+              / "e1.reclaim.json")
+        if rp.exists():
+            rp.unlink()
+        r = mgr.stop("e1", s)
+        self.assertEqual(r["status"], "stopped")
+        self.assertIsNone(host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}"))
+        runner = mgr._runner
+        self.assertTrue(any(c[1] == "rm" for c in runner.calls),
+                        "完成段应移除已核停机容器")
+
+    def test_r4cb_container_id_persisted_at_first_inspect(self):
+        # ④2：提交前已创建容器——CID 首检即入实例记录（提交冲突恢复面
+        # 有持久期望身份），reconcile 按记录 CID 寻址核身份
+        mgr = self.make_mgr()
+        runner = self.runner()
+        mgr._runner = runner
+        # 提交写失败（OwnershipBusy→_mark_pending）：容器已创建、行转
+        # pending_verify——恢复面须凭首检持久 CID 定位核身份
+        with mock.patch("atlasfabric_gateway.host_leases.commit",
+                        side_effect=host_leases.OwnershipBusy(
+                            "锁忙 (synthetic)")):
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.start("e1", self.dspec(device={"uuid": GPU_A},
+                                           ready_timeout=3))
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        import json as _json
+        rec = _json.loads((self.root / "data" / "engine-instances"
+                           / "e1.json").read_text(encoding="utf-8"))
+        self.assertEqual(rec.get("container_id"), _HEX64)   # 首检即持久
+        # reconcile 恢复面（受管退场/身份核）按记录 CID 寻址（{{json .}}
+        # 精确形；{{json .State}} 预分类面按名属 S4 三态、不在本断言）
+        acts = mgr.reconcile({"e1": self.dspec(device={"uuid": GPU_A})})[
+            "actions"]
+        self.assertTrue(any("managed_deferred" in a for a in acts), acts)
+        ins_targets = [c[-1] for c in runner.calls
+                       if c[1] == "inspect"
+                       and c[c.index("--format") + 1] == "{{json .}}"]
+        self.assertIn(_HEX64, ins_targets)
+
+    def test_r4cb_stop_completion_removes_verified_container(self):
+        # ④2：受管完成段移除已核停机容器（rm 按已核 cid）；正常 stop 后
+        # 同名重启可再部署（固定 --name 不被残留容器顶死）
+        runner = self.runner()
+        mgr = self.make_mgr()
+        mgr._runner = runner
+        s = self.dspec(device={"uuid": GPU_A}, ready_timeout=3)
+        r = mgr.start("e1", s)
+        self.assertEqual(r["status"], "started")
+        r = mgr.stop("e1", s)
+        self.assertEqual(r["status"], "stopped")
+        rm_calls = [c for c in runner.calls if c[1] == "rm"]
+        self.assertTrue(rm_calls, "完成段未移除已核停机容器")
+        self.assertEqual(rm_calls[0][-1], _HEX64)     # 按已核 cid
+        r = mgr.start("e1", self.dspec(device={"uuid": GPU_A},
+                                       ready_timeout=3))
+        self.assertEqual(r["status"], "started")      # 同名重启成功
+
+    def test_r4cb_reconcile_docker_inspects_by_cid(self):
+        # ④2：reconcile docker 面按完整 CID 寻址（非可变名）
+        runner = self.runner()
+        mgr = self.make_mgr()
+        mgr._runner = runner
+        s = self.dspec(device={"uuid": GPU_A}, ready_timeout=3)
+        r = mgr.start("e1", s)
+        self.assertEqual(r["status"], "started")
+        acts = mgr.reconcile({"e1": s})["actions"]
+        self.assertTrue(any("managed_deferred" in a for a in acts), acts)
+        ins = [c[-1] for c in runner.calls
+               if c[1] == "inspect" and "{{json .}}" in c]
+        self.assertTrue(ins)
+        self.assertEqual(ins[-1], _HEX64)             # 全量 json 核按 CID
 
     def test_docker_managed_commit_conflict_pending_reclaim(self):
         # 补充票①容器形同构：post-spawn 提交冲突 → pending_reclaim 409

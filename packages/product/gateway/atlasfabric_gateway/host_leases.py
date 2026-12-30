@@ -349,6 +349,11 @@ def claim_and_persist(state_dir: str, *, resource_key: str, owner: str,
         pr = rec.get("reclaim_receipt")
         if prev and isinstance(pr, dict) and pr.get("attempt") == "sent":
             return {"claimed": False, "owner": prev}
+        if isinstance(pr, dict) and pr.get("attempt") == "confirmed_exit":
+            # 8209308884①：confirmed 不可回退——verifier 结论不可被领取面
+            # 降级/换 owner 重写；已核退场恢复=纯收口（不重领信号）
+            return {"claimed": False, "reason": "already_confirmed",
+                    "owner": prev}
         # 未领取，或领取在而收据缺/not_sent（可证未发）→ 接管/首领
         if (receipt.get("instance_id") != rec.get("instance_id")
                 or receipt.get("generation") != rec.get("generation")):
@@ -361,7 +366,7 @@ def claim_and_persist(state_dir: str, *, resource_key: str, owner: str,
         leases[resource_key] = rec
         _save_leases(state_dir, leases)          # claim+sent 同次落盘
         return {"claimed": True, "owner": owner, "persisted": True,
-                "receipt": dict(receipt)}
+                "receipt": dict(receipt), "mark": dict(m)}
     finally:
         release_decision_lock(fd)
 

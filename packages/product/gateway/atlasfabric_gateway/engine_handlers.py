@@ -216,7 +216,25 @@ class EngineHandlersMixin:
         state[pid]["stage"] = "removing"
         state[pid]["status"] = "removing"
         packs_mod.write_state(self.deps.root, state)
-        if es is not None:
+        # 8209367197 追加（F4④）：声明缺失（es=None）但对象仍受管——不得
+        # 跳过受管回收即 removed；按持久身份走统一回收面（verifier 通过才
+        # removed，失败保留可恢复态）
+        if self.deps.mgr.is_managed_object(pid):
+            try:
+                self.deps.mgr.managed_reclaim(
+                    pid, es or snap or {},
+                    actor="packs-uninstall", action="uninstall")
+            except engine_mod.EngineOpError as exc:
+                state = packs_mod.read_state(self.deps.root)["packs"]
+                if pid in state:
+                    state[pid].update({"stage": "removing",
+                                       "status": "removing"})
+                    packs_mod.write_state(self.deps.root, state)
+                self._json(exc.http,
+                           {"error": exc.code, "detail": exc.detail,
+                            "pack_id": pid})
+                return
+        elif es is not None:
             try:
                 self.deps.mgr.stop(pid, es)  # 不用 _eng_call（其会先发错误响应 → 与 200 双写）
             except engine_mod.EngineOpError as exc:
