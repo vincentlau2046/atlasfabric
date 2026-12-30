@@ -14,7 +14,7 @@ import time
 import unittest
 from pathlib import Path
 
-from atlasfabric_gateway import host_leases, reclaim_txn
+from atlasfabric_gateway import device_contract, host_leases, reclaim_txn
 
 
 class _RC:
@@ -926,46 +926,65 @@ class ConfirmedImmutableTest(_TmpDirTestCase):
 
     def test_claim_and_persist_refuses_confirmed_row(self):
         s = self._tmp + "/lease"
-        self._seed_lease(s)
-        host_leases.mark_reclaiming(s, resource_key="k", root="/rA",
+        gk = "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01"
+        self._seed_lease(s, key=gk)
+        host_leases.mark_reclaiming(s, resource_key=gk, root="/rA",
                                     instance_id="i", generation=1,
                                     actor="stop", clock=lambda: 1000.0)
         host_leases.claim_and_persist(
-            s, resource_key="k", owner="o1", root="/rA", instance_id="i",
+            s, resource_key=gk, owner="o1", root="/rA", instance_id="i",
             generation=1,
             receipt={"instance_id": "i", "generation": 1, "action": "stop",
                      "attempt": "sent"},
             clock=lambda: 1000.0)
         # ⑤轮：confirmed 态经账本夹具构造（通用收据写已拒 confirmed）
         leases = host_leases._load_leases(s)
-        leases["k"]["reclaim_receipt"] = {
+        leases[gk]["reclaim_receipt"] = {
             "instance_id": "i", "generation": 1, "action": "stop",
             "attempt": "confirmed_exit", "signal_owner": "o1"}
         host_leases._save_leases(s, leases)
         # confirmed 行上 claim_and_persist 换 owner → 拒绝零写（不回退 sent）
         r = host_leases.claim_and_persist(
-            s, resource_key="k", owner="o2", root="/rA", instance_id="i",
+            s, resource_key=gk, owner="o2", root="/rA", instance_id="i",
             generation=1,
             receipt={"instance_id": "i", "generation": 1, "action": "stop",
                      "attempt": "sent"},
             clock=lambda: 1000.0)
         self.assertFalse(r["claimed"])
-        row = host_leases.lookup(s, "k")
+        row = host_leases.lookup(s, gk)
         self.assertEqual(row["reclaim_receipt"]["attempt"],
                          "confirmed_exit")
         self.assertEqual(row["reclaim_receipt"]["signal_owner"], "o1")
         self.assertEqual(row["reclaiming"]["signal_owner"], "o1")
-        # 仍可用原始 owner 链经事务入口完成（confirmed 未被破坏）
-        rel = host_leases.reclaim_completion(
-            s, resource_key="k", root="/rA", instance_id="i",
-            generation=1, mark=dict(row["reclaiming"]),
+        # 仍可用原始 owner 链经受约束入口完成（confirmed 未被破坏）——
+        # ⑦轮：旧布尔回调入口已删，唯一入口=reclaim_txn（原始读器）
+        self.assertFalse(hasattr(host_leases, "reclaim_completion"))
+        box = {}
+
+        def record():
+            return {"instance_id": "i", "generation": 1,
+                    "config_fingerprint": "fp01",
+                    "reclaim_completed": box.get("v")}
+
+        rel = reclaim_txn.reclaim_completion(
+            s, resource_key="gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01",
+            root="/rA", instance_id="i", generation=1,
+            mark=dict(row["reclaiming"]),
             receipt={"instance_id": "i", "generation": 1},
-            verifiers={"exit": lambda: True, "resource": lambda: True,
-                       "identity": lambda: True},
-            stages={"container": lambda receipt: True,
-                    "ledger": lambda receipt: True},
+            readers={"stat": lambda pid: 1.0, "exists": None,
+                     "occupancy": lambda: [], "port": lambda p: None,
+                     "docker": None, "record": record,
+                     "entry": lambda: None,
+                     "receipt_file": lambda: box.get("v")},
+            completion={"form": "process", "port": 1,
+                        "container_port": None, "device_value": None,
+                        "container_id": None, "spec_fp": "fp01"},
+            stages={"ledger": lambda receipt:
+                    (box.__setitem__("v", receipt) or True)},
             clock=lambda: 1000.0)
         self.assertTrue(rel["released"])
+        self.assertIsNone(host_leases.lookup(
+            s, "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01"))
 
 
 GPU_KEY = "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01"
@@ -999,9 +1018,10 @@ class ReclaimCompletionEntryTest(_TmpDirTestCase):
             clock=lambda: 1000.0)
         return host_leases.lookup(s, key)
 
-    def _readers(self, stat=1.0, exists=None, occ=None, port=None,
+    def _readers(self, stat=1.0, exists=None, occ=[], port=None,
                  landed=None):
-        """landed=None=账面未落定（record/entry/副本均不见证）；landed=box
+        """occ 语义直通读器（Mac 票④：None=真未知不等于空表 free）；
+        landed=None=账面未落定（record/entry/副本均不见证）；landed=box
         dict——ledger 回调把 final 收据存入 box，record 读器据此见证落定。"""
         def record():
             if landed is None:
@@ -1011,13 +1031,12 @@ class ReclaimCompletionEntryTest(_TmpDirTestCase):
                     "reclaim_completed": landed.get("v")}
 
         def receipt_file():
-            if landed is None or not landed.get("v"):
-                return None
-            return {"attempt": "confirmed_exit"}
+            # 副本=本次 final 全等形（json 往返不影响 dict 相等）
+            return landed.get("v") if landed is not None else None
 
         return {"stat": lambda pid: stat,
                 "exists": exists,
-                "occupancy": lambda: occ if occ is not None else [],
+                "occupancy": lambda: occ,
                 "port": lambda p: port,
                 "docker": None,
                 "record": record,
@@ -1268,6 +1287,51 @@ class ReclaimCompletionEntryTest(_TmpDirTestCase):
             stages=self._stages(box=box), clock=lambda: 1000.0)
         self.assertTrue(r["released"])
         self.assertIsNone(host_leases.lookup(s, GPU_KEY))
+
+    def test_stale_copy_not_authorized(self):
+        # ⑦（8213581255②）：文件副本须与本次 final 收据**全等**——他实例/
+        # 他代旧 confirmed 副本不构成账面落定证据（不删行）
+        s = self._tmp + "/lease"
+        row = self._seed_reclaiming(s)
+        box = {}
+        stale = {"instance_id": "OTHER", "generation": 9,
+                 "attempt": "confirmed_exit", "signal_owner": "o1"}
+        # 标记/entry 面"落定"（读器见证本次 final）——仅副本是旧代旧实例：
+        # 全等核必须在此单独拦截
+        r = reclaim_txn.reclaim_completion(
+            s, resource_key=GPU_KEY, root="/rA", instance_id="i",
+            generation=1, mark=dict(row["reclaiming"]),
+            receipt={"instance_id": "i", "generation": 1},
+            readers={**self._readers(landed=box), "record":
+                     lambda: {"instance_id": "i", "generation": 1,
+                              "config_fingerprint": self.FP,
+                              "reclaim_completed": box.get("v")},
+                     "entry": lambda: None,
+                     "receipt_file": lambda: stale},
+            completion=self._completion(),
+            stages=self._stages(box=box), clock=lambda: 1000.0)
+        self.assertFalse(r["released"])
+        self.assertEqual(r["reason"], "ledger_not_landed")
+        self.assertIsNotNone(host_leases.lookup(s, GPU_KEY))
+
+    def test_target_card_free_malformed_rows_unknown(self):
+        # ⑦（8213581255③）：非 list/行非 dict/pid 形非法/uuid 非 canonical
+        # →unknown（不当作他卡放行）
+        other_ok = [{"pid": 9,
+                     "uuid": "GPU-beef0000-0000-0000-0000-00000000beef"}]
+        self.assertTrue(device_contract.target_card_free([], GPU_KEY))
+        self.assertTrue(device_contract.target_card_free(other_ok, GPU_KEY))
+        for bad in (None, "rows", [{"pid": 9}],
+                    [{"uuid": GPU_KEY[4:]}],
+                    [{"pid": True, "uuid": GPU_KEY}],
+                    [{"pid": 9, "uuid": "not-a-gpu-uuid"}],
+                    [other_ok[0], {"pid": 9, "uuid": "x"}]):
+            self.assertIsNone(
+                device_contract.target_card_free(bad, GPU_KEY), bad)
+        # 他卡合法行=不阻断
+        other = [{"pid": 9,
+                  "uuid": "GPU-beef0000-0000-0000-0000-00000000beef"}]
+        self.assertTrue(device_contract.target_card_free(other, GPU_KEY))
 
     def test_persist_receipt_confirmed_refused(self):
         s = self._tmp + "/lease"

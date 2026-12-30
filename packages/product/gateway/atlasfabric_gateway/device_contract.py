@@ -615,13 +615,22 @@ def inspect_payload_verdict(data, *, cid, expect_instance, expect_generation,
 
 
 def target_card_free(occ_rows, key: str) -> bool | None:
-    """共享目标卡资源判定（原 engines._target_card_free 下沉）：他卡
-    compute 行不阻断，本卡行/不可观测/声明卡非法才阻断。None=不可判定。"""
+    """共享目标卡资源判定（原 engines._target_card_free 下沉；⑦轮
+    8213581255③：核验责任在判据本身）——整个占用观测先校验：非 list/
+    行非 dict/pid 非 int（bool 拒）/uuid 非空 str 且非 canonical →
+    unknown（None，不当作他卡放行）；他卡合法行不阻断；本卡行阻断。"""
     target_uuid = key[len("gpu:"):] if key.startswith("gpu:") else ""
     if not target_uuid or not is_valid_device_uuid(target_uuid):
         return None
-    if occ_rows is None:
+    if not isinstance(occ_rows, list):
         return None
-    return not any(
-        _same_uuid(r.get("uuid"), target_uuid)
-        for r in occ_rows if isinstance(r, dict))
+    for r in occ_rows:
+        if not isinstance(r, dict):
+            return None
+        pid_, u_ = r.get("pid"), r.get("uuid")
+        if (isinstance(pid_, bool) or not isinstance(pid_, int)
+                or not isinstance(u_, str) or not u_.strip()
+                or not is_valid_device_uuid(u_)):
+            return None
+    return not any(_same_uuid(r.get("uuid"), target_uuid)
+                   for r in occ_rows)

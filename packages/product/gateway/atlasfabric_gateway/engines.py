@@ -1107,7 +1107,8 @@ class EngineManager:
                     code=PENDING_RECLAIM_CODE, http=409)
         # ⑥安全复核：本次声明规范化指纹**恒重算**（陈旧 entry 存量不得
         # 替代现声明核验）——与记录面不一致=声明漂移，零信号零写
-        dev_res = device_contract.spec_device_key(spec)
+        dev_res = device_contract.spec_device_key(
+            spec, runner=self.device_runner, platform=self._platform)
         spec_fp_now = launch_txn.canonical_fingerprint(
             {**spec, "device": dev_res["normalized"]}) \
             if dev_res.get("normalized") else None
@@ -1389,7 +1390,8 @@ class EngineManager:
         if persisted_docker and not is_docker:
             return False
         # 声明指纹恒重算（reconcile 直达完成面同核）：与记录/entry 双核
-        dev_res = device_contract.spec_device_key(spec)
+        dev_res = device_contract.spec_device_key(
+            spec, runner=self.device_runner, platform=self._platform)
         spec_fp_now = launch_txn.canonical_fingerprint(
             {**spec, "device": dev_res["normalized"]}) \
             if dev_res.get("normalized") else None
@@ -1590,6 +1592,20 @@ class EngineManager:
                      != rec.get("config_fingerprint")):
             return [f"managed_deferred: {engine_id} "
                     "(现场身份三面不一致——阻断不猜零删行)"]
+        # ⑥Mac 票⑤：身份先验于 CAS/收据——entryless 面声明指纹/形态漂移
+        # 在置位前拒绝（原账逐字节不变零信号）；同声明正例续行
+        dev_res = device_contract.spec_device_key(
+            spec, runner=self.device_runner, platform=self._platform)
+        rec_fp_now = launch_txn.canonical_fingerprint(
+            {**spec, "device": dev_res["normalized"]}) \
+            if dev_res.get("normalized") else None
+        if (not rec_fp_now
+                or rec_fp_now != rec.get("config_fingerprint")):
+            return [f"managed_deferred: {engine_id} "
+                    "(声明规范化指纹与记录不符——零写零信号)"]
+        if rec.get("container_id") and spec.get("type") != "docker":
+            return [f"managed_deferred: {engine_id} "
+                    "(持久形 docker 而声明非 docker——形态漂移零写)"]
         # mark（无标记则补——已退收口面；恢复面已有标记幂等）；8209308884①：
         # 本事务持有的 mark 在领取/标记时捕获，完成段 release 全等核用
         try:

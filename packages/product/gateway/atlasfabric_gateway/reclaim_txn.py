@@ -234,8 +234,9 @@ def reclaim_completion(state_dir: str, *, resource_key: str, root: str,
         marker_ok = isinstance(rec_now, dict) \
             and rec_now.get("reclaim_completed") == final
         entry_ok = entry_now is None
-        copy_ok = isinstance(file_receipt, dict) \
-            and file_receipt.get("attempt") == "confirmed_exit"
+        # ⑦（8213581255②）：副本须与本次 final 收据**全等**（同身份/同代/
+        # 同 mark 绑定随全等成立）——旧代/他实例 confirmed 副本不构成落定
+        copy_ok = isinstance(file_receipt, dict) and file_receipt == final
         if not (marker_ok and entry_ok and copy_ok):
             return {"released": False, "reason": "ledger_not_landed",
                     "receipt": dict(final)}

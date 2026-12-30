@@ -1806,16 +1806,59 @@ class LaunchWiringTest(unittest.TestCase):
             except ChildProcessError:
                 break
             time.sleep(0.02)
-        # 指纹漂移（同端口：launch.env 变更→规范化指纹不同）→拒绝零删
+        # 指纹漂移（同端口：launch.env 变更→规范化指纹不同）→拒绝零删，
+        # 且原账逐字节不变（不推进 reclaiming/sent——Mac 票⑤身份先验）
         drifted = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
         drifted = {**drifted, "launch": {**drifted["launch"],
                                          "env": {"AF_DRIFT": "1"}}}
-        with self.assertRaises(EngineOpError) as cm:
-            self.mgr.stop("e1", drifted)
+        row_before = host_leases.lookup(self.lease_dir, rkey)
+        kills = {"n": 0}
+        with mock.patch.object(self.mgr, "_kill_process_group",
+                               side_effect=lambda pid, grace=3:
+                               kills.__setitem__("n", kills["n"] + 1)):
+            with self.assertRaises(EngineOpError) as cm:
+                self.mgr.stop("e1", drifted)
         self.assertEqual(cm.exception.code, "pending_reclaim")
-        self.assertIsNotNone(host_leases.lookup(self.lease_dir, rkey))
-        # 同配置正例→完成
-        r = self.mgr.stop("e1", s)
+        self.assertEqual(kills["n"], 0)               # 零信号
+        self.assertEqual(host_leases.lookup(self.lease_dir, rkey),
+                         row_before)                  # 逐字节不变（不推进）
+        # 全新行漂移（无旧 mark/attempt）——身份先验于 CAS：零置位零收据
+        GPU_C = "GPU-beef0000-0000-0000-0000-00000000beef"
+
+        def prober_c():
+            rows = []
+            for s_ in self._spawned:
+                try:
+                    os.kill(s_["pid"], 0)
+                except OSError:
+                    continue
+                u = (s_["env"] or {}).get("CUDA_VISIBLE_DEVICES")
+                if u:
+                    rows.append({"pid": s_["pid"], "uuid": u})
+            return rows
+
+        mgr2 = self._make_mgr(occupancy_prober=prober_c)
+        mgr2.start("e2", spec(self.port + 7, device={"uuid": GPU_C},
+                              ready_timeout=10))
+        drifted2 = spec(self.port + 7, device={"uuid": GPU_C},
+                        ready_timeout=10)
+        drifted2 = {**drifted2, "launch": {**drifted2["launch"],
+                                           "env": {"AF_DRIFT": "1"}}}
+        rkey2 = f"gpu:{GPU_C}"
+        with mock.patch.object(mgr2, "_kill_process_group",
+                               side_effect=lambda pid, grace=3:
+                               kills.__setitem__("n", kills["n"] + 1)):
+            with self.assertRaises(EngineOpError) as cm:
+                mgr2.stop("e2", drifted2)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        row2 = host_leases.lookup(self.lease_dir, rkey2)
+        self.assertIsNotNone(row2)
+        self.assertNotIn("reclaiming", row2)          # 零置位
+        self.assertNotIn("reclaim_receipt", row2)     # 零收据
+        self.assertEqual(host_leases.lookup(self.lease_dir, rkey2),
+                         host_leases.lookup(self.lease_dir, rkey2))
+        # 同配置正例→完成（e2 活桩在 GPU_C——用按声明投影的 mgr2 资源面）
+        r = mgr2.stop("e1", s)
         self.assertEqual(r["status"], "stopped")
         self.assertIsNone(host_leases.lookup(self.lease_dir, rkey))
 
@@ -1926,6 +1969,17 @@ class LaunchWiringTest(unittest.TestCase):
             if not pid_alive(entry["pid"]):
                 break
             time.sleep(0.02)
+        # ⑦：畸形观测全谱（缺 uuid/非 dict 行）直接注入——两入口原账字节
+        # 不变（判据本身拒不可归属行，不当作他卡）
+        row_before = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        for bad in ({"pid": 999999}, 999999,
+                    [{"pid": 999999, "uuid": "not-a-gpu-uuid"}]):
+            with mock.patch.object(self.mgr, "occupancy_prober",
+                                   lambda b=bad: b):
+                acts = self.mgr.reconcile({"e1": s})["actions"]
+            self.assertTrue(any("recovering" in a for a in acts), (bad, acts))
+            self.assertEqual(host_leases.lookup(self.lease_dir,
+                                                f"gpu:{GPU_A}"), row_before)
         with mock.patch.object(
                 self.mgr, "occupancy_prober",
                 lambda: [{"pid": 999999, "uuid": "not-a-gpu-uuid"}]):

@@ -513,3 +513,11 @@
 - **Ruling（ledger 回调可信边界收窄）**：账面执行仍为回调（engines 域文件/存储写），但其完成**证据**=三个原始读器的事后核对；「只凭 True 删行」路径已闭合——§3.1「账面先落定、删行最后」由阶段序+落定核对承载。
 - 验证：入口负例 10+接线新增 2 先红后绿；核心五套件 285p；全量 r55 见 pytest-full-r55.log；3.11.18 py_compile 全过；静态门 OK。R4c-c 暂停。
 - **⑥安全复核补强（自动安全评审采纳）**：stop 预检/完成面**声明规范化指纹恒重算**（spec_device_key+canonical）——与记录/entry 双核，陈旧 entry 存量不得替代现声明核验（同端口漂移声明=零信号零写负例）；持久形 docker 而声明非 docker=形态漂移完成拒绝（reconcile 负例）。全量 r56。
+
+### R4c-b 返修⑦轮（整体层 8213581255 三阻塞 + F4 对码确认，0c35d4b 同头）
+
+- **① 旧布尔回调入口移除**：host_leases.reclaim_completion（⑤轮布尔形）删除——生产只留 reclaim_txn 受约束原始观测入口；ConfirmedImmutable 正例迁移（gpu 键+landed 读器形）；「旧入口不存在」断言钉死。
+- **② 副本全等核**：reclaim_txn 账面落定核对升格——文件收据须与本次 final 收据**全 dict 相等**（同身份/同代/mark 绑定随全等成立）；负例=标记/entry 面见证本次 final 而副本为他实例他代旧 confirmed → ledger_not_landed 保留租约不删行。
+- **③ target_card_free 全观测校验**（判据责任下沉）：非 list/行非 dict/pid 非 int（bool 拒）/uuid 非空 str 且非 canonical → unknown（None），不当作他卡放行；他卡合法行不阻断。直注畸形观测全谱（缺 uuid/非 dict/非 list）两入口原账字节不变回归（stop 409 零写+reconcile recovering 行等值）。
+- 验证：RED 3（旧入口存在/旧副本放行/畸形行 True）先红后绿；核心五套件 289p+畸形全谱回归；全量 r57 见 pytest-full-r57.log；3.11.18 py_compile 全过；静态门 OK。R4c-c 暂停。
+- **⑦Mac 票补强（8213982847⑤①）**：spec_device_key 三调用点（stop 预检/完成面/reconcile 先验）统一沿用 manager.device_runner/_platform seam（同启动侧；保留 Darwin NVIDIA 声明不支持边界）；entryless reconcile 身份先验前移——声明指纹/形态核置于 CAS/reclaiming+sent 之前（全新行漂移=零置位零收据零信号；恢复面漂移=原账逐字节不变不推进）；occ=None 夹具改真未知（None≠空表 free）。
