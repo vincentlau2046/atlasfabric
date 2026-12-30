@@ -1288,6 +1288,134 @@ class ReclaimCompletionEntryTest(_TmpDirTestCase):
         self.assertTrue(r["released"])
         self.assertIsNone(host_leases.lookup(s, GPU_KEY))
 
+    def _seed_confirmed(self, s):
+        """confirmed 冷恢复夹具：sent 行的收据覆写为 confirmed_exit
+        （通用收据写已拒 confirmed，与⑤轮账本夹具同形）。"""
+        self._seed_reclaiming(s)
+        leases = host_leases._load_leases(s)
+        leases[GPU_KEY]["reclaim_receipt"] = {
+            "instance_id": "i", "generation": 1, "action": "stop",
+            "attempt": "confirmed_exit", "signal_owner": "o1"}
+        host_leases._save_leases(s, leases)
+
+    def test_docker_confirmed_cold_recovery_absent_skips_rm(self):
+        # ⑧（8215082169/F4）：confirmed 冷恢复中 ② 已核原 CID 明确缺席
+        # （No such object）→ 不重发 rm（对可能已复用 CID 的目标盲发 rm
+        # 是越权副作用；rm 退出码/文案不构成证据）——零 rm 直接进账面
+        # 阶段，资源/身份/mark/账面全序照走，最后删租约
+        s = self._tmp + "/lease"
+        CID = "ab" * 32
+        box = {}
+        order = []
+        removed = {"n": 0}
+
+        def docker(argv, timeout=None):
+            if argv[1] == "rm":
+                removed["n"] += 1
+                return _RC(1, "", "Error response from daemon: "
+                                  f"No such container: {CID}")
+            if argv[1] == "inspect":
+                return _RC(1, "", "Error response from daemon: "
+                                  f"No such object: {CID}")
+            return _RC(1, "", "")
+
+        self._seed_confirmed(s)
+        r = reclaim_txn.reclaim_completion(
+            s, resource_key=GPU_KEY, root="/rA", instance_id="i",
+            generation=1,
+            mark=dict(host_leases.lookup(s, GPU_KEY)["reclaiming"]),
+            receipt={"instance_id": "i", "generation": 1},
+            readers={**self._readers(landed=box), "docker": docker},
+            completion=self._completion(
+                form="docker", container_port=1, device_value=GPU_KEY[4:],
+                container_id=CID),
+            stages=self._stages(box=box, calls=order), clock=lambda: 1000.0)
+        self.assertTrue(r["released"])
+        self.assertEqual(removed["n"], 0)          # 零 rm 调用
+        self.assertEqual(order, ["ledger"])        # 账面阶段照走
+        self.assertIsNone(host_leases.lookup(s, GPU_KEY))
+
+    def test_docker_exit_inspect_indeterminate_keeps_lease(self):
+        # ⑧：② 退场核 inspect 不可判定（daemon 错误，非缺席文案）→保留
+        # 租约零副作用（不进 rm；confirmed 行=恢复定位）
+        s = self._tmp + "/lease"
+        CID = "ab" * 32
+        removed = {"n": 0}
+
+        def docker(argv, timeout=None):
+            if argv[1] == "rm":
+                removed["n"] += 1
+                return _RC(0, "", "")
+            if argv[1] == "inspect":
+                return _RC(1, "", "Cannot connect to the Docker daemon "
+                                  "at unix:///var/run/docker.sock. Is "
+                                  "the docker daemon running?")
+            return _RC(1, "", "")
+
+        self._seed_confirmed(s)
+        r = reclaim_txn.reclaim_completion(
+            s, resource_key=GPU_KEY, root="/rA", instance_id="i",
+            generation=1,
+            mark=dict(host_leases.lookup(s, GPU_KEY)["reclaiming"]),
+            receipt={"instance_id": "i", "generation": 1},
+            readers={**self._readers(), "docker": docker},
+            completion=self._completion(
+                form="docker", container_port=1, device_value=GPU_KEY[4:],
+                container_id=CID),
+            stages=self._stages(), clock=lambda: 1000.0)
+        self.assertFalse(r["released"])
+        self.assertTrue(r["reason"].startswith("exit_verify_failed"))
+        self.assertEqual(removed["n"], 0)
+        row = host_leases.lookup(s, GPU_KEY)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["reclaim_receipt"]["attempt"],
+                         "confirmed_exit")
+
+    def test_docker_rm_post_inspect_indeterminate_keeps_lease(self):
+        # ⑧：rm 后缺席证明不可判定（inspect 报 daemon 错误而非缺席）→
+        # 保留租约——rm 退出码/文案不构成证据，缺席只认该 CID inspect
+        # 明确缺席
+        s = self._tmp + "/lease"
+        CID = "ab" * 32
+        box = {}
+        inspects = {"n": 0}
+
+        def docker(argv, timeout=None):
+            if argv[1] == "rm":
+                return _RC(0, "", "")
+            if argv[1] == "inspect":
+                inspects["n"] += 1
+                if inspects["n"] == 1:
+                    return _RC(0, json.dumps(
+                        {"Id": CID, "State": {"Running": False, "Pid": 5},
+                         "Config": {"Labels": {
+                             "af.managed": "1", "af.instance": "i",
+                             "af.generation": "1"}},
+                         "HostConfig": {"DeviceRequests": [{
+                             "DeviceIDs": [GPU_KEY[4:]]}]},
+                         "NetworkSettings": {"Ports": {"1/tcp": [
+                             {"HostPort": "1"}]}}}), "")
+                return _RC(1, "", "Cannot connect to the Docker daemon")
+            return _RC(1, "", "")
+
+        self._seed_reclaiming(s)
+        r = reclaim_txn.reclaim_completion(
+            s, resource_key=GPU_KEY, root="/rA", instance_id="i",
+            generation=1,
+            mark=dict(host_leases.lookup(s, GPU_KEY)["reclaiming"]),
+            receipt={"instance_id": "i", "generation": 1},
+            readers={**self._readers(landed=box), "docker": docker},
+            completion=self._completion(
+                form="docker", container_port=1, device_value=GPU_KEY[4:],
+                container_id=CID),
+            stages=self._stages(box=box), clock=lambda: 1000.0)
+        self.assertFalse(r["released"])
+        self.assertEqual(r["reason"], "container_still_there")
+        row = host_leases.lookup(s, GPU_KEY)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["reclaim_receipt"]["attempt"],
+                         "confirmed_exit")
+
     def test_stale_copy_not_authorized(self):
         # ⑦（8213581255②）：文件副本须与本次 final 收据**全等**——他实例/
         # 他代旧 confirmed 副本不构成账面落定证据（不删行）

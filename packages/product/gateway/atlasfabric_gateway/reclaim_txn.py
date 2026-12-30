@@ -3,8 +3,9 @@
 唯一完成入口（本模块 ``reclaim_completion``）：单一 decision lock 段内
 **事务归属先核**（行身份+原 CAS mark 全 dict 相等，先于一切副作用）→
 **入口内以原始读器自跑**退场/资源/同代身份核验（不消费调用方布尔
-verdict）→顺序协调可恢复阶段：confirmed 收据行内持久→容器移除（rm
-读器+事后 inspect 验缺席）→账面阶段（回调执行+以 record/entry/副本
+verdict）→顺序协调可恢复阶段：confirmed 收据行内持久→容器移除（②已
+核明确缺席不重发 rm；否则 rm+事后 inspect 验缺席，rm 退出码/文案不构
+成证据）→账面阶段（回调执行+以 record/entry/副本
 读器核对持久化结果）→**物理删行最后**。任何拒绝/失败/核验不可判定=
 零写保留阻断（同代重入恢复）。收据仅恢复定位；删除授权只经由本入口。
 
@@ -27,17 +28,21 @@ def _docker_inspect(readers: dict, cid: str):
 
 def _docker_exit_state(readers: dict, completion: dict, cid: str,
                        expect_instance: str, expect_generation: int,
-                       *, allow_missing: bool) -> tuple[bool, str | None]:
+                       *, allow_missing: bool) -> tuple[bool, bool,
+                                                        str | None]:
     """docker 退场+同代身份核（入口语义）：显式布尔 Running+四元组
     （Id/af.instance/af.generation/HostPort/DeviceRequests）。返回
-    (exited, err)；err 非 None=不可判定/身份不符。allow_missing（confirmed
-    在案/容器阶段已毕）：对象不存在=已核停机容器已移除的一致态。"""
+    (exited, absent, err)；err 非 None=不可判定/身份不符；absent=True=
+    本轮已核「原 CID 明确缺席」（仅 allow_missing=confirmed 在案时可达，
+    docker inspect 语义 No such object）——容器阶段据此不重发 rm。
+    allow_missing（confirmed 在案）：对象不存在=已核停机容器已移除的
+    一致态。"""
     ins = _docker_inspect(readers, cid)
     if getattr(ins, "returncode", 1) != 0:
         if allow_missing and "no such object" \
                 in (getattr(ins, "stderr", "") or "").lower():
-            return True, None
-        return False, "inspect_unreadable"
+            return True, True, None
+        return False, False, "inspect_unreadable"
     try:
         data = json.loads(ins.stdout or "{}")
         device_contract.inspect_payload_verdict(
@@ -48,13 +53,13 @@ def _docker_exit_state(readers: dict, completion: dict, cid: str,
             device_value=completion.get("device_value"),
             require_running=False)
     except ValueError as exc:
-        return False, f"inspect_invalid:{exc}"
+        return False, False, f"inspect_invalid:{exc}"
     except Exception:  # noqa: BLE001 — 读器异常=不可判定
-        return False, "inspect_unreadable"
+        return False, False, "inspect_unreadable"
     running = data.get("State", {}).get("Running")
     if running is not True and running is not False:
-        return False, "running_not_boolean"
-    return (running is not True), None
+        return False, False, "running_not_boolean"
+    return (running is not True), False, None
 
 
 def reclaim_completion(state_dir: str, *, resource_key: str, root: str,
@@ -79,7 +84,8 @@ def reclaim_completion(state_dir: str, *, resource_key: str, root: str,
 
     阶段序（任一失败=保留阻断，行内 confirmed=恢复定位，同代重入）：
     ①事务归属（行身份+原 mark 全等）→②原始读器核验（退场/资源/身份，
-    用锁内当前行）→③confirmed 收据行内持久→④容器移除+验缺席→⑤账面
+    用锁内当前行）→③confirmed 收据行内持久→④容器移除+验缺席（已明确
+    缺席不重发 rm；缺席证明只认事后 inspect）→⑤账面
     执行+持久化结果核对→⑥物理删行最后。"""
     fd = host_leases.acquire_decision_lock(state_dir)
     try:
@@ -110,11 +116,12 @@ def reclaim_completion(state_dir: str, *, resource_key: str, root: str,
             and prev.get("instance_id") == instance_id \
             and prev.get("generation") == generation
         # 退场核
+        absent_at_exit = False
         if form == "docker":
             cid = completion.get("container_id")
             if not (isinstance(cid, str) and cid):
                 return {"released": False, "reason": "exit_no_container_id"}
-            exited, err = _docker_exit_state(
+            exited, absent_at_exit, err = _docker_exit_state(
                 readers, completion, cid, instance_id, generation,
                 allow_missing=prev_confirmed)
             if err is not None or not exited:
@@ -193,23 +200,24 @@ def reclaim_completion(state_dir: str, *, resource_key: str, root: str,
             host_leases._save_leases(state_dir, leases)
         except OSError:
             return {"released": False, "reason": "receipt_write_failed"}
-        # —— ④容器移除+事后验缺席（docker 形）——
-        if form == "docker":
+        # —— ④容器移除+事后验缺席（docker 形；⑧轮 8215082169/F4）——
+        # ② 已核「原 CID 明确缺席」（confirmed 冷恢复）→ 不重发 rm：对
+        # 可能已复用 CID 的目标盲发 rm 是越权副作用；同一 CID 仍在（②已
+        # 核本代身份、Running=False）才 rm。rm 的退出码/文案（No such
+        # object / No such container 等差异）不构成任何证据——缺席证明
+        # 只由事后 inspect 给出；仍见同 CID/不可判定=保留租约。
+        if form == "docker" and not absent_at_exit:
             cid = completion.get("container_id")
             try:
-                rm = readers["docker"](["docker", "rm", cid])
-            except Exception:  # noqa: BLE001 — 读器异常=不可判定
-                rm = None
-            rc = getattr(rm, "returncode", 1)
-            if rc != 0 and "no such object" \
-                    not in (getattr(rm, "stderr", "") or "").lower():
-                return {"released": False, "reason": "container_rm_failed",
-                        "receipt": dict(final)}
+                readers["docker"](["docker", "rm", cid])
+            except Exception:  # noqa: BLE001 — rm 异常不裁决，交由缺席核验
+                pass
             ins2 = _docker_inspect(readers, cid)
             rc2 = getattr(ins2, "returncode", 1)
             if rc2 == 0 or "no such object" \
                     not in (getattr(ins2, "stderr", "") or "").lower():
-                # rm 报成功但 inspect 仍见同 CID/不可判定=阶段未真实完成
+                # rm 后 inspect 仍见同 CID/不可判定=缺席未证明=阶段未真实
+                # 完成
                 return {"released": False, "reason": "container_still_there",
                         "receipt": dict(final)}
         # —— ⑤账面执行+持久化结果核对（不只认布尔返回）——

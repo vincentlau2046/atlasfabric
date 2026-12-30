@@ -521,3 +521,11 @@
 - **③ target_card_free 全观测校验**（判据责任下沉）：非 list/行非 dict/pid 非 int（bool 拒）/uuid 非空 str 且非 canonical → unknown（None），不当作他卡放行；他卡合法行不阻断。直注畸形观测全谱（缺 uuid/非 dict/非 list）两入口原账字节不变回归（stop 409 零写+reconcile recovering 行等值）。
 - 验证：RED 3（旧入口存在/旧副本放行/畸形行 True）先红后绿；核心五套件 289p+畸形全谱回归；全量 r57 见 pytest-full-r57.log；3.11.18 py_compile 全过；静态门 OK。R4c-c 暂停。
 - **⑦Mac 票补强（8213982847⑤①）**：spec_device_key 三调用点（stop 预检/完成面/reconcile 先验）统一沿用 manager.device_runner/_platform seam（同启动侧；保留 Darwin NVIDIA 声明不支持边界）；entryless reconcile 身份先验前移——声明指纹/形态核置于 CAS/reclaiming+sent 之前（全新行漂移=零置位零收据零信号；恢复面漂移=原账逐字节不变不推进）；occ=None 夹具改真未知（None≠空表 free）。
+
+### R4c-b 返修⑧轮（整体层 8215082169 + F4 同票 + Mac 8215284301 两项并入，6f7496d 同头）
+
+- **①已明确缺席不重发 rm（confirmed 冷恢复收口）**：`_docker_exit_state` 升三返回 (exited, absent, err)——absent=True 仅 confirmed 在案且本轮 inspect 报 No such object（=原 CID 明确缺席已核）；容器阶段 absent→**零 rm** 直接进账面阶段（资源/身份/mark/账面落定/删行全序照走）；同一 CID 仍在（②已核本代四元组+Running=False）才 rm；inspect 不可判定=保留租约。
+- **②rm 退出码/文案不构成证据**：容器阶段删除 rm stderr 文案判定（container_rm_failed 的 No such object/No such container 差异分支移除）——rm 异常/非零退出一律不裁决，缺席证明只由事后 inspect 给出；rm 后 inspect 仍见同 CID/不可判定=container_still_there 保留租约。评审隔离假件复现的「命令文案差异→永久回收阻断」闭合。
+- **③Mac 票 8215284301 并入（测试侧）**：reconcile 四元组夹具 craft 的 spec_device_key 补 platform="linux"（与测试 EngineManager 同源；darwin 默认解析 normalized=None→指纹漂移）；A 缺 CID/B 合法/C 身份不符三对照保持；生产平台边界未动。
+- **④docker 形删行失败冷恢复正例（wiring）**：首次完成 rm 成功→最终租约落盘失败（confirmed 保留）→重建 manager 重入→原 CID 缺席→**零 rm**→账面/身份核照走→删行释放。对旧代码实证 RED（重发 rm 1!=0）；entry 级正例（confirmed+已移除+冷恢复、零 rm 调用+账面照走+删行）与两不可判定负例（②退场核 daemon 错误零副作用保留 / rm 后 inspect 不可判定 container_still_there）同轮入。
+- 验证：RED 先红（entry 级 cold_recovery 正例复现 container_rm_failed；wiring 级零 rm 1!=0）后绿；wiring+leases 190p；全量 r59 见 pytest-full-r59.log；3.11.18 py_compile 全过；allow_reclaim 零字面门 OK。R4c-c 暂停。

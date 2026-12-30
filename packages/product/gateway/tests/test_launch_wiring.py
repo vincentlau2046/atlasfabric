@@ -2659,9 +2659,11 @@ class DockerManagedTest(unittest.TestCase):
 
         def craft(eid, inst, gen, uuid_, with_cid):
             # 记录指纹=发射沿同源计算（spec_device_key 规范化+canonical）——
-            # 完成入口的配置指纹绑定按此实核
-            norm = dc.spec_device_key(
-                {**s, "device": {"uuid": uuid_}})["normalized"]
+            # 完成入口的配置指纹绑定按此实核；平台解析参数与测试
+            # EngineManager 同源（make_mgr platform="linux"，Mac 票
+            # 8215284301：darwin 默认解析会得出 normalized=None 指纹漂移）
+            norm = dc.spec_device_key({**s, "device": {"uuid": uuid_}},
+                                      platform="linux")["normalized"]
             fp = launch_txn.canonical_fingerprint({**s, "device": norm})
             host_leases.reserve(self.lease_dir, root=str(self.root),
                                 resource_key=f"gpu:{uuid_}",
@@ -2907,6 +2909,41 @@ class DockerManagedTest(unittest.TestCase):
         r = mgr.start("e1", self.dspec(device={"uuid": GPU_A},
                                        ready_timeout=3))
         self.assertEqual(r["status"], "started")      # 同名重启成功
+
+    def test_r4cb_docker_delete_failure_cold_recovery_zero_rm(self):
+        # ⑧（Mac 8215284301）：docker 形最终删行失败→行内 confirmed 保留；
+        # 冷启动重入原 CID 已缺席（rm 已毕）→**零 rm**：退场/资源/身份/
+        # 账面核对照走后删行释放（②已核明确缺席不重发 rm——对旧代码本
+        # 用例 RED：旧完成路径无条件重发 rm）
+        s = self.dspec(device={"uuid": GPU_A}, ready_timeout=3)
+        mgr = self.make_mgr()
+        mgr._runner = self.runner()
+        r = mgr.start("e1", s)
+        self.assertEqual(r["status"], "started")
+        rkey = f"gpu:{GPU_A}"
+        real_save = host_leases._save_leases
+
+        def fail_delete_save(state_dir, leases):
+            if rkey not in leases:                    # 删行保存（键移除）失败
+                raise OSError("injected delete failure")
+            return real_save(state_dir, leases)
+
+        with mock.patch.object(host_leases, "_save_leases",
+                               side_effect=fail_delete_save):
+            with self.assertRaises(EngineOpError):
+                mgr.stop("e1", s)
+        row = host_leases.lookup(self.lease_dir, rkey)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["reclaim_receipt"]["attempt"],
+                         "confirmed_exit")
+        self.assertEqual([c[1] for c in mgr._runner.calls].count("rm"), 1)
+        # 冷启动重入：重建 manager（假 docker 守护态保留——rm_done=缺席）
+        mgr2 = self.make_mgr()
+        mgr2._runner = self.runner()
+        acts = mgr2.reconcile({"e1": s})["actions"]
+        self.assertTrue(any("reclaimed" in a for a in acts), acts)
+        self.assertEqual([c[1] for c in mgr2._runner.calls].count("rm"), 0)
+        self.assertIsNone(host_leases.lookup(self.lease_dir, rkey))
 
     def test_r4cb_reconcile_docker_inspects_by_cid(self):
         # ④2：reconcile docker 面按完整 CID 寻址（非可变名）
