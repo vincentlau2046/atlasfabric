@@ -14,7 +14,16 @@ import time
 import unittest
 from pathlib import Path
 
-from atlasfabric_gateway import host_leases
+from atlasfabric_gateway import host_leases, reclaim_txn
+
+
+class _RC:
+    """subprocess.CompletedProcess 语义桩（rc/stdout/stderr）。"""
+
+    def __init__(self, rc, stdout, stderr):
+        self.returncode = rc
+        self.stdout = stdout
+        self.stderr = stderr
 
 
 def _state(tmp: str) -> str:
@@ -959,15 +968,19 @@ class ConfirmedImmutableTest(_TmpDirTestCase):
         self.assertTrue(rel["released"])
 
 
-class ReclaimCompletionEntryTest(_TmpDirTestCase):
-    """R4c-b 返修⑤轮（整体层 8210729022①②/F4⑤）：唯一受约束完成入口
-    ——锁内先核事务归属（行身份+原 CAS mark 全等）→**入口内实际执行**
-    verifier（exit/resource/identity，缺任一/失败/异常=零写）→顺序协调
-    可恢复阶段（confirmed 收据持久→容器→账面）→**物理删租约最后**；
-    收据仅恢复定位，删除授权只经由本入口；任一写失败保留阻断（行原样，
-    同代重入恢复）。"""
+GPU_KEY = "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01"
 
-    def _seed_reclaiming(self, s, key="k", owner="o1"):
+
+class ReclaimCompletionEntryTest(_TmpDirTestCase):
+    """R4c-b 返修⑤/⑥轮（8210729022①②/F4⑤⑥巡检）：唯一受约束完成入口
+    （reclaim_txn）——事务归属先核→**入口以原始读器自跑**退场/资源/身份
+    核验（不消费调用方布尔 verdict）+配置指纹经 record 读器实核（entry
+    缺失面不豁免）→confirmed 收据→容器 rm+事后验缺席→账面执行+持久化
+    结果核对（不只认布尔返回）→物理删行最后。"""
+
+    FP = "fp0123456789abcd"
+
+    def _seed_reclaiming(self, s, key=GPU_KEY, owner="o1"):
         host_leases.reserve(s, root="/rA", resource_key=key,
                             instance_id="i", port=1, generation=1,
                             clock=lambda: 1000.0)
@@ -986,141 +999,288 @@ class ReclaimCompletionEntryTest(_TmpDirTestCase):
             clock=lambda: 1000.0)
         return host_leases.lookup(s, key)
 
-    def _ok_verifiers(self):
-        return {"exit": lambda: True, "resource": lambda: True,
-                "identity": lambda: True}
+    def _readers(self, stat=1.0, exists=None, occ=None, port=None,
+                 landed=None):
+        """landed=None=账面未落定（record/entry/副本均不见证）；landed=box
+        dict——ledger 回调把 final 收据存入 box，record 读器据此见证落定。"""
+        def record():
+            if landed is None:
+                return None
+            return {"instance_id": "i", "generation": 1,
+                    "config_fingerprint": self.FP,
+                    "reclaim_completed": landed.get("v")}
 
-    def _ok_stages(self):
-        return {"container": lambda receipt: True,
-                "ledger": lambda receipt: True}
+        def receipt_file():
+            if landed is None or not landed.get("v"):
+                return None
+            return {"attempt": "confirmed_exit"}
 
-    def test_missing_verifier_refused_zero_write(self):
-        # ⑤T1：verifier 缺失/非 callable=拒绝零写（不把通用收据写入当
-        # 授权完成入口）
+        return {"stat": lambda pid: stat,
+                "exists": exists,
+                "occupancy": lambda: occ if occ is not None else [],
+                "port": lambda p: port,
+                "docker": None,
+                "record": record,
+                "entry": (lambda: None) if landed is not None else None,
+                "receipt_file": receipt_file}
+
+    def _completion(self, form="process", **over):
+        c = {"form": form, "port": 1, "container_port": None,
+             "device_value": None, "container_id": None,
+             "spec_fp": self.FP}
+        c.update(over)
+        return c
+
+    def _stages(self, ledger=True, box=None, calls=None):
+        def _ledger(receipt):
+            if calls is not None:
+                calls.append("ledger")
+            if box is not None:
+                box["v"] = receipt
+            return ledger
+        return {"ledger": _ledger}
+
+    def test_missing_readers_refused_zero_write(self):
+        # ⑥：原始读器缺失=拒绝零写（不把调用方布尔当核验证据）
         s = self._tmp + "/lease"
         row = self._seed_reclaiming(s)
-        bads = [None, {}, {"exit": lambda: True},
-                {"exit": lambda: True, "resource": lambda: True},
-                {"exit": 1, "resource": lambda: True, "identity": lambda: True}]
-        for v in bads:
-            r = host_leases.reclaim_completion(
-                s, resource_key="k", root="/rA", instance_id="i",
+        for readers in (None, {}):
+            r = reclaim_txn.reclaim_completion(
+                s, resource_key=GPU_KEY, root="/rA", instance_id="i",
                 generation=1, mark=dict(row["reclaiming"]),
                 receipt={"instance_id": "i", "generation": 1},
-                verifiers=v, stages=self._ok_stages(), clock=lambda: 1000.0)
-            self.assertFalse(r["released"], v)
-        self.assertIsNotNone(host_leases.lookup(s, "k"))
+                readers=readers, completion=self._completion(),
+                stages=self._stages(), clock=lambda: 1000.0)
+            self.assertFalse(r["released"], readers)
+        self.assertIsNotNone(host_leases.lookup(s, GPU_KEY))
         self.assertEqual(
-            host_leases.lookup(s, "k")["reclaim_receipt"]["attempt"],
+            host_leases.lookup(s, GPU_KEY)["reclaim_receipt"]["attempt"],
             "sent")                                        # 原账字节不变
 
-    def test_verifier_failure_keeps_ledger_unchanged(self):
-        # ⑤T2：任一 verifier 返回非真/抛异常=零写原账不变（未执行核验/
-        # 证据不符不得推进）
-        s = self._tmp + "/lease"
-        row = self._seed_reclaiming(s)
-        for v in ({"exit": lambda: False, "resource": lambda: True,
-                   "identity": lambda: True},
-                  {"exit": lambda: True, "resource": lambda: False,
-                   "identity": lambda: True},
-                  {"exit": lambda: True, "resource": lambda: True,
-                   "identity": lambda: False},
-                  {"exit": lambda: (_ for _ in ()).throw(RuntimeError("x")),
-                   "resource": lambda: True, "identity": lambda: True}):
-            r = host_leases.reclaim_completion(
-                s, resource_key="k", root="/rA", instance_id="i",
+    def test_reader_results_drive_verdict_not_booleans(self):
+        # ⑥：占用不可观测/目标卡被占/端口不可判定/进程未退=拒绝零写
+        #（入口自跑核验，结果来自原始读器而非调用方断言）
+        occupied = [{"pid": 9, "uuid": GPU_KEY[4:]}]
+        for i, readers in enumerate(
+                (self._readers(occ=None),                   # 占用不可观测
+                 self._readers(occ=occupied),               # 目标卡被占
+                 self._readers(port=12345),                 # 端口仍被占
+                 self._readers(stat=999.0,                  # 进程未退
+                               exists=True))):
+            s = self._tmp + f"/lease{i}"
+            row = self._seed_reclaiming(s)
+            r = reclaim_txn.reclaim_completion(
+                s, resource_key=GPU_KEY, root="/rA", instance_id="i",
                 generation=1, mark=dict(row["reclaiming"]),
                 receipt={"instance_id": "i", "generation": 1},
-                verifiers=v, stages=self._ok_stages(), clock=lambda: 1000.0)
-            self.assertFalse(r["released"], v)
-        after = host_leases.lookup(s, "k")
-        self.assertEqual(after, row)                       # 字节级原账不变
+                readers=readers, completion=self._completion(),
+                stages=self._stages(), clock=lambda: 1000.0)
+            self.assertFalse(r["released"], readers)
+            self.assertEqual(
+                host_leases.lookup(s, GPU_KEY)["reclaim_receipt"]
+                ["attempt"], "sent")
 
-    def test_all_pass_confirms_then_deletes_last(self):
-        # ⑤T3：全过→confirmed 行内持久（容器/账面阶段回调按序执行）→
-        # 物理删行最后；完成收据绑定本次 mark/owner/verifier 结论
+    def test_fingerprint_binding_record_reader(self):
+        # ⑥（F4 巡检）：配置身份经 record 读器实核——记录缺失/异代/指纹
+        # 漂移/缺证=拒绝零写（entry 缺失面不豁免）
+        for i, (record, fp) in enumerate((
+                (None, None),
+                ({"instance_id": "other", "generation": 1,
+                  "config_fingerprint": self.FP}, self.FP),
+                ({"instance_id": "i", "generation": 1,
+                  "config_fingerprint": "fp-drift"}, self.FP),
+                ({"instance_id": "i", "generation": 1}, None))):
+            s = self._tmp + f"/lease-fp{i}"
+            row = self._seed_reclaiming(s)
+
+            def _record(_r=record):
+                return _r
+
+            readers = self._readers()
+            readers["record"] = _record
+            completion = self._completion(spec_fp=fp)
+            r = reclaim_txn.reclaim_completion(
+                s, resource_key=GPU_KEY, root="/rA", instance_id="i",
+                generation=1, mark=dict(row["reclaiming"]),
+                receipt={"instance_id": "i", "generation": 1},
+                readers=readers, completion=completion,
+                stages=self._stages(), clock=lambda: 1000.0)
+            self.assertFalse(r["released"], (record, fp))
+            self.assertEqual(
+                host_leases.lookup(s, GPU_KEY)["reclaim_receipt"]
+                ["attempt"], "sent")
+
+    def test_all_readers_pass_confirms_then_deletes_last(self):
+        # ⑥：读器全过+账面落定→confirmed 行内持久→账面回调→物理删行最后
         s = self._tmp + "/lease"
         row = self._seed_reclaiming(s)
+        box = {}
         order = []
-        stages = {"container": lambda receipt: order.append("container") or True,
-                  "ledger": lambda receipt: order.append("ledger") or True}
-        r = host_leases.reclaim_completion(
-            s, resource_key="k", root="/rA", instance_id="i", generation=1,
-            mark=dict(row["reclaiming"]),
+        stages = self._stages(box=box, calls=order)
+        r = reclaim_txn.reclaim_completion(
+            s, resource_key=GPU_KEY, root="/rA", instance_id="i",
+            generation=1, mark=dict(row["reclaiming"]),
             receipt={"instance_id": "i", "generation": 1, "action": "stop"},
-            verifiers=self._ok_verifiers(), stages=stages,
-            clock=lambda: 1000.0)
+            readers=self._readers(landed=box), completion=self._completion(),
+            stages=stages, clock=lambda: 1000.0)
         self.assertTrue(r["released"])
-        self.assertIsNone(host_leases.lookup(s, "k"))      # 删行最后
-        self.assertEqual(order, ["container", "ledger"])   # 阶段先于删行
+        self.assertIsNone(host_leases.lookup(s, GPU_KEY))
+        self.assertEqual(order, ["ledger"])
         fr = r["receipt"]
         self.assertEqual(fr["attempt"], "confirmed_exit")
-        self.assertEqual(fr["signal_owner"], "o1")         # owner 链绑定
-        self.assertEqual(fr["verifier"], {"exit": "pass",
-                                          "resource": "pass",
+        self.assertEqual(fr["signal_owner"], "o1")
+        self.assertEqual(fr["verifier"], {"exit": "pass", "resource": "pass",
                                           "identity": "pass"})
         self.assertEqual(fr["mark"], dict(row["reclaiming"]))
-        self.assertEqual(fr["action"], "stop")             # sent 字段保留
+        self.assertEqual(fr["action"], "stop")
 
     def test_stale_mark_refused_zero_write(self):
-        # ⑤T4：捕获后 mark 变动=事务归属失守→拒绝零写
         s = self._tmp + "/lease"
         row = self._seed_reclaiming(s)
         leases = host_leases._load_leases(s)
-        leases["k"]["reclaiming"]["actor"] = "intruder"
+        leases[GPU_KEY]["reclaiming"]["actor"] = "intruder"
         host_leases._save_leases(s, leases)
-        r = host_leases.reclaim_completion(
-            s, resource_key="k", root="/rA", instance_id="i", generation=1,
-            mark=dict(row["reclaiming"]),
+        box = {}
+        r = reclaim_txn.reclaim_completion(
+            s, resource_key=GPU_KEY, root="/rA", instance_id="i",
+            generation=1, mark=dict(row["reclaiming"]),
             receipt={"instance_id": "i", "generation": 1},
-            verifiers=self._ok_verifiers(), stages=self._ok_stages(),
-            clock=lambda: 1000.0)
+            readers=self._readers(landed=box),
+            completion=self._completion(),
+            stages=self._stages(box=box), clock=lambda: 1000.0)
         self.assertFalse(r["released"])
-        after = host_leases.lookup(s, "k")
-        self.assertEqual(after["reclaim_receipt"]["attempt"], "sent")
+        self.assertEqual(
+            host_leases.lookup(s, GPU_KEY)["reclaim_receipt"]["attempt"],
+            "sent")
 
-    def test_stage_failure_keeps_lease_recoverable(self):
-        # ⑤T5：容器/账面阶段写失败=保留阻断（行内 confirmed 在=恢复定位），
-        # 不删行；同代重入（阶段回调转真）完成
+    def test_ledger_not_landed_keeps_lease(self):
+        # ⑥（8211658691②/F4）：账面回调报 True 但持久化结果未落定→不删行
         s = self._tmp + "/lease"
-        self._seed_reclaiming(s)
-        stages = {"container": lambda receipt: False,
-                  "ledger": lambda receipt: True}
-        r = host_leases.reclaim_completion(
-            s, resource_key="k", root="/rA", instance_id="i", generation=1,
-            mark=dict(host_leases.lookup(s, "k")["reclaiming"]),
+        row = self._seed_reclaiming(s)
+        runs = {"n": 0}
+
+        def ledger(receipt):
+            runs["n"] += 1
+            return True                       # 谎报成功（未写任何账面）
+
+        # 身份/指纹面可见（记录在、指纹符）而账面未落定（无标记）——
+        # 失败须落在账面核对段
+        identity_only = {"instance_id": "i", "generation": 1,
+                         "config_fingerprint": self.FP}
+        r = reclaim_txn.reclaim_completion(
+            s, resource_key=GPU_KEY, root="/rA", instance_id="i",
+            generation=1, mark=dict(row["reclaiming"]),
             receipt={"instance_id": "i", "generation": 1},
-            verifiers=self._ok_verifiers(), stages=stages,
-            clock=lambda: 1000.0)
+            readers={**self._readers(), "record": lambda: identity_only},
+            completion=self._completion(),
+            stages={"ledger": ledger}, clock=lambda: 1000.0)
         self.assertFalse(r["released"])
-        row = host_leases.lookup(s, "k")
+        self.assertEqual(r["reason"], "ledger_not_landed")
+        self.assertEqual(runs["n"], 1)
+        row = host_leases.lookup(s, GPU_KEY)
+        self.assertIsNotNone(row)             # 租约在
         self.assertEqual(row["reclaim_receipt"]["attempt"],
-                         "confirmed_exit")                 # 收据已持久可恢复
-        self.assertEqual(row["state"], "lease")            # 租约仍在
-        # 重入：阶段恢复→完成
-        r = host_leases.reclaim_completion(
-            s, resource_key="k", root="/rA", instance_id="i", generation=1,
-            mark=dict(host_leases.lookup(s, "k")["reclaiming"]),
+                         "confirmed_exit")     # 收据在=恢复定位
+        # 重入：账面真实落定（landed 读器见证）→删行
+        box = {}
+        r = reclaim_txn.reclaim_completion(
+            s, resource_key=GPU_KEY, root="/rA", instance_id="i",
+            generation=1,
+            mark=dict(host_leases.lookup(s, GPU_KEY)["reclaiming"]),
             receipt={"instance_id": "i", "generation": 1},
-            verifiers=self._ok_verifiers(), stages=self._ok_stages(),
-            clock=lambda: 1000.0)
+            readers=self._readers(landed=box),
+            completion=self._completion(),
+            stages=self._stages(box=box), clock=lambda: 1000.0)
         self.assertTrue(r["released"])
-        self.assertIsNone(host_leases.lookup(s, "k"))
+        self.assertIsNone(host_leases.lookup(s, GPU_KEY))
+
+    def test_docker_rm_ghost_not_deleted(self):
+        # ⑥（8211658691②）：rm 报成功但 inspect 仍见同一 CID=阶段未真实
+        # 完成→不删行（账面落定形态下仍拦在容器阶段）
+        s = self._tmp + "/lease"
+        CID = "ab" * 32
+        box = {}
+
+        def docker(argv, timeout=None):
+            if argv[1] == "rm":
+                return _RC(0, "", "")          # 谎报成功（不移除）
+            if argv[1] == "inspect":
+                return _RC(0, json.dumps(
+                    {"Id": CID, "State": {"Running": False, "Pid": 5},
+                     "Config": {"Labels": {"af.managed": "1",
+                                           "af.instance": "i",
+                                           "af.generation": "1"}},
+                     "HostConfig": {"DeviceRequests": [{
+                         "DeviceIDs": [GPU_KEY[4:]]}]},
+                     "NetworkSettings": {"Ports": {"1/tcp": [
+                         {"HostPort": "1"}]}}}), "")
+            return _RC(1, "", "no such object")
+
+        self._seed_reclaiming(s)
+        r = reclaim_txn.reclaim_completion(
+            s, resource_key=GPU_KEY, root="/rA", instance_id="i",
+            generation=1,
+            mark=dict(host_leases.lookup(s, GPU_KEY)["reclaiming"]),
+            receipt={"instance_id": "i", "generation": 1},
+            readers={**self._readers(landed=box), "docker": docker},
+            completion=self._completion(
+                form="docker", container_port=1, device_value=GPU_KEY[4:],
+                container_id=CID),
+            stages=self._stages(box=box), clock=lambda: 1000.0)
+        self.assertFalse(r["released"])
+        self.assertEqual(r["reason"], "container_still_there")
+        self.assertIsNotNone(host_leases.lookup(s, GPU_KEY))
+
+    def test_docker_rm_then_absent_completes(self):
+        s = self._tmp + "/lease"
+        CID = "ab" * 32
+        box = {}
+        removed = {"n": 0}
+
+        def docker(argv, timeout=None):
+            if argv[1] == "rm":
+                removed["n"] += 1
+                return _RC(0, "", "")
+            if argv[1] == "inspect":
+                if removed["n"] == 0:
+                    return _RC(0, json.dumps(
+                        {"Id": CID, "State": {"Running": False, "Pid": 5},
+                         "Config": {"Labels": {
+                             "af.managed": "1", "af.instance": "i",
+                             "af.generation": "1"}},
+                         "HostConfig": {"DeviceRequests": [{
+                             "DeviceIDs": [GPU_KEY[4:]]}]},
+                         "NetworkSettings": {"Ports": {"1/tcp": [
+                             {"HostPort": "1"}]}}}), "")
+                return _RC(1, "", "Error: No such object: x")
+            return _RC(1, "", "")
+
+        self._seed_reclaiming(s)
+        r = reclaim_txn.reclaim_completion(
+            s, resource_key=GPU_KEY, root="/rA", instance_id="i",
+            generation=1,
+            mark=dict(host_leases.lookup(s, GPU_KEY)["reclaiming"]),
+            receipt={"instance_id": "i", "generation": 1},
+            readers={**self._readers(landed=box), "docker": docker},
+            completion=self._completion(
+                form="docker", container_port=1, device_value=GPU_KEY[4:],
+                container_id=CID),
+            stages=self._stages(box=box), clock=lambda: 1000.0)
+        self.assertTrue(r["released"])
+        self.assertIsNone(host_leases.lookup(s, GPU_KEY))
 
     def test_persist_receipt_confirmed_refused(self):
-        # ⑤T6：通用收据写入口不再接受 confirmed（授权只经由事务入口）
         s = self._tmp + "/lease"
         self._seed_reclaiming(s)
         r = host_leases.persist_receipt(
-            s, resource_key="k",
+            s, resource_key=GPU_KEY,
             receipt={"instance_id": "i", "generation": 1,
                      "attempt": "confirmed_exit", "signal_owner": "o1"},
             clock=lambda: 1000.0)
         self.assertFalse(r["persisted"])
         self.assertEqual(
-            host_leases.lookup(s, "k")["reclaim_receipt"]["attempt"],
+            host_leases.lookup(s, GPU_KEY)["reclaim_receipt"]["attempt"],
             "sent")
 
     def test_release_reclaimed_primitive_removed(self):
-        # ⑤T7：据收据即可删行的公开原语已移除（删除授权只经由事务入口）
         self.assertFalse(hasattr(host_leases, "release_reclaimed"))

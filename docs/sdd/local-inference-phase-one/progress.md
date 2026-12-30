@@ -502,3 +502,13 @@
 - **架构迁移 Ruling**：8207054716②「副本失败不进 entry 摘除」在新架构下由 ledger 阶段内序保持（副本→标记→entry 摘除，失败阻断且删行未发生）——语义等价 stronger；完成定位主信号移至实例记录 `reclaim_completed` 必持久标记（三桶面/already_stopped 面先查），文件副本降为次级定位（写失败不阻断已授权完成，不再可能 stranded）。8207054716② release-failure 中间态消失（入口内序替代），恢复语义=sent/confirmed 行+阶段重入。
 - **迁移**：release_reclaimed 三个专测删除/改写（语义入 ReclaimCompletionEntryTest 七负例）；confirmed-row/copy-failure/release-failure 三接线用例 premise 迁移；锁内回调有界（docker rm 有界 timeout/纯文件写/无宿主锁重入）。
 - 验证：RED 原 7+接线 5 先红后绿；核心五套件 280p；全量 r54 见 pytest-full-r54.log；3.11.18 py_compile 全过；静态门 OK。R4c-c 暂停。
+
+### R4c-b 返修⑥轮（整体层 8211658691 两阻塞 + F4 巡检两项，a3ce4f2 同头）
+
+- **①冷启动恢复优先**：stop no-key 分支重排——同代行在=恢复优先（entry 重挂/事务续行），reclaim_completed 标记/文件收据 already_stopped 判定仅在**确认无本代行**后；跨代行仍 409 不碰新代。冷启动负例：最终删行落盘失败注入→重建 EngineManager→stop 走恢复完成（非 already_stopped）。
+- **②入口以原始读器自跑核验**（新模块 `reclaim_txn.py`，层序 engines→reclaim_txn→{host_leases, device_contract} 无环）：注入 stat/exists/occupancy/port/docker/record/entry/receipt_file **原始读器**，入口锁内以当前行自跑退场（process=holder_verdict/docker=inspect 全载荷四元组）、资源（target_card_free+port）、同代身份核——不消费调用方布尔 verdict。纯核验面下沉 device_contract（inspect_payload_verdict/target_card_free，engines 保留别名）。
+- **③容器阶段真伪核**：rm 读器+**事后 inspect 验缺席**（rm 报成功但 inspect 仍见同 CID/不可判定=不删行——负例钉死）。
+- **④账面落定核对**（F4/整体层：不只认布尔返回）：ledger 回调执行后以 record（完成标记==final 收据）/entry（已摘）/receipt_file（confirmed）读器核对持久化结果——「回调报成功未落账」负例=保留租约（行内 confirmed=恢复定位），重入落定后删行。
+- **⑤配置指纹绑定**（F4 巡检：entry 缺失面不豁免）：完成点经 record 读器实核实例记录——同代+规范化配置指纹与本次声明一致（spec_fp=entry 面发射时绑定/无 entry=spec_device_key 重解析）；缺证/漂移=identity_* 拒绝保留租约。接线负例=同端口指纹漂移拒绝/正例=同配置完成。
+- **Ruling（ledger 回调可信边界收窄）**：账面执行仍为回调（engines 域文件/存储写），但其完成**证据**=三个原始读器的事后核对；「只凭 True 删行」路径已闭合——§3.1「账面先落定、删行最后」由阶段序+落定核对承载。
+- 验证：入口负例 10+接线新增 2 先红后绿；核心五套件 285p；全量 r55 见 pytest-full-r55.log；3.11.18 py_compile 全过；静态门 OK。R4c-c 暂停。

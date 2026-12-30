@@ -550,3 +550,78 @@ def reclaim_verdict(*, holder, resource, identity) -> dict:
     if reasons:
         return {"verdict": "unknown", "reasons": reasons}
     return {"verdict": "reclaimable", "reasons": []}
+
+
+# ---------- R4c-b 回收完成核验纯面（⑤/⑥轮下沉：入口以原始读器自跑） ----------
+
+def inspect_payload_verdict(data, *, cid, expect_instance, expect_generation,
+                            host_port, container_port, device_value,
+                            require_running: bool = True) -> int:
+    """inspect json 载荷完整同代证据核（原 engines._inspect_payload_verify
+    下沉：engines 预检与 reclaim_txn 完成入口共享单点）——Id/Running/Pid/
+    实例代标签/DeviceRequests 绑定/HostPort 全量比对；失败 raise ValueError
+    （消息带诊断）。require_running=False（not-running 面同核四元组身份，
+    只免 Running 断言）。返回容器 pid。"""
+    if not isinstance(data, dict):
+        raise ValueError("inspect 根形状畸形（非对象）")
+    for _f in ("State", "Config", "HostConfig", "NetworkSettings"):
+        if not isinstance(data.get(_f), dict):
+            raise ValueError(f"inspect 嵌套形状畸形（{_f} 非对象）")
+    if data.get("Id") != cid:
+        raise ValueError("inspect Id 与运行对象身份不一致")
+    if require_running and not data.get("State", {}).get("Running"):
+        raise ValueError("容器未处于 running")
+    try:
+        pid = int(data.get("State", {}).get("Pid") or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    labels = data.get("Config", {}).get("Labels") or {}
+    if container_verdict(
+            cid, labels, host_port,
+            expect_instance=expect_instance,
+            expect_generation=expect_generation,
+            expect_port=host_port) != "verified":
+        raise ValueError("容器标签/端口与预留身份不一致")
+    requests = data.get("HostConfig", {}).get("DeviceRequests") or []
+    if not isinstance(requests, list) or any(
+            not isinstance(r, dict) for r in requests):
+        raise ValueError("inspect 嵌套形状畸形（DeviceRequests 条目）")
+    for req in requests:
+        ids = req.get("DeviceIDs")
+        if not isinstance(ids, list) or any(
+                not isinstance(d, str) or not d.strip() for d in ids):
+            raise ValueError("inspect 嵌套形状畸形（DeviceIDs 形）")
+    dev_ids = [d for req in requests for d in req["DeviceIDs"]]
+    if len(dev_ids) != 1 or not _same_uuid(dev_ids[0], device_value):
+        raise ValueError("DeviceRequests 与目标 UUID 非唯一对应")
+    ports = data.get("NetworkSettings", {}).get("Ports")
+    if not isinstance(ports, dict):
+        raise ValueError("inspect 嵌套形状畸形（Ports 非对象）")
+    binds = ports.get(f"{container_port}/tcp")
+    if not isinstance(binds, list) or not binds:
+        raise ValueError("inspect 嵌套形状畸形（目标端口绑定缺失/空）")
+    host_ports = []
+    for b in binds:
+        if not isinstance(b, dict):
+            raise ValueError("inspect 嵌套形状畸形（绑定项非对象）")
+        hp = b.get("HostPort")
+        if not isinstance(hp, str) or not hp.strip() \
+                or not hp.strip().isdigit():
+            raise ValueError("inspect 嵌套形状畸形（HostPort 无效）")
+        host_ports.append(hp)
+    if str(host_port) not in host_ports:
+        raise ValueError("实际 HostPort 与声明端口不一致")
+    return pid
+
+
+def target_card_free(occ_rows, key: str) -> bool | None:
+    """共享目标卡资源判定（原 engines._target_card_free 下沉）：他卡
+    compute 行不阻断，本卡行/不可观测/声明卡非法才阻断。None=不可判定。"""
+    target_uuid = key[len("gpu:"):] if key.startswith("gpu:") else ""
+    if not target_uuid or not is_valid_device_uuid(target_uuid):
+        return None
+    if occ_rows is None:
+        return None
+    return not any(
+        _same_uuid(r.get("uuid"), target_uuid)
+        for r in occ_rows if isinstance(r, dict))

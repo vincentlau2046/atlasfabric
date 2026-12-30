@@ -24,6 +24,7 @@ from pathlib import Path
 
 from . import config
 from . import device_contract
+from . import reclaim_txn
 from . import host_leases
 from . import launch_txn
 
@@ -159,64 +160,14 @@ def _container_port_of(spec: dict) -> int:
 def _inspect_payload_verify(data, *, cid, expect_instance, expect_generation,
                             host_port, container_port, device_value,
                             require_running: bool = True) -> int:
-    """inspect json 载荷完整同代证据核（Mac 8195660402②/整体层小注 B：
-    首/二/锁内三面共享单点）——Id/Running/Pid/实例代标签/DeviceRequests
-    绑定/HostPort 全量比对；失败 raise ValueError（消息带诊断）。
-    require_running=False（8207054716④：reconcile not-running 面同核
-    四元组身份——只免 Running 断言，Id/标签/端口/设备绑定照核）。
-    返回容器 pid（holder 双核由调用面自续）。"""
-    if not isinstance(data, dict):
-        raise ValueError("inspect 根形状畸形（非对象）")
-    for _f in ("State", "Config", "HostConfig", "NetworkSettings"):
-        if not isinstance(data.get(_f), dict):
-            raise ValueError(f"inspect 嵌套形状畸形（{_f} 非对象）")
-    if data.get("Id") != cid:
-        raise ValueError("inspect Id 与运行对象身份不一致")
-    if require_running and not data.get("State", {}).get("Running"):
-        raise ValueError("容器未处于 running")
-    try:
-        pid = int(data.get("State", {}).get("Pid") or 0)
-    except (TypeError, ValueError):
-        pid = 0
-    labels = data.get("Config", {}).get("Labels") or {}
-    if device_contract.container_verdict(
-            cid, labels, host_port,
-            expect_instance=expect_instance,
-            expect_generation=expect_generation,
-            expect_port=host_port) != "verified":
-        raise ValueError("容器标签/端口与预留身份不一致")
-    # 设备绑定权威证据：DeviceRequests 与目标 UUID 唯一对应
-    requests = data.get("HostConfig", {}).get("DeviceRequests") or []
-    if not isinstance(requests, list) or any(
-            not isinstance(r, dict) for r in requests):
-        raise ValueError("inspect 嵌套形状畸形（DeviceRequests 条目）")
-    for req in requests:
-        ids = req.get("DeviceIDs")
-        if not isinstance(ids, list) or any(
-                not isinstance(d, str) or not d.strip() for d in ids):
-            raise ValueError("inspect 嵌套形状畸形（DeviceIDs 形）")
-    dev_ids = [d for req in requests for d in req["DeviceIDs"]]
-    if len(dev_ids) != 1 or not device_contract._same_uuid(
-            dev_ids[0], device_value):
-        raise ValueError("DeviceRequests 与目标 UUID 非唯一对应")
-    ports = data.get("NetworkSettings", {}).get("Ports")
-    if not isinstance(ports, dict):
-        raise ValueError("inspect 嵌套形状畸形（Ports 非对象）")
-    binds = ports.get(f"{container_port}/tcp")
-    if not isinstance(binds, list) or not binds:
-        raise ValueError("inspect 嵌套形状畸形（目标端口绑定缺失/空）")
-    host_ports = []
-    for b in binds:
-        if not isinstance(b, dict):
-            raise ValueError("inspect 嵌套形状畸形（绑定项非对象）")
-        hp = b.get("HostPort")
-        if not isinstance(hp, str) or not hp.strip() \
-                or not hp.strip().isdigit():
-            raise ValueError("inspect 嵌套形状畸形（HostPort 无效）")
-        host_ports.append(hp)
-    if str(host_port) not in host_ports:
-        raise ValueError("实际 HostPort 与声明端口不一致")
-    return pid
+    """inspect json 载荷完整同代证据核——纯面下沉 device_contract
+    （⑥轮：reclaim_txn 完成入口与 engines 预检共享单点），本名保留为
+    兼容别名（调用点零改动）。"""
+    return device_contract.inspect_payload_verdict(
+        data, cid=cid, expect_instance=expect_instance,
+        expect_generation=expect_generation, host_port=host_port,
+        container_port=container_port, device_value=device_value,
+        require_running=require_running)
 
 
 def mount_field_issue(value: str) -> str | None:
@@ -1029,18 +980,9 @@ class EngineManager:
 
     @staticmethod
     def _target_card_free(occ_rows, key: str) -> bool | None:
-        """共享目标卡资源判定（整体层 8205700450⑤：stop/reconcile 同源
-        ——他卡 compute 行不阻断，本卡行/不可观测/声明卡非法才阻断）。
-        None=不可判定（观测失败/声明卡非法）。"""
-        target_uuid = key[len("gpu:"):] if key.startswith("gpu:") else ""
-        if not target_uuid \
-                or not device_contract.is_valid_device_uuid(target_uuid):
-            return None
-        if occ_rows is None:
-            return None
-        return not any(
-            device_contract._same_uuid(r.get("uuid"), target_uuid)
-            for r in occ_rows if isinstance(r, dict))
+        """共享目标卡资源判定——纯面下沉 device_contract.target_card_free
+        （⑥轮：reclaim_txn 完成入口与 engines 预检共享单点）。"""
+        return device_contract.target_card_free(occ_rows, key)
 
     def _reclaim_receipt_path(self, engine_id: str) -> "Path":
         # 安全扫描⑦：收据独立目录（与实例记录分离，防文件名碰撞）
@@ -1114,22 +1056,27 @@ class EngineManager:
                 rk = (file_receipt or {}).get("resource_key")
             row2 = host_leases.lookup(self.lease_state_dir, rk) \
                 if isinstance(rk, str) and rk else None
-            if row2 is None and isinstance(file_receipt, dict) \
+            if row2 is not None:
+                # ⑥轮（8211658691①）：同代行在=恢复优先——完成标记/收据
+                # 只是定位信号，账面先落定不等于租约已删；不凭标记跳过
+                # 恢复（uninstall 亦不得据此推进 removed）
+                entry = {}                # 无 entry 恢复定位（行内证据续核）
+                key = rk
+                row = row2
+            elif isinstance(file_receipt, dict) \
                     and file_receipt.get("attempt") == "confirmed_exit" \
                     and file_receipt.get("instance_id") \
                     == rec.get("instance_id") \
                     and file_receipt.get("generation") \
                     == rec.get("generation"):
                 return {"status": "already_stopped"}
-            marker = rec.get("reclaim_completed")
-            if (isinstance(marker, dict)
-                    and marker.get("instance_id") == rec.get("instance_id")
-                    and marker.get("generation") == rec.get("generation")):
+            elif isinstance(rec.get("reclaim_completed"), dict) \
+                    and rec["reclaim_completed"].get("instance_id") \
+                    == rec.get("instance_id") \
+                    and rec["reclaim_completed"].get("generation") \
+                    == rec.get("generation"):
+                # 已终面：确认无本代租约行才报完成
                 return {"status": "already_stopped"}
-            if row2 is not None:
-                entry = {}                # 无 entry 恢复定位（行内证据续核）
-                key = rk
-                row = row2
             else:
                 raise EngineOpError(
                     "受管对象无 device_key 且无同代完成收据——阻断不猜",
@@ -1400,100 +1347,36 @@ class EngineManager:
                 code=PENDING_RECLAIM_CODE, http=409)
         return {"status": "stopped"}
 
-    def _reclaim_verifiers(self, key: str, rec: dict, row: dict,
-                           spec: dict, entry: dict | None,
-                           attempt: str | None) -> dict:
-        """完成事务 verifier 回调组（8210729022①：入口内**实际执行**的
-        退场/资源/同代身份核——有界只读，锁内不得长等待/重入宿主锁）。"""
-        def v_exit() -> bool:
-            if spec.get("type") == "docker":
-                cid = (entry or {}).get("container_id") \
-                    or rec.get("container_id")
-                if not (isinstance(cid, str) and cid):
-                    return False
-                decl = (entry or {}).get("device_declared") or {}
-                device_value = decl.get("uuid") \
-                    or device_contract.selector_value(key)
-                try:
-                    return self._docker_exit_verdict(
-                        cid, rec, spec, device_value,
-                        allow_missing=(attempt == "confirmed_exit")) \
-                        == "exited"
-                except (ProbeError, ValueError):
-                    return False
-            holder = row.get("holder") if isinstance(row.get("holder"),
-                                                     dict) else {}
-            hv = device_contract.holder_verdict(
-                holder.get("pid") or (entry or {}).get("pid"),
-                holder.get("start_time"),
-                stat_reader=self._stat_reader)
-            return hv == "exited"
-
-        def v_resource() -> bool:
-            try:
-                occ = self._probe_occupancy()
-                occ_rows = occ if isinstance(occ, list) else None
-            except Exception:  # noqa: BLE001 — 采集异常=观测失败
-                occ_rows = None
-            occ_free = self._target_card_free(occ_rows, key)
-            if occ_free is None:
-                return False
-            try:
-                po = port_owner(spec["port"])
-            except Exception:  # noqa: BLE001 — 探测异常=未知
-                return False
-            return device_contract.resource_available_verdict([
-                {"source": "compute_apps", "free": occ_free},
-                {"source": "port_check", "free": po is None}]) \
-                == "available"
-
-        def v_identity() -> bool:
-            # 行身份/端口归入口 mark/身份核+调用方先验；此处核 entry 面
-            if entry and (entry.get("generation") != rec.get("generation")
-                          or entry.get("instance_id")
-                          != rec.get("instance_id")
-                          or entry.get("spec_fp")
-                          != rec.get("config_fingerprint")
-                          or row.get("port") != spec.get("port")):
-                return False
-            return True
-
-        return {"exit": v_exit, "resource": v_resource,
-                "identity": v_identity}
-
     def _finish_reclaim_transaction(self, engine_id: str, key: str,
                                     rec: dict, row: dict, actor: str,
                                     receipt: dict, mark_held: dict,
                                     spec: dict, entry: dict | None,
                                     attempt: str | None) -> bool:
-        """R4c-b §3.1 完成段（恢复/收口共享）——8210729022①②/F4⑤：全部
-        经**唯一受约束事务入口**（host_leases.reclaim_completion）：锁内
-        事务归属先核（原 mark 全等）→入口内实际执行 verifier→顺序协调
-        confirmed 收据→容器移除→账面（副本→记录完成标记→entry 摘除）→
-        **物理删行最后**；任何拒绝/失败=零副作用保留阻断（收据不推进、
-        容器/entry/账面不触碰），同代重入按行重核恢复。本方法在任何拒绝
-        路径不做任何副作用调用。"""
+        """R4c-b §3.1 完成段（恢复/收口共享）——⑥轮（8210729022②/F4⑥）：
+        全部经唯一受约束事务入口（reclaim_txn.reclaim_completion）——注入
+        **原始读器**（stat/occupancy/port/docker/record/entry/receipt_file），
+        入口锁内以当前行**自跑**退场/资源/同代身份核验（不消费调用方布尔
+        verdict）；容器阶段 rm 后**事后 inspect 验缺席**；账面回调执行后
+        以 record/entry/副本读器核对持久化结果（不只认布尔返回）——任何
+        未落定=保留阻断不删行；物理删行最后。本方法在拒绝路径零副作用。"""
         inst_path = str(self.root / "data" / "engine-instances"
                         / f"{engine_id}.json")
-
-        def container_stage(final_receipt: dict) -> bool:
-            if spec.get("type") != "docker":
-                return True
-            cid = (entry or {}).get("container_id") \
-                or rec.get("container_id")
-            if not (isinstance(cid, str) and cid):
-                return False
-            # 8209308884②：移除已核停机容器（固定 --name 不被残留顶死，
-            # 同名可重启）；rm 失败=可恢复阻断（重入重试；confirmed+对象
-            # 不存在=已核退场一致态）
-            try:
-                rm = self._docker(["docker", "rm", cid])
-            except DockerUnavailable:
-                return False
-            if getattr(rm, "returncode", 1) != 0 and "no such object" \
-                    not in (rm.stderr or "").lower():
-                return False
-            return True
+        is_docker = spec.get("type") == "docker"
+        decl = (entry or {}).get("device_declared") or {}
+        device_value = decl.get("uuid") \
+            or device_contract.selector_value(key)
+        container_id = (entry or {}).get("container_id") \
+            or rec.get("container_id")
+        # 配置指纹绑定（F4 巡检：entry 缺失面不豁免）——本次声明规范化
+        # 指纹（entry 面=发射时绑定；无 entry=按声明重解析）；缺证=None
+        # →入口按 identity_fingerprint_mismatch 拒绝保留租约
+        if entry and entry.get("spec_fp"):
+            spec_fp_now = entry["spec_fp"]
+        else:
+            dev_res = device_contract.spec_device_key(spec)
+            spec_fp_now = launch_txn.canonical_fingerprint(
+                {**spec, "device": dev_res["normalized"]}) \
+                if dev_res.get("normalized") else None
 
         def ledger_stage(final_receipt: dict) -> bool:
             try:
@@ -1501,8 +1384,6 @@ class EngineManager:
             except OSError:
                 return False              # 8207054716②：副本失败不进摘除
             try:
-                # 完成标记入实例记录（必持久定位信号——文件副本缺失时
-                # 三桶面/已终面凭标记分类，不误标 orphan）
                 launch_txn.save_instance_record(
                     inst_path, {**rec, "reclaim_completed": final_receipt,
                                 "updated_at": self._clock()})
@@ -1514,14 +1395,28 @@ class EngineManager:
                 self.store.set_sleeping(None)
             return True
 
-        r = host_leases.reclaim_completion(
+        r = reclaim_txn.reclaim_completion(
             self.lease_state_dir, resource_key=key, root=str(self.root),
             instance_id=rec["instance_id"], generation=rec["generation"],
             mark=dict(mark_held or {}), receipt=receipt,
-            verifiers=self._reclaim_verifiers(key, rec, row, spec, entry,
-                                              attempt),
-            stages={"container": container_stage,
-                    "ledger": ledger_stage},
+            readers={"stat": self._stat_reader,
+                     "occupancy": self._probe_occupancy,
+                     "port": port_owner,
+                     "docker": self._docker if is_docker else None,
+                     "record": lambda: launch_txn.load_instance_record(
+                         inst_path),
+                     "entry": lambda: self.store.read()["engines"].get(
+                         engine_id),
+                     "receipt_file": lambda: self._read_reclaim_receipt(
+                         engine_id)},
+            completion={"form": "docker" if is_docker else "process",
+                        "port": spec["port"],
+                        "container_port": _container_port_of(spec)
+                        if is_docker else None,
+                        "device_value": device_value,
+                        "container_id": container_id,
+                        "spec_fp": spec_fp_now},
+            stages={"ledger": ledger_stage},
             clock=self._clock)
         return bool(r.get("released"))
 

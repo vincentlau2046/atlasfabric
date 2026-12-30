@@ -35,7 +35,7 @@ import time
 
 from atlasfabric_gateway import device_contract as dc
 from atlasfabric_gateway import engines
-from atlasfabric_gateway import host_leases, launch_txn
+from atlasfabric_gateway import host_leases, launch_txn, reclaim_txn
 from atlasfabric_gateway.engines import (EngineManager, EngineOpError,
                                          LaunchEvidenceUnknown, pid_alive,
                                          ProbeError, StartFailed)
@@ -1464,7 +1464,7 @@ class LaunchWiringTest(unittest.TestCase):
         self.mgr.start("e1", s)
         entry = self.mgr.store.read()["engines"]["e1"]
         with mock.patch.object(
-                host_leases, "reclaim_completion",
+                reclaim_txn, "reclaim_completion",
                 side_effect=lambda *a, **kw: {"released": False,
                                               "stage": "injected"}):
             with self.assertRaises(EngineOpError) as cm:
@@ -1717,6 +1717,86 @@ class LaunchWiringTest(unittest.TestCase):
         fr = _json.loads((self.root / "data" / "engine-instances" / "receipts"
                           / "e1.reclaim.json").read_text(encoding="utf-8"))
         self.assertEqual(fr.get("signal_owner"), orig_owner)
+
+    def test_r4cb_cold_start_row_present_not_already_stopped(self):
+        # ⑥（8211658691①）：最终删行落盘失败→冷启动（重建 EngineManager）
+        # stop 见同代行=恢复优先，不得凭 reclaim_completed 报
+        # already_stopped；恢复完成租约解除
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        self.mgr.start("e1", s)
+        entry = self.mgr.store.read()["engines"]["e1"]
+        real_save = host_leases._save_leases
+        rkey = f"gpu:{GPU_A}"
+
+        def fail_delete_save(state_dir, leases):
+            if rkey not in leases:
+                raise OSError("injected delete failure")
+            return real_save(state_dir, leases)
+
+        with mock.patch.object(host_leases, "_save_leases",
+                               side_effect=fail_delete_save):
+            with self.assertRaises(EngineOpError):
+                self.mgr.stop("e1", s)
+        # 磁盘态：entry 已摘+标记在+同代 lease 仍在
+        self.assertIsNone(self.mgr.store.read()["engines"].get("e1"))
+        self.assertIsNotNone(host_leases.lookup(self.lease_dir, rkey))
+        for _ in range(50):
+            if not pid_alive(entry["pid"]):
+                break
+            time.sleep(0.02)
+        for _ in range(50):
+            try:
+                os.waitpid(entry["pid"], os.WNOHANG)
+            except ChildProcessError:
+                break
+            time.sleep(0.02)
+        # 冷启动：重建 manager——同代行在→恢复（非 already_stopped）
+        mgr2 = self._make_mgr()
+        r = mgr2.stop("e1", s)
+        self.assertEqual(r["status"], "stopped")
+        self.assertIsNone(host_leases.lookup(self.lease_dir, rkey))
+
+    def test_r4cb_entryless_fingerprint_drift_refused(self):
+        # ⑥（F4 巡检）：无 entry 恢复面配置指纹绑定——同端口同代但声明
+        # 规范化指纹漂移=拒绝保留租约；同配置正例完成
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        self.mgr.start("e1", s)
+        entry = self.mgr.store.read()["engines"]["e1"]
+        real_save = host_leases._save_leases
+        rkey = f"gpu:{GPU_A}"
+
+        def fail_delete_save(state_dir, leases):
+            if rkey not in leases:
+                raise OSError("injected delete failure")
+            return real_save(state_dir, leases)
+
+        with mock.patch.object(host_leases, "_save_leases",
+                               side_effect=fail_delete_save):
+            with self.assertRaises(EngineOpError):
+                self.mgr.stop("e1", s)
+        self.assertIsNotNone(host_leases.lookup(self.lease_dir, rkey))
+        for _ in range(50):
+            if not pid_alive(entry["pid"]):
+                break
+            time.sleep(0.02)
+        for _ in range(50):
+            try:
+                os.waitpid(entry["pid"], os.WNOHANG)
+            except ChildProcessError:
+                break
+            time.sleep(0.02)
+        # 指纹漂移（同端口：launch.env 变更→规范化指纹不同）→拒绝零删
+        drifted = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        drifted = {**drifted, "launch": {**drifted["launch"],
+                                         "env": {"AF_DRIFT": "1"}}}
+        with self.assertRaises(EngineOpError) as cm:
+            self.mgr.stop("e1", drifted)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertIsNotNone(host_leases.lookup(self.lease_dir, rkey))
+        # 同配置正例→完成
+        r = self.mgr.stop("e1", s)
+        self.assertEqual(r["status"], "stopped")
+        self.assertIsNone(host_leases.lookup(self.lease_dir, rkey))
 
     def test_r4cb_final_delete_failure_cold_recovery(self):
         # ⑤（F4）：最终删行失败→行内 confirmed 保留；冷启动重入完成
@@ -2228,6 +2308,7 @@ class DockerManagedTest(unittest.TestCase):
                     rc, se = self.state["run_fail"]
                     return (rc, "", se)
                 self.state["running"] = True
+                self.state["rm_done"] = False       # 新容器→inspect 可见
                 labels = {}
                 for i, a in enumerate(argv):
                     if a == "--label" and i + 1 < len(argv):
@@ -2241,6 +2322,8 @@ class DockerManagedTest(unittest.TestCase):
                 self.state["running"] = False
                 self.state["exited_container"] = True
                 return (0, "", "")
+            if cmd == "rm" and self.state.get("rm_ghost"):
+                return (0, "", "")             # 谎报成功（容器仍在）
             if cmd == "inspect":
                 fmt = argv[argv.index("--format") + 1]
                 if fmt == "{{json .State}}":
@@ -2253,6 +2336,8 @@ class DockerManagedTest(unittest.TestCase):
                     return (0, json.dumps({"Running": True}), "")
                 if self.state["inspect_fail"]:
                     return (1, "", "No such object")
+                if self.state.get("rm_done"):
+                    return (1, "", "Error: No such object: af-e1")
                 if self.state.get("payload_override") is not None \
                         and fmt == "{{json .}}":
                     # 返修③轮：not-running 全载荷面（reconcile 四元组核）——
@@ -2264,6 +2349,8 @@ class DockerManagedTest(unittest.TestCase):
                     if self.state.get("container_died"):
                         return (0, "false\n", "")
                     return (0, "true\n", "")
+                if self.state.get("rm_done"):
+                    return (1, "", "Error: No such object: af-e1")
                 if not self.state["running"] \
                         and not self.state.get("exited_container"):
                     return (1, "", "No such object")
@@ -2295,6 +2382,8 @@ class DockerManagedTest(unittest.TestCase):
                 return (0, "", "")
             if cmd == "rm":
                 self.state["running"] = False
+                if not self.state.get("rm_ghost"):
+                    self.state["rm_done"] = True    # 容器移除→inspect 缺席
                 return (0, "af-e1\n", "")
             return (0, "", "")
 
@@ -2494,6 +2583,11 @@ class DockerManagedTest(unittest.TestCase):
                         f"{self.port}/tcp": [{"HostPort": str(host_port)}]}}}
 
         def craft(eid, inst, gen, uuid_, with_cid):
+            # 记录指纹=发射沿同源计算（spec_device_key 规范化+canonical）——
+            # 完成入口的配置指纹绑定按此实核
+            norm = dc.spec_device_key(
+                {**s, "device": {"uuid": uuid_}})["normalized"]
+            fp = launch_txn.canonical_fingerprint({**s, "device": norm})
             host_leases.reserve(self.lease_dir, root=str(self.root),
                                 resource_key=f"gpu:{uuid_}",
                                 instance_id=inst, port=self.port,
@@ -2505,7 +2599,7 @@ class DockerManagedTest(unittest.TestCase):
                                        "start_time": 1.0},
                                clock=lambda: 1000.0)
             rec = {"instance_id": inst, "generation": gen,
-                   "config_fingerprint": "0123456789abcdef",
+                   "config_fingerprint": fp,
                    "created_at": 1.0, "updated_at": 2.0,
                    "resource_key": f"gpu:{uuid_}"}
             if with_cid:
