@@ -1457,22 +1457,24 @@ class LaunchWiringTest(unittest.TestCase):
         self.assertEqual(kills["n"], 0)                   # 零信号
 
     def test_r4cb_stop_release_failure_recoverable(self):
-        # 整体层 8205700450②：完成段 release 失败——entry 摘除但 lease
-        # 在（reclaiming）→重入 stop 按持久收据 resource_key 定位恢复完成
-        #（不误报 already_stopped）
+        # 整体层 8205700450②+⑤轮：完成事务注入失败——行保留（sent 在）
+        # →重入 stop 按持久收据 resource_key 定位恢复完成（不误报
+        # already_stopped）
         s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
         self.mgr.start("e1", s)
         entry = self.mgr.store.read()["engines"]["e1"]
         with mock.patch.object(
-                host_leases, "release_reclaimed",
+                host_leases, "reclaim_completion",
                 side_effect=lambda *a, **kw: {"released": False,
-                                              "reason": "injected"}):
+                                              "stage": "injected"}):
             with self.assertRaises(EngineOpError) as cm:
-                self.mgr.stop("e1", s)                    # release 注入失败
+                self.mgr.stop("e1", s)                    # 完成事务注入失败
         self.assertEqual(cm.exception.code, "pending_reclaim")
-        self.assertIsNotNone(host_leases.lookup(self.lease_dir,
-                                                f"gpu:{GPU_A}"))
-        # 重入（entry 已摘、收据 confirmed 同代、行在）→恢复完成
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertIsNotNone(row)
+        self.assertEqual(row["reclaim_receipt"]["attempt"], "sent")
+        self.assertIsNotNone(self.mgr.store.read()["engines"].get("e1"))
+        # 重入→恢复完成
         r = self.mgr.stop("e1", s)
         self.assertEqual(r["status"], "stopped")
         self.assertIsNone(host_leases.lookup(self.lease_dir,
@@ -1545,8 +1547,8 @@ class LaunchWiringTest(unittest.TestCase):
                          "not_sent")
 
     def test_r4cb_finish_file_copy_failure_keeps_entry(self):
-        # ③2：文件副本写失败不得进入 entry 摘除——完成段可恢复（行内
-        # confirmed 收据在），重入定位不依赖 best-effort 副本
+        # ③2+⑤轮：账面阶段（副本→标记→entry 摘除）写失败=保留阻断——
+        # 行内 confirmed 收据在（恢复定位），租约不删、entry 不摘
         s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
         self.mgr.start("e1", s)
         entry = self.mgr.store.read()["engines"]["e1"]
@@ -1555,17 +1557,14 @@ class LaunchWiringTest(unittest.TestCase):
             raise OSError("injected copy failure")
 
         with mock.patch.object(self.mgr, "_write_reclaim_receipt",
-                               side_effect=boom), \
-             mock.patch.object(host_leases, "release_reclaimed",
-                               side_effect=lambda *a, **kw:
-                               {"released": False, "reason": "injected"}):
+                               side_effect=boom):
             with self.assertRaises(EngineOpError) as cm:
                 self.mgr.stop("e1", s)
         self.assertEqual(cm.exception.code, "pending_reclaim")
-        # entry 保留（文件副本失败不进摘除段）
+        # entry 保留 + 行内 confirmed（收据持久先于账面阶段）
         self.assertIsNotNone(self.mgr.store.read()["engines"].get("e1"))
-        self.assertIsNotNone(host_leases.lookup(self.lease_dir,
-                                                f"gpu:{GPU_A}"))
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["reclaim_receipt"]["attempt"], "confirmed_exit")
         for _ in range(50):
             if not pid_alive(entry["pid"]):
                 break
@@ -1681,17 +1680,15 @@ class LaunchWiringTest(unittest.TestCase):
     # ---- R4c-b 返修④轮（整体层 8209308884 三组 + F4 追加）----
 
     def test_r4cb_reconcile_confirmed_row_completes_without_reclaim(self):
-        # ④1：已核退场恢复=纯收口——不重领信号不重写收据（claim_and_persist
-        # 不得在 confirmed 行上被调用；owner 链保持原样）
+        # ⑤轮：账面阶段失败→行内 confirmed 恢复定位——reconcile 纯收口
+        #（不重领信号：claim_and_persist 不得被调用；owner 链保持原样）
         s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
         self.mgr.start("e1", s)
         entry = self.mgr.store.read()["engines"]["e1"]
-        with mock.patch.object(
-                host_leases, "release_reclaimed",
-                side_effect=lambda *a, **kw:
-                {"released": False, "reason": "injected"}):
+        with mock.patch.object(self.mgr, "_write_reclaim_receipt",
+                               side_effect=OSError("injected")):
             with self.assertRaises(EngineOpError):
-                self.mgr.stop("e1", s)                # confirmed 在、release 败
+                self.mgr.stop("e1", s)                # 账面副本失败→阻断
         row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
         orig_owner = row["reclaim_receipt"]["signal_owner"]
         self.assertEqual(row["reclaim_receipt"]["attempt"], "confirmed_exit")
@@ -1720,6 +1717,62 @@ class LaunchWiringTest(unittest.TestCase):
         fr = _json.loads((self.root / "data" / "engine-instances" / "receipts"
                           / "e1.reclaim.json").read_text(encoding="utf-8"))
         self.assertEqual(fr.get("signal_owner"), orig_owner)
+
+    def test_r4cb_final_delete_failure_cold_recovery(self):
+        # ⑤（F4）：最终删行失败→行内 confirmed 保留；冷启动重入完成
+        #（verifier 重跑+阶段幂等+删行）
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        self.mgr.start("e1", s)
+        real_save = host_leases._save_leases
+        rkey = f"gpu:{GPU_A}"
+
+        def fail_delete_save(state_dir, leases):
+            if rkey not in leases:                    # 删行保存（键移除）失败
+                raise OSError("injected delete failure")
+            return real_save(state_dir, leases)
+
+        entry = self.mgr.store.read()["engines"]["e1"]
+        with mock.patch.object(host_leases, "_save_leases",
+                               side_effect=fail_delete_save):
+            with self.assertRaises(EngineOpError):
+                self.mgr.stop("e1", s)
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertIsNotNone(row)
+        self.assertEqual(row["reclaim_receipt"]["attempt"], "confirmed_exit")
+        # 账面阶段已完成（entry 已摘+完成标记在）——冷启动重入仅剩删行
+        self.assertIsNone(self.mgr.store.read()["engines"].get("e1"))
+        import json as _json
+        rec = _json.loads((self.root / "data" / "engine-instances"
+                           / "e1.json").read_text(encoding="utf-8"))
+        self.assertIn("reclaim_completed", rec)
+        for _ in range(50):
+            if not pid_alive(entry["pid"]):
+                break
+            time.sleep(0.02)
+        for _ in range(50):
+            try:
+                os.waitpid(entry["pid"], os.WNOHANG)
+            except ChildProcessError:
+                break
+            time.sleep(0.02)
+        acts = self.mgr.reconcile({"e1": s})["actions"]
+        self.assertTrue(any("reclaimed" in a for a in acts), acts)
+        self.assertIsNone(host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}"))
+
+    def test_r4cb_record_marker_classifies_completed(self):
+        # ⑤：完成标记入实例记录（必持久定位信号）——文件收据缺失时
+        # 三桶面凭记录标记分类 completed_record（不误标 orphan）
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        self.mgr.start("e1", s)
+        self.mgr.stop("e1", s)
+        self.mgr.store.set_engine("e1", None)
+        rp = (self.root / "data" / "engine-instances" / "receipts"
+              / "e1.reclaim.json")
+        if rp.exists():
+            rp.unlink()                               # 文件收据缺失
+        acts = self.mgr.reconcile({"e1": s})["actions"]
+        self.assertTrue(any("completed_record" in a for a in acts), acts)
+        self.assertFalse(any("orphan_record" in a for a in acts), acts)
 
     def test_r4cb_finish_uses_mark_captured_at_claim(self):
         # ④1：完成段 release 用**claim 时捕获的 mark**——claim 后 mark 被
@@ -2489,6 +2542,66 @@ class DockerManagedTest(unittest.TestCase):
         self.assertTrue(any("managed_deferred" in a for a in acts), acts)
         self.assertIsNotNone(host_leases.lookup(self.lease_dir,
                                                 f"gpu:{GPU_B}"))
+
+    def test_r4cb_stale_mark_zero_side_effects(self):
+        # ⑤（8210729022②）：事务归属失守（mark 并发改写）→**全链零副作用**
+        # ——不推进收据（行/文件仍 sent）、零 Docker 调用（rm 零次）、
+        # entry 不摘、租约不删
+        s = self.dspec(device={"uuid": GPU_A}, ready_timeout=3)
+        mgr = self.make_mgr()
+        mgr._runner = self.runner()
+        r = mgr.start("e1", s)
+        self.assertEqual(r["status"], "started")
+        entry = mgr.store.read()["engines"]["e1"]
+        row_before = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        real_cap = host_leases.claim_and_persist
+
+        def intruder(*a, **kw):
+            rr = real_cap(*a, **kw)
+            if rr.get("claimed"):
+                leases = host_leases._load_leases(self.lease_dir)
+                leases[f"gpu:{GPU_A}"]["reclaiming"]["actor"] = "intruder"
+                host_leases._save_leases(self.lease_dir, leases)
+            return rr
+
+        with mock.patch.object(host_leases, "claim_and_persist",
+                               side_effect=intruder):
+            with self.assertRaises(EngineOpError) as cm:
+                mgr.stop("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        calls = [c[1] for c in mgr._runner.calls]
+        self.assertNotIn("rm", calls)                 # 零容器移除副作用
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertIsNotNone(row)                     # 租约不删
+        self.assertEqual(row["reclaim_receipt"]["attempt"], "sent")
+        import json as _json
+        rp = (self.root / "data" / "engine-instances" / "receipts"
+              / "e1.reclaim.json")
+        if rp.exists():
+            self.assertEqual(
+                _json.loads(rp.read_text(encoding="utf-8")).get("attempt"),
+                "sent")                               # 文件收据不推进
+        self.assertIsNotNone(mgr.store.read()["engines"].get("e1"))
+
+    def test_r4cb_ledger_stage_failure_keeps_confirmed_row(self):
+        # ⑤（F4）：entry/落账失败=租约仍在（行内 confirmed 可恢复），
+        # 冷启动（reconcile 重入）按同代重核完成
+        s = self.dspec(device={"uuid": GPU_A}, ready_timeout=3)
+        mgr = self.make_mgr()
+        mgr._runner = self.runner()
+        r = mgr.start("e1", s)
+        self.assertEqual(r["status"], "started")
+        with mock.patch.object(mgr, "_write_reclaim_receipt",
+                               side_effect=OSError("injected")):
+            with self.assertRaises(EngineOpError):
+                mgr.stop("e1", s)
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertIsNotNone(row)                     # 租约仍在
+        self.assertEqual(row["reclaim_receipt"]["attempt"], "confirmed_exit")
+        # 冷启动恢复：reconcile 重入（confirmed 行）→完成
+        acts = mgr.reconcile({"e1": s})["actions"]
+        self.assertTrue(any("reclaimed" in a for a in acts), acts)
+        self.assertIsNone(host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}"))
 
     def test_docker_inspect_running_strict_shape(self):
         # ④2：{}/Running:null=退场不可判定（fail-closed），不得解释为 False

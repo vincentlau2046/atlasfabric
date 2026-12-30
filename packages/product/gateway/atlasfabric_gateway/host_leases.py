@@ -436,13 +436,11 @@ def persist_receipt(state_dir: str, *, resource_key: str, receipt: dict,
                     "not_sent",):
                 return {"persisted": False, "reason": "receipt_exists"}
         elif attempt == "confirmed_exit":
-            if not isinstance(prev, dict) \
-                    or prev.get("attempt") != "sent":
-                return {"persisted": False, "reason": "sent_required"}
-            if (receipt.get("signal_owner") != prev.get("signal_owner")
-                    or prev.get("signal_owner") != m.get("signal_owner")):
-                return {"persisted": False,
-                        "reason": "signal_owner_chain_mismatch"}
+            # 8210729022①/F4⑤：通用收据写入口不再接受 confirmed——授权
+            # 完成只经由受约束事务入口（reclaim_completion：入口内实际
+            # verifier 核验+本次 mark/attempt 绑定）；收据仅恢复定位
+            return {"persisted": False,
+                    "reason": "confirm_via_transaction_entry"}
         else:
             return {"persisted": False, "reason": "attempt_not_allowed"}
         rec["reclaim_receipt"] = {**dict(receipt), "persisted_at": now}
@@ -453,46 +451,114 @@ def persist_receipt(state_dir: str, *, resource_key: str, receipt: dict,
         release_decision_lock(fd)
 
 
-def release_reclaimed(state_dir: str, *, resource_key: str, root: str,
-                      instance_id: str, generation: int, mark: dict,
-                      receipt=None, clock=time.time) -> dict:
-    """verifier 通过路径的租约解除（R4c-b §3.1 物理删最后一步；非绕过
-    原语——整体层 8205700450④ 收紧：绑定**行内持久收据**（persist_receipt
-    落盘的 reclaim_receipt，attempt=="confirmed_exit" 且同代同身份）+
-    完整 mark（与行 reclaiming 全 dict 相等，非仅 generation）+row.resource_key
-    与查找键一致+state/root/instance/generation 全符；任一不符零写零删
-    （伪造临时 dict/错 mark/跨代/收据不在案均零删），新代接管后旧代恢复
-    不得动新代账。receipt 参数保留兼容位但不再信任（持久收据为唯一依据）。"""
+def reclaim_completion(state_dir: str, *, resource_key: str, root: str,
+                       instance_id: str, generation: int, mark: dict,
+                       receipt: dict, verifiers: dict, stages: dict,
+                       clock=time.time) -> dict:
+    """唯一受约束完成入口（8210729022①②/F4⑤：确认与释放不再可由通用
+    收据写+删行原语拼装）。单一 decision lock 段内按序：
+
+    1. **事务归属先核**（先于一切副作用）：行在/状态可回收/root/instance/
+       generation 全符 + 原 CAS 持有 mark 与行 reclaiming **全 dict 相等**
+       ——标记变动=归属失守，拒绝零写（账本字节不变，零回调）。
+    2. **入口内实际执行 verifier**：exit/resource/identity 三个回调逐一
+       调用（须全数在册且 callable；返回非真/抛异常=核验失败）——失败
+       零写零回调（收据不推进、容器与账面阶段不触碰）。
+    3. **顺序协调可恢复阶段**（回调由调用方注入，锁内有界）：confirmed
+       收据行内持久（sent→confirmed 迁移/confirmed 幂等沿用；绑定本次
+       mark/signal_owner/verifier 结论）→ container 阶段 → ledger 阶段
+       （回调收到最终收据）→ **物理删行最后**。任一阶段失败=保留阻断
+       （行内 confirmed 在=恢复定位，同代重入按行重核恢复），不删行。
+
+    收据仅用于恢复定位；删除授权只经由本入口。锁内回调须有界（不得长
+    等待/重入宿主锁）。"""
     fd = acquire_decision_lock(state_dir)
     try:
         now = clock()
         leases = _load_leases(state_dir)
-        rec = leases.get(resource_key)
-        if (not _valid_row(rec)
-            or rec.get("resource_key") != resource_key
-            or rec.get("state") not in ("lease", "pending_verify")
-            or rec.get("root") != root
-            or rec.get("instance_id") != instance_id
-            or rec.get("generation") != generation):
+        rec_row = leases.get(resource_key)
+        if (not _valid_row(rec_row)
+                or rec_row.get("resource_key") != resource_key
+                or rec_row.get("state") not in ("lease", "pending_verify")
+                or rec_row.get("root") != root
+                or rec_row.get("instance_id") != instance_id
+                or rec_row.get("generation") != generation):
             return {"released": False, "reason": "identity_mismatch"}
-        m = rec.get("reclaiming")
+        m = rec_row.get("reclaiming")
         if not isinstance(m, dict) or dict(mark or {}) != m:
             return {"released": False, "reason": "mark_mismatch"}
-        pr = rec.get("reclaim_receipt")
-        if (not isinstance(pr, dict)
-                or pr.get("attempt") != "confirmed_exit"
-                or pr.get("instance_id") != instance_id
-                or pr.get("generation") != generation):
-            return {"released": False, "reason": "receipt_not_persisted"}
-        # 8207054716③：owner 链防御（在册即须一致——领取/sent/confirmed/
-        # release 同一持久 owner；两侧缺省=原写形兼容不拒）
-        if (m.get("signal_owner") is not None
-                and pr.get("signal_owner") is not None
-                and m.get("signal_owner") != pr.get("signal_owner")):
-            return {"released": False, "reason": "signal_owner_chain_mismatch"}
-        del leases[resource_key]
-        _save_leases(state_dir, leases)
-        return {"released": True, "released_at": now}
+        if not isinstance(verifiers, dict):
+            return {"released": False, "reason": "verifier_required"}
+        conclusions = {}
+        for name in ("exit", "resource", "identity"):
+            fn = verifiers.get(name)
+            if not callable(fn):
+                return {"released": False,
+                        "reason": f"verifier_{name}_required"}
+            try:
+                ok = fn()
+            except Exception:
+                ok = False
+            if ok is not True:
+                return {"released": False,
+                        "reason": f"verifier_{name}_failed"}
+            conclusions[name] = "pass"
+        prev = rec_row.get("reclaim_receipt")
+        if isinstance(prev, dict) and prev.get("attempt") == "confirmed_exit" \
+                and prev.get("instance_id") == instance_id \
+                and prev.get("generation") == generation:
+            final = dict(prev)                    # 幂等沿用（confirmed 不可重写）
+        else:
+            base = dict(receipt or {})
+            if (base.get("instance_id") != instance_id
+                    or base.get("generation") != generation):
+                return {"released": False,
+                        "reason": "receipt_identity_mismatch"}
+            final = {**base, "attempt": "confirmed_exit",
+                     "signal_owner": m.get("signal_owner"),
+                     "verifier": conclusions, "mark": dict(m),
+                     "confirmed_at": now}
+        rec_row["reclaim_receipt"] = final
+        leases[resource_key] = rec_row
+        try:
+            _save_leases(state_dir, leases)       # 阶段①：收据行内持久
+        except OSError:
+            return {"released": False, "reason": "receipt_write_failed"}
+        stages = stages if isinstance(stages, dict) else {}
+        for name in ("container", "ledger"):
+            fn = stages.get(name)
+            if not callable(fn):
+                return {"released": False,
+                        "reason": f"stage_{name}_failed",
+                        "receipt": dict(final)}
+            try:
+                ok = fn(final)
+            except Exception:
+                ok = False
+            if ok is not True:
+                return {"released": False,
+                        "reason": f"stage_{name}_failed",
+                        "receipt": dict(final)}
+        leases = _load_leases(state_dir)          # 阶段回调可能耗时——重读
+        rec_row = leases.get(resource_key)
+        if (not _valid_row(rec_row)
+                or rec_row.get("resource_key") != resource_key
+                or rec_row.get("root") != root
+                or rec_row.get("instance_id") != instance_id
+                or rec_row.get("generation") != generation):
+            return {"released": False, "reason": "identity_mismatch"}
+        m_now = rec_row.get("reclaiming")
+        if not isinstance(m_now, dict) or dict(mark or {}) != m_now:
+            return {"released": False, "reason": "mark_mismatch",
+                    "receipt": dict(final)}
+        del leases[resource_key]                  # 阶段④：物理删行最后
+        try:
+            _save_leases(state_dir, leases)
+        except OSError:
+            return {"released": False, "reason": "delete_write_failed",
+                    "receipt": dict(final)}
+        return {"released": True, "confirmed": True,
+                "receipt": dict(final)}
     finally:
         release_decision_lock(fd)
 

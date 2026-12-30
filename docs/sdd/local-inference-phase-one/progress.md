@@ -494,3 +494,11 @@
 - **③ 资源证据严格**：port_owner 退出码严格（rc=0 解析/rc=1 确定无占用/rc≥2 工具失败 ProbeError——rc=2 空输出不得当空闲，单测钉死）；_normalized_occupancy 拒非 canonical uuid 行（整面按不可观测 None——非法行不得当「他卡」放行）；stop=409 保留租约/reconcile=recovering 保留行（两入口负例）。
 - **④（F4 追加 8209367197）**：直接卸载 es=None 仍受管——handler 前置 is_managed 分流走 managed_reclaim（持久身份恢复；证据不足=pending_reclaim 409 保留可恢复态，不报 removed）；es=None 隔离 HTTP 回归（reclaim spy=1+409+removing）。5A 用例迁移为 patch managed_reclaim（handler 受管面已直连统一回收面）。
 - 验证：RED 12 负例先红后绿（host_leases 1/wiring 10/packs_http 1）；全量 r53 见 pytest-full-r53.log；3.11.18 py_compile 全过；allow_reclaim 零字面门 OK。R4c-c 暂停。
+
+### R4c-b 返修⑤轮（整体层 8210729022①② + F4 ⑤结构纠正，44efe14 同头）
+
+- **① 唯一受约束完成入口**：host_leases 新原语 `reclaim_completion`（单一 decision lock 段）：**事务归属先核**（行身份+原 CAS mark 全 dict 相等——先于一切副作用，标记变动=零写零回调）→**入口内实际执行** verifier（exit/resource/identity 三回调，缺任一/非 callable/非真/异常=零写原账字节不变）→**顺序协调可恢复阶段**：confirmed 收据行内持久（sent→confirmed/confirmed 幂等沿用；绑定本次 mark/signal_owner/verifier 结论——调用方 attempt 字段不信任）→container 阶段→ledger 阶段（回调收最终收据）→**物理删行最后**。persist_receipt 一律拒 confirmed（confirm_via_transaction_entry）；**release_reclaimed 公开删除原语移除**——收据仅恢复定位，删除授权只经由本入口。
+- **② 完成副作用全部后置**（F4 纠正采纳）：rm/文件副本/记录完成标记/entry 摘除全部移入入口阶段回调（授权后才发生）；stale mark=全链零副作用（docker rm 零调用+entry 在+行/文件收据字节仍 sent——负例钉死）；任一阶段/删行写失败=保留阻断（行内 confirmed 在=恢复定位），同代重入 verifier 重跑+阶段幂等+删行（冷启动恢复负例）。
+- **架构迁移 Ruling**：8207054716②「副本失败不进 entry 摘除」在新架构下由 ledger 阶段内序保持（副本→标记→entry 摘除，失败阻断且删行未发生）——语义等价 stronger；完成定位主信号移至实例记录 `reclaim_completed` 必持久标记（三桶面/already_stopped 面先查），文件副本降为次级定位（写失败不阻断已授权完成，不再可能 stranded）。8207054716② release-failure 中间态消失（入口内序替代），恢复语义=sent/confirmed 行+阶段重入。
+- **迁移**：release_reclaimed 三个专测删除/改写（语义入 ReclaimCompletionEntryTest 七负例）；confirmed-row/copy-failure/release-failure 三接线用例 premise 迁移；锁内回调有界（docker rm 有界 timeout/纯文件写/无宿主锁重入）。
+- 验证：RED 原 7+接线 5 先红后绿；核心五套件 280p；全量 r54 见 pytest-full-r54.log；3.11.18 py_compile 全过；静态门 OK。R4c-c 暂停。

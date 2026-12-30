@@ -1121,6 +1121,11 @@ class EngineManager:
                     and file_receipt.get("generation") \
                     == rec.get("generation"):
                 return {"status": "already_stopped"}
+            marker = rec.get("reclaim_completed")
+            if (isinstance(marker, dict)
+                    and marker.get("instance_id") == rec.get("instance_id")
+                    and marker.get("generation") == rec.get("generation")):
+                return {"status": "already_stopped"}
             if row2 is not None:
                 entry = {}                # 无 entry 恢复定位（行内证据续核）
                 key = rk
@@ -1331,8 +1336,6 @@ class EngineManager:
                     f"受管回收：退场证据/身份不符（{exc}）——保留租约阻断不猜",
                     code=PENDING_RECLAIM_CODE, http=409) from exc
             exited = verdict == "exited"
-            if exited:
-                rm_cid = exit_cid
         else:
             holder = row.get("holder") if isinstance(row.get("holder"),
                                                      dict) else {}
@@ -1390,71 +1393,137 @@ class EngineManager:
                                                 actor=actor,
                                                 receipt=receipt,
                                                 mark_held=mark_held,
-                                                rm_cid=rm_cid):
+                                                spec=spec, entry=entry,
+                                                attempt=attempt):
             raise EngineOpError(
                 "受管回收：租约解除未完成——收据在，恢复面完成账面",
                 code=PENDING_RECLAIM_CODE, http=409)
         return {"status": "stopped"}
 
+    def _reclaim_verifiers(self, key: str, rec: dict, row: dict,
+                           spec: dict, entry: dict | None,
+                           attempt: str | None) -> dict:
+        """完成事务 verifier 回调组（8210729022①：入口内**实际执行**的
+        退场/资源/同代身份核——有界只读，锁内不得长等待/重入宿主锁）。"""
+        def v_exit() -> bool:
+            if spec.get("type") == "docker":
+                cid = (entry or {}).get("container_id") \
+                    or rec.get("container_id")
+                if not (isinstance(cid, str) and cid):
+                    return False
+                decl = (entry or {}).get("device_declared") or {}
+                device_value = decl.get("uuid") \
+                    or device_contract.selector_value(key)
+                try:
+                    return self._docker_exit_verdict(
+                        cid, rec, spec, device_value,
+                        allow_missing=(attempt == "confirmed_exit")) \
+                        == "exited"
+                except (ProbeError, ValueError):
+                    return False
+            holder = row.get("holder") if isinstance(row.get("holder"),
+                                                     dict) else {}
+            hv = device_contract.holder_verdict(
+                holder.get("pid") or (entry or {}).get("pid"),
+                holder.get("start_time"),
+                stat_reader=self._stat_reader)
+            return hv == "exited"
+
+        def v_resource() -> bool:
+            try:
+                occ = self._probe_occupancy()
+                occ_rows = occ if isinstance(occ, list) else None
+            except Exception:  # noqa: BLE001 — 采集异常=观测失败
+                occ_rows = None
+            occ_free = self._target_card_free(occ_rows, key)
+            if occ_free is None:
+                return False
+            try:
+                po = port_owner(spec["port"])
+            except Exception:  # noqa: BLE001 — 探测异常=未知
+                return False
+            return device_contract.resource_available_verdict([
+                {"source": "compute_apps", "free": occ_free},
+                {"source": "port_check", "free": po is None}]) \
+                == "available"
+
+        def v_identity() -> bool:
+            # 行身份/端口归入口 mark/身份核+调用方先验；此处核 entry 面
+            if entry and (entry.get("generation") != rec.get("generation")
+                          or entry.get("instance_id")
+                          != rec.get("instance_id")
+                          or entry.get("spec_fp")
+                          != rec.get("config_fingerprint")
+                          or row.get("port") != spec.get("port")):
+                return False
+            return True
+
+        return {"exit": v_exit, "resource": v_resource,
+                "identity": v_identity}
+
     def _finish_reclaim_transaction(self, engine_id: str, key: str,
                                     rec: dict, row: dict, actor: str,
                                     receipt: dict, mark_held: dict,
-                                    rm_cid: str | None = None) -> bool:
-        """R4c-b §3.1 完成段（恢复/收口共享）：confirmed 收据**行内持久**
-        （persist_receipt）→文件副本→移除已核停机容器→账面摘除→
-        release_reclaimed 物理删最后（行身份+完整 mark+持久收据三核在
-        原语内）。8207054716②：文件副本写失败**不得进入 entry 摘除**；
-        8209308884①②：release 用 claim 时捕获的 mark_held 全等核（不重读
-        最新 mark）；rm_cid（docker 已核停机容器）在 confirmed 持久后、
-        entry 摘除前移除（rm 失败=可恢复 False；恢复面 confirmed+对象
-        不存在=已核退场一致态）。release 失败同样 False（行在可恢复）。"""
-        row_now = host_leases.lookup(self.lease_state_dir, key) or {}
-        prev = row_now.get("reclaim_receipt") or {}
-        if (isinstance(prev, dict)
-                and prev.get("attempt") == "confirmed_exit"
-                and prev.get("instance_id") == rec.get("instance_id")
-                and prev.get("generation") == rec.get("generation")):
-            # 幂等完成段：行内 confirmed 已在（release 失败后的恢复重入）
-            # ——沿用行内收据（owner 链保持），不重复持久
-            receipt = {**prev}
-        else:
-            receipt = {**receipt, "attempt": "confirmed_exit",
-                       "confirmed_at": self._clock()}
-            pr = host_leases.persist_receipt(self.lease_state_dir,
-                                             resource_key=key,
-                                             receipt=receipt,
-                                             clock=self._clock)
-            if not pr.get("persisted"):
+                                    spec: dict, entry: dict | None,
+                                    attempt: str | None) -> bool:
+        """R4c-b §3.1 完成段（恢复/收口共享）——8210729022①②/F4⑤：全部
+        经**唯一受约束事务入口**（host_leases.reclaim_completion）：锁内
+        事务归属先核（原 mark 全等）→入口内实际执行 verifier→顺序协调
+        confirmed 收据→容器移除→账面（副本→记录完成标记→entry 摘除）→
+        **物理删行最后**；任何拒绝/失败=零副作用保留阻断（收据不推进、
+        容器/entry/账面不触碰），同代重入按行重核恢复。本方法在任何拒绝
+        路径不做任何副作用调用。"""
+        inst_path = str(self.root / "data" / "engine-instances"
+                        / f"{engine_id}.json")
+
+        def container_stage(final_receipt: dict) -> bool:
+            if spec.get("type") != "docker":
+                return True
+            cid = (entry or {}).get("container_id") \
+                or rec.get("container_id")
+            if not (isinstance(cid, str) and cid):
                 return False
-        try:
-            self._write_reclaim_receipt(engine_id, receipt)
-        except OSError:
-            # 8207054716②：副本失败=可恢复阻断（行内 confirmed 已持久，
-            # 重入按行收据+记录 resource_key 完成账面）——不摘 entry
-            return False
-        if rm_cid:
-            # 8209308884②：受管完成段移除**已核停机容器**（固定 --name
-            # 不被残留容器顶死，同名可重启）；rm 失败=可恢复阻断（confirmed
-            # 在案，恢复面按「confirmed+对象不存在」一致态续行）；rm 前已过
-            # 退场/身份/资源/identity 全量 verifier 门，非绕过删除原语
+            # 8209308884②：移除已核停机容器（固定 --name 不被残留顶死，
+            # 同名可重启）；rm 失败=可恢复阻断（重入重试；confirmed+对象
+            # 不存在=已核退场一致态）
             try:
-                rm = self._docker(["docker", "rm", rm_cid])
+                rm = self._docker(["docker", "rm", cid])
             except DockerUnavailable:
-                return False              # daemon 不可达=可恢复阻断
+                return False
             if getattr(rm, "returncode", 1) != 0 and "no such object" \
                     not in (rm.stderr or "").lower():
                 return False
-        self.store.set_engine(engine_id, None)
-        self._forget_runtime_counters(engine_id)
-        if self.store.get_sleeping() == engine_id:
-            self.store.set_sleeping(None)
-        rel = host_leases.release_reclaimed(
+            return True
+
+        def ledger_stage(final_receipt: dict) -> bool:
+            try:
+                self._write_reclaim_receipt(engine_id, final_receipt)
+            except OSError:
+                return False              # 8207054716②：副本失败不进摘除
+            try:
+                # 完成标记入实例记录（必持久定位信号——文件副本缺失时
+                # 三桶面/已终面凭标记分类，不误标 orphan）
+                launch_txn.save_instance_record(
+                    inst_path, {**rec, "reclaim_completed": final_receipt,
+                                "updated_at": self._clock()})
+            except OSError:
+                return False
+            self.store.set_engine(engine_id, None)
+            self._forget_runtime_counters(engine_id)
+            if self.store.get_sleeping() == engine_id:
+                self.store.set_sleeping(None)
+            return True
+
+        r = host_leases.reclaim_completion(
             self.lease_state_dir, resource_key=key, root=str(self.root),
-            instance_id=rec["instance_id"],
-            generation=rec["generation"],
-            mark=dict(mark_held or {}),
+            instance_id=rec["instance_id"], generation=rec["generation"],
+            mark=dict(mark_held or {}), receipt=receipt,
+            verifiers=self._reclaim_verifiers(key, rec, row, spec, entry,
+                                              attempt),
+            stages={"container": container_stage,
+                    "ledger": ledger_stage},
             clock=self._clock)
-        return bool(rel.get("released"))
+        return bool(r.get("released"))
 
     def _managed_reclaim_reconcile(self, engine_id: str, spec: dict,
                                    entry: dict | None) -> list[str]:
@@ -1511,7 +1580,14 @@ class EngineManager:
             receipt = {}
         attempt = receipt.get("attempt")
         if row is None:
-            # §5 三桶：记录在+无 lease 行+无 entry（收据同代核后分类）
+            # §5 三桶：记录在+无 lease 行+无 entry（收据同代核后分类）；
+            # ⑤轮：实例记录完成标记（必持久）优先——文件收据缺失不误标
+            marker = rec.get("reclaim_completed")
+            if (isinstance(marker, dict)
+                    and marker.get("instance_id") == rec.get("instance_id")
+                    and marker.get("generation") == rec.get("generation")):
+                return [f"completed_record: {engine_id} "
+                        "(实例记录完成标记在——合法终态非孤儿)"]
             if attempt == "confirmed_exit":
                 return [f"completed_record: {engine_id} "
                         "(同代完成收据在——合法终态非孤儿)"]
@@ -1536,7 +1612,6 @@ class EngineManager:
         # 恢复面/收口共享：退场现核（8209308884②：与 stop 共用同一按完整
         # CID 的退出/同代身份判据——形状严格+四元组核，畸形/不符=defer
         # 保留租约；缺 persisted expected identity=defer）
-        rm_cid = None
         if spec.get("type") == "docker":
             expect_cid = (entry or {}).get("container_id") \
                 or rec.get("container_id")
@@ -1558,8 +1633,6 @@ class EngineManager:
                 return [f"managed_deferred: {engine_id} "
                         f"(退场证据/身份不符 {exc}——defer 阻断不猜)"]
             exited = verdict == "exited"
-            if exited:
-                rm_cid = expect_cid
         else:
             holder = row.get("holder") if isinstance(row.get("holder"),
                                                      dict) else {}
@@ -1655,7 +1728,8 @@ class EngineManager:
                                                      "actor": "reconcile",
                                                      "resource_key": key},
                                             mark_held=mark_held,
-                                            rm_cid=rm_cid):
+                                            spec=spec, entry=entry,
+                                            attempt=attempt):
             return [f"reclaimed: {engine_id} "
                     "(verifier 收口——租约解除/账面摘除/实例记录保留)"]
         return [f"recovering: {engine_id} "

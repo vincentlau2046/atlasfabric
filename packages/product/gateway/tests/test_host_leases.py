@@ -687,53 +687,6 @@ class ReclaimTransactionTest(_TmpDirTestCase):
                                         instance_id="i", generation=1,
                                         actor="stop", clock=lambda: 1000.0)
 
-    def test_release_reclaimed_requires_mark_and_identity(self):
-        s = self._tmp + "/lease"
-        self._seed_lease(s)
-        # 无标记=零删（mark 与空/缺 reclaiming 不等→mark_mismatch）
-        r = host_leases.release_reclaimed(s, resource_key="k", root="/rA",
-                                          instance_id="i", generation=1,
-                                          mark={"generation": 1,
-                                                "actor": "stop"},
-                                          receipt={"attempt": "sent",
-                                                   "instance_id": "i",
-                                                   "generation": 1},
-                                          clock=lambda: 1000.0)
-        self.assertFalse(r["released"])
-        self.assertEqual(r["reason"], "mark_mismatch")
-        self.assertIsNotNone(host_leases.lookup(s, "k"))
-        # 标记同代但无持久收据 → 零删（mark=行内全量）
-        host_leases.mark_reclaiming(s, resource_key="k", root="/rA",
-                                    instance_id="i", generation=1,
-                                    actor="stop", clock=lambda: 1000.0)
-        fm = dict(host_leases.lookup(s, "k")["reclaiming"])
-        r = host_leases.release_reclaimed(s, resource_key="k", root="/rA",
-                                          instance_id="i", generation=1,
-                                          mark=fm,
-                                          receipt={"attempt": "sent",
-                                                   "instance_id": "i",
-                                                   "generation": 1},
-                                          clock=lambda: 1000.0)
-        self.assertFalse(r["released"])
-        self.assertEqual(r["reason"], "receipt_not_persisted")
-        # 行内持久收据 confirmed（verifier 结论在案）→ 删行
-        leases = host_leases._load_leases(s)
-        leases["k"]["reclaim_receipt"] = {
-            "attempt": "confirmed_exit", "instance_id": "i",
-            "generation": 1}
-        host_leases._save_leases(s, leases)
-        fm3 = dict(host_leases.lookup(s, "k")["reclaiming"])
-        r = host_leases.release_reclaimed(s, resource_key="k", root="/rA",
-                                          instance_id="i", generation=1,
-                                          mark=fm3, receipt=None,
-                                          clock=lambda: 1000.0)
-        self.assertTrue(r["released"])
-        self.assertIsNone(host_leases.lookup(s, "k"))
-        # 新代可再预留（回收不改新代）
-        row = host_leases.reserve(s, root="/rA", resource_key="k",
-                                  instance_id="i", port=1, generation=2,
-                                  clock=lambda: 1000.0)
-        self.assertEqual(row["state"], "reserved")
 
     def test_signal_claim_unique_owner(self):
         # 整体层 8205700450①A：信号唯一所有权——首领取者发信号，后续
@@ -755,80 +708,6 @@ class ReclaimTransactionTest(_TmpDirTestCase):
         self.assertFalse(r2["claimed"])       # 非 owner 不发信号
         self.assertEqual(r2["owner"], "root-aaaa")
 
-    def test_release_reclaimed_binds_persisted_receipt_and_full_mark(self):
-        # 整体层 8205700450④：release 绑定行内持久收据+完整 mark——
-        # 伪造 confirmed dict/错 mark/无持久收据均零删
-        s = self._tmp + "/lease"
-        self._seed_lease(s)
-        host_leases.mark_reclaiming(s, resource_key="k", root="/rA",
-                                    instance_id="i", generation=1,
-                                    actor="stop", clock=lambda: 1000.0)
-        # 伪造 confirmed dict（无行内持久收据）→ 零删（mark=行内全量）
-        fm = dict(host_leases.lookup(s, "k")["reclaiming"])
-        r = host_leases.release_reclaimed(
-            s, resource_key="k", root="/rA", instance_id="i",
-            generation=1, mark=fm,
-            receipt={"attempt": "confirmed_exit", "instance_id": "i",
-                     "generation": 1}, clock=lambda: 1000.0)
-        self.assertFalse(r["released"])
-        self.assertEqual(r["reason"], "receipt_not_persisted")
-        # 行内持久收据（confirmed 同代）→ 删行
-        leases = host_leases._load_leases(s)
-        leases["k"]["reclaim_receipt"] = {
-            "attempt": "confirmed_exit", "instance_id": "i",
-            "generation": 1}
-        host_leases._save_leases(s, leases)
-        fm2 = dict(host_leases.lookup(s, "k")["reclaiming"])
-        r = host_leases.release_reclaimed(
-            s, resource_key="k", root="/rA", instance_id="i",
-            generation=1, mark=fm2, receipt=None, clock=lambda: 1000.0)
-        self.assertTrue(r["released"])
-        # 错 mark（actor 不符）→ 零删（新种）
-        s2 = self._tmp + "/lease2"
-        self._seed_lease(s2)
-        host_leases.mark_reclaiming(s2, resource_key="k", root="/rA",
-                                    instance_id="i", generation=1,
-                                    actor="stop", clock=lambda: 1000.0)
-        leases = host_leases._load_leases(s2)
-        leases["k"]["reclaim_receipt"] = {
-            "attempt": "confirmed_exit", "instance_id": "i",
-            "generation": 1}
-        host_leases._save_leases(s2, leases)
-        r = host_leases.release_reclaimed(
-            s2, resource_key="k", root="/rA", instance_id="i",
-            generation=1, mark={"generation": 1, "actor": "other"},
-            receipt=None, clock=lambda: 1000.0)
-        self.assertFalse(r["released"])
-        self.assertEqual(r["reason"], "mark_mismatch")
-
-    def test_release_reclaimed_stale_mark_zero_write(self):
-        # 陈旧标记（他代）→ 零删（新代接管后旧代恢复不得动新代账）
-        s = self._tmp + "/lease"
-        self._seed_lease(s)
-        host_leases.mark_reclaiming(s, resource_key="k", root="/rA",
-                                    instance_id="i", generation=1,
-                                    actor="stop", clock=lambda: 1000.0)
-        # 新代接管：generation 提升（模拟 bump——直接改行代核标记失配）
-        leases = host_leases._load_leases(s)
-        leases["k"]["generation"] = 2
-        host_leases._save_leases(s, leases)
-        r = host_leases.release_reclaimed(s, resource_key="k", root="/rA",
-                                          instance_id="i", generation=1,
-                                          mark={"generation": 1,
-                                                "actor": "stop"},
-                                          receipt={"attempt": "sent",
-                                                   "instance_id": "i",
-                                                   "generation": 1},
-                                          clock=lambda: 1000.0)
-        self.assertFalse(r["released"])
-        self.assertIsNotNone(host_leases.lookup(s, "k"))
-
-
-class ReceiptStateTransitionTest(_TmpDirTestCase):
-    """R4c-b 返修③轮（整体层 8207054716③/F4 同票①③）：收据状态迁移绑定
-    ——claim/sent/confirmed/release 绑同一持久 attempt/owner 与允许迁移；
-    confirmed 只能由 verifier 完成段（sent→confirmed）产生；claim 核完整
-    行身份与标记同代；guard 失败撤销=not_sent+释放 claim（可证未发接管）。"""
 
     def _seed_lease(self, s, key="k"):
         host_leases.reserve(s, root="/rA", resource_key=key,
@@ -840,8 +719,8 @@ class ReceiptStateTransitionTest(_TmpDirTestCase):
                            clock=lambda: 1000.0)
 
     def test_persist_receipt_confirmed_requires_prior_sent(self):
-        # 整体层③实证旁路：无信号无 sent 直接持久 confirmed → 拒绝零写；
-        # 随后 release 不得删行（伪造 dict 不构成独立回收依据）
+        # 整体层③实证旁路→⑤轮收口：通用收据写入口**一律**拒绝 confirmed
+        #（授权完成只经由受约束事务入口；伪造 dict 不构成独立回收依据）
         s = self._tmp + "/lease"
         self._seed_lease(s)
         host_leases.mark_reclaiming(s, resource_key="k", root="/rA",
@@ -853,15 +732,9 @@ class ReceiptStateTransitionTest(_TmpDirTestCase):
                      "generation": 1, "action": "not-verified"},
             clock=lambda: 1000.0)
         self.assertFalse(r["persisted"])
+        self.assertEqual(r["reason"], "confirm_via_transaction_entry")
         row = host_leases.lookup(s, "k")
         self.assertNotIn("reclaim_receipt", row)      # 零写
-        # release 面同样拒绝（无 sent 链的 confirmed 不在案）
-        rel = host_leases.release_reclaimed(
-            s, resource_key="k", root="/rA", instance_id="i",
-            generation=1,
-            mark=dict(host_leases.lookup(s, "k")["reclaiming"]),
-            clock=lambda: 1000.0)
-        self.assertFalse(rel["released"])
         self.assertIsNotNone(host_leases.lookup(s, "k"))
 
     def test_persist_receipt_sent_requires_claim_owner_binding(self):
@@ -1054,12 +927,12 @@ class ConfirmedImmutableTest(_TmpDirTestCase):
             receipt={"instance_id": "i", "generation": 1, "action": "stop",
                      "attempt": "sent"},
             clock=lambda: 1000.0)
-        r = host_leases.persist_receipt(
-            s, resource_key="k",
-            receipt={"instance_id": "i", "generation": 1, "action": "stop",
-                     "attempt": "confirmed_exit", "signal_owner": "o1"},
-            clock=lambda: 1000.0)
-        self.assertTrue(r["persisted"])
+        # ⑤轮：confirmed 态经账本夹具构造（通用收据写已拒 confirmed）
+        leases = host_leases._load_leases(s)
+        leases["k"]["reclaim_receipt"] = {
+            "instance_id": "i", "generation": 1, "action": "stop",
+            "attempt": "confirmed_exit", "signal_owner": "o1"}
+        host_leases._save_leases(s, leases)
         # confirmed 行上 claim_and_persist 换 owner → 拒绝零写（不回退 sent）
         r = host_leases.claim_and_persist(
             s, resource_key="k", owner="o2", root="/rA", instance_id="i",
@@ -1073,9 +946,181 @@ class ConfirmedImmutableTest(_TmpDirTestCase):
                          "confirmed_exit")
         self.assertEqual(row["reclaim_receipt"]["signal_owner"], "o1")
         self.assertEqual(row["reclaiming"]["signal_owner"], "o1")
-        # release 仍可用原始 owner 链完成（confirmed 未被破坏）
-        rel = host_leases.release_reclaimed(
+        # 仍可用原始 owner 链经事务入口完成（confirmed 未被破坏）
+        rel = host_leases.reclaim_completion(
             s, resource_key="k", root="/rA", instance_id="i",
             generation=1, mark=dict(row["reclaiming"]),
+            receipt={"instance_id": "i", "generation": 1},
+            verifiers={"exit": lambda: True, "resource": lambda: True,
+                       "identity": lambda: True},
+            stages={"container": lambda receipt: True,
+                    "ledger": lambda receipt: True},
             clock=lambda: 1000.0)
         self.assertTrue(rel["released"])
+
+
+class ReclaimCompletionEntryTest(_TmpDirTestCase):
+    """R4c-b 返修⑤轮（整体层 8210729022①②/F4⑤）：唯一受约束完成入口
+    ——锁内先核事务归属（行身份+原 CAS mark 全等）→**入口内实际执行**
+    verifier（exit/resource/identity，缺任一/失败/异常=零写）→顺序协调
+    可恢复阶段（confirmed 收据持久→容器→账面）→**物理删租约最后**；
+    收据仅恢复定位，删除授权只经由本入口；任一写失败保留阻断（行原样，
+    同代重入恢复）。"""
+
+    def _seed_reclaiming(self, s, key="k", owner="o1"):
+        host_leases.reserve(s, root="/rA", resource_key=key,
+                            instance_id="i", port=1, generation=1,
+                            clock=lambda: 1000.0)
+        host_leases.commit(s, root="/rA", resource_key=key,
+                           instance_id="i", generation=1,
+                           holder={"pid": 4242, "start_time": 999.0},
+                           clock=lambda: 1000.0)
+        host_leases.mark_reclaiming(s, resource_key=key, root="/rA",
+                                    instance_id="i", generation=1,
+                                    actor="stop", clock=lambda: 1000.0)
+        host_leases.claim_and_persist(
+            s, resource_key=key, owner=owner, root="/rA", instance_id="i",
+            generation=1,
+            receipt={"instance_id": "i", "generation": 1, "action": "stop",
+                     "attempt": "sent", "resource_key": key},
+            clock=lambda: 1000.0)
+        return host_leases.lookup(s, key)
+
+    def _ok_verifiers(self):
+        return {"exit": lambda: True, "resource": lambda: True,
+                "identity": lambda: True}
+
+    def _ok_stages(self):
+        return {"container": lambda receipt: True,
+                "ledger": lambda receipt: True}
+
+    def test_missing_verifier_refused_zero_write(self):
+        # ⑤T1：verifier 缺失/非 callable=拒绝零写（不把通用收据写入当
+        # 授权完成入口）
+        s = self._tmp + "/lease"
+        row = self._seed_reclaiming(s)
+        bads = [None, {}, {"exit": lambda: True},
+                {"exit": lambda: True, "resource": lambda: True},
+                {"exit": 1, "resource": lambda: True, "identity": lambda: True}]
+        for v in bads:
+            r = host_leases.reclaim_completion(
+                s, resource_key="k", root="/rA", instance_id="i",
+                generation=1, mark=dict(row["reclaiming"]),
+                receipt={"instance_id": "i", "generation": 1},
+                verifiers=v, stages=self._ok_stages(), clock=lambda: 1000.0)
+            self.assertFalse(r["released"], v)
+        self.assertIsNotNone(host_leases.lookup(s, "k"))
+        self.assertEqual(
+            host_leases.lookup(s, "k")["reclaim_receipt"]["attempt"],
+            "sent")                                        # 原账字节不变
+
+    def test_verifier_failure_keeps_ledger_unchanged(self):
+        # ⑤T2：任一 verifier 返回非真/抛异常=零写原账不变（未执行核验/
+        # 证据不符不得推进）
+        s = self._tmp + "/lease"
+        row = self._seed_reclaiming(s)
+        for v in ({"exit": lambda: False, "resource": lambda: True,
+                   "identity": lambda: True},
+                  {"exit": lambda: True, "resource": lambda: False,
+                   "identity": lambda: True},
+                  {"exit": lambda: True, "resource": lambda: True,
+                   "identity": lambda: False},
+                  {"exit": lambda: (_ for _ in ()).throw(RuntimeError("x")),
+                   "resource": lambda: True, "identity": lambda: True}):
+            r = host_leases.reclaim_completion(
+                s, resource_key="k", root="/rA", instance_id="i",
+                generation=1, mark=dict(row["reclaiming"]),
+                receipt={"instance_id": "i", "generation": 1},
+                verifiers=v, stages=self._ok_stages(), clock=lambda: 1000.0)
+            self.assertFalse(r["released"], v)
+        after = host_leases.lookup(s, "k")
+        self.assertEqual(after, row)                       # 字节级原账不变
+
+    def test_all_pass_confirms_then_deletes_last(self):
+        # ⑤T3：全过→confirmed 行内持久（容器/账面阶段回调按序执行）→
+        # 物理删行最后；完成收据绑定本次 mark/owner/verifier 结论
+        s = self._tmp + "/lease"
+        row = self._seed_reclaiming(s)
+        order = []
+        stages = {"container": lambda receipt: order.append("container") or True,
+                  "ledger": lambda receipt: order.append("ledger") or True}
+        r = host_leases.reclaim_completion(
+            s, resource_key="k", root="/rA", instance_id="i", generation=1,
+            mark=dict(row["reclaiming"]),
+            receipt={"instance_id": "i", "generation": 1, "action": "stop"},
+            verifiers=self._ok_verifiers(), stages=stages,
+            clock=lambda: 1000.0)
+        self.assertTrue(r["released"])
+        self.assertIsNone(host_leases.lookup(s, "k"))      # 删行最后
+        self.assertEqual(order, ["container", "ledger"])   # 阶段先于删行
+        fr = r["receipt"]
+        self.assertEqual(fr["attempt"], "confirmed_exit")
+        self.assertEqual(fr["signal_owner"], "o1")         # owner 链绑定
+        self.assertEqual(fr["verifier"], {"exit": "pass",
+                                          "resource": "pass",
+                                          "identity": "pass"})
+        self.assertEqual(fr["mark"], dict(row["reclaiming"]))
+        self.assertEqual(fr["action"], "stop")             # sent 字段保留
+
+    def test_stale_mark_refused_zero_write(self):
+        # ⑤T4：捕获后 mark 变动=事务归属失守→拒绝零写
+        s = self._tmp + "/lease"
+        row = self._seed_reclaiming(s)
+        leases = host_leases._load_leases(s)
+        leases["k"]["reclaiming"]["actor"] = "intruder"
+        host_leases._save_leases(s, leases)
+        r = host_leases.reclaim_completion(
+            s, resource_key="k", root="/rA", instance_id="i", generation=1,
+            mark=dict(row["reclaiming"]),
+            receipt={"instance_id": "i", "generation": 1},
+            verifiers=self._ok_verifiers(), stages=self._ok_stages(),
+            clock=lambda: 1000.0)
+        self.assertFalse(r["released"])
+        after = host_leases.lookup(s, "k")
+        self.assertEqual(after["reclaim_receipt"]["attempt"], "sent")
+
+    def test_stage_failure_keeps_lease_recoverable(self):
+        # ⑤T5：容器/账面阶段写失败=保留阻断（行内 confirmed 在=恢复定位），
+        # 不删行；同代重入（阶段回调转真）完成
+        s = self._tmp + "/lease"
+        self._seed_reclaiming(s)
+        stages = {"container": lambda receipt: False,
+                  "ledger": lambda receipt: True}
+        r = host_leases.reclaim_completion(
+            s, resource_key="k", root="/rA", instance_id="i", generation=1,
+            mark=dict(host_leases.lookup(s, "k")["reclaiming"]),
+            receipt={"instance_id": "i", "generation": 1},
+            verifiers=self._ok_verifiers(), stages=stages,
+            clock=lambda: 1000.0)
+        self.assertFalse(r["released"])
+        row = host_leases.lookup(s, "k")
+        self.assertEqual(row["reclaim_receipt"]["attempt"],
+                         "confirmed_exit")                 # 收据已持久可恢复
+        self.assertEqual(row["state"], "lease")            # 租约仍在
+        # 重入：阶段恢复→完成
+        r = host_leases.reclaim_completion(
+            s, resource_key="k", root="/rA", instance_id="i", generation=1,
+            mark=dict(host_leases.lookup(s, "k")["reclaiming"]),
+            receipt={"instance_id": "i", "generation": 1},
+            verifiers=self._ok_verifiers(), stages=self._ok_stages(),
+            clock=lambda: 1000.0)
+        self.assertTrue(r["released"])
+        self.assertIsNone(host_leases.lookup(s, "k"))
+
+    def test_persist_receipt_confirmed_refused(self):
+        # ⑤T6：通用收据写入口不再接受 confirmed（授权只经由事务入口）
+        s = self._tmp + "/lease"
+        self._seed_reclaiming(s)
+        r = host_leases.persist_receipt(
+            s, resource_key="k",
+            receipt={"instance_id": "i", "generation": 1,
+                     "attempt": "confirmed_exit", "signal_owner": "o1"},
+            clock=lambda: 1000.0)
+        self.assertFalse(r["persisted"])
+        self.assertEqual(
+            host_leases.lookup(s, "k")["reclaim_receipt"]["attempt"],
+            "sent")
+
+    def test_release_reclaimed_primitive_removed(self):
+        # ⑤T7：据收据即可删行的公开原语已移除（删除授权只经由事务入口）
+        self.assertFalse(hasattr(host_leases, "release_reclaimed"))
