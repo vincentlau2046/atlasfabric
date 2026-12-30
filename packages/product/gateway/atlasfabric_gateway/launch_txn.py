@@ -589,11 +589,15 @@ def canonical_fingerprint(spec: dict) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
-def new_instance_record(config_fingerprint: str, clock=time.time) -> dict:
-    """实例身份记录（plan.md:51）：稳定 instance_id + 运行代 1 起步。"""
+def new_instance_record(config_fingerprint: str, *, resource_key: str = "",
+                        clock=time.time) -> dict:
+    """实例身份记录（plan.md:51）：稳定 instance_id + 运行代 1 起步。
+    resource_key（8207054716②）：自 reserve 起随记录必持久——恢复定位
+    不依赖 best-effort 文件收据（发电路径恒传；缺省空串兼容旧形读面）。"""
     now = clock()
     return {"instance_id": uuid.uuid4().hex, "generation": 1,
             "config_fingerprint": config_fingerprint,
+            "resource_key": resource_key,
             "created_at": now, "updated_at": now}
 
 
@@ -657,7 +661,11 @@ def load_instance_record(path: str):
     return data
 
 
-def bump_generation(rec: dict, *, fingerprint: str, clock=time.time) -> dict:
-    """换代：运行代 +1、指纹更新；返回新 dict（原件不可变）。"""
+def bump_generation(rec: dict, *, fingerprint: str, resource_key: str = "",
+                    clock=time.time) -> dict:
+    """换代：运行代 +1、指纹更新；返回新 dict（原件不可变）。
+    resource_key（8207054716②）：换代随新声明更新（重绑定他卡同面）。"""
     return {**rec, "generation": rec["generation"] + 1,
-            "config_fingerprint": fingerprint, "updated_at": clock()}
+            "config_fingerprint": fingerprint,
+            "resource_key": resource_key or rec.get("resource_key", ""),
+            "updated_at": clock()}

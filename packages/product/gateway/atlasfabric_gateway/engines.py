@@ -157,10 +157,13 @@ def _container_port_of(spec: dict) -> int:
 
 
 def _inspect_payload_verify(data, *, cid, expect_instance, expect_generation,
-                            host_port, container_port, device_value) -> int:
+                            host_port, container_port, device_value,
+                            require_running: bool = True) -> int:
     """inspect json 载荷完整同代证据核（Mac 8195660402②/整体层小注 B：
     首/二/锁内三面共享单点）——Id/Running/Pid/实例代标签/DeviceRequests
     绑定/HostPort 全量比对；失败 raise ValueError（消息带诊断）。
+    require_running=False（8207054716④：reconcile not-running 面同核
+    四元组身份——只免 Running 断言，Id/标签/端口/设备绑定照核）。
     返回容器 pid（holder 双核由调用面自续）。"""
     if not isinstance(data, dict):
         raise ValueError("inspect 根形状畸形（非对象）")
@@ -169,7 +172,7 @@ def _inspect_payload_verify(data, *, cid, expect_instance, expect_generation,
             raise ValueError(f"inspect 嵌套形状畸形（{_f} 非对象）")
     if data.get("Id") != cid:
         raise ValueError("inspect Id 与运行对象身份不一致")
-    if not data.get("State", {}).get("Running"):
+    if require_running and not data.get("State", {}).get("Running"):
         raise ValueError("容器未处于 running")
     try:
         pid = int(data.get("State", {}).get("Pid") or 0)
@@ -993,14 +996,18 @@ class EngineManager:
 
     def _read_reclaim_receipt(self, engine_id: str) -> dict | None:
         """文件收据副本读（行内 reclaim_receipt 为权威；本副本供 entry
-        摘除后 resource_key 定位恢复）。三态：None=不存在；损坏/不可读=
-        _ReceiptUnusable（扫描①：不得当 missing 重写 sent 同进程重复
-        信号）。"""
+        摘除后 resource_key 定位恢复）。三态：None=不存在；损坏/不可读/
+        有效 JSON 非对象=不可用作证据。"""
         try:
             with open(self._reclaim_receipt_path(engine_id),
                       encoding="utf-8") as f:
                 data = json.load(f)
-            return data if isinstance(data, dict) else None
+            if not isinstance(data, dict):
+                # 8207054716⑥：有效 JSON 非 dict 同样判不可读（损坏≠missing
+                # ——不得当无收据参与分类）
+                raise _ReceiptUnusable(
+                    "回收收据形状非法（有效 JSON 非对象）——不可读阻断不猜")
+            return data
         except FileNotFoundError:
             return None
         except (OSError, ValueError) as exc:
@@ -1018,7 +1025,7 @@ class EngineManager:
         os.replace(tmp, path)
 
     def _managed_reclaim_stop(self, engine_id: str, spec: dict, entry: dict,
-                              actor: str) -> dict:
+                              actor: str, action: str = "stop") -> dict:
         """R4c-b §3.1 受管 stop 全序（调用方持锁）：identity 先验→CAS
         reclaiming→首次信号（仅首次，收据三态）→退场双核→资源 ≥2 异源→
         identity 现核→收据 confirmed→账面→物理删最后。任一未成立=保留
@@ -1045,10 +1052,13 @@ class EngineManager:
         key = entry.get("device_key") if isinstance(entry, dict) else None
         row = None
         if not key:
-            # 完成态重入（整体层 8205700450②）：entry 摘除后按**持久收据
-            # resource_key** 定位——行确不存在+confirmed 同代→already；
-            # 行在→恢复路径（不凭收据推断完成）；跨代收据→阻断不猜
-            rk = (file_receipt or {}).get("resource_key")
+            # 完成态重入（整体层 8205700450② + 8207054716②）：entry 摘除后
+            # 定位链=**实例记录 resource_key**（reserve 起必持久）→文件收据
+            # resource_key——行确不存在+confirmed 同代→already；行在→恢复
+            # 路径（不凭收据推断完成）；跨代收据→阻断不猜
+            rk = rec.get("resource_key")
+            if not (isinstance(rk, str) and rk):
+                rk = (file_receipt or {}).get("resource_key")
             row2 = host_leases.lookup(self.lease_state_dir, rk) \
                 if isinstance(rk, str) and rk else None
             if row2 is None and isinstance(file_receipt, dict) \
@@ -1101,6 +1111,7 @@ class EngineManager:
                 f"受管回收 CAS 冲突——保留阻断零写（{exc}）",
                 code=PENDING_RECLAIM_CODE, http=409) from exc
         # 收据三态（权威=行内持久收据；文件副本供 entry 摘后定位）
+        signal_cid = None
         receipt = row.get("reclaim_receipt") or {}
         if (receipt.get("instance_id") != rec.get("instance_id")
                 or receipt.get("generation") != rec.get("generation")):
@@ -1152,32 +1163,25 @@ class EngineManager:
                         f"受管回收：信号前 holder 双核非 alive（{hv_pre}）"
                         "——零信号阻断不猜",
                         code=PENDING_RECLAIM_CODE, http=409)
-            # 1A（8205700450①A）：信号唯一领取——decision lock 内首个
-            # claim 者 owner；非 owner 只恢复核不发信号
+            # 1A（8205700450①A）+F4 同票①：信号唯一领取+sent 同一锁内
+            # **原子事务**（claim_and_persist 单次落盘——无「领取在而收据
+            # 缺」卡死行）；非 owner 只恢复核不发信号
             owner_token = f"{actor}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
-            cl = host_leases.claim_signal(self.lease_state_dir,
-                                          resource_key=key,
-                                          owner=owner_token,
-                                          clock=self._clock)
+            receipt = {"instance_id": rec["instance_id"],
+                       "generation": rec["generation"], "action": action,
+                       "attempt": "sent", "actor": actor,
+                       "resource_key": key, "ts": self._clock()}
+            cl = host_leases.claim_and_persist(
+                self.lease_state_dir, resource_key=key, owner=owner_token,
+                root=str(self.root), instance_id=rec["instance_id"],
+                generation=rec["generation"], receipt=receipt,
+                clock=self._clock)
             if not cl.get("claimed"):
                 raise EngineOpError(
                     f"受管回收：信号已被他人领取（{cl.get('owner')}）——"
                     "本面只恢复核不发信号",
                     code=PENDING_RECLAIM_CODE, http=409)
-            # guard 全过：durable sent（行内持久+文件副本）→信号
-            receipt = {"instance_id": rec["instance_id"],
-                       "generation": rec["generation"], "action": "stop",
-                       "attempt": "sent", "actor": actor,
-                       "resource_key": key, "ts": self._clock()}
-            pr = host_leases.persist_receipt(self.lease_state_dir,
-                                             resource_key=key,
-                                             receipt=receipt,
-                                             clock=self._clock)
-            if not pr.get("persisted"):
-                raise EngineOpError(
-                    f"受管回收：sent 收据持久化失败（{pr.get('reason')}）"
-                    "——零信号阻断",
-                    code=PENDING_RECLAIM_CODE, http=409)
+            receipt = cl["receipt"]           # 行内持久形（内嵌 signal_owner）
             try:
                 self._write_reclaim_receipt(engine_id, receipt)
             except OSError:
@@ -1186,6 +1190,8 @@ class EngineManager:
                 r = self._docker(["docker", "stop", "-t", "10", signal_cid],
                                  timeout=_DOCKER_STOP_TIMEOUT_S)
                 if r.returncode != 0:
+                    # stop 失败=结果不明（可能已部分生效）——sent 保留走
+                    # 恢复面（不撤不改不重发）
                     raise EngineOpError(
                         f"docker stop 失败（exit={r.returncode}）："
                         f"{(r.stderr or '').strip()[:300]}",
@@ -1193,23 +1199,48 @@ class EngineManager:
             else:
                 pid = entry.get("pid")
                 # 推送扫描②：信号前最后双核（claim/persist 往返后的
-                # TOCTOU 闭合——start_time 不符/PID 复用即 abort 零信号）
+                # TOCTOU 闭合——start_time 不符/PID 复用即 abort 零信号）。
+                # 8207054716③1B：此处 guard 失败=**确定未发信号**（信号
+                # 只在其后发出）——撤 sent 为 not_sent+释放 claim，不留
+                # sent 残留；sent 后进程真崩溃才属结果不明（恢复面不重发）
                 hv_final = device_contract.holder_verdict(
                     pid, holder.get("start_time"),
                     stat_reader=self._stat_reader)
                 if hv_final != "alive":
+                    rt = host_leases.retract_signal(
+                        self.lease_state_dir, resource_key=key,
+                        owner=owner_token, root=str(self.root),
+                        instance_id=rec["instance_id"],
+                        generation=rec["generation"], clock=self._clock)
+                    if not rt.get("retracted"):
+                        raise EngineOpError(
+                            f"受管回收：信号临界区前 holder 双核非 alive"
+                            f"（{hv_final}）且撤销未完成（{rt.get('reason')}"
+                            "）——保留阻断（恢复面重核）",
+                            code=PENDING_RECLAIM_CODE, http=409)
                     raise EngineOpError(
                         f"受管回收：信号临界区前 holder 双核非 alive"
-                        f"（{hv_final}）——abort 零信号",
+                        f"（{hv_final}）——已撤为 not_sent+释放 claim，"
+                        "零信号（恢复面重核）",
                         code=PENDING_RECLAIM_CODE, http=409)
                 if pid and pid_alive(pid):
                     self._kill_process_group(pid, grace=10)
         elif attempt == "sent":
             receipt = {**receipt}     # 不重发不补发（恢复重核退场）
-        # 退场双核现核
+        # 退场双核现核（8207054716④：docker 按**已核 container_id** 寻址
+        # ——链 signal_cid→entry→记录持久 cid；同名替换后不按新对象 State
+        # 判退场；全链无 cid=阻断不猜）
         if spec.get("type") == "docker":
-            still_running = self._docker_inspect_running(
-                _container_name(engine_id))
+            exit_cid = signal_cid
+            if not exit_cid and isinstance(entry, dict) and entry:
+                exit_cid = entry.get("container_id")
+            if not exit_cid:
+                exit_cid = rec.get("container_id")
+            if not (isinstance(exit_cid, str) and exit_cid):
+                raise EngineOpError(
+                    "受管回收：无已核 container_id——退场核阻断不猜",
+                    code=PENDING_RECLAIM_CODE, http=409)
+            still_running = self._docker_inspect_running(exit_cid)
             exited = still_running is False
         else:
             holder = row.get("holder") if isinstance(row.get("holder"),
@@ -1260,7 +1291,7 @@ class EngineManager:
                 code=PENDING_RECLAIM_CODE, http=409)
         # 收据 confirmed（行内持久）→ 账面 → 物理删最后（共享完成段；
         # release 失败=409 恢复重试——不误报完成，行在可定位）
-        receipt = {**receipt, "action": "stop", "actor": actor,
+        receipt = {**receipt, "action": action, "actor": actor,
                    "resource_key": key}
         if not self._finish_reclaim_transaction(engine_id, key, rec, row,
                                                 actor=actor,
@@ -1275,18 +1306,34 @@ class EngineManager:
                                     receipt: dict) -> bool:
         """R4c-b §3.1 完成段（恢复/收口共享）：confirmed 收据**行内持久**
         （persist_receipt）→文件副本→账面摘除→release_reclaimed 物理删
-        最后（行身份+完整 mark+持久收据三核在原语内）。"""
-        receipt = {**receipt, "attempt": "confirmed_exit",
-                   "confirmed_at": self._clock()}
-        pr = host_leases.persist_receipt(self.lease_state_dir,
-                                         resource_key=key, receipt=receipt,
-                                         clock=self._clock)
-        if not pr.get("persisted"):
-            return False
+        最后（行身份+完整 mark+持久收据三核在原语内）。8207054716②：文件
+        副本写失败**不得进入 entry 摘除**（恢复定位虽已不依赖副本——记录
+        resource_key 必持久——但完成段证据副本失败仍按可恢复阻断处理，
+        不带缺陷进下一阶段）；release 失败同样 False（行在可恢复）。"""
+        row_now = host_leases.lookup(self.lease_state_dir, key) or {}
+        prev = row_now.get("reclaim_receipt") or {}
+        if (isinstance(prev, dict)
+                and prev.get("attempt") == "confirmed_exit"
+                and prev.get("instance_id") == rec.get("instance_id")
+                and prev.get("generation") == rec.get("generation")):
+            # 幂等完成段：行内 confirmed 已在（release 失败后的恢复重入）
+            # ——沿用行内收据（owner 链保持），不重复持久
+            receipt = {**prev}
+        else:
+            receipt = {**receipt, "attempt": "confirmed_exit",
+                       "confirmed_at": self._clock()}
+            pr = host_leases.persist_receipt(self.lease_state_dir,
+                                             resource_key=key,
+                                             receipt=receipt,
+                                             clock=self._clock)
+            if not pr.get("persisted"):
+                return False
         try:
             self._write_reclaim_receipt(engine_id, receipt)
         except OSError:
-            pass                      # 文件副本尽力（行内为权威）
+            # 8207054716②：副本失败=可恢复阻断（行内 confirmed 已持久，
+            # 重入按行收据+记录 resource_key 完成账面）——不摘 entry
+            return False
         self.store.set_engine(engine_id, None)
         self._forget_runtime_counters(engine_id)
         if self.store.get_sleeping() == engine_id:
@@ -1321,15 +1368,21 @@ class EngineManager:
                     "(instance_record_missing——阻断不猜)"]
         try:
             file_receipt = self._read_reclaim_receipt(engine_id)
-        except _ReceiptUnusable:
-            file_receipt = None      # reconcile 面损坏收据→按无收据分类
+        except _ReceiptUnusable as exc:
+            # 8207054716⑥：损坏/不可读收据≠missing——证据不足 defer 保留
+            # 现场，不得当无收据误归 orphan 误导人工处置
+            return [f"managed_deferred: {engine_id} "
+                    f"(receipt_unusable——{exc})"]
         key = (entry or {}).get("device_key")
         row = host_leases.lookup(self.lease_state_dir, key) \
             if key else None
         if row is None:
-            # 无 entry key：持久收据 resource_key 恢复定位（post-spawn
-            # 无 entry pending_verify 同面，不归 orphan）
-            rk = (file_receipt or {}).get("resource_key")
+            # 无 entry key：恢复定位链=**实例记录 resource_key**（reserve
+            # 起必持久——post-spawn 无 entry 无收据同面恢复，不归 orphan）
+            # →文件收据 resource_key
+            rk = rec.get("resource_key")
+            if not (isinstance(rk, str) and rk):
+                rk = (file_receipt or {}).get("resource_key")
             row = host_leases.lookup(self.lease_state_dir, rk) \
                 if isinstance(rk, str) and rk else None
             if row is not None:
@@ -1361,16 +1414,26 @@ class EngineManager:
         if row.get("state") not in ("lease", "pending_verify"):
             return [f"managed_deferred: {engine_id} "
                     f"(row_state={row.get('state')!r}——阻断不猜)"]
+        # 8207054716 小项：定位后**尽早**核 row identity（记录 vs 行同代
+        # 同身份）——异身份先 defer，不对错误对象做现场探针
+        if (row.get("instance_id") != rec.get("instance_id")
+                or row.get("generation") != rec.get("generation")):
+            return [f"managed_deferred: {engine_id} "
+                    "(row 身份与实例记录不符——defer 阻断不猜零探针)"]
         # 进程面 row.port 与 spec/记录端口同代比较（整体层③）
         if row.get("port") != spec.get("port"):
             return [f"managed_deferred: {engine_id} "
                     "(row.port 与声明端口不一致——阻断不猜)"]
         # 恢复面/收口共享：退场现核（docker=inspect 全四元组核；进程=双核）
         if spec.get("type") == "docker":
-            # 整体层 8205700450③+推送扫描③：结构化退场验证——显式
-            # bool Running=false 才 exited（不走异常文本）；身份四元组
-            # 核独立（Id/af.instance/af.generation/HostPort/DeviceRequests），
-            # 缺失/畸形=defer 不猜
+            # 整体层 8205700450③+推送扫描③+8207054716④：结构化退场验证
+            # ——显式 bool Running=false 才 exited（不走异常文本）；身份
+            # 四元组核（Id/af.instance/af.generation/HostPort/
+            # DeviceRequests）**Running 双态同核**；期望身份=entry 面→
+            # 记录持久 cid（缺 persisted expected identity=defer 不猜，
+            # 不得以 name+not-running 代替 identity.match）
+            expect_cid = (entry or {}).get("container_id") \
+                or rec.get("container_id")
             ins = self._docker(["docker", "inspect", "--format",
                                 "{{json .}}", _container_name(engine_id)])
             if getattr(ins, "returncode", 1) != 0:
@@ -1389,28 +1452,28 @@ class EngineManager:
             if running is not True and running is not False:
                 return [f"managed_deferred: {engine_id} "
                         "(Running 非显式布尔——defer 阻断不猜)"]
-            if running is True:
-                # 同代四元组核（在跑对象身份一致性——不符=defer 不收编）
-                decl = (entry or {}).get("device_declared") or {}
-                try:
-                    _inspect_payload_verify(
-                        data, cid=(entry or {}).get("container_id"),
-                        expect_instance=rec["instance_id"],
-                        expect_generation=rec["generation"],
-                        host_port=spec["port"],
-                        container_port=_container_port_of(spec),
-                        device_value=decl.get("uuid"))
-                except ValueError as exc:
-                    return [f"managed_deferred: {engine_id} "
-                            f"(容器身份核不符 {exc}——defer 阻断不猜)"]
-                exited = False
-            else:
-                # not-running：仍核 Id 同代（防同名替换后误收口旧代）
-                if (entry or {}).get("container_id") \
-                        and data.get("Id") != entry["container_id"]:
-                    return [f"managed_deferred: {engine_id} "
-                            "(容器 Id 与账面不符——defer 阻断不猜)"]
-                exited = True
+            if not (isinstance(expect_cid, str) and expect_cid):
+                return [f"managed_deferred: {engine_id} "
+                        "(缺 persisted expected identity（container_id）"
+                        "——defer 阻断不猜)"]
+            decl = (entry or {}).get("device_declared") or {}
+            device_value = decl.get("uuid")
+            if not device_value and isinstance(key, str) \
+                    and key.startswith("gpu:"):
+                device_value = key[len("gpu:"):]
+            try:
+                _inspect_payload_verify(
+                    data, cid=expect_cid,
+                    expect_instance=rec["instance_id"],
+                    expect_generation=rec["generation"],
+                    host_port=spec["port"],
+                    container_port=_container_port_of(spec),
+                    device_value=device_value,
+                    require_running=False)
+            except ValueError as exc:
+                return [f"managed_deferred: {engine_id} "
+                        f"(容器身份核不符 {exc}——defer 阻断不猜)"]
+            exited = running is not True
         else:
             holder = row.get("holder") if isinstance(row.get("holder"),
                                                      dict) else {}
@@ -1462,6 +1525,29 @@ class EngineManager:
         except host_leases.LeaseConflict as exc:
             return [f"managed_deferred: {engine_id} "
                     f"(reclaim CAS 冲突 {exc}——零写)"]
+        # 8207054716③：confirmed 只能由统一 verifier 完成段在 sent 基础上
+        # 产生——无信号完成面（对象自退，从未走过 stop 信号段）同样先领取
+        # +durable sent（空信号段：退场已证=无需信号；claim 唯一性+状态
+        # 迁移链不豁免），再 confirmed
+        if attempt != "sent":
+            owner_token = (f"reconcile:{os.getpid()}:"
+                           f"{uuid.uuid4().hex[:8]}")
+            cl = host_leases.claim_and_persist(
+                self.lease_state_dir, resource_key=key,
+                owner=owner_token, root=str(self.root),
+                instance_id=rec["instance_id"],
+                generation=rec["generation"],
+                receipt={"instance_id": rec["instance_id"],
+                         "generation": rec["generation"],
+                         "action": "reconcile", "attempt": "sent",
+                         "actor": "reconcile", "resource_key": key,
+                         "ts": self._clock()},
+                clock=self._clock)
+            if not cl.get("claimed"):
+                return [f"managed_deferred: {engine_id} "
+                        f"(信号领取未得（{cl.get('owner')
+                          or cl.get('reason')}）——零写零收口)"]
+            receipt = cl["receipt"]
         if self._finish_reclaim_transaction(engine_id, key, rec, row,
                                             actor="reconcile",
                                             receipt={**receipt,
@@ -1482,14 +1568,17 @@ class EngineManager:
         """R4c-b 统一受管回收公共入口（整体层 8205700450⑥：orphan
         uninstall/converge 等面接同一事务与恢复面）。非受管={"handled":
         False}（调用方旧路径）；受管=§3.1 事务全序（结果 stopped/
-        already_stopped 或 pending_reclaim 409）。"""
+        already_stopped 或 pending_reclaim 409）。action（8207054716⑤B）
+        入收据审计面：stop（保声明）与 uninstall（调用方摘声明）明确
+        区分。"""
         with self.lock:
             entry = self.store.read()["engines"].get(engine_id)
             if not self.is_managed_object(engine_id, entry):
                 return {"handled": False}
             return {"handled": True,
                     **self._managed_reclaim_stop(engine_id, spec, entry,
-                                                 actor=actor)}
+                                                 actor=actor,
+                                                 action=action)}
 
     def is_managed_object(self, engine_id: str, entry=_ENTRY_UNSET) -> bool:
         """受管对象统一判定（R4b 票③）：entry.device_key ∨ 实例记录文件在
@@ -1529,8 +1618,10 @@ class EngineManager:
         fp = launch_txn.canonical_fingerprint(norm_spec)
         rec = launch_txn.load_instance_record(inst_path)
         rec = launch_txn.bump_generation(rec, fingerprint=fp,
+                                         resource_key=dev["key"],
                                          clock=self._clock) if rec \
-            else launch_txn.new_instance_record(fp, clock=self._clock)
+            else launch_txn.new_instance_record(fp, resource_key=dev["key"],
+                                                clock=self._clock)
         return rec, inst_path
 
     @staticmethod
@@ -2018,6 +2109,15 @@ class EngineManager:
                 f"{e}——已创建容器证据不足：保留待回收（R4c 处置）",
                 code=PENDING_RECLAIM_CODE, http=409) from e
         container_id = ctx["container_id"]
+        # 8207054716②④：container_id 入实例记录（reconcile not-running 面
+        # 的持久期望身份）——entry 摘除后恢复/收口仍可按记录核四元组；
+        # 写失败=后续恢复面 defer（fail-closed 不猜），不阻断已提交运行对象
+        try:
+            launch_txn.save_instance_record(
+                inst_path, {**rec, "container_id": container_id,
+                            "updated_at": self._clock()})
+        except OSError:
+            pass
         # §3.2 一次性 commit：至此 lease 已提交（ready/同代终检在 commit
         # 前完成）——entry/health 此刻才发布可路由面
         entry = {"container_id": container_id, "port": port,

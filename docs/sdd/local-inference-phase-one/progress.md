@@ -469,3 +469,16 @@
 - **⑥orphan uninstall 接线**：packs converge 受管分支→`mgr.managed_reclaim`（公共入口）统一事务——verifier 通过→removed；不齐→failed+pending_reclaim 保留。
 - **扫描五项**：①收据损坏≠missing（_ReceiptUnusable→409 零写零信号）②entry 身份/指纹前置信号前（漂移零信号）③handler uninstall pending_reclaim 不吞（409 保留声明可重试）④idle reaper 结构化错误面（last_reap_errors engine/error/code）⑤静态门 grep rc 显式（>1 门红）。小项 EOF 清理。
 - 验证：host_leases 41p+wiring 110p+七套件 316p+143p exit=0；全量 r49 见 pytest-full-r49.log。
+
+- **推送扫描三项（8a22331 后）**：packs converge 安装快照核先于回收路径（声明漂移=failed 保留）；信号临界区前最后 holder 双核（TOCTOU 闭合——abort 零信号）；reconcile docker 退场结构化（显式 bool Running=false+四元组核独立+not-running 仍核 Id 同代）。验证：143p exit=0；全量 r50 见 pytest-full-r50.log。
+
+### R4c-b 返修③轮（整体层 8207054716 六组 + F4 同票①-⑥，a936278 同头）
+
+- **①B/F4① guard 失败撤 sent**：最终 holder 双核（hv_final）失败=**确定未发信号**→`retract_signal` 原语（sent 改写 not_sent+释放 signal_owner，owner 亲证未发才可撤；非 owner/已 confirmed=拒绝零写）；docker stop 失败=结果不明（可能部分生效）→sent 保留走恢复面。F4 卡死行（claim 在收据缺=可证未发）→claim_and_persist 接管规则。
+- **F4① claim+sent 原子**：`claim_and_persist` 原语（同一 decision lock 单次落盘——无「领取在而收据缺」窗口）；①A 并发唯一信号保证改由原子事务承载（裸 claim 不再是生产形态；双 root 负例同步迁移为 claim_and_persist 形）。
+- **③ 状态迁移绑定**：`persist_receipt` 迁移规则——sent 须 signal_owner=领取者（首写或 not_sent 重试）；confirmed_exit 须行内 sent 在案且 signal_owner 链一致（不可重写）；其余 attempt 拒绝。`claim_signal` 核完整行身份（root/instance/generation/标记同代）。`release_reclaimed` 增 owner 链防御（两侧在册即须一致）。整体层实证旁路（直接 persist confirmed→release 删行）负例闭合。
+- **② 实例记录携 resource_key**：`new_instance_record`/`bump_generation` 增 resource_key（发电路径恒传；记录自 reserve 起必持久）；docker 形 commit 后 container_id 入记录（写失败=恢复面 defer fail-closed，不阻断已提交对象——Ruling：尽力副本在此可接受因缺失只致 defer 不致误完成）。`_finish_reclaim_transaction` 文件副本 OSError→**不摘 entry** 返 False（可恢复阻断）；stop/reconcile 定位链=entry key→**记录 resource_key**→文件收据 rk。幂等完成段：行内 confirmed 已在（release 失败重入）沿用不重持久。
+- **④ Docker 退场核**：stop 信号后退场核按已核 cid（链 signal_cid→entry→记录持久 cid；全链无 cid=409）；reconcile Running=False 同核持久期望四元组（_inspect_payload_verify 增 require_running——Id/af.instance/generation/HostPort/DeviceRequests 双态同核；缺 persisted expected identity=defer，不得 name+not-running 收口）。
+- **⑤A handler 受管失败不吞**：engine_handlers uninstall stop 失败——pending_reclaim 或 is_managed_object=True→按 exc.http/code 显式回执（502 形负例）、包保持 removing 恢复态、声明保留；非受管 legacy 尽力语义不变。**⑤B packs removed 摘声明**：managed 成功分支 engines.pop（CAS 写成功后才落 removed 不变）+action="uninstall" 传入（与正常 stop 保声明区分，收据 action 面同记）。
+- **⑥ reconcile 损坏收据**：_ReceiptUnusable→`managed_deferred receipt_unusable`（保留现场不归 orphan）；有效 JSON 非 dict 同判不可读（_read_reclaim_receipt 形状核）。小项：reconcile 定位后尽早核 row identity（记录 vs 行同代同身份）——异身份先 defer 零现场探针。
+- 验证：RED 15 负例（host_leases 5+wiring 9+packs_http 1）全数先红后绿；host_leases 46p+wiring 158p+packs_http 25p+block5 exit=0；全量 r51 见 pytest-full-r51.log；静态门 allow_reclaim 零字面 OK。

@@ -562,6 +562,31 @@ class PacksHttpTest(unittest.TestCase):
         rec = next(r for r in status["packs"] if r["pack_id"] == "llm.stub-echo")
         self.assertEqual(rec["status"], "installed")  # 回滚，可重试
 
+    def test_uninstall_managed_stop_failure_not_swallowed(self):
+        # ③5A（整体层 8207054716⑤A）：受管对象任何 stop 失败（含
+        # docker_stop_failed）都不得按 legacy「已停可移除」吞咽——is_managed
+        # 分流：非 200 显式回执、声明保留、包保持 removing（可恢复态）
+        self._install_and_start()
+        from atlasfabric_gateway.engines import EngineOpError
+        mgr = self.f.server.mgr
+        with mock.patch.object(mgr, "is_managed_object",
+                               lambda *a, **k: True), \
+             mock.patch.object(mgr, "stop",
+                               side_effect=EngineOpError(
+                                   "docker stop 失败（exit=1）",
+                                   code="docker_stop_failed", http=502)):
+            code, body = call(f"{self.base}/admin/packs/uninstall", "POST",
+                              {"pack_id": "llm.stub-echo",
+                               "confirmed": True})
+        self.assertEqual(code, 502, body)
+        self.assertEqual(body["error"], "docker_stop_failed")
+        _, eng = call(f"{self.base}/admin/engines")
+        self.assertIn("llm.stub-echo", eng["engines"])   # 声明保留
+        _, status = call(f"{self.base}/admin/packs/status")
+        rec = next(r for r in status["packs"]
+                   if r["pack_id"] == "llm.stub-echo")
+        self.assertEqual(rec["status"], "removing")      # 可恢复态（非 removed）
+
     def test_startup_reconcile_marks_orphan_installing_failed(self):
         # 重启孤儿：上次进程的 installing 行随进程消亡 → 启动时标 failed（可重装）。
         # 同根起新服务实例（GatewayFixture 会换临时根，不能用）。

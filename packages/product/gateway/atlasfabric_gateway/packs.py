@@ -293,7 +293,8 @@ def converge_orphan_uninstalls(root: Path, mgr) -> list[str]:
                     continue
                 try:
                     r = mgr.managed_reclaim(pid, es or rec.get("engine_spec") or {},
-                                            actor="orphan-uninstall")
+                                            actor="orphan-uninstall",
+                                            action="uninstall")
                 except EngineOpError as exc:
                     if getattr(exc, "code", None) == PENDING_RECLAIM_CODE:
                         plan.append((pid, rec, "failed", PENDING_RECLAIM_CODE))
@@ -304,6 +305,10 @@ def converge_orphan_uninstalls(root: Path, mgr) -> list[str]:
                     plan.append((pid, rec, "failed", f"reclaim_error:{exc!r}"))
                     continue
                 if r.get("status") in ("stopped", "already_stopped"):
+                    # 8207054716⑤B：卸载成功必须同时摘安装快照对应声明
+                    #（与正常 stop 保声明区分——action=uninstall 已传）；
+                    # removed 落账仍以 CAS 写成功为前提（下方应用序）
+                    engines.pop(pid, None)
                     plan.append((pid, rec, "removed", None))
                     continue
                 plan.append((pid, rec, "failed", PENDING_RECLAIM_CODE))
