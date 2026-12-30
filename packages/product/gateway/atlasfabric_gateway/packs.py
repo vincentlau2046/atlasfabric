@@ -286,6 +286,11 @@ def converge_orphan_uninstalls(root: Path, mgr) -> list[str]:
             # removed；不齐=failed+pending_reclaim 保留（R4c-b 归一）
             if mgr.is_managed_object(pid):
                 from .engines import PENDING_RECLAIM_CODE
+                # 推送扫描①：安装快照核先于回收路径——声明被改=failed
+                # 保留（不按漂移声明回收；无声明须证据绑定运行对象）
+                if es is not None and es != snap:
+                    plan.append((pid, rec, "failed", None))
+                    continue
                 try:
                     r = mgr.managed_reclaim(pid, es or rec.get("engine_spec") or {},
                                             actor="orphan-uninstall")

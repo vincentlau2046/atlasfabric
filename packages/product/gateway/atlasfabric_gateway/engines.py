@@ -1192,6 +1192,16 @@ class EngineManager:
                         code="docker_stop_failed", http=502)
             else:
                 pid = entry.get("pid")
+                # 推送扫描②：信号前最后双核（claim/persist 往返后的
+                # TOCTOU 闭合——start_time 不符/PID 复用即 abort 零信号）
+                hv_final = device_contract.holder_verdict(
+                    pid, holder.get("start_time"),
+                    stat_reader=self._stat_reader)
+                if hv_final != "alive":
+                    raise EngineOpError(
+                        f"受管回收：信号临界区前 holder 双核非 alive"
+                        f"（{hv_final}）——abort 零信号",
+                        code=PENDING_RECLAIM_CODE, http=409)
                 if pid and pid_alive(pid):
                     self._kill_process_group(pid, grace=10)
         elif attempt == "sent":
@@ -1357,31 +1367,50 @@ class EngineManager:
                     "(row.port 与声明端口不一致——阻断不猜)"]
         # 恢复面/收口共享：退场现核（docker=inspect 全四元组核；进程=双核）
         if spec.get("type") == "docker":
-            # 整体层 8205700450③：不凭 name not-running 收口——inspect
-            # 全四元组（Id/af.instance/af.generation/HostPort/DeviceRequests）
+            # 整体层 8205700450③+推送扫描③：结构化退场验证——显式
+            # bool Running=false 才 exited（不走异常文本）；身份四元组
+            # 核独立（Id/af.instance/af.generation/HostPort/DeviceRequests），
+            # 缺失/畸形=defer 不猜
             ins = self._docker(["docker", "inspect", "--format",
                                 "{{json .}}", _container_name(engine_id)])
             if getattr(ins, "returncode", 1) != 0:
                 return [f"managed_deferred: {engine_id} "
                         "(容器 inspect 不可读——defer 阻断不猜)"]
-            decl = (entry or {}).get("device_declared") or {}
             try:
-                cid_sig = _inspect_payload_verify(
-                    json.loads(ins.stdout or "{}"),
-                    cid=(entry or {}).get("container_id"),
-                    expect_instance=rec["instance_id"],
-                    expect_generation=rec["generation"],
-                    host_port=spec["port"],
-                    container_port=_container_port_of(spec),
-                    device_value=decl.get("uuid"))
-                exited = False          # 四元组核过且 Running=true=在跑
-            except ValueError as exc:
-                msg = str(exc)
-                if "未处于 running" in msg:
-                    exited = True       # 同代容器确证 not-running
-                else:
+                data = json.loads(ins.stdout or "{}")
+            except ValueError:
+                return [f"managed_deferred: {engine_id} "
+                        "(容器 inspect 输出畸形——defer 阻断不猜)"]
+            if not isinstance(data, dict) \
+                    or not isinstance(data.get("State"), dict):
+                return [f"managed_deferred: {engine_id} "
+                        "(容器 inspect State 缺失——defer 阻断不猜)"]
+            running = data["State"].get("Running")
+            if running is not True and running is not False:
+                return [f"managed_deferred: {engine_id} "
+                        "(Running 非显式布尔——defer 阻断不猜)"]
+            if running is True:
+                # 同代四元组核（在跑对象身份一致性——不符=defer 不收编）
+                decl = (entry or {}).get("device_declared") or {}
+                try:
+                    _inspect_payload_verify(
+                        data, cid=(entry or {}).get("container_id"),
+                        expect_instance=rec["instance_id"],
+                        expect_generation=rec["generation"],
+                        host_port=spec["port"],
+                        container_port=_container_port_of(spec),
+                        device_value=decl.get("uuid"))
+                except ValueError as exc:
                     return [f"managed_deferred: {engine_id} "
-                            f"(容器身份核不符 {msg}——defer 阻断不猜)"]
+                            f"(容器身份核不符 {exc}——defer 阻断不猜)"]
+                exited = False
+            else:
+                # not-running：仍核 Id 同代（防同名替换后误收口旧代）
+                if (entry or {}).get("container_id") \
+                        and data.get("Id") != entry["container_id"]:
+                    return [f"managed_deferred: {engine_id} "
+                            "(容器 Id 与账面不符——defer 阻断不猜)"]
+                exited = True
         else:
             holder = row.get("holder") if isinstance(row.get("holder"),
                                                      dict) else {}
