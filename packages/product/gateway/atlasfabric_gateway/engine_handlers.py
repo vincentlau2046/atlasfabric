@@ -218,8 +218,14 @@ class EngineHandlersMixin:
         packs_mod.write_state(self.deps.root, state)
         if es is not None:
             try:
-                self.deps.mgr.stop(pid, es)  # 尽力停；不用 _eng_call（其会先发错误响应 → 与 200 双写）
-            except Exception:  # noqa: BLE001 — 引擎已停/不存在均视为可移除
+                self.deps.mgr.stop(pid, es)  # 不用 _eng_call（其会先发错误响应 → 与 200 双写）
+            except engine_mod.EngineOpError as exc:
+                # 扫描③（8205808144）：受管回收未完成（pending_reclaim）
+                # 不得吞后摘 spec/removed——409 保留声明与可重试状态
+                if getattr(exc, "code", None) == "pending_reclaim":
+                    raise
+                # 引擎已停/不存在等非回收阻断面=可移除（尽力语义保留）
+            except Exception:  # noqa: BLE001 — 已停/不存在均可移除
                 pass
         removed = False
         modified_midway = False

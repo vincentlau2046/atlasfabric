@@ -457,3 +457,15 @@
 - **分段提交 3（reconcile 面+安全扫描七项）**：`_managed_reclaim_reconcile`（恢复面/已退收口/defer 维持/§5 三桶 completed_record·recovering·orphan_record 可见不静默）+`_finish_reclaim_transaction` 共享完成段+`_alive_occupancy_verdict` 同族核。安全扫描 7 项：③admission_ready 拒 reclaiming 行（fail-closed 不吸流）①信号前 holder 双核守卫（entry/行 holder 一致+holder_verdict alive——PID 复用零信号）②docker 信号前 inspect 全证据核（_inspect_payload_verify Id/标签代/端口/设备绑定）⑤sent 收据 durable 先于信号 ④跨代收据无效化 ⑥资源核按声明卡过滤（他卡行不阻断；声明卡非法阻断）⑦收据独立目录 receipts/。
 
 - **分段提交 4（收尾）**：docker reconcile 受管面接线（恢复/收口/defer 复用统一面）；device_contract 过渡闸 default_reclaim_guard 删除（verifier 面取代）+生产/测试 allow_reclaim 字面全清；静态门 `scripts/check-allow-reclaim.sh`（生产模块零字面，可执行+注释均不留）入 ci.yml gateway pytest 后（R4c-b 静态门）。
+
+### R4c-b 点核返修轮（整体层 8205700450 六组 + 补充票 8205808144 五项）
+
+- **①A 信号唯一领取**：`claim_signal` 原语（decision lock 内首领取者得 signal_owner；非 owner 只恢复核不发信号）——双 root 并发 signal_count=1 负例。
+- **①B 前置守卫先于 sent**：holder 双核/docker inspect 全证据核全部移到 sent 前——guard 失败=not_sent 零收据；sent（行内持久 persist_receipt+文件副本）后信号前崩溃=结果不明不重发。
+- **②完成段可恢复**：收据持久化 resource_key（行内 reclaim_receipt+文件副本）；release 失败→409 恢复重试（entry 摘除后重入按持久收据 resource_key 定位行——不误报 already/completed）；三桶/重入分类全核收据同代（跨代收据不分类）。
+- **③Docker 寻址**：stop 按已核 container_id（inspect 全证据核后）+reconcile docker 面 inspect 全四元组核（不可读/身份缺→defer 不凭 name not-running 收口）；进程 reconcile 补 row.port==spec.port 同代核。
+- **④release 持久收据绑定**：row.resource_key/state/root/instance/generation+**完整 mark**（与行 reclaiming 全 dict 相等）+**行内持久收据** attempt==confirmed_exit 同代——伪造临时 dict/错 mark/跨代/收据不在零写。
+- **⑤共享目标卡资源判定**：`_target_card_free`（stop/reconcile 同源——他卡行不阻断，本卡行/不可观测/声明卡非法阻断）。
+- **⑥orphan uninstall 接线**：packs converge 受管分支→`mgr.managed_reclaim`（公共入口）统一事务——verifier 通过→removed；不齐→failed+pending_reclaim 保留。
+- **扫描五项**：①收据损坏≠missing（_ReceiptUnusable→409 零写零信号）②entry 身份/指纹前置信号前（漂移零信号）③handler uninstall pending_reclaim 不吞（409 保留声明可重试）④idle reaper 结构化错误面（last_reap_errors engine/error/code）⑤静态门 grep rc 显式（>1 门红）。小项 EOF 清理。
+- 验证：host_leases 41p+wiring 110p+七套件 316p+143p exit=0；全量 r49 见 pytest-full-r49.log。

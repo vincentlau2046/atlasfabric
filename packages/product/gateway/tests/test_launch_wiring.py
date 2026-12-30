@@ -1404,6 +1404,70 @@ class LaunchWiringTest(unittest.TestCase):
             r = self.mgr.stop("e1", s)
         self.assertEqual(r["status"], "stopped")
 
+    def test_r4cb_stop_corrupt_receipt_zero_signal(self):
+        # 扫描①（8205808144）：收据损坏≠missing——零写零信号（不重写 sent）
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        self.mgr.start("e1", s)
+        rp = self.root / "data" / "engine-instances" / "receipts" \
+            / "e1.reclaim.json"
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.write_text("{corrupt", encoding="utf-8")
+        kills = {"n": 0}
+        with mock.patch.object(self.mgr, "_kill_process_group",
+                               side_effect=lambda pid, grace=3:
+                               kills.__setitem__("n", kills["n"] + 1)):
+            with self.assertRaises(EngineOpError) as cm:
+                self.mgr.stop("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertEqual(kills["n"], 0)                   # 零信号
+
+    def test_r4cb_stop_double_root_single_signal(self):
+        # 整体层 8205700450①A：双 root 同代并发——claim 唯一领取，
+        # 非 owner 只恢复核不发信号（signal_count=1）
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        self.mgr.start("e1", s)
+        # root1 mark+claim（模拟已领取）——root2 stop 须 409 不信号
+        entry = self.mgr.store.read()["engines"]["e1"]
+        host_leases.mark_reclaiming(
+            self.mgr.lease_state_dir, resource_key=f"gpu:{GPU_A}",
+            root=str(self.root), instance_id=entry["instance_id"],
+            generation=entry["generation"], actor="root1",
+            clock=self.mgr._clock)
+        host_leases.claim_signal(self.mgr.lease_state_dir,
+                                 resource_key=f"gpu:{GPU_A}",
+                                 owner="root1-token", clock=self.mgr._clock)
+        kills = {"n": 0}
+        with mock.patch.object(self.mgr, "_kill_process_group",
+                               side_effect=lambda pid, grace=3:
+                               kills.__setitem__("n", kills["n"] + 1)):
+            with self.assertRaises(EngineOpError) as cm:
+                self.mgr.stop("e1", s)                    # root2 面
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertIn("领取", str(cm.exception))
+        self.assertEqual(kills["n"], 0)                   # 零信号
+
+    def test_r4cb_stop_release_failure_recoverable(self):
+        # 整体层 8205700450②：完成段 release 失败——entry 摘除但 lease
+        # 在（reclaiming）→重入 stop 按持久收据 resource_key 定位恢复完成
+        #（不误报 already_stopped）
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        self.mgr.start("e1", s)
+        entry = self.mgr.store.read()["engines"]["e1"]
+        with mock.patch.object(
+                host_leases, "release_reclaimed",
+                side_effect=lambda *a, **kw: {"released": False,
+                                              "reason": "injected"}):
+            with self.assertRaises(EngineOpError) as cm:
+                self.mgr.stop("e1", s)                    # release 注入失败
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertIsNotNone(host_leases.lookup(self.lease_dir,
+                                                f"gpu:{GPU_A}"))
+        # 重入（entry 已摘、收据 confirmed 同代、行在）→恢复完成
+        r = self.mgr.stop("e1", s)
+        self.assertEqual(r["status"], "stopped")
+        self.assertIsNone(host_leases.lookup(self.lease_dir,
+                                             f"gpu:{GPU_A}"))
+
     def test_r4cb_orphan_record_three_buckets(self):
         # R4c-b §5 三桶：记录在+无 lease+无 entry——a) confirmed 收据=
         # 合法终态；c) 无收据=orphan_record 可见；不自动 orphan
@@ -2284,6 +2348,14 @@ class OrphanConvergeManagedTest(unittest.TestCase):
 
                 def stop(self, pid, spec):
                     raise AssertionError("受管对象不得走旧破坏性 stop")
+
+                def managed_reclaim(self, pid, spec, *, actor,
+                                    action="stop"):
+                    # R4c-b⑥：verifier 不齐=pending_reclaim 409（统一面）
+                    from atlasfabric_gateway.engines import EngineOpError
+                    raise EngineOpError(
+                        "受管回收 verifier 不齐——保留阻断",
+                        code="pending_reclaim", http=409)
 
             actions = packs_mod.converge_orphan_uninstalls(root, _StubMgr())
             self.assertTrue(any("converged to failed" in a for a in actions),

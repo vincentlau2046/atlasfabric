@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import _read_json, load_root, now_iso  # noqa: F401  (load_root 复用导出)
+from .engines import EngineOpError
 
 _packs_lock = threading.Lock()
 
@@ -280,13 +281,26 @@ def converge_orphan_uninstalls(root: Path, mgr) -> list[str]:
                 continue
             snap = rec.get("engine_spec")
             es = engines.get(pid)
-            # 补充小注③（8198579476）：受管判定前置到 es 分支之前——
-            # es=None（声明被外部移除）但实例记录/租约在的受管对象同样
-            # 不经破坏性收敛（统一 pending_reclaim 保留，R4c 处置）
+            # 补充小注③（8198579476）+整体层 8205700450⑥：受管判定前置
+            # ——受管对象走统一回收事务（同面同恢复），verifier 通过才
+            # removed；不齐=failed+pending_reclaim 保留（R4c-b 归一）
             if mgr.is_managed_object(pid):
-                # R4b 停止条件票：受管对象不经旧卸载收敛破坏性路径——
-                # 声明/账本/租约保留（统一 pending_reclaim），R4c 处置
                 from .engines import PENDING_RECLAIM_CODE
+                try:
+                    r = mgr.managed_reclaim(pid, es or rec.get("engine_spec") or {},
+                                            actor="orphan-uninstall")
+                except EngineOpError as exc:
+                    if getattr(exc, "code", None) == PENDING_RECLAIM_CODE:
+                        plan.append((pid, rec, "failed", PENDING_RECLAIM_CODE))
+                        continue
+                    plan.append((pid, rec, "failed", f"reclaim_error:{exc}"))
+                    continue
+                except Exception as exc:  # noqa: BLE001 — 面外异常=failed 留证
+                    plan.append((pid, rec, "failed", f"reclaim_error:{exc!r}"))
+                    continue
+                if r.get("status") in ("stopped", "already_stopped"):
+                    plan.append((pid, rec, "removed", None))
+                    continue
                 plan.append((pid, rec, "failed", PENDING_RECLAIM_CODE))
                 continue
             if es is not None and es != snap:

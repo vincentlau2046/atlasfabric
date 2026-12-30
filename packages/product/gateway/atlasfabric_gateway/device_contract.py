@@ -550,6 +550,3 @@ def reclaim_verdict(*, holder, resource, identity) -> dict:
     if reasons:
         return {"verdict": "unknown", "reasons": reasons}
     return {"verdict": "reclaimable", "reasons": []}
-
-
-

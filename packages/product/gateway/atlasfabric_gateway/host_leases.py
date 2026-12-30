@@ -279,32 +279,86 @@ def mark_reclaiming(state_dir: str, *, resource_key: str, root: str,
         release_decision_lock(fd)
 
 
+def claim_signal(state_dir: str, *, resource_key: str, owner: str,
+                 clock=time.time) -> dict:
+    """R4c-b §3.1 信号唯一领取（整体层 8205700450①A）：decision lock 内
+    首领取者得 signal_owner；后续领取返回已领 owner（非 owner 只恢复核
+    不发信号）。无 reclaiming 标记=LeaseConflict 零写。"""
+    fd = acquire_decision_lock(state_dir)
+    try:
+        now = clock()
+        leases = _load_leases(state_dir)
+        rec = leases.get(resource_key)
+        if not _valid_row(rec) or not isinstance(rec.get("reclaiming"),
+                                                 dict):
+            raise LeaseConflict(
+                f"资源 {resource_key} 无 reclaiming 标记——领取拒绝，原账未改")
+        m = rec["reclaiming"]
+        if m.get("signal_owner"):
+            return {"claimed": False, "owner": m["signal_owner"]}
+        m["signal_owner"] = owner
+        m["signal_claimed_at"] = now
+        leases[resource_key] = rec
+        _save_leases(state_dir, leases)
+        return {"claimed": True, "owner": owner}
+    finally:
+        release_decision_lock(fd)
+
+
+def persist_receipt(state_dir: str, *, resource_key: str, receipt: dict,
+                    clock=time.time) -> dict:
+    """事务收据行内持久化（整体层 8205700450④：release 的不可伪造绑定
+    ——收据与标记同域原子写；跨代/异身份/无标记=拒绝）。"""
+    fd = acquire_decision_lock(state_dir)
+    try:
+        leases = _load_leases(state_dir)
+        rec = leases.get(resource_key)
+        if not _valid_row(rec) or not isinstance(rec.get("reclaiming"),
+                                                 dict):
+            return {"persisted": False, "reason": "no_reclaiming_mark"}
+        if (receipt.get("instance_id") != rec.get("instance_id")
+                or receipt.get("generation") != rec.get("generation")):
+            return {"persisted": False, "reason": "receipt_identity_mismatch"}
+        rec["reclaim_receipt"] = dict(receipt)
+        rec["reclaim_receipt"]["persisted_at"] = clock()
+        leases[resource_key] = rec
+        _save_leases(state_dir, leases)
+        return {"persisted": True}
+    finally:
+        release_decision_lock(fd)
+
+
 def release_reclaimed(state_dir: str, *, resource_key: str, root: str,
                       instance_id: str, generation: int, mark: dict,
-                      receipt: dict, clock=time.time) -> dict:
+                      receipt=None, clock=time.time) -> dict:
     """verifier 通过路径的租约解除（R4c-b §3.1 物理删最后一步；非绕过
-    原语——四重绑定：行身份匹配+reclaiming 标记属本代+**verifier 结论
-    收据在案**（attempt=="confirmed_exit" 且收据身份与行同代）才删；
-    任一不符零写零删，新代接管后旧代恢复不得动新代账。收据由调用面
-    （持同源 reader 的 verifier 序）原子落盘后传入。"""
+    原语——整体层 8205700450④ 收紧：绑定**行内持久收据**（persist_receipt
+    落盘的 reclaim_receipt，attempt=="confirmed_exit" 且同代同身份）+
+    完整 mark（与行 reclaiming 全 dict 相等，非仅 generation）+row.resource_key
+    与查找键一致+state/root/instance/generation 全符；任一不符零写零删
+    （伪造临时 dict/错 mark/跨代/收据不在案均零删），新代接管后旧代恢复
+    不得动新代账。receipt 参数保留兼容位但不再信任（持久收据为唯一依据）。"""
     fd = acquire_decision_lock(state_dir)
     try:
         now = clock()
         leases = _load_leases(state_dir)
         rec = leases.get(resource_key)
         if (not _valid_row(rec)
-                or rec.get("root") != root
-                or rec.get("instance_id") != instance_id
-                or rec.get("generation") != generation):
+            or rec.get("resource_key") != resource_key
+            or rec.get("state") not in ("lease", "pending_verify")
+            or rec.get("root") != root
+            or rec.get("instance_id") != instance_id
+            or rec.get("generation") != generation):
             return {"released": False, "reason": "identity_mismatch"}
         m = rec.get("reclaiming")
-        if not isinstance(m, dict) or m.get("generation") != generation:
-            return {"released": False, "reason": "no_valid_mark"}
-        if not isinstance(receipt, dict) \
-                or receipt.get("attempt") != "confirmed_exit" \
-                or receipt.get("instance_id") != instance_id \
-                or receipt.get("generation") != generation:
-            return {"released": False, "reason": "receipt_not_confirmed"}
+        if not isinstance(m, dict) or dict(mark or {}) != m:
+            return {"released": False, "reason": "mark_mismatch"}
+        pr = rec.get("reclaim_receipt")
+        if (not isinstance(pr, dict)
+                or pr.get("attempt") != "confirmed_exit"
+                or pr.get("instance_id") != instance_id
+                or pr.get("generation") != generation):
+            return {"released": False, "reason": "receipt_not_persisted"}
         del leases[resource_key]
         _save_leases(state_dir, leases)
         return {"released": True, "released_at": now}
