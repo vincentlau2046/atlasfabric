@@ -1200,17 +1200,104 @@ class LaunchWiringTest(unittest.TestCase):
         self.assertTrue(all((b or 0) > 0 for b in calls),
                         f"负预算探测发出: {calls}")
 
-    def test_stop_managed_refused_preserves_all(self):
-        # ⑦受管对象旧 stop 阻断：声明/账本/租约保留（统一 pending_reclaim）
-        s = spec(self.port, device={"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"})
+    def test_r4cb_stop_full_transaction_completes(self):
+        # R4c-b §3：受管 stop verifier 全序——信号→退场→资源→identity→
+        # 收据→账面→物理删最后；实例记录/device 声明保留；新代可 start
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        r = self.mgr.start("e1", s)
+        self.assertEqual(r["status"], "started")
+        inst_path = self.root / "data" / "engine-instances" / "e1.json"
+        self.assertTrue(inst_path.exists())
+        row_before = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row_before["state"], "lease")
+        r = self.mgr.stop("e1", s)
+        self.assertEqual(r["status"], "stopped")
+        self.assertIsNone(self.mgr.store.read()["engines"].get("e1"))
+        self.assertIsNone(host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}"))
+        self.assertTrue(inst_path.exists())               # 实例记录保留
+        # 声明保留（stop 不删 spec——重新 start 成功=新代可再部署）
+        r = self.mgr.start("e1", spec(self.port, device={"uuid": GPU_A},
+                                      ready_timeout=10))
+        self.assertEqual(r["status"], "started")
+
+    def test_r4cb_stop_resource_not_released_keeps_blocked(self):
+        # R4c-b：退场但资源未释放（端口仍被占）→ 409 保留阻断（标记+
+        # 收据 sent 在=恢复面），零删行
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
         self.mgr.start("e1", s)
-        with self.assertRaises(EngineOpError) as cm:
-            self.mgr.stop("e1", s)
+        with mock.patch.object(self.mgr, "occupancy_prober",
+                               lambda: [{"pid": 999999, "uuid": GPU_A}]):
+            with self.assertRaises(EngineOpError) as cm:
+                self.mgr.stop("e1", s)
         self.assertEqual(cm.exception.code, "pending_reclaim")
-        entry = self.mgr.store.read()["engines"]["e1"]
-        self.assertEqual(entry["device_key"], "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01")   # 声明保留
-        row = host_leases.lookup(self.lease_dir, "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01")
-        self.assertEqual(row["state"], "lease")               # 租约保留
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["state"], "lease")           # 零删
+        self.assertEqual(row["reclaiming"]["generation"],
+                         row["generation"])
+        receipt = (self.root / "data" / "engine-instances"
+                   / "e1.reclaim.json")
+        self.assertTrue(receipt.exists())
+
+    def test_r4cb_stop_signal_never_repeated_across_reentry(self):
+        # R4c-b §3.1：信号仅首次——崩溃/重入恢复不重发不补发
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        self.mgr.start("e1", s)
+        kills = {"n": 0}
+        orig_kill = self.mgr._kill_process_group
+
+        def counting_kill(pid, grace=3):
+            kills["n"] += 1
+            return orig_kill(pid, grace=grace)
+
+        with mock.patch.object(self.mgr, "_kill_process_group",
+                               side_effect=counting_kill):
+            # 第一次 stop：信号发+退场核+完成（真 stub 退场链）
+            r = self.mgr.stop("e1", s)
+            self.assertEqual(r["status"], "stopped")
+            self.assertEqual(kills["n"], 1)
+            # 重入（行已删→旧路径 already_stopped——信号零重复）
+            r = self.mgr.stop("e1", s)
+            self.assertEqual(r["status"], "already_stopped")
+            self.assertEqual(kills["n"], 1)               # 零重复
+
+    def test_r4cb_stop_identity_drift_refused_zero_write(self):
+        # R4c-b §3.3：同 instance 漂移（记录 generation≠行 generation）
+        # → 409 零写零信号（防误回收新代）
+        s = spec(self.port, device={"uuid": GPU_A}, ready_timeout=10)
+        self.mgr.start("e1", s)
+        # 篡改实例记录 generation（模拟漂移）
+        import json as _json
+        inst_path = self.root / "data" / "engine-instances" / "e1.json"
+        rec = _json.loads(inst_path.read_text(encoding="utf-8"))
+        rec["generation"] = rec["generation"] + 5
+        inst_path.write_text(_json.dumps(rec), encoding="utf-8")
+        kills = {"n": 0}
+        with mock.patch.object(self.mgr, "_kill_process_group",
+                               side_effect=lambda pid, grace=3:
+                               kills.__setitem__("n", kills["n"] + 1)):
+            with self.assertRaises(EngineOpError) as cm:
+                self.mgr.stop("e1", s)
+        self.assertEqual(cm.exception.code, "pending_reclaim")
+        self.assertEqual(kills["n"], 0)                   # 零信号
+        row = host_leases.lookup(self.lease_dir, f"gpu:{GPU_A}")
+        self.assertEqual(row["state"], "lease")           # 原账不变
+
+    def test_stop_managed_full_reclaim_keeps_record_and_decl(self):
+        # RED 迁移（R4c-b）：受管 stop=事务全序完成（旧「阻断保留租约」
+        # 语义被 verifier 完成面取代）——实例记录/声明保留、租约解除
+        s = spec(self.port, device={"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"},
+                 ready_timeout=10)
+        self.mgr.start("e1", s)
+        r = self.mgr.stop("e1", s)
+        self.assertEqual(r["status"], "stopped")
+        self.assertTrue((self.root / "data" / "engine-instances"
+                         / "e1.json").exists())           # 实例记录保留
+        self.assertIsNone(host_leases.lookup(
+            self.lease_dir, "gpu:GPU-12345678-abcd-ef01-2345-6789abcdef01"))
+        r = self.mgr.start("e1", spec(self.port,
+                                      device={"uuid": "GPU-12345678-abcd-ef01-2345-6789abcdef01"},
+                                      ready_timeout=10))
+        self.assertEqual(r["status"], "started")          # 声明保留可重部署
 
     def test_reconcile_managed_deferred(self):
         # ⑦受管对象旧 reconcile 阻断：managed_deferred，账/租约保留
@@ -1266,19 +1353,21 @@ class LaunchWiringTest(unittest.TestCase):
                      "adopted": True}
         self.assertTrue(self.mgr.is_managed_object("e1", rewritten))
 
-    def test_reap_idle_managed_not_stopped(self):
-        # 生命周期入口（Mac 票 8184409413）：idle reaper 命中受管对象 →
-        # stop 阻断被 reaper 吞掉记重试——进程不杀、租约保留
+    def test_reap_idle_managed_full_reclaim(self):
+        # RED 迁移（R4c-b）：idle reaper 命中受管对象 → 走统一回收事务
+        #（idle 归还=合法回收路径）——进程退场+租约解除+实例记录保留
         import time as _time
-        s = spec(self.port, device={"uuid": GPU_A}, idle_timeout_s=1)
+        s = spec(self.port, device={"uuid": GPU_A}, idle_timeout_s=1,
+                 ready_timeout=10)
         self.mgr.start("e1", s)
         stopped = self.mgr.reap_idle_once(
             {"e1": s}, now=_time.time() + 3600)
-        self.assertEqual(stopped, [])
-        pid = self.mgr.store.read()["engines"]["e1"]["pid"]
-        os.kill(pid, 0)                                # 进程仍在
-        self.assertEqual(host_leases.lookup(
-            self.lease_dir, f"gpu:{GPU_A}")["state"], "lease")
+        self.assertEqual(stopped, ["e1"])
+        self.assertIsNone(self.mgr.store.read()["engines"].get("e1"))
+        self.assertIsNone(host_leases.lookup(self.lease_dir,
+                                             f"gpu:{GPU_A}"))
+        self.assertTrue((self.root / "data" / "engine-instances"
+                         / "e1.json").exists())        # 实例记录保留
 
     def test_sleep_managed_refused(self):
         # 生命周期入口：睡眠面不处置受管对象（其唯一出口 wake=kill+重部署

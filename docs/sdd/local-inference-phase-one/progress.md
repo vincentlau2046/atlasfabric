@@ -451,3 +451,5 @@
 - R4c-c/真实硬件/整版发布不开。ETA：~4h（现状盘点 15m+设计 20m+入口矩阵 TDD 90m+事务/恢复矩阵 60m+全量/CI 30m）；分段提交，约半程巡检。
 
 - **分段提交 1（事务原语）**：host_leases `mark_reclaiming`（CAS：state==lease/pending_* ∧ 行身份匹配才置 reclaiming={generation,actor,marked_at}；同代已标=重入幂等 already=True；他代标记/异身份/无行/活跃预留=LeaseConflict 零写）+ `release_reclaimed`（**四重绑定**：行身份+标记属本代+**verifier 结论收据在案**（attempt=="confirmed_exit" ∧ 收据同代）才物理删；任一不符零写零删——新代接管后旧代恢复不动新代账）。负例=无标记/无收据/陈旧标记/他代冲突/异身份；正例=标记幂等+confirmed 删行+新代可再预留。
+
+- **分段提交 2（受管 stop 事务全序）**：engines `_managed_reclaim_stop`（§3.1 全序：identity 先验（记录/行/端口同代漂移防）→CAS mark_reclaiming→收据三态（未发→发信号；sent→不重发；confirmed_exit→跳信号）→退场双核现核（进程 holder_verdict/docker inspect Running）→资源 ≥2 异源（compute_apps+port_check 同源现采）→identity 三面现核（entry/记录/行）→收据 confirmed→账面摘除→release_reclaimed 物理删最后）+完成终态重入 already_stopped（§5 三桶 a）+wake 显式受管阻断（不依赖 stop 抛错）。RED 迁移：旧 stop 阻断测试→事务完成钉（记录/声明保留+新代可部署）；idle reaper→事务完成路径。负例=资源未释放保留阻断（标记+收据 sent 在）/identity 漂移零信号零写/信号零重复/重入。
