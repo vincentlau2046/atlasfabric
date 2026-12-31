@@ -87,7 +87,8 @@ def _same_uuid(a, b) -> bool:
 __all__ = ["UNIFIED_MEMORY_DOMAIN", "is_valid_device_uuid", "canonicalize_device_uuid", "spec_device_key", "selector_value", "binding_verdict",
            "binding_in_launch", "external_occupancy_verdict", "stat_start_time",
            "holder_verdict", "container_verdict", "resource_available_verdict",
-           "reclaim_verdict", "reclaim_identity_verdict"]
+           "reclaim_verdict", "reclaim_identity_verdict",
+           "darwin_budget_verdict", "darwin_process_release_verdict"]
 
 
 def spec_device_key(spec, *, runner=None, platform=None) -> dict:
@@ -109,6 +110,32 @@ def spec_device_key(spec, *, runner=None, platform=None) -> dict:
         # 空 {} = malformed 拒发射，不得当「无声明」滑入 legacy 裸跑
         return {"key": None, "reason": "malformed_declaration",
                 "normalized": None}
+    domain = dev.get("domain")
+    if domain is not None:
+        if domain != UNIFIED_MEMORY_DOMAIN:
+            return {"key": None, "reason": "malformed_declaration",
+                    "normalized": None}
+        if platform != "darwin":
+            return {"key": None, "reason": "unified_memory_domain_darwin_only",
+                    "normalized": None}
+        # 不得同时混用 CUDA selector 与统一内存域
+        if "uuid" in dev or "index" in dev:
+            return {"key": None, "reason": "malformed_declaration",
+                    "normalized": None}
+        peak = dev.get("peak_memory_bytes")
+        if peak is None and isinstance(spec.get("peak_memory_mb"), int) \
+                and not isinstance(spec.get("peak_memory_mb"), bool):
+            peak = spec["peak_memory_mb"] * 1024 * 1024
+        if isinstance(peak, bool) or not isinstance(peak, int) or peak <= 0:
+            return {"key": None, "reason": "malformed_declaration",
+                    "normalized": None}
+        return {
+            "key": UNIFIED_MEMORY_DOMAIN,
+            "reason": "declared_unified_memory",
+            "normalized": {"selector": "domain",
+                           "domain": UNIFIED_MEMORY_DOMAIN,
+                           "peak_memory_bytes": peak},
+        }
     if platform == "darwin":
         # Mac 票 8184409413：uuid/index selector 仅服务 Linux CUDA；darwin
         # 声明 unsupported 失败关闭（engines 消费面拒发射，不落 legacy）
@@ -643,3 +670,130 @@ def target_card_free(occ_rows, key: str) -> bool | None:
             return None
     return not any(_same_uuid(r.get("uuid"), target_uuid)
                    for r in occ_rows)
+
+
+def darwin_budget_verdict(profile: dict | None,
+                          requested_peak_bytes: int) -> dict:
+    """M02 / R4c-c Darwin 统一内存发射预算闸（纯函数，fail-closed）。
+
+    不重复扣除系统预留：effective_headroom = min(inference_budget_bytes,
+    max(0, mem_total_bytes - mem_used_bytes))；画像缺失/非 ok、请求值非法、
+    超推理净上限或当前系统内存压力致可用余量不足一律拒绝。"""
+    if isinstance(requested_peak_bytes, bool) \
+            or not isinstance(requested_peak_bytes, int) \
+            or requested_peak_bytes <= 0:
+        return {"allowed": False, "reason": "invalid_memory_budget",
+                "requested_bytes": requested_peak_bytes}
+    if not isinstance(profile, dict) or profile.get("state") != "ok":
+        return {"allowed": False, "reason": "memory_probe_unknown",
+                "requested_bytes": requested_peak_bytes}
+    total = profile.get("mem_total_bytes")
+    used = profile.get("mem_used_bytes")
+    budget = profile.get("inference_budget_bytes")
+    for val in (total, used, budget):
+        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            return {"allowed": False, "reason": "memory_probe_unknown",
+                    "requested_bytes": requested_peak_bytes}
+    if requested_peak_bytes > budget:
+        return {
+            "allowed": False,
+            "reason": "exceeds_inference_budget",
+            "requested_bytes": requested_peak_bytes,
+            "inference_budget_bytes": budget,
+            "mem_total_bytes": total,
+            "mem_used_bytes": used,
+        }
+    free_headroom = max(0, total - used)
+    effective_headroom = min(budget, free_headroom)
+    if requested_peak_bytes > effective_headroom:
+        return {
+            "allowed": False,
+            "reason": "memory_pressure_exceeds_headroom",
+            "requested_bytes": requested_peak_bytes,
+            "effective_headroom_bytes": effective_headroom,
+            "inference_budget_bytes": budget,
+            "mem_total_bytes": total,
+            "mem_used_bytes": used,
+        }
+    return {
+        "allowed": True,
+        "reason": "within_budget",
+        "requested_bytes": requested_peak_bytes,
+        "effective_headroom_bytes": effective_headroom,
+        "inference_budget_bytes": budget,
+        "mem_total_bytes": total,
+        "mem_used_bytes": used,
+    }
+
+
+def darwin_process_release_verdict(pid: int, *, pgid: int | None = None,
+                                   runner=None) -> dict:
+    """R4c-c Darwin 独立资源释放读器：footprint -p <pid> 与 ps pgid 清零双证。
+
+    返回 {"released": True|False|None, "footprint_clear": bool|None,
+    "pgid_clear": bool|None, "reason": str}。
+    - footprint rc!=0 且输出明确含 "unable to find pid" / "no processes"（EX_NOINPUT=66）
+      视为该实例图形/统一内存足迹已消散；rc==0 视为仍在持有（False）；工具缺失/超时/
+      未知错误视为 None（unknown，绝不放行删租约）。
+    - ps -A -o pid=,pgid= 核对目标 pgid（默认等于 pid，因 start_new_session=True）
+      零存活子进程；残留即 False，工具异常即 None。"""
+    if isinstance(pid, bool) or not isinstance(pid, int) or not (1 <= pid <= _PID_MAX):
+        return {"released": None, "footprint_clear": None,
+                "pgid_clear": None, "reason": "invalid_pid"}
+    target_pgid = pid if pgid is None else pgid
+    if isinstance(target_pgid, bool) or not isinstance(target_pgid, int) \
+            or not (1 <= target_pgid <= _PID_MAX):
+        return {"released": None, "footprint_clear": None,
+                "pgid_clear": None, "reason": "invalid_pgid"}
+    run = runner if runner is not None else subprocess.run
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C"}
+
+    # 1) footprint -p <pid>
+    fp_clear: bool | None = None
+    try:
+        fp_proc = run(["footprint", "-p", str(pid)], capture_output=True,
+                      text=True, timeout=5, env=env)
+        fp_rc = getattr(fp_proc, "returncode", None)
+        fp_err = ((getattr(fp_proc, "stderr", "") or "") + "\n"
+                  + (getattr(fp_proc, "stdout", "") or "")).lower()
+        if fp_rc == 0:
+            fp_clear = False
+        elif fp_rc == 66 or "unable to find pid" in fp_err \
+                or "unable to find any processes" in fp_err:
+            fp_clear = True
+        else:
+            fp_clear = None
+    except (OSError, subprocess.SubprocessError):
+        fp_clear = None
+
+    # 2) ps -A -o pid=,pgid=
+    pg_clear: bool | None = None
+    try:
+        ps_proc = run(["ps", "-A", "-o", "pid=,pgid="], capture_output=True,
+                      text=True, timeout=5, env=env)
+        if getattr(ps_proc, "returncode", 1) == 0:
+            survivors = []
+            for ln in (getattr(ps_proc, "stdout", "") or "").splitlines():
+                parts = ln.split()
+                if len(parts) < 2:
+                    continue
+                try:
+                    p_i, g_i = int(parts[0]), int(parts[1])
+                except ValueError:
+                    continue
+                if g_i == target_pgid:
+                    survivors.append(p_i)
+            pg_clear = len(survivors) == 0
+        else:
+            pg_clear = None
+    except (OSError, subprocess.SubprocessError):
+        pg_clear = None
+
+    if fp_clear is None or pg_clear is None:
+        return {"released": None, "footprint_clear": fp_clear,
+                "pgid_clear": pg_clear, "reason": "darwin_release_probe_unknown"}
+    if fp_clear and pg_clear:
+        return {"released": True, "footprint_clear": True,
+                "pgid_clear": True, "reason": "darwin_footprint_and_pgid_clear"}
+    return {"released": False, "footprint_clear": fp_clear,
+            "pgid_clear": pg_clear, "reason": "darwin_process_or_footprint_active"}

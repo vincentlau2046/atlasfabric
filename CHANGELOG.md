@@ -4,6 +4,13 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.72] - 2026-12-31
+
+- 本地推理首期 P2 双端真实受管引擎与模型级就绪落地：
+  - **共用就绪与资产完整性（`readiness.py`）**：新增 `/v1/models` 有界无重定向探针与 `matched/mismatch/unverifiable` 三态模型级证据投影（受管引擎作为硬就绪门禁；旧引擎与工作台只读展示不改存量路由判据），以及非符号链接+SHA256 资产核验（K05）。
+  - **Mac Darwin 统一内存受管与 Metal 正式条目（R4c-c / M01–M03）**：新增 `llm.llama-cpp-metal` 正式目录条目与预置资产安装校验；`device.domain="darwin-unified-memory"` 支持 M02 发射预算闸（防重复扣预留、高压与未知拒启）、`-lv 4` Metal 层卸载日志核验（拒 CPU-only）及 `footprint -p <PID>` + `ps pgid` + `holder` + `port` 独立释放核验（已在 Apple M3 Pro 真机实证全过）。
+  - **Linux AtlasInfer 加固受管适配器（L01–L02）**：新增 `llm.atlasinfer` 正式条目，容器发射采用非 root `--user uid:gid`、`--read-only --tmpfs /tmp --cap-drop=ALL`、回环双口（`127.0.0.1:<data>:8080` + `127.0.0.1:<admin>:8081`）与只读 `0600` `--config /run/af-secrets/serve.conf` 随机管理令牌（零 `-e`/`--admin-token` 明文泄露，停机后原子清理），管理口降级与数据面隔离；新增显式可选的工作站桌面 GUI 占卡白名单策略（缺省仍 fail-closed）（已在 RTX 5090 D + Docker 29.1.3 + `atlasinfer:0.2.26-sm120a` 真机实证全过）。
+
 ## [0.1.71] - 2026-12-31
 
 - 修复 Linux 实机受管 GPU 两项 P0 缺陷：`nvidia-smi` 计算占用探针字段由 `pid,uuid` 修正为 `pid,gpu_uuid`；真实 Docker 停机后 `NetworkSettings.Ports` 为空时，退场核验（`require_running=False` 且容器已停）回查 `HostConfig.PortBindings` 严格核验端口绑定，解除合法受管容器停止/中断恢复时的 `409 pending_reclaim` 阻塞（已在 RTX 5090 D + Docker 29.1.3 完成 L03 五场景全过验证）。

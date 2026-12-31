@@ -1,10 +1,11 @@
 # 22. 能力包（0.1.5 P3）：目录 → 安装（桥写 engines.json）→ 引擎启动 → 数据面 → 卸载序列 → 重装 → 收尾
 # 块9 O3 S5：目录增三个容器条目（stub-docker/ninfer=linux、darwin-stub=darwin）；
-# 块11 O5 S1：增两 darwin 原生进程形态合成占位（mlx-synth/llama-cpp-metal-synth，实装归 M1）。
+# 块11 O5 S1：增两 darwin 原生进程形态合成占位（mlx-synth/llama-cpp-metal-synth，实装归 M1）；
+# 0.1.72 P2：增两正式受管条目（llm.atlasinfer=linux、llm.llama-cpp-metal=darwin）。
 # 列表面全集可见（平台门禁在安装面 409，不隐藏条目）——按 pack_id 集合断言
 # （宿主无关），首条仍为 stub-echo（对齐 CI 首跑「目录缺项」过期期望）。
 CAT_SET="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/catalog" | PACKS_JQ "j=>j.packs.map(p=>p.pack_id).sort().join(' ')")"
-expect_eq "$CAT_SET" "llm.darwin-stub llm.llama-cpp-metal-synth llm.mlx-synth llm.ninfer llm.stub-docker llm.stub-echo" "目录条目集缺项"
+expect_eq "$CAT_SET" "llm.atlasinfer llm.darwin-stub llm.llama-cpp-metal llm.llama-cpp-metal-synth llm.mlx-synth llm.ninfer llm.stub-docker llm.stub-echo" "目录条目集缺项"
 CAT_0="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/catalog" | PACKS_JQ "j=>[j.packs[0].pack_id,j.packs[0].manifest.model.id].join(' ')")"
 expect_eq "$CAT_0" "llm.stub-echo stub-pack-model" "目录首条缺项"
 POL0="$(curl -sf "http://127.0.0.1:$GW_PORT/admin/packs/policy" | PACKS_JQ "j=>[j.max_model_parameters_b,j.system_reserved_memory_mb].join(' ')")"

@@ -576,3 +576,17 @@
   3. K03 跨根争抢（Root B 409 拒启，租约目录与 Root A 零写改，Root A 容器不受扰）通过；
   4. 真实 Docker 受管 `stop()` 成功停机并释放 GPU 租约；
   5. 中断恢复演练：① 容器在跑且账本丢失时 `reconcile` 维持 `managed_deferred` 保留租约；② 外部停机致真实 Docker `NetworkSettings.Ports={}` 且保留 `HostConfig.PortBindings` 后，`reconcile` 经回查严格核验完成 `reclaimed` 租约释放，随后复启/复停净收尾（遗留容器=0，遗留测试镜像=0）。
+- **0.1.71 正式发布与双端生产随升回执（2026-12-31）**：
+  - PR #262 四门 CI 全绿合入 `main`（`c134d0822a473d6703cae4cba6e52f8a4dcd4193`）；Mac 与 `vince-pc` 独立重建逐字节一致（Full SHA256 `f9828324ce4414c10b5319850a922263e832be4cbfabae804bbea96afe32bb39`、Tar-layer SHA256 `21677233fe57f37a3f4666b2fe86dffcaa2d90ffa2b16b1d5af70cfc0784d56b`、Size `61017587` B、SRI `sha512-AmRCibjG7c1qiQbJ/RVmBN9lWMVmfMWAmNyXYag4xN+AooS/ZAL00Lo8G9O3s7S0SJO9cpelNNoYjLAkV+FIKw==`）；Mac `product-e2e.sh` 全量通过、`npm publish --dry-run` 通过；注解 tag `v0.1.71` + GitHub Release `v0.1.71` + `publish.yml` Run `52937842973` 成功（首轮 Run `52937617892` 遇 Sigstore Rekor 瞬时 409 重试即过）；npm 三验全 PASS（`latest=0.1.71`、`time=2026-12-31T09:26:34.419Z`、tarball 逐字节一致、隔离根 9197 冒烟通过）。
+  - 双端 0600 备份后平滑升级 `0.1.70 → 0.1.71`：Mac（PID `48398`、`installed=0.1.71`、`runtime_marker=0.1.71`、3 上游保留、托盘正常）与 `vince-pc`（`atlasfabric.service` active PID `3073341`、`installed=0.1.71`、`runtime_marker=0.1.71`、`capabilities.gpu=true`），已写 `vince-pc` inbox `release-done`。
+
+### 0.1.72（P2）实施与双端真机全链实证（2026-12-31；分支 `feat/p2-managed-engines-readiness`）
+
+- **代码改动（TDD RED→GREEN）**：
+  - 新增 `readiness.py`：`/v1/models` 有界无重定向探针与三态模型级证据（`matched`/`mismatch`/`unverifiable`）、非符号链接+SHA256 资产校验（K05）、Mac `llama-server -lv 4` Metal 层卸载证明（同代日志偏移隔离、拒 CPU-only `0/N`）、AtlasInfer `0600` 配置文件无明文管理令牌管理及独立管理口探活；
+  - `device_contract.py` / `reclaim_txn.py` / `engines.py`：Mac `device.domain="darwin-unified-memory"` 接入（CUDA uuid/index 仍 fail-closed），落实 M02 发射预算闸（不重复扣系统预留、高压与未知拒启）与 R4c-c 独立释放核验（`footprint -p <PID>` + `ps pgid` + `holder` + `port`）；Linux `managed_adapter="atlasinfer"` 落实非 root `--user uid:gid`、`--read-only --tmpfs /tmp --cap-drop=ALL`、`--stop-timeout 90`、回环双口（`127.0.0.1:<data>:8080` + `127.0.0.1:<admin>:8081`）、`0600` `--config /run/af-secrets/serve.conf` 零 `-e`/零命令行令牌及停机原子清理、管理口降级隔离数据面（L02），以及显式可选的工作站桌面 GUI 占卡白名单策略（缺省仍 fail-closed）；
+  - `packs_catalog.json` / `packs.py` / `engine_handlers.py`：新增正式目录条目 `llm.llama-cpp-metal` 与 `llm.atlasinfer` 及安装期预置资产/参数校验与模板装配；
+  - `packages/console`：`LocalWorkbench` 只读展示模型就绪、管理口健康与 Metal 层卸载徽章；新增 `tests/test_p2_managed_engines.py`（12 项）与控制台 Vitest 回归（560/560 通过）。
+- **双端真机隔离演练全过**：
+  - **Mac（Apple M3 Pro 36 GiB + `llama-server b12361` + `Qwen3-4B-Q4_K_M.gguf`）**：真实 M01/M02 预算与资产 SHA256 校验、Metal 卸载实证（`MTL0` `37/37` 层）、`/v1/models` 匹配与真实 `/v1/chat/completions` 200、M03/K03 跨根争抢拒绝零写零信号、R4c-c 真实 `footprint` + `pgid` + `holder` + `port` 停机释租约全过；
+  - **Linux（RTX 5090 D + Docker 29.1.3 + `atlasinfer:0.2.26-sm120a` + Muse Glimmer 1.5 30B NVFP4）**：工作站桌面白名单策略放行并启动加固非 root 只读容器（`ReadonlyRootfs=True`、回环双口、`0600 serve.conf`、`docker inspect` 零令牌命中）、`/v1/models` 匹配 + `:admin/v1/status` 正常、双协议（`/v1/chat/completions` 与 `/v1/messages`）真实推理 200、受管 `stop()` 释租约+清理 `serve.conf`+显存回落基线（`1544 MiB → 1544 MiB`、遗留容器=0）。
