@@ -23,10 +23,34 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config
+from . import device as device_mod
 from . import device_contract
+from . import readiness
 from . import reclaim_txn
 from . import host_leases
 from . import launch_txn
+
+# 0.1.72 P2：Linux 工作站显式桌面 GUI 占用白名单（仅当 spec.occupancy_policy.allow_desktop_gui=True
+# 时启用；默认恒 fail-closed，任何未知进程或超显存上限进程仍严拒）。
+_WORKSTATION_DESKTOP_GUI_BASENAMES = frozenset({
+    "xdg-desktop-portal-gnome",
+    "gnome-shell",
+    "gnome-text-editor",
+    "chrome",
+    "chromium",
+    "chromium-browser",
+    "firefox",
+    "xorg",
+    "xwayland",
+    "mutter",
+    "code",
+    "electron",
+    "deepseek-harness",
+    "nautilus",
+    "gjs",
+    "webkitwebprocess",
+    "kwin_wayland",
+})
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -453,14 +477,63 @@ class EngineManager:
             out.append({"pid": pid_, "uuid": uuid_})
         return out
 
-    def _probe_occupancy(self, timeout_s: float = 5.0):
+    def _probe_occupancy(self, timeout_s: float = 5.0, *,
+                         spec: dict | None = None):
         """宿主 compute 占用只读观测（缺省采集器）：nvidia-smi
         --query-compute-apps=pid,gpu_uuid --format=csv,noheader →
         [{"pid", "uuid"}]；不可观测/畸形 → None（unknown 不猜——调用方按
-        「占用未知不抢占/阻断留证」处置）。"""
+        「占用未知不抢占/阻断留证」处置）。
+        0.1.72 P2：仅当 spec 显式开启 occupancy_policy.allow_desktop_gui=True
+        时查询进程名与显存，仅滤除白名单内且显存 ≤ max_desktop_process_mib 的
+        桌面 GUI 上下文；任何未知进程或超限显存仍原样保留为 occupied。"""
         prober = self.occupancy_prober
         if prober is not None:
             return self._normalized_occupancy(prober())
+        policy = (spec or {}).get("occupancy_policy") \
+            if isinstance(spec, dict) else None
+        allow_gui = isinstance(policy, dict) \
+            and policy.get("allow_desktop_gui") is True
+        if allow_gui:
+            raw_cap = policy.get("max_desktop_process_mib", 1024)
+            if isinstance(raw_cap, bool) or not isinstance(raw_cap, int) \
+                    or not (1 <= raw_cap <= 4096):
+                return None
+            try:
+                r = (self.device_runner or subprocess.run)(
+                    ["nvidia-smi",
+                     "--query-compute-apps=pid,gpu_uuid,process_name,used_gpu_memory",
+                     "--format=csv,noheader,nounits"],
+                    capture_output=True, text=True, timeout=timeout_s)
+            except (OSError, subprocess.SubprocessError):
+                return None
+            if getattr(r, "returncode", 1) != 0:
+                return None
+            rows = []
+            for ln in (r.stdout or "").splitlines():
+                if not ln.strip():
+                    continue
+                head = ln.split(",", 2)
+                if len(head) < 3:
+                    return None
+                pid_s, uuid_s, tail = head[0].strip(), head[1].strip(), head[2]
+                if not pid_s or not uuid_s or "," not in tail:
+                    return None
+                proc_field, used_field = tail.rsplit(",", 1)
+                try:
+                    pid_i = int(pid_s)
+                except ValueError:
+                    return None
+                proc_tokens = proc_field.strip().split()
+                proc_base = os.path.basename(proc_tokens[0]).lower() if proc_tokens else ""
+                try:
+                    used_mib = int(float(used_field.strip()))
+                except ValueError:
+                    used_mib = raw_cap + 1  # 显存不可读=保守不豁免
+                if proc_base in _WORKSTATION_DESKTOP_GUI_BASENAMES \
+                        and 0 <= used_mib <= raw_cap:
+                    continue
+                rows.append({"pid": pid_i, "uuid": uuid_s})
+            return self._normalized_occupancy(rows)
         try:
             r = (self.device_runner or subprocess.run)(
                 ["nvidia-smi", "--query-compute-apps=pid,gpu_uuid",
@@ -485,10 +558,11 @@ class EngineManager:
                 return None
         return self._normalized_occupancy(rows)
 
-    def _occupancy_gate_pre_reserve(self, value: str) -> None:
+    def _occupancy_gate_pre_reserve(self, value: str, *,
+                                    spec: dict | None = None) -> None:
         """发射前占用闸（F4 钉①：只读采集在 reserve 前完成；无租约行≠
         GPU 空闲不抢占）：不可观测/外部占用 → StartFailed（零 spawn 零账）。"""
-        occ = self._probe_occupancy()
+        occ = self._probe_occupancy(spec=spec)
         if occ is None:
             raise StartFailed("宿主占用不可观测——不抢占（无租约行≠空闲）")
         # 按目标 UUID 过滤（R4b 票①）：他卡外部占用不阻断本卡分配；
@@ -504,7 +578,7 @@ class EngineManager:
     def _onsite_evidence_check(self, pid: int, value: str, *,
                                attempts: int = 5, poll: float = 0.2,
                                sleep_fn=None, deadline=None,
-                               exit_check=None) -> None:
+                               exit_check=None, spec: dict | None = None) -> None:
         """现场证据核（commit 前；R4b 票⑥有界重试窗）：CUDA 上下文延迟出现
         属正常——absent/不可观测在窗内重试（窗≤预留 TTL 量级；不固定 sleep
         单样本、不无限等）；**definite mismatch（pid 挂他卡）与目标卡外部
@@ -537,7 +611,8 @@ class EngineManager:
             elif attempt >= max(1, attempts):
                 break
             occ = self._probe_occupancy(
-                timeout_s=min(5.0, remaining) if window_mode else 5.0)
+                timeout_s=min(5.0, remaining) if window_mode else 5.0,
+                spec=spec)
             if occ is None:
                 last = "现场占用不可观测"
             else:
@@ -858,10 +933,13 @@ class EngineManager:
             dev = device_contract.spec_device_key(
                 spec, runner=self.device_runner, platform=self._platform)
             if dev["reason"] not in ("no_device_declaration", "declared_uuid",
-                                     "declared_index_resolved"):
+                                     "declared_index_resolved",
+                                     "declared_unified_memory"):
                 raise StartFailed(
                     f"设备声明不可用（{dev['reason']}）——拒发射")
             if dev["key"] is not None:
+                if dev["key"] == device_contract.UNIFIED_MEMORY_DOMAIN:
+                    return self._start_managed_darwin(engine_id, spec, dev)
                 return self._start_managed(engine_id, spec, dev)
             if spec.get("type") == "docker":
                 return self._start_docker(engine_id, spec)  # 锁内（RLock 重入面同 switch）
@@ -949,6 +1027,19 @@ class EngineManager:
                     return False
             else:
                 return False          # 未知形 fail-closed
+            if c.get("resource_key") == device_contract.UNIFIED_MEMORY_DOMAIN:
+                if not pid:
+                    return False
+                peak = c.get("peak_memory_bytes")
+                if not isinstance(peak, int) or peak <= 0:
+                    return False
+                bv = device_contract.darwin_budget_verdict(
+                    self._darwin_host_profile(), peak)
+                if not bv.get("allowed"):
+                    return False
+                if self._monotonic() >= float(deadline):
+                    return False
+                return True
             if not pid or not c.get("device_value"):
                 return False
             # 现场单样本（有界；与 onsite 判定同构——他卡行不阻断）：
@@ -957,7 +1048,8 @@ class EngineManager:
             if remaining <= 0:
                 return False
             occ = self._normalized_occupancy(
-                self._probe_occupancy(timeout_s=min(2.0, remaining)))
+                self._probe_occupancy(timeout_s=min(2.0, remaining),
+                                      spec=c.get("spec")))
             if occ is None:
                 return False
             value = c["device_value"]
@@ -1311,26 +1403,41 @@ class EngineManager:
                 "受管回收：信号已发、退场未证——保留阻断（恢复面重核，"
                 "不重发信号）",
                 code=PENDING_RECLAIM_CODE, http=409)
-        # 资源核（≥2 异源；同源 reader 现采；⑤共享目标卡判定——他卡行
-        # 不阻断，本卡行/不可观测/声明卡非法阻断）
-        try:
-            occ = self._probe_occupancy()
-            occ_rows = occ if isinstance(occ, list) else None
-        except Exception:  # noqa: BLE001 — 采集异常=观测失败
-            occ_rows = None
-        occ_free = self._target_card_free(occ_rows, key)
-        if occ_free is None:
-            raise EngineOpError(
-                "受管回收：目标卡资源不可判定——阻断不猜",
-                code=PENDING_RECLAIM_CODE, http=409)
+        # 资源核（≥2 异源；同源 reader 现采；Darwin 统一内存走 footprint+pgid+port，
+        # Linux GPU 走共享目标卡判定——他卡行不阻断，本卡行/不可观测/声明卡非法阻断）
         try:
             po = port_owner(spec["port"])
         except Exception:  # noqa: BLE001 — 探测异常=未知
             po = "probe-failed"
         port_free = po is None
-        avail = device_contract.resource_available_verdict([
-            {"source": "compute_apps", "free": occ_free},
-            {"source": "port_check", "free": port_free}])
+        if key == device_contract.UNIFIED_MEMORY_DOMAIN:
+            h_pid = (row.get("holder") or {}).get("pid") \
+                or (entry or {}).get("pid")
+            rel = device_contract.darwin_process_release_verdict(
+                h_pid, runner=self.device_runner)
+            if rel.get("released") is None:
+                raise EngineOpError(
+                    "受管回收：Darwin 统一内存释放观测不可判定——阻断不猜",
+                    code=PENDING_RECLAIM_CODE, http=409)
+            avail = device_contract.resource_available_verdict([
+                {"source": "darwin_footprint",
+                 "free": rel.get("footprint_clear")},
+                {"source": "darwin_pgid", "free": rel.get("pgid_clear")},
+                {"source": "port_check", "free": port_free}])
+        else:
+            try:
+                occ = self._probe_occupancy(spec=spec)
+                occ_rows = occ if isinstance(occ, list) else None
+            except Exception:  # noqa: BLE001 — 采集异常=观测失败
+                occ_rows = None
+            occ_free = self._target_card_free(occ_rows, key)
+            if occ_free is None:
+                raise EngineOpError(
+                    "受管回收：目标卡资源不可判定——阻断不猜",
+                    code=PENDING_RECLAIM_CODE, http=409)
+            avail = device_contract.resource_available_verdict([
+                {"source": "compute_apps", "free": occ_free},
+                {"source": "port_check", "free": port_free}])
         if avail != "available":
             raise EngineOpError(
                 f"受管回收：退场已证但资源未释放/不可观测（{avail}）——"
@@ -1423,7 +1530,10 @@ class EngineManager:
             instance_id=rec["instance_id"], generation=rec["generation"],
             mark=dict(mark_held or {}), receipt=receipt,
             readers={"stat": self._stat_reader,
-                     "occupancy": self._probe_occupancy,
+                     "occupancy": lambda: self._probe_occupancy(spec=spec),
+                     "darwin_release": lambda pid_: (
+                         device_contract.darwin_process_release_verdict(
+                             pid_, runner=self.device_runner)),
                      "port": port_owner,
                      "docker": self._docker if is_docker else None,
                      "record": lambda: launch_txn.load_instance_record(
@@ -1441,7 +1551,11 @@ class EngineManager:
                         "spec_fp": spec_fp_now},
             stages={"ledger": ledger_stage},
             clock=self._clock)
-        return bool(r.get("released"))
+        if bool(r.get("released")):
+            # 0.1.72 P2：确认退场回收后原子清理 AtlasInfer 临时 0600 令牌配置文件
+            readiness.cleanup_atlasinfer_config_file(self.root, rec["instance_id"])
+            return True
+        return False
 
     def _managed_reclaim_reconcile(self, engine_id: str, spec: dict,
                                    entry: dict | None) -> list[str]:
@@ -1565,23 +1679,37 @@ class EngineManager:
                         "(信号已发退场未证——保留阻断恢复重核，不重发)"]
             return [f"managed_deferred: {engine_id} "
                     "(pending_reclaim——对象在跑，声明/账本/租约保留)"]
-        # 资源核（⑤共享目标卡判定——他卡行不阻断，不可观测/本卡行阻断）
-        try:
-            occ = self._probe_occupancy()
-            occ_rows = occ if isinstance(occ, list) else None
-        except Exception:  # noqa: BLE001 — 采集异常=观测失败
-            occ_rows = None
-        occ_free = self._target_card_free(occ_rows, key)
-        if occ_free is None:
-            return [f"recovering: {engine_id} "
-                    "(目标卡资源不可判定——保留阻断恢复重核)"]
+        # 资源核（Darwin 统一内存走 footprint+pgid+port；Linux GPU 走共享目标卡判定）
         try:
             po = port_owner(spec["port"])
         except Exception:  # noqa: BLE001 — 探测异常=未知
             po = "probe-failed"
-        avail = device_contract.resource_available_verdict([
-            {"source": "compute_apps", "free": occ_free},
-            {"source": "port_check", "free": po is None}])
+        if key == device_contract.UNIFIED_MEMORY_DOMAIN:
+            h_pid = (row.get("holder") or {}).get("pid") \
+                or (entry or {}).get("pid")
+            rel = device_contract.darwin_process_release_verdict(
+                h_pid, runner=self.device_runner)
+            if rel.get("released") is None:
+                return [f"recovering: {engine_id} "
+                        "(Darwin 统一内存释放不可判定——保留阻断恢复重核)"]
+            avail = device_contract.resource_available_verdict([
+                {"source": "darwin_footprint",
+                 "free": rel.get("footprint_clear")},
+                {"source": "darwin_pgid", "free": rel.get("pgid_clear")},
+                {"source": "port_check", "free": po is None}])
+        else:
+            try:
+                occ = self._probe_occupancy(spec=spec)
+                occ_rows = occ if isinstance(occ, list) else None
+            except Exception:  # noqa: BLE001 — 采集异常=观测失败
+                occ_rows = None
+            occ_free = self._target_card_free(occ_rows, key)
+            if occ_free is None:
+                return [f"recovering: {engine_id} "
+                        "(目标卡资源不可判定——保留阻断恢复重核)"]
+            avail = device_contract.resource_available_verdict([
+                {"source": "compute_apps", "free": occ_free},
+                {"source": "port_check", "free": po is None}])
         if avail != "available":
             return [f"recovering: {engine_id} "
                     f"(资源未释放/不可观测 {avail}——保留阻断恢复重核)"]
@@ -1738,6 +1866,224 @@ class EngineManager:
         except OSError as exc:
             raise launch_txn.LaunchNotStarted(
                 f"实例身份持久化失败（未创建运行对象）：{exc}") from exc
+
+    def _darwin_host_profile(self) -> dict:
+        """Darwin 统一内存只读画像（可经 device_runner 注入测试）。"""
+        return device_mod.host_profile(
+            platform="darwin", machine="arm64",
+            runner=self.device_runner or subprocess.run)
+
+    @staticmethod
+    def _verify_declared_assets(spec: dict) -> dict:
+        """P2 K05/M01/L01：发射前核验 spec.assets 中的本机资产（常规文件、拒 symlink、SHA256）。"""
+        assets = spec.get("assets")
+        if not isinstance(assets, dict) or not assets:
+            return {}
+        verified: dict = {}
+        for role in sorted(assets):
+            item = assets[role]
+            if not isinstance(item, dict):
+                raise StartFailed(f"资产声明 {role} 非对象——拒发射")
+            path = item.get("path")
+            expected = item.get("sha256")
+            res = readiness.verify_asset_sha256(path, expected, reject_symlink=True)
+            if not res.get("ok"):
+                raise StartFailed(
+                    f"资产 {role} 核验失败（{res.get('reason')}）——拒发射")
+            verified[role] = res
+        return verified
+
+    def _start_managed_darwin(self, engine_id: str, spec: dict,
+                              dev: dict) -> dict:
+        """P2 Mac Darwin 统一内存受管发射链（R4c-c / M01 / M02 / M03）。
+
+        全序：资产非符号链接+SHA256 核验 → M02 发射预算闸（预检+锁内重核防 TOCTOU）
+        → 共享宿主锁 reserve（单一重负载域 darwin-unified-memory）→ 记录本代日志偏移 →
+        Popen(start_new_session=True) → holder(pid+lstart) 双核 → _wait_ready →
+        Metal 层卸载日志证明（llama_cpp_metal 必过，拒 CPU-only 0/N）→
+        /v1/models served_name 匹配证明 → 锁内 _commit_gate → commit 租约 → 两阶段发布。"""
+        if spec.get("type") == "docker":
+            raise StartFailed("Darwin 统一内存域仅支持原生进程形态，不支持 docker")
+        key = dev["key"]
+        peak_bytes = (dev.get("normalized") or {}).get("peak_memory_bytes")
+        self._verify_declared_assets(spec)
+        budget_pre = device_contract.darwin_budget_verdict(
+            self._darwin_host_profile(), peak_bytes)
+        if not budget_pre.get("allowed"):
+            raise StartFailed(
+                f"Darwin 统一内存预算不足或不可观测（{budget_pre.get('reason')}）——拒发射")
+        rec, inst_path = self._staged_instance_record(engine_id, spec, dev)
+        adapter = spec.get("managed_adapter")
+        require_model_match = (
+            adapter == "llama_cpp_metal"
+            or spec.get("verify_served_model") is True
+        )
+        ctx: dict = {}
+
+        def budget_validator():
+            bv = device_contract.darwin_budget_verdict(
+                self._darwin_host_profile(), peak_bytes)
+            if not bv.get("allowed"):
+                raise host_leases.LeaseConflict(
+                    f"Darwin 统一内存预算不足或不可观测（{bv.get('reason')}）——锁内复核拒发射")
+
+        def launcher(_ctx):
+            try:
+                self._persist_instance_record(inst_path, rec)
+                argv = resolve_launch_argv(spec["launch"]["argv"],
+                                           spec.get("params"))
+                user_env = dict((spec.get("launch") or {}).get("env") or {})
+                env = {**os.environ, **user_env}
+            except launch_txn.LaunchNotStarted:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise launch_txn.LaunchNotStarted(
+                    f"pre-spawn 失败（未创建运行对象）：{exc!r}") from exc
+            try:
+                log_dir = self.root / "logs" / "engines"
+                log_dir.mkdir(parents=True, exist_ok=True)
+                log_file = log_dir / f"{engine_id}.log"
+                start_offset = log_file.stat().st_size if log_file.exists() else 0
+                logf = open(log_file, "ab")
+            except OSError as exc:
+                raise launch_txn.LaunchNotStarted(
+                    f"日志面准备失败（未创建运行对象）：{exc}") from exc
+            with logf:
+                try:
+                    proc = subprocess.Popen(argv, env=env, stdout=logf,
+                                            stderr=subprocess.STDOUT,
+                                            start_new_session=True)
+                except Exception as exc:  # noqa: BLE001
+                    raise launch_txn.LaunchNotStarted(
+                        f"Popen 同步失败（未创建运行对象）：{exc}") from exc
+            holder = {"pid": proc.pid,
+                      "start_time": self._stat_reader(proc.pid)}
+            if not host_leases._valid_holder(holder):
+                raise LaunchEvidenceUnknown(
+                    "holder start_time 不可读——身份不足，阻断留证")
+            _ctx["holder"] = holder
+            _ctx["resource_key"] = key
+            _ctx["peak_memory_bytes"] = peak_bytes
+            deadline = self._monotonic() + float(spec.get("ready_timeout", 60))
+            self._wait_ready(engine_id, spec, proc, deadline=deadline,
+                             error_factory=LaunchEvidenceUnknown)
+            if adapter == "llama_cpp_metal":
+                metal_ev = readiness.probe_metal_log_evidence(
+                    log_file, start_offset=start_offset)
+                if not metal_ev.get("verified"):
+                    raise LaunchEvidenceUnknown(
+                        f"Metal 硬件加速未证实（{metal_ev.get('reason')}）——"
+                        "仅 CPU 不得标为 Metal 就绪，保留待回收")
+                ctx["metal_evidence"] = metal_ev
+            if require_model_match and (spec.get("models") or []):
+                rem = max(0.5, min(3.0, deadline - self._monotonic()))
+                mp = readiness.probe_served_models(spec["port"], timeout_s=rem)
+                mev = readiness.evaluate_model_evidence(
+                    spec.get("models"), mp,
+                    instance_id=rec["instance_id"],
+                    generation=rec["generation"],
+                    task=spec.get("task") or "llm")
+                if mev["state"] != "matched":
+                    raise LaunchEvidenceUnknown(
+                        f"目标模型未就绪（state={mev['state']}, "
+                        f"served={mev.get('served_models')}）——阻断留证")
+                ctx["model_evidence"] = mev
+            winner = port_owner(spec["port"])
+            if winner != proc.pid:
+                raise LaunchEvidenceUnknown(
+                    f"端口 {spec['port']} 同代终检失败（PID {winner} 抢先）"
+                    "——阻断留证")
+            holder_now = {"pid": proc.pid,
+                          "start_time": self._stat_reader(proc.pid)}
+            if holder_now != holder:
+                raise LaunchEvidenceUnknown(
+                    "同代终检失败：holder 双核变更——阻断留证")
+            if self._monotonic() >= deadline:
+                raise LaunchEvidenceUnknown(
+                    "证据/就绪窗尽——迟到 commit 不晋升（恰到期拒）")
+            ctx["proc"] = proc
+            ctx["holder"] = holder
+            ctx["deadline"] = deadline
+            _ctx["deadline"] = deadline
+            _ctx["proc"] = proc
+            return holder
+
+        try:
+            launch_txn.launch(self.lease_state_dir, root=str(self.root),
+                              resource_key=key,
+                              instance_id=rec["instance_id"],
+                              port=spec["port"],
+                              generation=rec["generation"],
+                              launcher=launcher, clock=self._clock,
+                              validator=budget_validator,
+                              commit_validator_factory=lambda c: (
+                                  lambda: self._monotonic()
+                                  < c.get("deadline")
+                                  and self._commit_gate(c)))
+        except launch_txn.LaunchNotStarted as e:
+            raise StartFailed(str(e)) from e
+        except launch_txn.CommitConflict as e:
+            raise EngineOpError(
+                f"{e}——提交冲突：运行对象已创建，保留待回收（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from e
+        except host_leases.LeaseConflict as e:
+            raise StartFailed(str(e)) from e
+        except LaunchEvidenceUnknown as e:
+            raise EngineOpError(
+                f"{e}——已创建对象证据不足：保留待回收（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from e
+
+        proc = ctx["proc"]
+        entry = {"pid": proc.pid, "port": spec["port"], "started_at": _now(),
+                 "spec_fp": rec["config_fingerprint"],
+                 "device_key": key, "device_declared": spec.get("device"),
+                 "device_normalized": dev["normalized"],
+                 "instance_id": rec["instance_id"],
+                 "generation": rec["generation"]}
+        if "model_evidence" in ctx:
+            entry["model_evidence"] = ctx["model_evidence"]
+        if "metal_evidence" in ctx:
+            entry["metal_evidence"] = ctx["metal_evidence"]
+        try:
+            health = self.probe_health(spec)
+        except Exception as exc:  # noqa: BLE001
+            raise EngineOpError(
+                f"lease 已提交但健康探测失败（{exc!r}）——entry 不发布、"
+                "不宣称健康，保留待回收（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from exc
+        entry = {**entry, "health": "unknown", "pending_reclaim": True}
+        try:
+            self.store.set_engine(engine_id, entry)
+        except Exception as exc:  # noqa: BLE001
+            raise EngineOpError(
+                f"lease 已提交但 entry 发布失败（{exc!r}）——不可路由，"
+                "保留待回收（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from exc
+        try:
+            self.note_health(engine_id, health, spec=spec)
+        except Exception as exc:  # noqa: BLE001
+            raise EngineOpError(
+                f"lease 已提交但 health 记账失败（{exc!r}）——entry 保持候选形，"
+                "保留待回收（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from exc
+        entry = {**entry, "health": health}
+        entry.pop("pending_reclaim", None)
+        try:
+            self.store.set_engine(engine_id, entry)
+        except Exception as exc:  # noqa: BLE001
+            with self._inflight_lock:
+                self._health_cache.pop(engine_id, None)
+            raise EngineOpError(
+                f"lease 已提交但可路由翻转失败（{exc!r}）——entry 保持候选形，"
+                "保留待回收（R4c 处置）",
+                code=PENDING_RECLAIM_CODE, http=409) from exc
+        out = {"status": "started", "pid": proc.pid, "port": spec["port"],
+               "health": health, "device_key": key}
+        if "model_evidence" in ctx:
+            out["model_evidence"] = ctx["model_evidence"]
+        if "metal_evidence" in ctx:
+            out["metal_evidence"] = ctx["metal_evidence"]
+        return out
 
     def _start_managed(self, engine_id: str, spec: dict, dev: dict) -> dict:
         """受管发射链（R4b）：占用闸（reserve 前只读采集，外部占用/不可观测
@@ -1977,7 +2323,10 @@ class EngineManager:
         self._docker_alive()  # B5-15：CLI/daemon 缺失 fail-visible（pre-spawn 可证）
         key = dev["key"]
         value = device_contract.selector_value(key)
-        self._occupancy_gate_pre_reserve(value)
+        adapter = spec.get("managed_adapter")
+        is_atlasinfer = adapter == "atlasinfer"
+        verified_assets = self._verify_declared_assets(spec)
+        self._occupancy_gate_pre_reserve(value, spec=spec)
         rec, inst_path = self._staged_instance_record(engine_id, spec, dev)
         port = spec["port"]
         name = _container_name(engine_id)
@@ -1995,8 +2344,61 @@ class EngineManager:
                 raise StartFailed(
                     f"bind-mount 安全检查未通过（{vol['host']}）："
                     f"{'；'.join(issues)}")
-        argv = ["docker", "run", "-d", "--name", name, "-p",
-                f"{port}:{_container_port_of(spec)}"]
+        cport = _container_port_of(spec)
+        if is_atlasinfer:
+            # 0.1.72 P2：AtlasInfer 加固容器——双口仅绑定 127.0.0.1、非 root、只读根、
+            # cap-drop=ALL、0600 serve.conf 挂载传递随机 admin-token（零 -e / 零 CLI 明文）
+            admin_port = spec.get("admin_port")
+            admin_cport = spec.get("admin_container_port", 8081)
+            if isinstance(admin_port, bool) or not isinstance(admin_port, int) \
+                    or not (1 <= admin_port <= 65535):
+                raise StartFailed("AtlasInfer 受管容器必须声明合法回环 admin_port")
+            user_env = spec.get("env") or {}
+            if "ATLASINFER_ADMIN_TOKEN" in user_env:
+                raise StartFailed(
+                    "禁止经 -e ATLASINFER_ADMIN_TOKEN 明文传递管理令牌（须经 0600 配置文件）")
+            model_info = verified_assets.get("model")
+            if not model_info:
+                raise StartFailed("AtlasInfer 受管容器必须声明并核验 assets.model")
+            model_real = model_info["realpath"]
+            model_dir_real = os.path.dirname(model_real)
+            model_filename = os.path.basename(model_real)
+            for field, v in (("source", model_dir_real), ("target", "/models")):
+                fi = mount_field_issue(v)
+                if fi:
+                    raise StartFailed(f"model bind-mount {field} {fi}")
+            dir_issues = bind_mount_launch_issues(model_dir_real)
+            if dir_issues:
+                raise StartFailed(
+                    f"model bind-mount 安全检查未通过：{'；'.join(dir_issues)}")
+            ctx_size = (spec.get("params") or {}).get("ctx_size")
+            model_alias = (spec.get("models") or [None])[0]
+            try:
+                sec_info = readiness.prepare_atlasinfer_config_file(
+                    self.root, rec["instance_id"],
+                    data_port=cport, admin_port=admin_cport,
+                    max_context=ctx_size if isinstance(ctx_size, int) else None,
+                    model_id=model_alias if isinstance(model_alias, str) else None)
+            except (OSError, ValueError) as exc:
+                raise StartFailed(
+                    f"AtlasInfer 0600 令牌配置文件准备失败：{exc}") from exc
+            uid_gid = f"{os.getuid()}:{os.getgid()}"
+            argv = [
+                "docker", "run", "-d", "--name", name,
+                "--user", uid_gid,
+                "--read-only",
+                "--tmpfs", "/tmp:rw,noexec,nosuid,size=512m",
+                "--cap-drop=ALL",
+                "--stop-timeout", "90",
+                "-e", "HOME=/tmp",
+                "-p", f"127.0.0.1:{port}:{cport}",
+                "-p", f"127.0.0.1:{admin_port}:{admin_cport}",
+                "--mount", f"type=bind,source={model_dir_real},target=/models,readonly",
+                "--mount", f"type=bind,source={sec_info['realpath']},target=/run/af-secrets/serve.conf,readonly",
+            ]
+        else:
+            argv = ["docker", "run", "-d", "--name", name, "-p",
+                    f"{port}:{cport}"]
         for vol in spec.get("volumes") or []:
             source = os.path.realpath(vol["host"])
             for field, v in (("source", source), ("target", vol["container"])):
@@ -2025,10 +2427,18 @@ class EngineManager:
         if device_contract.binding_verdict(argv, None, key,
                                            form="docker")["binding"] \
                 != "bound":
+            if is_atlasinfer:
+                readiness.cleanup_atlasinfer_config_file(self.root, rec["instance_id"])
             # 断链前置：构造终形仍不携带声明裸值 → 拒发射（可证 pre-spawn，
             # 唯一撤销面）
             raise StartFailed("发射绑定断链（--gpus 非声明裸值）——拒发射")
         argv.append(spec["image"])
+        if is_atlasinfer:
+            argv += ["serve", f"/models/{model_filename}",
+                     "--config", "/run/af-secrets/serve.conf"]
+            if isinstance(ctx_size, int) and not isinstance(ctx_size, bool) \
+                    and ctx_size > 0:
+                argv += ["--max-context", str(ctx_size)]
 
         def _block(reason: str) -> LaunchEvidenceUnknown:
             # 8188515400③：post-spawn 证据面统一 LaunchEvidenceUnknown
@@ -2040,7 +2450,7 @@ class EngineManager:
 
         def occupancy_validator():
             """锁内证据核验（R4b 票②：容器形与进程形同 TOCTOU 闭合）。"""
-            occ = self._probe_occupancy()
+            occ = self._probe_occupancy(spec=spec)
             if occ is None:
                 raise host_leases.LeaseConflict(
                     "宿主占用不可观测——不抢占（锁内复核）")
@@ -2163,10 +2573,29 @@ class EngineManager:
             # Mac 同头票 8195660402②：首轮 onsite 传确证退场——退场立即
             # 留证，不耗满窗
             self._onsite_evidence_check(pid, value, deadline=deadline,
-                                        exit_check=_container_gone)
+                                        exit_check=_container_gone, spec=spec)
             self._wait_ready(engine_id, spec, deadline=deadline,
                              error_factory=LaunchEvidenceUnknown,
                              exit_check=_container_gone)
+            if (is_atlasinfer or spec.get("verify_served_model") is True) \
+                    and (spec.get("models") or []):
+                rem_m = max(0.5, min(3.0, deadline - self._monotonic()))
+                mp = readiness.probe_served_models(port, timeout_s=rem_m)
+                mev = readiness.evaluate_model_evidence(
+                    spec.get("models"), mp,
+                    instance_id=rec["instance_id"],
+                    generation=rec["generation"],
+                    task=spec.get("task") or "llm")
+                if mev["state"] != "matched":
+                    raise _block(
+                        f"目标模型未就绪（state={mev['state']}, "
+                        f"served={mev.get('served_models')}）")
+                ctx["model_evidence"] = mev
+            if is_atlasinfer:
+                # L02：管理口独立探活——降级/失联绝不阻塞数据面提交
+                rem_a = max(0.5, min(2.0, deadline - self._monotonic()))
+                ctx["admin_plane"] = readiness.probe_admin_plane(
+                    spec.get("admin_port"), timeout_s=rem_a)
             holder2 = _inspect_verify()         # 同代终检（ready 后二检）
             # 安全扫描②：首检 holder 不可变——pid/start_time 任一变更
             # （容器重启换进程）= 同代终检失败，不悄悄接受替换进程
@@ -2179,7 +2608,7 @@ class EngineManager:
             # Mac 8194160325②：二检后现场占用刷新（外部同卡占用变更拒）；
             # Mac 同头票 8195660402②：共用有界确证退场
             self._onsite_evidence_check(pid, value, deadline=deadline,
-                                        exit_check=_container_gone)
+                                        exit_check=_container_gone, spec=spec)
             # 迟到 commit 不晋升（恰到期 >= 拒）——TTL 面由 commit 定形
             if self._monotonic() >= deadline:
                 raise LaunchEvidenceUnknown(
@@ -2190,6 +2619,7 @@ class EngineManager:
             ctx["deadline"] = deadline       # 尾段闭包通道
             _ctx["deadline"] = deadline      # 事务 ctx（锁内 validator 用）
             _ctx["pid"] = pid                # 补充票②A：gate 单样本重核读
+            _ctx["spec"] = spec
             return holder
 
         try:
@@ -2209,9 +2639,13 @@ class EngineManager:
                 f"{e}——提交冲突：容器已创建，保留待回收（R4c 处置）",
                 code=PENDING_RECLAIM_CODE, http=409) from e
         except host_leases.LeaseConflict as e:
+            if is_atlasinfer:
+                readiness.cleanup_atlasinfer_config_file(self.root, rec["instance_id"])
             # ⑨docker 面同形映射：锁内 validator/预留冲突 → StartFailed
             raise StartFailed(str(e)) from e
         except launch_txn.LaunchNotStarted as e:
+            if is_atlasinfer:
+                readiness.cleanup_atlasinfer_config_file(self.root, rec["instance_id"])
             # 票②：实例身份持久化失败=可证 pre-spawn（容器零创建）——撤销
             # 预留转 StartFailed（同进程形）
             raise StartFailed(str(e)) from e
@@ -2241,6 +2675,10 @@ class EngineManager:
                  "device_normalized": dev["normalized"],
                  "instance_id": rec["instance_id"],
                  "generation": rec["generation"]}
+        if "model_evidence" in ctx:
+            entry["model_evidence"] = ctx["model_evidence"]
+        if "admin_plane" in ctx:
+            entry["admin_plane"] = ctx["admin_plane"]
         # §3.2 实现票③+④+安全扫描①：两阶段发布（与进程形同构）
         try:
             health = self.probe_health(spec)
@@ -2276,8 +2714,13 @@ class EngineManager:
                 f"lease 已提交但可路由翻转失败（{exc!r}）——entry 保持"
                 "候选形（无 healthy 残留），保留待回收（R4c 处置）",
                 code=PENDING_RECLAIM_CODE, http=409) from exc
-        return {"status": "started", "container_id": container_id,
-                "port": port, "health": health, "device_key": key}
+        out = {"status": "started", "container_id": container_id,
+               "port": port, "health": health, "device_key": key}
+        if "model_evidence" in ctx:
+            out["model_evidence"] = ctx["model_evidence"]
+        if "admin_plane" in ctx:
+            out["admin_plane"] = ctx["admin_plane"]
+        return out
 
     def _wait_ready(self, engine_id: str, spec: dict,
                     proc: subprocess.Popen | None = None, *,
@@ -2968,7 +3411,19 @@ class EngineManager:
                         pass  # 观测失败不扰管理面
             elif not error_now:
                 self._error_notified.discard(eid)
-            engines[eid] = {
+            entry_row = self.store.read()["engines"].get(eid) or {}
+            model_ev = entry_row.get("model_evidence")
+            if kind == "owned" and health == "healthy" and model_ev is None \
+                    and (spec.get("models") or []):
+                # P2 共用证据（旧 Docker/NInfer 与普通引擎同样展示有界 served model 观测，
+                # 不改变存量路由判据）
+                mp = readiness.probe_served_models(spec["port"], timeout_s=1.0)
+                model_ev = readiness.evaluate_model_evidence(
+                    spec.get("models"), mp,
+                    instance_id=entry_row.get("instance_id"),
+                    generation=entry_row.get("generation"),
+                    task=spec.get("task") or "llm")
+            row_view = {
                 "type": spec["type"], "models": spec["models"], "port": spec["port"],
                 "gpu_role": spec["gpu_role"], "ownership": kind,
                 "pid": pid, "health": health,
@@ -2980,6 +3435,13 @@ class EngineManager:
                 # 非 owned → unknown（无运行声明可言）
                 "spec_match": self._spec_match(eid, spec, kind),
             }
+            if model_ev is not None:
+                row_view["model_evidence"] = model_ev
+            if entry_row.get("admin_plane") is not None:
+                row_view["admin_plane"] = entry_row["admin_plane"]
+            if entry_row.get("metal_evidence") is not None:
+                row_view["metal_evidence"] = entry_row["metal_evidence"]
+            engines[eid] = row_view
         return {"engines": engines, "switch_target": self.switch_target}
 
     def _spec_match(self, eid: str, spec: dict, kind: str) -> str:

@@ -22,6 +22,10 @@ export interface EngineSpec {
   idle_timeout_s?: number;
   /** anthropic /v1/messages verbatim 直通开关。 */
   anthropic_native?: boolean;
+  /** 0.1.71 G4：openai /v1/chat/completions 原生直通开关（与 anthropic_native 同开双直通）。 */
+  openai_native?: boolean;
+  /** 0.1.72 P2：受管适配器类型。 */
+  managed_adapter?: "llama_cpp_metal" | "atlasinfer";
   /** docker 形态镜像（af-synthetic/ 前缀 = 合成保留命名空间）。 */
   image?: string;
 }
@@ -44,6 +48,28 @@ export interface EngineRuntime {
   sleeping: boolean;
   /** Q04 D2：接管证据三值（服务端真值——unknown=升级前存量不假报） */
   spec_match?: "match" | "drift" | "unknown";
+  /** 0.1.72 P2：模型级 served_name 就绪证据（matched/mismatch/unverifiable）。 */
+  model_evidence?: {
+    state: "matched" | "mismatch" | "unverifiable";
+    served_name?: string | null;
+    served_models?: string[];
+    observed_at?: string;
+    reason?: string;
+  };
+  /** 0.1.72 P2：AtlasInfer 管理口独立健康态（降级不影响数据面）。 */
+  admin_plane?: {
+    state: "ok" | "degraded" | "unconfigured";
+    port?: number | null;
+    engine_version?: string | null;
+    runtime_state?: string | null;
+  };
+  /** 0.1.72 P2：Mac Metal 层卸载证据。 */
+  metal_evidence?: {
+    verified: boolean;
+    device?: string | null;
+    offloaded_layers?: number | null;
+    total_layers?: number | null;
+  };
 }
 
 export interface EnginesRuntimeView {

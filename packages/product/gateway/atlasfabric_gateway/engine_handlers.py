@@ -24,8 +24,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import config
 from . import deploy_wizard as deploy_wizard_mod
+from . import device_contract
 from . import engines as engine_mod
 from . import packs as packs_mod
+from . import readiness
 from .config import _fabric_namespace_conflicts
 from .pools_http import _affected_pools_for_models
 
@@ -158,6 +160,96 @@ class EngineHandlersMixin:
                                         f"{model_path}（原地引用不复制权重，"
                                         f"路径须先在场）"})
             return
+        # 0.1.72 P2：受管正式条目（llama_cpp_metal / atlasinfer）预置资产与参数校验
+        runtime_cfg = manifest.get("runtime") or {}
+        adapter = runtime_cfg.get("adapter")
+        install_opts: dict = {}
+        if adapter == "llama_cpp_metal":
+            bin_path = payload.get("binary_path")
+            bin_sha = payload.get("binary_sha256")
+            mdl_path = payload.get("model_path")
+            mdl_sha = payload.get("model_sha256")
+            for k, v in (("binary_path", bin_path), ("binary_sha256", bin_sha),
+                         ("model_path", mdl_path), ("model_sha256", mdl_sha)):
+                if not isinstance(v, str) or not v.strip():
+                    self._json(422, {"error": "missing_prestaged_asset", "pack_id": pid,
+                                     "message": f"llama_cpp_metal 安装必须提供 {k}"})
+                    return
+            bin_chk = readiness.verify_asset_sha256(bin_path, bin_sha, reject_symlink=True)
+            if not bin_chk.get("ok"):
+                self._json(422, {"error": "asset_verification_failed", "pack_id": pid,
+                                 "message": f"二进制资产校验失败：{bin_chk.get('reason')}"})
+                return
+            mdl_chk = readiness.verify_asset_sha256(mdl_path, mdl_sha, reject_symlink=True)
+            if not mdl_chk.get("ok"):
+                self._json(422, {"error": "asset_verification_failed", "pack_id": pid,
+                                 "message": f"模型资产校验失败：{mdl_chk.get('reason')}"})
+                return
+            ctx_size = payload.get("ctx_size", 4096)
+            if isinstance(ctx_size, bool) or not isinstance(ctx_size, int) or ctx_size < 256:
+                self._json(400, {"error": "invalid_request", "pack_id": pid,
+                                 "message": "ctx_size 必须为 ≥256 的整数"})
+                return
+            peak_mb = payload.get("peak_memory_mb",
+                                  (manifest.get("resources") or {}).get("peak_memory_mb", 4096))
+            if isinstance(peak_mb, bool) or not isinstance(peak_mb, int) or peak_mb <= 0:
+                self._json(400, {"error": "invalid_request", "pack_id": pid,
+                                 "message": "peak_memory_mb 必须为正整数"})
+                return
+            alias = payload.get("model_alias") or (manifest.get("model") or {}).get("id")
+            if not isinstance(alias, str) or not alias.strip():
+                self._json(400, {"error": "invalid_request", "pack_id": pid,
+                                 "message": "model_alias 必须为非空字符串"})
+                return
+            install_opts = {
+                "adapter": "llama_cpp_metal",
+                "binary_path": bin_chk["realpath"],
+                "binary_sha256": bin_chk["sha256"],
+                "model_path": mdl_chk["realpath"],
+                "model_sha256": mdl_chk["sha256"],
+                "model_alias": alias.strip(),
+                "ctx_size": ctx_size,
+                "peak_memory_bytes": peak_mb * 1024 * 1024,
+            }
+        elif adapter == "atlasinfer":
+            mdl_path = payload.get("model_path")
+            mdl_sha = payload.get("model_sha256")
+            if not isinstance(mdl_path, str) or not mdl_path.strip():
+                self._json(422, {"error": "missing_prestaged_asset", "pack_id": pid,
+                                 "message": "atlasinfer 安装必须提供 model_path（宿主 .ninfer 文件绝对路径）"})
+                return
+            mdl_chk = readiness.verify_asset_sha256(
+                mdl_path, mdl_sha if isinstance(mdl_sha, str) and mdl_sha.strip() else None,
+                reject_symlink=True)
+            if not mdl_chk.get("ok"):
+                self._json(422, {"error": "asset_verification_failed", "pack_id": pid,
+                                 "message": f"模型资产校验失败：{mdl_chk.get('reason')}"})
+                return
+            dev_decl = payload.get("device")
+            if not isinstance(dev_decl, dict) or not dev_decl:
+                self._json(400, {"error": "invalid_request", "pack_id": pid,
+                                 "message": "atlasinfer 安装必须声明目标 device（uuid 或 index）"})
+                return
+            ctx_size = payload.get("ctx_size", 8192)
+            if isinstance(ctx_size, bool) or not isinstance(ctx_size, int) or ctx_size < 256:
+                self._json(400, {"error": "invalid_request", "pack_id": pid,
+                                 "message": "ctx_size 必须为 ≥256 的整数"})
+                return
+            alias = payload.get("model_alias") or (manifest.get("model") or {}).get("id")
+            if not isinstance(alias, str) or not alias.strip():
+                self._json(400, {"error": "invalid_request", "pack_id": pid,
+                                 "message": "model_alias 必须为非空字符串"})
+                return
+            install_opts = {
+                "adapter": "atlasinfer",
+                "model_path": mdl_chk["realpath"],
+                "model_sha256": mdl_chk["sha256"],
+                "model_alias": alias.strip(),
+                "device": dev_decl,
+                "ctx_size": ctx_size,
+                "admin_port": payload.get("admin_port"),
+                "occupancy_policy": payload.get("occupancy_policy"),
+            }
         # 记账先于响应：所有权登记（installed_at 先空，worker 完成时补）
         state = packs_mod.read_state(self.deps.root)["packs"]
         state[pid] = {"pack_version": manifest["pack_version"], "status": "installing",
@@ -165,7 +257,8 @@ class EngineHandlersMixin:
         packs_mod.write_state(self.deps.root, state)
         threading.Thread(target=_packs_install_worker,
                          args=(self.deps.root, pid, manifest, override,
-                               bool(entry.get("synthetic_placeholder"))),
+                               bool(entry.get("synthetic_placeholder")),
+                               install_opts),
                          daemon=True).start()
         self._json(202, {"pack_id": pid, "status": "preflight"})
 
@@ -499,7 +592,8 @@ def _host_platform_key() -> str:
 
 def _packs_install_worker(root, pid: str, manifest: dict,
                           image_override: str | None = None,
-                          synthetic_placeholder: bool = False) -> None:
+                          synthetic_placeholder: bool = False,
+                          install_opts: dict | None = None) -> None:
     # 后台线程推进 preflight → preparing_runtime → writing_config → installed
     # （记账先于响应：所有权已在受理时落 state；engines.json 写失败 → failed 自解释行）
     def set_stage(stage: str) -> None:
@@ -510,7 +604,74 @@ def _packs_install_worker(root, pid: str, manifest: dict,
     try:
         set_stage("preparing_runtime")
         port = _free_tcp_port()
-        if (manifest.get("runtime") or {}).get("engine") == "docker":
+        opts = install_opts or {}
+        adapter = opts.get("adapter")
+        if adapter == "llama_cpp_metal":
+            # 服务端按固定安全模板组装 llama-server Metal 参数（客户端不可注入任意 argv）
+            argv = [
+                opts["binary_path"],
+                "-m", opts["model_path"],
+                "--alias", opts["model_alias"],
+                "--host", "127.0.0.1",
+                "--port", str(port),
+                "-c", str(opts["ctx_size"]),
+                "-ngl", "99",
+                "--device", "MTL0",
+                "-lv", "4",
+            ]
+            spec = {
+                "type": "generic",
+                "managed_adapter": "llama_cpp_metal",
+                "task": manifest.get("capability") or "llm",
+                "models": [opts["model_alias"]],
+                "port": port,
+                "gpu_role": "exclusive",
+                "anthropic_native": True,
+                "openai_native": True,
+                "verify_served_model": True,
+                "device": {
+                    "domain": device_contract.UNIFIED_MEMORY_DOMAIN,
+                    "peak_memory_bytes": opts["peak_memory_bytes"],
+                },
+                "assets": {
+                    "binary": {"path": opts["binary_path"], "sha256": opts["binary_sha256"]},
+                    "model": {"path": opts["model_path"], "sha256": opts["model_sha256"]},
+                },
+                "launch": {"argv": argv},
+                "params": {"ctx_size": opts["ctx_size"], "batch_size": 512},
+                "ready_timeout": 60,
+            }
+        elif adapter == "atlasinfer":
+            admin_port = opts.get("admin_port")
+            if admin_port is None:
+                admin_port = _free_tcp_port()
+                while admin_port == port:
+                    admin_port = _free_tcp_port()
+            spec = packs_mod.build_engine_spec(
+                manifest, engine_id=pid, port=port,
+                image_override=image_override,
+                synthetic_placeholder=synthetic_placeholder)
+            spec.update({
+                "managed_adapter": "atlasinfer",
+                "task": manifest.get("capability") or "llm",
+                "models": [opts["model_alias"]],
+                "container_port": 8080,
+                "admin_port": admin_port,
+                "admin_container_port": 8081,
+                "pull_policy": "never",
+                "anthropic_native": True,
+                "openai_native": True,
+                "verify_served_model": True,
+                "device": opts["device"],
+                "assets": {
+                    "model": {"path": opts["model_path"], "sha256": opts["model_sha256"]},
+                },
+                "params": {"ctx_size": opts["ctx_size"], "batch_size": 512},
+                "ready_timeout": 120,
+            })
+            if isinstance(opts.get("occupancy_policy"), dict):
+                spec["occupancy_policy"] = opts["occupancy_policy"]
+        elif (manifest.get("runtime") or {}).get("engine") == "docker":
             # 块9 O3 S5：容器形态——镜像 override 优先（R-O3-2），catalog 永不
             # 回写；S3b-3：占位旗标随桥落 spec（发射期 --pull=never 依据）
             spec = packs_mod.build_engine_spec(
@@ -767,6 +928,48 @@ def _validate_engines(engines) -> list[str]:
         on = spec.get("openai_native")  # 0.1.71 G4：双协议原生本地引擎直通开关
         if on is not None and not isinstance(on, bool):
             issues.append(f"{eid}: openai_native must be a boolean")
+        ma = spec.get("managed_adapter")  # 0.1.72 P2：受管引擎适配器类型
+        if ma is not None and ma not in ("llama_cpp_metal", "atlasinfer"):
+            issues.append(f"{eid}: managed_adapter must be 'llama_cpp_metal' or 'atlasinfer'")
+        vsm = spec.get("verify_served_model")
+        if vsm is not None and not isinstance(vsm, bool):
+            issues.append(f"{eid}: verify_served_model must be a boolean")
+        task_v = spec.get("task")
+        if task_v is not None and task_v not in packs_mod.CAPABILITIES:
+            issues.append(f"{eid}: task must be one of {packs_mod.CAPABILITIES}")
+        ap = spec.get("admin_port")
+        if ap is not None and (isinstance(ap, bool) or not isinstance(ap, int)
+                               or not (1 <= ap <= 65535)):
+            issues.append(f"{eid}: admin_port must be an integer in 1..65535")
+        acp = spec.get("admin_container_port")
+        if acp is not None and (isinstance(acp, bool) or not isinstance(acp, int)
+                                or not (1 <= acp <= 65535)):
+            issues.append(f"{eid}: admin_container_port must be an integer in 1..65535")
+        occ_pol = spec.get("occupancy_policy")
+        if occ_pol is not None:
+            if not isinstance(occ_pol, dict):
+                issues.append(f"{eid}: occupancy_policy must be an object")
+            else:
+                ag = occ_pol.get("allow_desktop_gui")
+                if ag is not None and not isinstance(ag, bool):
+                    issues.append(f"{eid}: occupancy_policy.allow_desktop_gui must be a boolean")
+                cap = occ_pol.get("max_desktop_process_mib")
+                if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int)
+                                        or not (1 <= cap <= 4096)):
+                    issues.append(f"{eid}: occupancy_policy.max_desktop_process_mib must be int in 1..4096")
+        assets_v = spec.get("assets")
+        if assets_v is not None:
+            if not isinstance(assets_v, dict):
+                issues.append(f"{eid}: assets must be an object")
+            else:
+                for role, aitem in assets_v.items():
+                    if not isinstance(aitem, dict) or not isinstance(aitem.get("path"), str) \
+                            or not os.path.isabs(aitem["path"]):
+                        issues.append(f"{eid}: assets.{role}.path must be an absolute path")
+                    sha = aitem.get("sha256") if isinstance(aitem, dict) else None
+                    if sha is not None and (not isinstance(sha, str)
+                                            or not readiness._SHA256_RE.fullmatch(sha.strip())):
+                        issues.append(f"{eid}: assets.{role}.sha256 must be 64-hex string")
         hu = spec.get("health_url")  # A-ENG5：可选健康端点覆盖（相对路径）
         if hu is not None and (
                 not isinstance(hu, str) or not hu.startswith("/")

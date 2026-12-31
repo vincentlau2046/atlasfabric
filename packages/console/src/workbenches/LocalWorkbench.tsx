@@ -467,6 +467,34 @@ export function LocalWorkbench() {
                     <span data-testid={`engine-effective-${activeId}`}>
                       <EffectiveBadge runtime={rt} restartFlag={!!restartFlags[activeId]} />
                     </span>
+                    {rt?.model_evidence && (
+                      <span data-testid={`engine-model-evidence-${activeId}`}>
+                        <Badge
+                          tone={rt.model_evidence.state === "matched" ? "ok" : rt.model_evidence.state === "mismatch" ? "crit" : "warn"}
+                          title={rt.model_evidence.reason ?? undefined}
+                        >
+                          {rt.model_evidence.state === "matched"
+                            ? `模型就绪: ${rt.model_evidence.served_name ?? "已匹配"}`
+                            : rt.model_evidence.state === "mismatch"
+                              ? "模型不匹配"
+                              : "模型未核验"}
+                        </Badge>
+                      </span>
+                    )}
+                    {rt?.admin_plane && rt.admin_plane.state !== "unconfigured" && (
+                      <span data-testid={`engine-admin-plane-${activeId}`}>
+                        <Badge tone={rt.admin_plane.state === "ok" ? "ok" : "warn"}>
+                          {rt.admin_plane.state === "ok" ? "管理口正常" : "管理口降级"}
+                        </Badge>
+                      </span>
+                    )}
+                    {rt?.metal_evidence?.verified && (
+                      <span data-testid={`engine-metal-evidence-${activeId}`}>
+                        <Badge tone="ok">
+                          Metal {rt.metal_evidence.offloaded_layers ?? "?"}/{rt.metal_evidence.total_layers ?? "?"} 层
+                        </Badge>
+                      </span>
+                    )}
                     <button type="button" className="af-btn" data-testid="engine-requery"
                       onClick={() => {
                         // W3（P1）：phase-4 local 行「允许重新查询」——只读刷新

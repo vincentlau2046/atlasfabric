@@ -142,22 +142,43 @@ def reclaim_completion(state_dir: str, *, resource_key: str, root: str,
                         "reason": f"exit_verify_failed:{hv}"}
         # 资源核
         try:
-            occ = readers.get("occupancy")()
-            occ_rows = occ if isinstance(occ, list) else None
-        except Exception:  # noqa: BLE001 — 采集异常=观测失败
-            occ_rows = None
-        occ_free = device_contract.target_card_free(occ_rows, resource_key)
-        if occ_free is None:
-            return {"released": False, "reason": "resource_undetermined"}
-        try:
             po = readers.get("port")(completion["port"])
         except Exception:  # noqa: BLE001 — 探测异常=不可判定
             po = "probe-failed"
-        if device_contract.resource_available_verdict([
-                {"source": "compute_apps", "free": occ_free},
-                {"source": "port_check", "free": po is None}]) \
-                != "available":
-            return {"released": False, "reason": "resource_not_available"}
+        if resource_key == device_contract.UNIFIED_MEMORY_DOMAIN:
+            darwin_rel_fn = readers.get("darwin_release")
+            if not callable(darwin_rel_fn):
+                return {"released": False, "reason": "resource_undetermined"}
+            holder = rec_row.get("holder") if isinstance(
+                rec_row.get("holder"), dict) else {}
+            try:
+                rel = darwin_rel_fn(holder.get("pid"))
+            except Exception:  # noqa: BLE001 — 采集异常=观测失败
+                rel = None
+            if not isinstance(rel, dict) or rel.get("released") is None:
+                return {"released": False, "reason": "resource_undetermined"}
+            if device_contract.resource_available_verdict([
+                    {"source": "darwin_footprint",
+                     "free": rel.get("footprint_clear")},
+                    {"source": "darwin_pgid",
+                     "free": rel.get("pgid_clear")},
+                    {"source": "port_check", "free": po is None}]) \
+                    != "available":
+                return {"released": False, "reason": "resource_not_available"}
+        else:
+            try:
+                occ = readers.get("occupancy")()
+                occ_rows = occ if isinstance(occ, list) else None
+            except Exception:  # noqa: BLE001 — 采集异常=观测失败
+                occ_rows = None
+            occ_free = device_contract.target_card_free(occ_rows, resource_key)
+            if occ_free is None:
+                return {"released": False, "reason": "resource_undetermined"}
+            if device_contract.resource_available_verdict([
+                    {"source": "compute_apps", "free": occ_free},
+                    {"source": "port_check", "free": po is None}]) \
+                    != "available":
+                return {"released": False, "reason": "resource_not_available"}
         # 同代身份核（锁内当前行端口面）
         if rec_row.get("port") is not None \
                 and completion.get("port") is not None \

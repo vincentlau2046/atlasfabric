@@ -500,4 +500,28 @@ describe("K02 宿主事实统一投影：页面回归", () => {
       .toContain("Linux 宿主");                        // 服务端宿主真值
     expect(screen.queryByText("MLX 原生（合成占位）")).toBeNull();
   });
+
+  it("P2 展示模型级就绪、管理口降级与 Metal 层卸载只读徽章", async () => {
+    stubAll({
+      runtime: {
+        engines: {
+          e1: {
+            type: "generic", models: ["m1"], port: 8081, gpu_role: "exclusive",
+            ownership: "owned", pid: 42, health: "healthy", error: false,
+            sleep_supported: false, sleeping: false, spec_match: "match",
+            model_evidence: { state: "matched", served_name: "qwen3-4b-q4km" },
+            admin_plane: { state: "degraded", port: 8082 },
+            metal_evidence: { verified: true, offloaded_layers: 37, total_layers: 37 },
+          },
+        },
+        switch_target: null,
+      },
+    });
+    renderBench();
+    await userEvent.setup().click(await screen.findByTestId("engine-item-e1"));
+    const mev = await screen.findByTestId("engine-model-evidence-e1");
+    expect(mev.textContent).toContain("模型就绪: qwen3-4b-q4km");
+    expect(screen.getByTestId("engine-admin-plane-e1").textContent).toContain("管理口降级");
+    expect(screen.getByTestId("engine-metal-evidence-e1").textContent).toContain("Metal 37/37 层");
+  });
 });

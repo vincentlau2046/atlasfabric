@@ -2,6 +2,13 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.72（2026-12-31）（本地推理 P2：双端真实受管引擎、无明文令牌与模型级就绪）
+
+- 新增 `readiness.py`：有界无重定向 `/v1/models` served-name 三态证据（`matched`/`mismatch`/`unverifiable`）、非符号链接+SHA256 资产校验、Mac `llama-server -lv 4` Metal 层卸载核验与 AtlasInfer `0600` 配置文件无明文管理令牌管理。
+- Mac（R4c-c / M01–M03）：新增 `llm.llama-cpp-metal` 正式条目；支持 `darwin-unified-memory` 受管发射预算闸、跨根租约互斥与 `footprint` + `pgid` 独立释放核验（Apple M3 Pro + `llama-server b12361` 真机全过）。
+- Linux（L01–L02）：新增 `llm.atlasinfer` 受管条目，落实非 root 只读容器、`--cap-drop=ALL`、回环双口、零 `-e` 令牌文件注入与管理口降级隔离，并支持显式可审计的工作站桌面 GUI 占用策略（RTX 5090 D + `atlasinfer:0.2.26-sm120a` 真机全过）。
+- 控制台本地工作台只读展示模型就绪、管理口状态与 Metal 卸载层数徽章。
+
 ## 0.1.71（2026-12-31）（Linux 真机 P0 双缺陷修复与双协议本地引擎原生直通）
 
 - 修复 Linux 实机受管 GPU 启动与退场两项 P0 缺陷：`nvidia-smi --query-compute-apps` 字段由 `pid,uuid` 改为 `pid,gpu_uuid`；真实 Docker 容器停止后 `NetworkSettings.Ports` 清空时，`inspect_payload_verdict(..., require_running=False)` 回查 `HostConfig.PortBindings` 严格核验端口映射，不再误判 `pending_reclaim`（已于 RTX 5090 D + Docker 29.1.3 真机完成 L03 五场景全过验证）。

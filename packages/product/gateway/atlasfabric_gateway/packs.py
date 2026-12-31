@@ -106,9 +106,9 @@ _ALLOWED = {
 # 块9 O3 S6：model.path = 宿主权重目录原地引用（挂载不复制）；绝对路径在
 # manifest 校验收敛，在场性在安装门禁 fail-closed（缺失带 cause）。
 _MODEL_ALLOWED = {"id", "parameter_count_b", "path"}
-# 块9 O3 S3（F-1 收编）：docker 形态放行所需字段（image/volumes/env）——
-# runtime.engine=="docker" 走容器字段校验，其余形态仍要求 launch_argv。
-_RUNTIME_ALLOWED = {"engine", "launch_argv", "image", "volumes", "env"}
+# 块9 O3 S3（F-1 收编）：docker 形态放行所需字段（image/volumes/env）；
+# 0.1.72 P2：新增可选 adapter（llama_cpp_metal / atlasinfer 受管适配声明）。
+_RUNTIME_ALLOWED = {"engine", "launch_argv", "image", "volumes", "env", "adapter"}
 _RESOURCES_ALLOWED = {"gpu_role", "disk_mb", "peak_memory_mb"}
 _LIFECYCLE_ALLOWED = {"mode"}
 
@@ -210,6 +210,14 @@ def validate_manifest(m: dict[str, Any]) -> None:
                     "runtime.env",
                     f"{len(bad_keys)} 个键不符合 [A-Za-z_][A-Za-z0-9_]* "
                     f"文法（键内容不予回显）")
+    elif runtime["engine"] == "llama_cpp_metal":
+        # 0.1.72 P2：Mac 正式 Metal 原生条目——二进制与 GGUF 资产于安装时登记校验，
+        # 服务端按固定安全模板组装 argv，不要求 catalog 写死本机路径。
+        if "launch_argv" in runtime:
+            argv = runtime.get("launch_argv")
+            if (not isinstance(argv, list) or not argv
+                    or not all(isinstance(a, str) and a for a in argv)):
+                raise ManifestError("runtime.launch_argv", "必须是非空字符串数组")
     else:
         argv = runtime.get("launch_argv")
         if (not isinstance(argv, list) or not argv

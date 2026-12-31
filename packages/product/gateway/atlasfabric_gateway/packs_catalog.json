@@ -115,6 +115,54 @@
       }
     },
     {
+      "pack_id": "llm.llama-cpp-metal",
+      "display_name": "llama.cpp Metal（Mac 原生受管）",
+      "summary": "Apple Silicon 原生 Metal 推理条目：安装时校验本机预置 llama-server 二进制与 GGUF 聊天模型摘要，按统一内存预算受管启停并双协议原生直通",
+      "tags": ["darwin", "native", "metal"],
+      "capability": "llm",
+      "builtin": true,
+      "risk_level": "low",
+      "platforms": ["darwin"],
+      "manifest": {
+        "pack_id": "llm.llama-cpp-metal",
+        "pack_version": "1.0.0",
+        "capability": "llm",
+        "platforms": ["darwin-arm"],
+        "model": {"id": "local-metal-chat", "parameter_count_b": 4},
+        "runtime": {
+          "engine": "llama_cpp_metal",
+          "adapter": "llama_cpp_metal"
+        },
+        "resources": {"gpu_role": "exclusive", "disk_mb": 100, "peak_memory_mb": 4096},
+        "lifecycle": {"mode": "on_demand"}
+      }
+    },
+    {
+      "pack_id": "llm.atlasinfer",
+      "display_name": "AtlasInfer（Linux CUDA 受管容器）",
+      "summary": "Linux NVIDIA 受管容器条目：安装时绑定本地固定镜像与只读模型资产，非 root 只读容器 + 0600 配置文件无明文管理令牌 + 回环双口与双协议原生直通",
+      "tags": ["linux", "docker", "atlasinfer"],
+      "capability": "llm",
+      "builtin": true,
+      "risk_level": "low",
+      "platforms": ["linux"],
+      "synthetic_placeholder": true,
+      "manifest": {
+        "pack_id": "llm.atlasinfer",
+        "pack_version": "1.0.0",
+        "capability": "llm",
+        "platforms": ["linux-nvidia"],
+        "model": {"id": "atlasinfer-local-model", "parameter_count_b": 4},
+        "runtime": {
+          "engine": "docker",
+          "adapter": "atlasinfer",
+          "image": "af-synthetic/atlasinfer-placeholder:0.0.0"
+        },
+        "resources": {"gpu_role": "exclusive", "disk_mb": 100, "peak_memory_mb": 8192},
+        "lifecycle": {"mode": "on_demand"}
+      }
+    },
+    {
       "pack_id": "llm.llama-cpp-metal-synth",
       "display_name": "llama.cpp Metal 原生（合成占位）",
       "summary": "darwin 原生进程形态结构条目（合成占位，B5-14 同族）：llama.cpp Metal 后端实装归 M1 窗口，发射模块届时替换；与 Linux CUDA 容器条目区隔",
