@@ -462,3 +462,42 @@ describe("S7h-3 argv/env 无损编辑（JSON 形态）", () => {
     expect(screen.getByTestId("param-save-note")).toHaveTextContent("JSON");
   });
 });
+
+/* ── K02 宿主事实统一投影（P1）：页面回归证据（F4 复核追补）──
+ * 同源链：LocalWorkbench ← /admin/deploy/options ← deploy_options ←
+ * device.host_facts ← host_profile（网关侧 HTTP 断言见 gateway
+ * test_host_facts.py；页面侧钉「服务端 note 逐字透出 + 旧契约不变」）。 */
+describe("K02 宿主事实统一投影：页面回归", () => {
+  it("降级画像：未检测到理由逐字渲染 + 安装预检旧契约不变 + 零配置写", async () => {
+    const puts: unknown[] = [];
+    const posts: string[] = [];
+    stubAll({
+      deploy: {
+        ...DEPLOY_OPTIONS,
+        platform: { os: "linux", arch: "x64", nvidia: false },
+        platform_note: "Linux 宿主：未检测到可用 NVIDIA GPU——vLLM/SGLang/"
+          + "Docker CUDA 容器框架不适配（不推荐），llama.cpp CPU 形态可行",
+        native_packs: [],
+      },
+      puts, posts,
+    });
+    renderBench();
+    await screen.findByTestId("platform-note");
+    expect(screen.getByTestId("platform-note").textContent)
+      .toContain("未检测到可用 NVIDIA GPU");          // 同源理由逐字透出
+    expect(screen.getByText("NInfer（容器占位）")).toBeTruthy();  // 本机兼容集原样
+    expect(screen.queryByText("MLX 原生（合成占位）")).toBeNull();
+    expect(puts).toEqual([]);                          // 旧配置不变：纯渲染零写
+    expect(posts).toEqual([]);
+  });
+
+  it("跨平台浏览器仍显示网关宿主：平台过滤来自服务端 options（非浏览器侧）", async () => {
+    stubAll({ deploy: { ...DEPLOY_OPTIONS,
+      platform: { os: "linux", arch: "x64", nvidia: true } } });
+    renderBench();
+    await screen.findByTestId("platform-note");
+    expect(screen.getByTestId("platform-note").textContent)
+      .toContain("Linux 宿主");                        // 服务端宿主真值
+    expect(screen.queryByText("MLX 原生（合成占位）")).toBeNull();
+  });
+});

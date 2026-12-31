@@ -240,8 +240,13 @@ class WizardDockerEngineTest(unittest.TestCase):
 
     def test_docker_id_listed_and_available_from_declared_type(self):
         engines = {"nf": {"type": "docker", "models": ["m"], "port": 9000}}
-        o = dw.deploy_options(engines, has_nvidia=True, os_name="linux",
-                              arch="x86_64")
+        o = dw.deploy_options(engines, os_name="linux", arch="x86_64",
+                              host_profile={"source": "nvidia-smi",
+                                            "state": "ok",
+                                            "gpus": [{"name": "synth",
+                                                      "used_mb": 1,
+                                                      "total_mb": 2,
+                                                      "util_pct": 0}]})
         ids = [e["id"] for e in o["engines"]]
         self.assertIn("docker", ids)
         av = {e["id"]: e["available"] for e in o["engines"]}

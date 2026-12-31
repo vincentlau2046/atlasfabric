@@ -2,6 +2,10 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.70（2026-12-31）（本地推理首期：Linux 优先）
+
+- 增强受管实例身份、宿主租约和生命周期回收核验；Linux 专项待验。Mac 统一内存受管专项移至后续版本待验，既有路径保留；双端通用制品验收仍必过。
+
 ## 0.1.69（2026-12-27）（Hint 首期：路由本地未就绪解释）
 
 - 路由池 dry-run 对 `local_not_ready` 候选投影可选 `decisions[].hint`（rule_id=routing.local_not_ready，severity=warning；subject 绑定候选与池，证据取本次预览时点与池修订；动作白名单仅 open_local_inference）。字段超限或体积超 4096 字节整条省略，原决策照常返回；零副作用不变。控制台候选行显示影响与可展开依据，白名单动作跳 #/local，未知动作纯文本，无效数据降级。PR 报告新增 hint-report 证据投影（断言独立，建议性）。

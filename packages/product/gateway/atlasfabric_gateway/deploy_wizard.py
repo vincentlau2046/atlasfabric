@@ -12,7 +12,6 @@ search 段 verbatim 移植自 IF proxy/deploy_wizard.py（transport 注入 / 5s 
 import json
 import platform
 import re
-import subprocess
 import urllib.request
 
 from . import device as device_mod
@@ -24,19 +23,6 @@ ENGINE_LABELS = {"llama_cpp": "llama.cpp", "vllm": "vLLM", "sglang": "SGLang",
 ENGINE_IDS = ("llama_cpp", "vllm", "sglang", "docker")
 CAPABILITIES = ["llm", "embedding", "tts", "asr", "ocr"]
 DEPLOYMENT_MODES = {eid: ["packs-catalog"] for eid in ENGINE_IDS}
-
-
-def _probe_nvidia() -> bool:
-    """有界探测（评审 F7 同源）：二进制缺失/超时/非零退出/空清单一律 False。"""
-    try:
-        r = subprocess.run(["nvidia-smi", "-L"], capture_output=True,
-                           text=True, timeout=3)
-    except Exception:
-        return False
-    if r.returncode != 0:
-        return False
-    return any(ln.strip().startswith("GPU")
-               for ln in (r.stdout or "").splitlines())
 
 
 def _gpu_present(profile: dict) -> bool:
@@ -67,10 +53,11 @@ def _darwin_native_pack_ids() -> list[str]:
         return []
 
 
-def deploy_options(engines: dict, *, has_nvidia: bool | None = None,
+def deploy_options(engines: dict, *,
                    os_name: str | None = None, arch: str | None = None,
-                   host_profile: dict | None = None) -> dict:
-    """向导首屏选项；engines/has_nvidia/平台参数/host_profile 注入供测试
+                   host_profile: dict | None = None,
+                   facts: dict | None = None) -> dict:
+    """向导首屏选项；engines/平台参数/host_profile 注入供测试
     （默认真实探测）。
 
     块11 O5 缺口2（S2）宿主感知：host_profile 缺省调 device.host_profile()
@@ -81,15 +68,28 @@ def deploy_options(engines: dict, *, has_nvidia: bool | None = None,
     按 host_profile.gpu 在场与否标注各框架适配性（recommended）。既有
     HTTP 契约零破坏（新增字段为增量；available/engines 语义不变）。"""
     declared = {s.get("type") for s in engines.values() if isinstance(s, dict)}
-    if has_nvidia is None:
-        has_nvidia = _probe_nvidia()
     if os_name is None:
         os_name = platform.system().lower()
     if arch is None:
         arch = platform.machine().lower()
-    if host_profile is None:
-        host_profile = device_mod.host_profile()
+    # K02 单一事实源（本地推理 P1）：GPU 结论与画像同源——缺省走
+    # host_facts() 一次取全（画像查询即探测，独立 nvidia-smi -L 退场）。
+    # facts 注入口（增量票 8176462286②）：部署建议按同一份已验证事实呈现
+    # ——signal=present 恒驱动旗标/note（holders 失败只丢占用细节不丢平台
+    # 事实）；host_profile 注入为 legacy 面（旗标从画像派生）。
+    if facts is None:
+        if host_profile is None:
+            facts = device_mod.host_facts()
+            host_profile = facts["profile"]
+    elif host_profile is None:
+        # 补充票④（nit）：注入 facts 而画像缺省——自 facts["profile"] 回退
+        #（生产路径 facts=None 不变）
+        host_profile = facts.get("profile")
     profile = host_profile if isinstance(host_profile, dict) else {}
+    if facts is not None:
+        has_nvidia = facts.get("gpu_signal") == "present"
+    else:
+        has_nvidia = _gpu_present(profile)
     extra: dict = {}
     if os_name == "darwin":
         # P-O5-2（R-O5-8 同批收编）：屏蔽面收窄为「仅 Linux CUDA 的容器框架」
@@ -111,7 +111,7 @@ def deploy_options(engines: dict, *, has_nvidia: bool | None = None,
                      f"{profile['inference_budget_bytes'] // 1024 ** 3} GB")
         extra["native_packs"] = native
     else:
-        gpu = _gpu_present(profile)
+        gpu = has_nvidia
         recommended = {"llama_cpp": True, "vllm": gpu,
                        "sglang": gpu, "docker": gpu}
         if gpu:

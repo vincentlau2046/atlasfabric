@@ -216,10 +216,49 @@ class EngineHandlersMixin:
         state[pid]["stage"] = "removing"
         state[pid]["status"] = "removing"
         packs_mod.write_state(self.deps.root, state)
-        if es is not None:
+        # 8209367197 追加（F4④）：声明缺失（es=None）但对象仍受管——不得
+        # 跳过受管回收即 removed；按持久身份走统一回收面（verifier 通过才
+        # removed，失败保留可恢复态）
+        if self.deps.mgr.is_managed_object(pid):
             try:
-                self.deps.mgr.stop(pid, es)  # 尽力停；不用 _eng_call（其会先发错误响应 → 与 200 双写）
-            except Exception:  # noqa: BLE001 — 引擎已停/不存在均视为可移除
+                self.deps.mgr.managed_reclaim(
+                    pid, es or snap or {},
+                    actor="packs-uninstall", action="uninstall")
+            except engine_mod.EngineOpError as exc:
+                state = packs_mod.read_state(self.deps.root)["packs"]
+                if pid in state:
+                    state[pid].update({"stage": "removing",
+                                       "status": "removing"})
+                    packs_mod.write_state(self.deps.root, state)
+                self._json(exc.http,
+                           {"error": exc.code, "detail": exc.detail,
+                            "pack_id": pid})
+                return
+        elif es is not None:
+            try:
+                self.deps.mgr.stop(pid, es)  # 不用 _eng_call（其会先发错误响应 → 与 200 双写）
+            except engine_mod.EngineOpError as exc:
+                # 扫描③（8205808144）：受管回收未完成（pending_reclaim）
+                # 不得吞后摘 spec/removed——409 保留声明与可重试状态。
+                # 8207054716⑤A：受管对象**任何** stop 失败都不得按 legacy
+                # 「已停可移除」吞咽——is_managed 分流：受管失败按原
+                # http/code 显式回执，包保持 removing（恢复态），声明保留；
+                # 非受管保持 legacy 尽力语义
+                if (getattr(exc, "code", None) == "pending_reclaim"
+                        or self.deps.mgr.is_managed_object(pid)):
+                    state = packs_mod.read_state(self.deps.root)["packs"]
+                    if pid in state:
+                        state[pid].update({"stage": "removing",
+                                           "status": "removing"})
+                        packs_mod.write_state(self.deps.root, state)
+                    self._json(exc.http,
+                               {"error": exc.code, "detail": exc.detail,
+                                "pack_id": pid})
+                    return
+                # 引擎已停/不存在等非回收阻断面=可移除（尽力语义保留）
+            except Exception:  # noqa: BLE001 — 已停/不存在均可移除
+                if self.deps.mgr.is_managed_object(pid):
+                    raise
                 pass
         removed = False
         modified_midway = False
