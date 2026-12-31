@@ -2013,10 +2013,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         return
                     upstream_path = CHAT_COMPLETIONS
                     bridge = True
-                elif path == CHAT_COMPLETIONS and es.get("anthropic_native"):
+                elif path == CHAT_COMPLETIONS and es.get("anthropic_native") \
+                        and not es.get("openai_native"):
                     # 反向桥（0.1.19 S1，#92 §2.2.1）：OpenAI Chat 入站 ×
-                    # anthropic_native 引擎 → /v1/messages 转发，响应转回
-                    # OpenAI 形。寻址改写已写入 payload（转换自然携带）。
+                    # 仅 anthropic_native 引擎 → /v1/messages 转发（0.1.71 G4：
+                    # 若同时声明 openai_native=True 则双协议各自 verbatim 直通）
                     upstream_body = self._translate_chat_or_none(payload)
                     if upstream_body is None:
                         # 畸形 /v1/chat/completions → 400 OpenAI 信封，不 500

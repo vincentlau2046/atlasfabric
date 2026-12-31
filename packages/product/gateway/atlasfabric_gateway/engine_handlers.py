@@ -764,6 +764,9 @@ def _validate_engines(engines) -> list[str]:
         an = spec.get("anthropic_native")  # 0.1.6 桥：缺省容忍，非 bool 拒绝
         if an is not None and not isinstance(an, bool):
             issues.append(f"{eid}: anthropic_native must be a boolean")
+        on = spec.get("openai_native")  # 0.1.71 G4：双协议原生本地引擎直通开关
+        if on is not None and not isinstance(on, bool):
+            issues.append(f"{eid}: openai_native must be a boolean")
         hu = spec.get("health_url")  # A-ENG5：可选健康端点覆盖（相对路径）
         if hu is not None and (
                 not isinstance(hu, str) or not hu.startswith("/")

@@ -2,9 +2,14 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.71（2026-12-31）（Linux 真机 P0 双缺陷修复与双协议本地引擎原生直通）
+
+- 修复 Linux 实机受管 GPU 启动与退场两项 P0 缺陷：`nvidia-smi --query-compute-apps` 字段由 `pid,uuid` 改为 `pid,gpu_uuid`；真实 Docker 容器停止后 `NetworkSettings.Ports` 清空时，`inspect_payload_verdict(..., require_running=False)` 回查 `HostConfig.PortBindings` 严格核验端口映射，不再误判 `pending_reclaim`（已于 RTX 5090 D + Docker 29.1.3 真机完成 L03 五场景全过验证）。
+- 本地引擎声明支持可选 `openai_native: bool`：与 `anthropic_native: true` 同时启用时，直连与池路由对 `/v1/chat/completions` 与 `/v1/messages` 均原生直通，避免双协议引擎（如 AtlasInfer / `llama-server`）被不必要桥接；缺省完全兼容既有行为。新增无密钥零鉴权头及防伪造 `X-Atlas-Rsi-Probe` / `X-Atlas-Admin-Token` 头透传回归测试。
+
 ## 0.1.70（2026-12-31）（本地推理首期：Linux 优先）
 
-- 增强受管实例身份、宿主租约和生命周期回收核验；Linux 专项待验。Mac 统一内存受管专项移至后续版本待验，既有路径保留；双端通用制品验收仍必过。
+- 增强受管实例身份、宿主租约和生命周期回收核验；已完成双端通用制品与同 tar 层 SHA256 对拍发布。Mac 统一内存受管专项移至后续版本，既有路径保留。
 
 ## 0.1.69（2026-12-27）（Hint 首期：路由本地未就绪解释）
 
