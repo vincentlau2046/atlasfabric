@@ -1238,9 +1238,10 @@ class PoolsHandlersMixin:
                     return pools_mod.AttemptResult(status=400,
                                                    error="invalid_request")
                 bridge, upstream_path = True, CHAT_COMPLETIONS
-            elif path == CHAT_COMPLETIONS and es.get("anthropic_native"):
-                # 反向桥（0.1.19 S1）：OpenAI Chat 入站 × anthropic_native
-                # 引擎候选（与直路由引擎分支同判定）
+            elif path == CHAT_COMPLETIONS and es.get("anthropic_native") \
+                    and not es.get("openai_native"):
+                # 反向桥（0.1.19 S1）：OpenAI Chat 入站 × 仅 anthropic_native
+                # 引擎候选（0.1.71 G4：openai_native=True 时双协议各自直通）
                 bridge, upstream_path = "reverse", ANTHROPIC_MESSAGES
             else:
                 bridge, upstream_path = False, path

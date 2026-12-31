@@ -455,7 +455,7 @@ class EngineManager:
 
     def _probe_occupancy(self, timeout_s: float = 5.0):
         """宿主 compute 占用只读观测（缺省采集器）：nvidia-smi
-        --query-compute-apps=pid,uuid --format=csv,noheader →
+        --query-compute-apps=pid,gpu_uuid --format=csv,noheader →
         [{"pid", "uuid"}]；不可观测/畸形 → None（unknown 不猜——调用方按
         「占用未知不抢占/阻断留证」处置）。"""
         prober = self.occupancy_prober
@@ -463,7 +463,7 @@ class EngineManager:
             return self._normalized_occupancy(prober())
         try:
             r = (self.device_runner or subprocess.run)(
-                ["nvidia-smi", "--query-compute-apps=pid,uuid",
+                ["nvidia-smi", "--query-compute-apps=pid,gpu_uuid",
                  "--format=csv,noheader"], capture_output=True, text=True,
                 timeout=timeout_s)
         except (OSError, subprocess.SubprocessError):

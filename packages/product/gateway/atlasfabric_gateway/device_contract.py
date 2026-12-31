@@ -597,7 +597,16 @@ def inspect_payload_verdict(data, *, cid, expect_instance, expect_generation,
     ports = data.get("NetworkSettings", {}).get("Ports")
     if not isinstance(ports, dict):
         raise ValueError("inspect 嵌套形状畸形（Ports 非对象）")
-    binds = ports.get(f"{container_port}/tcp")
+    port_key = f"{container_port}/tcp"
+    binds = ports.get(port_key)
+    if (binds is None or binds == []) and (
+            not require_running and not data.get("State", {}).get("Running")):
+        # 0.1.71 L03 实证：真实 Docker 停机后清空运行时 NetworkSettings.Ports，
+        # 仅在 HostConfig.PortBindings 保留静态端口映射；运行中或 Ports 值畸形仍严拒
+        host_bindings = data.get("HostConfig", {}).get("PortBindings")
+        if not isinstance(host_bindings, dict):
+            raise ValueError("inspect 嵌套形状畸形（PortBindings 非对象）")
+        binds = host_bindings.get(port_key)
     if not isinstance(binds, list) or not binds:
         raise ValueError("inspect 嵌套形状畸形（目标端口绑定缺失/空）")
     host_ports = []

@@ -562,3 +562,17 @@
   2. `device_contract.py:597`：真实 Docker 停机后清空 `NetworkSettings.Ports`，退场复核未回查 `HostConfig.PortBindings` 导致合法停机恒报 `409 pending_reclaim`。
 - **双端资产登记与安全/观测定稿**：见 [p2-prereqs-and-r4cc-decision.md](p2-prereqs-and-r4cc-decision.md) 及 [platform-requirements.md](../../platform-requirements.md)（完成 L01 `atlasinfer:0.2.26-sm120a` + 候选双模型登记、M01 Apple M3 Pro `llama-server b12361` + `Qwen3-4B-Q4_K_M.gguf` Metal 实测与 `footprint -p <PID>` 观测实证、P2 只读 `0600` `--config FILE` 无明文令牌安全设计）。
 - **后续实施序**：`0.1.71`（修复上述两处 P0 真机缺陷 + G4 双协议原生直通与防伪造头回归 + 真机 L03 五场景全过）→ `0.1.72`（P2 双端真实引擎受管接入 + 令牌文件注入 + Mac R4c-c/M01–M03 & Linux L01–L02）→ `0.1.73`（P3 三入口统一受管资格与零出站）→ `0.1.74`（P4 只读 9 字段 RSI 诊断与原生契约）。
+
+### 0.1.71 实施与 Linux L03 五场景真机实证（2026-12-31；分支 `feat/p1-hw-fixes-and-g4`）
+
+- **代码改动（TDD RED→GREEN）**：
+  - `engines.py`：`nvidia-smi --query-compute-apps=pid,uuid` 修正为 `pid,gpu_uuid`；
+  - `device_contract.py`：`inspect_payload_verdict(..., require_running=False)` 在容器已停且运行时 `NetworkSettings.Ports` 为空时，回查 `HostConfig.PortBindings` 并保持严格结构/端口核验（在跑容器仍严格核验运行时 `NetworkSettings.Ports`）；
+  - `engine_handlers.py` / `server.py` / `pools_http.py`：本地引擎声明新增可选 `openai_native: bool`，与 `anthropic_native: true` 同时声明时直连与路由池对 `/v1/chat/completions` 与 `/v1/messages` 均原生直通（缺省零破坏兼容）；
+  - `tests/test_p1_hw_fixes_and_g4.py`：6 组 TDD 回归（含无密钥零鉴权头及伪造 `X-Atlas-Rsi-Probe` / `X-Atlas-Admin-Token` 头零透传验证）。
+- **Linux RTX 5090 D + Docker 29.1.3 真机 L03 五场景全过**：
+  1. 真实默认 `_probe_occupancy()`（无覆盖）成功经 `pid,gpu_uuid` 采得 4 条桌面 GUI 占卡记录并按 fail-closed 拒启；
+  2. 真实 Docker 29.1.3 受管启动 + 全字段 inspect + 租约提交通过；
+  3. K03 跨根争抢（Root B 409 拒启，租约目录与 Root A 零写改，Root A 容器不受扰）通过；
+  4. 真实 Docker 受管 `stop()` 成功停机并释放 GPU 租约；
+  5. 中断恢复演练：① 容器在跑且账本丢失时 `reconcile` 维持 `managed_deferred` 保留租约；② 外部停机致真实 Docker `NetworkSettings.Ports={}` 且保留 `HostConfig.PortBindings` 后，`reconcile` 经回查严格核验完成 `reclaimed` 租约释放，随后复启/复停净收尾（遗留容器=0，遗留测试镜像=0）。

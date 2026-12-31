@@ -4,9 +4,14 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.71] - 2026-12-31
+
+- 修复 Linux 实机受管 GPU 两项 P0 缺陷：`nvidia-smi` 计算占用探针字段由 `pid,uuid` 修正为 `pid,gpu_uuid`；真实 Docker 停机后 `NetworkSettings.Ports` 为空时，退场核验（`require_running=False` 且容器已停）回查 `HostConfig.PortBindings` 严格核验端口绑定，解除合法受管容器停止/中断恢复时的 `409 pending_reclaim` 阻塞（已在 RTX 5090 D + Docker 29.1.3 完成 L03 五场景全过验证）。
+- 本地引擎声明新增可选 `openai_native: bool`，当 `anthropic_native=true` 且 `openai_native=true` 时，直连与路由池对 `/v1/chat/completions` 与 `/v1/messages` 均原生直通不做反向桥接；补齐无密钥零伪造鉴权头及禁止透传伪造 `X-Atlas-*` 管理头的双路回归测试。
+
 ## [0.1.70] - 2026-12-31
 
-- 本地推理首期加强 Linux 宿主资源归属与受管生命周期核验；Mac 统一内存受管专项顺延，既有路径保留。候选版本尚须完成双端通用制品及 Linux 专项验收。
+- 本地推理首期加强 Linux 宿主资源归属与受管生命周期核验；已完成双端同 tar 层 SHA256 对拍与正式发布。Mac 统一内存受管专项移至后续版本，既有路径保留。
 
 ## [0.1.69] - 2026-12-27
 
