@@ -342,6 +342,42 @@ class T3ConvergeIncompleteTest(Block5LifecycleBase):
         self.assertEqual(state["status"], "removing")  # 未收敛，留待下次
 
 
+class T3OrphanManagedNoDeclarationTest(Block5LifecycleBase):
+    """补充小注③（8198579476）：受管判定前置——es=None（声明被外部移除）
+    但实例记录在的受管对象不得落 removed（统一 pending_reclaim 保留）。"""
+
+    PID = "llm.stub-echo"
+
+    def test_orphan_managed_without_declaration_not_removed(self):
+        from atlasfabric_gateway import packs as packs_mod
+        from atlasfabric_gateway import launch_txn
+        from atlasfabric_gateway.engines import PENDING_RECLAIM_CODE
+        spec = {"type": "generic", "models": ["stub-pack-model"],
+                "port": self.ports["e1"], "gpu_role": "none",
+                "launch": {"argv": ["x"]}}
+        packs_mod.write_state(self.gw.root,
+                              {self.PID: {"pack_id": self.PID,
+                                          "status": "removing",
+                                          "stage": "removing",
+                                          "engine_spec": spec}})
+        # 声明整体移除（es=None）；实例记录在案（受管凭据）
+        inst_dir = self.gw.root / "data" / "engine-instances"
+        inst_dir.mkdir(parents=True, exist_ok=True)
+        rec = launch_txn.new_instance_record("fp-orphan",
+                                             clock=lambda: 1000.0)
+        inst_path = str(inst_dir / f"{self.PID}.json")
+        launch_txn.save_instance_record(inst_path, rec)
+        actions = packs_mod.converge_orphan_uninstalls(
+            self.gw.root, self.gw.server.mgr)
+        self.assertTrue(
+            any("converged to failed" in a for a in actions), actions)
+        state = packs_mod.read_state(self.gw.root)["packs"][self.PID]
+        self.assertEqual(state["status"], "failed")      # 不 removed
+        self.assertEqual(state.get("error"), PENDING_RECLAIM_CODE)
+        self.assertIsNotNone(
+            launch_txn.load_instance_record(inst_path))  # 记录保留
+
+
 class T5ConcurrencyPinTest(Block5LifecycleBase):
     """块6 T3（A08 矩阵补齐格）：CLI/HTTP 并发切换只启动一次——两个并发 switch
     打同一目标：互斥门保证不双启动（409 concurrent_switch 或时序上顺序重入为

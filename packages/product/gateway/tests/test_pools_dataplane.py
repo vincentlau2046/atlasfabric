@@ -1263,7 +1263,15 @@ class PoolDryRunHintTest(unittest.TestCase):
         _, out2 = self._dry()
         self.assertEqual([d["candidate_id"] for d in out2["decisions"]],
                          ["l1"])
-        self.assertEqual(out2["decisions"][0]["hint"], d["hint"])
+        # 两次预览各自取 previewed_at 时点（跨秒即异）——投影稳定性比较
+        # 剔除该时点字段（r15 边界 flake 实证：两次 dry-run 跨秒 hint 不等）
+        h1 = json.loads(json.dumps(d["hint"]))
+        h2 = json.loads(json.dumps(out2["decisions"][0]["hint"]))
+        for h in (h1, h2):
+            ev = h.get("evidence")
+            if isinstance(ev, dict):
+                ev.pop("previewed_at", None)
+        self.assertEqual(h2, h1)
 
 
 class HintProjectionUnitTest(unittest.TestCase):

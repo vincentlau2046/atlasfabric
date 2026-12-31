@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import _read_json, load_root, now_iso  # noqa: F401  (load_root 复用导出)
+from .engines import EngineOpError
 
 _packs_lock = threading.Lock()
 
@@ -273,15 +274,47 @@ def converge_orphan_uninstalls(root: Path, mgr) -> list[str]:
     for _ in range(3):
         view = config.read_engines(root)
         engines = dict(view["engines"])
-        plan = []  # (pid, rec, outcome)：CAS 写成功后才落账（评审 F-2——
+        plan = []  # (pid, rec, outcome, error)：CAS 写成功后才落账（评审 F-2——
         #            写前改内存态会让冲突后静默跳过，账本与内存态分叉）
         for pid, rec in orphans.items():
             if rec.get("status") != "removing":
                 continue
             snap = rec.get("engine_spec")
             es = engines.get(pid)
+            # 补充小注③（8198579476）+整体层 8205700450⑥：受管判定前置
+            # ——受管对象走统一回收事务（同面同恢复），verifier 通过才
+            # removed；不齐=failed+pending_reclaim 保留（R4c-b 归一）
+            if mgr.is_managed_object(pid):
+                from .engines import PENDING_RECLAIM_CODE
+                # 推送扫描①：安装快照核先于回收路径——声明被改=failed
+                # 保留（不按漂移声明回收；无声明须证据绑定运行对象）
+                if es is not None and es != snap:
+                    plan.append((pid, rec, "failed", None))
+                    continue
+                try:
+                    r = mgr.managed_reclaim(pid, es or rec.get("engine_spec") or {},
+                                            actor="orphan-uninstall",
+                                            action="uninstall")
+                except EngineOpError as exc:
+                    if getattr(exc, "code", None) == PENDING_RECLAIM_CODE:
+                        plan.append((pid, rec, "failed", PENDING_RECLAIM_CODE))
+                        continue
+                    plan.append((pid, rec, "failed", f"reclaim_error:{exc}"))
+                    continue
+                except Exception as exc:  # noqa: BLE001 — 面外异常=failed 留证
+                    plan.append((pid, rec, "failed", f"reclaim_error:{exc!r}"))
+                    continue
+                if r.get("status") in ("stopped", "already_stopped"):
+                    # 8207054716⑤B：卸载成功必须同时摘安装快照对应声明
+                    #（与正常 stop 保声明区分——action=uninstall 已传）；
+                    # removed 落账仍以 CAS 写成功为前提（下方应用序）
+                    engines.pop(pid, None)
+                    plan.append((pid, rec, "removed", None))
+                    continue
+                plan.append((pid, rec, "failed", PENDING_RECLAIM_CODE))
+                continue
             if es is not None and es != snap:
-                plan.append((pid, rec, "failed"))   # 声明保留（不 pop）
+                plan.append((pid, rec, "failed", None))  # 声明保留（不 pop）
                 continue
             if es is not None:
                 try:
@@ -289,7 +322,7 @@ def converge_orphan_uninstalls(root: Path, mgr) -> list[str]:
                 except Exception:  # noqa: BLE001 — 已停/不存在均可收敛
                     pass
                 engines.pop(pid, None)
-            plan.append((pid, rec, "removed"))
+            plan.append((pid, rec, "removed", None))
         if not plan:
             break
         try:
@@ -298,11 +331,11 @@ def converge_orphan_uninstalls(root: Path, mgr) -> list[str]:
             # 重试轮把已改 removed 的记录跳过 = 静默不收敛，评审 F-2 同族）。
             if engines != view["engines"]:
                 config.write_engines(root, engines, view["revision"])
-            for pid, rec, outcome in plan:
+            for pid, rec, outcome, error in plan:
                 rec["status"] = outcome
                 rec["stage"] = outcome
                 if outcome == "failed":
-                    rec["error"] = "engine_modified_since_install"
+                    rec["error"] = error or "engine_modified_since_install"
                 actions.append(f"pack {pid}: orphan uninstall converged "
                                f"to {outcome}")
             write_state(root, state)
@@ -365,22 +398,19 @@ def write_policy(root: Path, policy: dict[str, int]) -> None:
 _PARAM_GATED = ("llm", "vl")
 
 
-def _nvidia_state(run=None) -> str:
-    """有界 nvidia-smi 探测（IF platform.pack_probe 纪律同构：失败=unknown
-    不抛不猜）。返回 "nvidia" | "none" | "unknown"——命令缺失=驱动确定
-    不存在（none）；超时/非零退出/异常=事实不足（unknown）。"""
-    import subprocess
-    run = run or subprocess.run
-    try:
-        r = run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=3)
-    except FileNotFoundError:
-        return "none"
-    except Exception:  # noqa: BLE001 — 超时/OSError 等 = 事实不足，保守 unknown
-        return "unknown"
-    if getattr(r, "returncode", 1) != 0:
-        return "unknown"
-    return "nvidia" if any(ln.strip().startswith("GPU")
-                           for ln in (r.stdout or "").splitlines()) else "none"
+def _nvidia_state() -> str:
+    """统一探测入口（K02 单源，本地推理 P1）：host_facts 画像派生——
+    ok+有卡→"nvidia"、ok+无卡→"none"、画像不可用→"unknown"（IF
+    platform.pack_probe 纪律同构：失败=unknown 不抛不猜；原独立
+    nvidia-smi -L 探测退场，行为语义见 test_packs/test_deploy_wizard）。"""
+    from . import device as device_mod
+    facts = device_mod.host_facts()
+    # signal 驱动映射（增量票 8176462286②）：present → "nvidia"（ holders
+    # 失败不翻转平台事实——占用未知归租约/发射面）；确定性无卡（none）与
+    # 工具缺失（no_tool）→ "none"（CPU-only 包基线放行——包选择信号，不证
+    # 明物理无卡、不用于资源分配/回收）；探测失败才 "unknown"（409 面）。
+    return {"present": "nvidia", "none": "none",
+            "no_tool": "none"}.get(facts.get("gpu_signal"), "unknown")
 
 
 def detect_platform(*, os_name: str | None = None, arch: str | None = None,

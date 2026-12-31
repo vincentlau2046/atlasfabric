@@ -250,9 +250,13 @@ class DailySeriesEndpointTest(unittest.TestCase):
         log = RequestLog(self.gw.root / "data" / "requests.db")
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz
         now_utc = _dt.now(_tz.utc)
-        # 相对日期：两天前 2 行（同一本地日不同小时）+ 4 天前 1 行（中间空日）
+        # 相对日期：两天前 2 行（同一本地日不同小时）+ 三天半前 1 行
+        #（中间空日）。稳定化（r31 点名归因）：原「4 天前 30 分」戳距
+        # days=5 窗口最旧日边界仅 30 分钟——每日 00:00–00:30 本地时运行
+        # 即落窗外（r30/r31 恰跨 00:30 边界）；移到 3.5 天前=窗内中部，
+        # 与 -2d 对不同日、中间空日语义不变（test-only，不触生产）
         stamps = [now_utc - _td(days=2, hours=1), now_utc - _td(days=2, hours=3),
-                  now_utc - _td(days=4, minutes=30)]
+                  now_utc - _td(days=3, hours=12)]
         for ts in stamps:
             with mock.patch.object(rl_mod, "now_iso",
                                    return_value=ts.isoformat()):

@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from atlasfabric_gateway import device as device_mod
 from atlasfabric_gateway import packs
 from atlasfabric_gateway.packs import ManifestError
 
@@ -383,11 +384,130 @@ class DetectPlatformTest(unittest.TestCase):
         self.assertEqual(packs.detect_platform(os_name="freebsd", arch="amd64"),
                          "unknown")
 
+    def test_missing_binary_is_none_not_unknown(self):
+        """分列票①+F4 语义警示：工具缺失→"none"（基线语义恢复——塌缩成
+        unknown 曾使 linux-cpu 包 409；包选择信号，非硬件缺席证明）。"""
+        from unittest.mock import patch as _patch
+        with _patch("atlasfabric_gateway.device.host_facts",
+                    return_value={"profile": {"source": "nvidia-smi",
+                                              "state": "unknown"},
+                                  "gpu_present": False,
+                                  "gpu_signal": "no_tool",
+                                  "gpu_reason": "nvidia-smi 缺失"}):
+            self.assertEqual(packs._nvidia_state(), "none")
+
+    def test_empty_overview_maps_to_none(self):
+        """汇总票①：成功空清单（none 信号）→ CPU 包兼容（同 no_tool）。"""
+        from unittest.mock import patch as _patch
+        with _patch("atlasfabric_gateway.device.host_facts",
+                    return_value={"profile": {"source": "nvidia-smi",
+                                              "state": "ok", "gpus": [],
+                                              "external_hint": False},
+                                  "gpu_present": False,
+                                  "gpu_signal": "none",
+                                  "gpu_reason": "概览成功空清单"}):
+            self.assertEqual(packs._nvidia_state(), "none")
+
+    def test_detect_platform_to_admit_cpu_pack_chain(self):
+        """汇总票①真实调用链对照（F4 审计修订：只换底层 runner，保留
+        host_facts/_nvidia_state/detect_platform/admit 实码）——三类对照
+        （成功空清单/工具缺失/探测失败）经实际采集至准入全链 + 探测次数
+        （每场景 nvidia-smi 恰一次：空清单短路 holders）。
+        Mac 增量票 8177504733：Linux 平台选择固定**覆盖整条链**（链中
+        _nvidia_state/detect_platform 内部裸调 host_facts()，device.py:247
+        读 sys.platform、machine 经 platform.machine()——不固定则 darwin
+        端中段得 unknown 而非 none；darwin 模拟复跑入台账）。"""
+        from unittest.mock import patch as _patch
+        manifest = {"capability": "llm", "platforms": ["linux-cpu"],
+                    "resources": {"peak_memory_mb": 1024},
+                    "model": {"parameter_count_b": 1}}
+        policy = {"max_model_parameters_b": 32,
+                  "system_reserved_memory_mb": 8192}
+
+        def scenario_runner(overview_rc, overview_out, missing=False):
+            calls = {"nvidia": 0}
+
+            def run(argv, capture_output=True, text=True, timeout=None):
+                if argv and argv[0] == "nvidia-smi":
+                    calls["nvidia"] += 1
+                    if missing:
+                        raise FileNotFoundError("nvidia-smi")
+                    class _R:
+                        returncode = overview_rc
+                        stdout = overview_out
+                    return _R()
+                class _R:
+                    returncode = 1
+                    stdout = ""
+                return _R()
+            return run, calls
+
+        def chain(overview_rc, overview_out, missing=False):
+            run, calls = scenario_runner(overview_rc, overview_out, missing)
+            with _patch("atlasfabric_gateway.device.subprocess.run", run), \
+                    _patch("sys.platform", "linux"), \
+                    _patch("platform.system", return_value="Linux"), \
+                    _patch("platform.machine", return_value="x86_64"):
+                facts = device_mod.host_facts(platform="linux",
+                                              machine="x86_64")
+                state = packs._nvidia_state()
+                plat = packs.detect_platform(os_name="linux", arch="x86_64")
+            verdict = packs.admit(manifest, policy, disk_free_mb=10 ** 6,
+                                  platform=plat, total_memory_mb=16384)
+            return facts, state, plat, verdict, calls["nvidia"]
+
+        # 类一：成功空清单 → none → linux-cpu → CPU 包放行；探测恰 1 次
+        facts, state, plat, verdict, n = chain(0, "")
+        self.assertEqual(facts["gpu_signal"], "none")
+        self.assertEqual(state, "none")
+        self.assertEqual(plat, "linux-cpu")
+        self.assertTrue(verdict["allowed"], verdict)
+        # 探测次数口径：链上 host_facts 被独立调用 3 次（本测一次+
+        # _nvidia_state 一次+detect_platform 一次），每次恰 1 探测——
+        # 4 即二次探测回归；空清单短路 holders 由单探测不变量覆盖
+        self.assertEqual(n, 3)
+        # 类二：工具缺失 → no_tool → none → linux-cpu → 放行；恰 1 次
+        facts, state, plat, verdict, n = chain(0, "", missing=True)
+        self.assertEqual(facts["gpu_signal"], "no_tool")
+        self.assertEqual(state, "none")
+        self.assertEqual(plat, "linux-cpu")
+        self.assertTrue(verdict["allowed"], verdict)
+        self.assertEqual(n, 3)   # 同口径：3 次 host_facts × 1 探测
+        # 类三：探测失败（非零）→ unknown → 平台事实不足 → 拒绝；恰 1 次
+        facts, state, plat, verdict, n = chain(1, "GPU 0: x\n")
+        self.assertEqual(facts["gpu_signal"], "unknown")
+        self.assertEqual(state, "unknown")
+        self.assertEqual(plat, "unknown")
+        self.assertFalse(verdict["allowed"])
+        self.assertEqual(verdict["decision"]["reason"], "platform_unverified")
+        self.assertEqual(n, 3)
+
+    def test_detect_platform_cpu_only_allowed_when_binary_missing(self):
+        """CPU-only 放行负例：缺二进制宿主 detect_platform=linux-cpu
+        （非 unknown——unknown 才 409 platform_unverified）。"""
+        from unittest.mock import patch as _patch
+        with _patch("atlasfabric_gateway.packs._nvidia_state",
+                    return_value="none"):
+            self.assertEqual(
+                packs.detect_platform(os_name="linux", arch="x86_64"),
+                "linux-cpu")
+        with _patch("atlasfabric_gateway.packs._nvidia_state",
+                    return_value="unknown"):
+            self.assertEqual(
+                packs.detect_platform(os_name="linux", arch="x86_64"),
+                "unknown")
+
     def test_nvidia_state_probe_fail_is_unknown_not_none(self):
-        # 有界探测纪律（IF pack_probe）：失败 = unknown，绝不抛、绝不猜 none
-        def boom(argv, **kw):
-            raise RuntimeError("hung")
-        self.assertEqual(packs._nvidia_state(run=boom), "unknown")
+        # K02 单源迁移：探测失败经 host_facts 画像降级 → unknown（非 none）
+        from unittest.mock import patch as _patch
+        with _patch("atlasfabric_gateway.device.host_facts",
+                    return_value={"profile": {"source": "nvidia-smi",
+                                              "state": "unknown"},
+                                  "gpu_present": False,
+                                  "gpu_reason": "画像不可用"}):
+            self.assertEqual(packs._nvidia_state(), "unknown")
+        # 有界探测纪律（IF pack_probe）：失败=unknown 绝不抛绝不猜 none；
+        # runner 级异常由 host_facts 画像契约吸收（device.py 红线：不外抛）。
 
 
 class DetectMemoryTest(unittest.TestCase):
