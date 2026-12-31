@@ -53,6 +53,16 @@ _WORKSTATION_DESKTOP_GUI_BASENAMES = frozenset({
 })
 
 
+def is_managed_spec(spec: dict | None) -> bool:
+    """P3 统一受管规格判定：含 managed_adapter、device 声明或 verify_served_model 的
+    引擎视为受管引擎（与 legacy 非受管引擎明确分界，后者零行为回退）。"""
+    if not isinstance(spec, dict):
+        return False
+    return bool(spec.get("managed_adapter")
+                or spec.get("device")
+                or spec.get("verify_served_model"))
+
+
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """A-ENG5 安全评审 M2①：健康探针不跟随重定向——redirect_request 返回
     None 使 urlopen 对 3xx 抛 HTTPError（URLError 子类，探针按非就绪处理），
@@ -690,6 +700,147 @@ class EngineManager:
                 or row.get("root") != str(self.root):
             return False                      # 跨代/跨根/接管 fail-closed
         return True
+
+    def managed_eligibility(self, engine_id: str, spec: dict, *,
+                            required_task: str | None = "llm") -> dict:
+        """P3（0.1.73）三入口（直连裸名 / local/<alias> / 池）共享的唯一受管资格真值。
+
+        核验维度：
+          1) task 分类防串（对所有引擎生效，embedding/rerank 永不入 Chat/Messages）；
+          2) 非受管引擎在 task 通过后直接放行（legacy 语义零漂移）；
+          3) 受管引擎须同时满足：运行账本在场、admission_ready（已 commit +
+             healthy + 无 pending_reclaim + 宿主租约 state==lease 且同 instance_id /
+             generation / root）、非 sleeping / switching / draining；
+          4) 若声明 verify_served_model 或 managed_adapter，须存在同代同实例且
+             state=="matched" 的 model_evidence（换代过期或 mismatch 立即拒绝）。
+        """
+        task = (spec.get("task") or "llm") if isinstance(spec, dict) else "llm"
+        if required_task is not None and task != required_task:
+            return {
+                "eligible": False,
+                "reason": "task_mismatch",
+                "task": task,
+                "instance_id": None,
+                "generation": None,
+                "model_evidence_state": None,
+            }
+        if not is_managed_spec(spec):
+            return {
+                "eligible": True,
+                "reason": None,
+                "task": task,
+                "instance_id": None,
+                "generation": None,
+                "model_evidence_state": None,
+            }
+        entry = self.store.read()["engines"].get(engine_id)
+        if not isinstance(entry, dict):
+            return {
+                "eligible": False,
+                "reason": "engine_not_running",
+                "task": task,
+                "instance_id": None,
+                "generation": None,
+                "model_evidence_state": None,
+            }
+        inst_id = entry.get("instance_id")
+        entry_gen = entry.get("generation")
+        ev = entry.get("model_evidence")
+        ev_state = ev.get("state") if isinstance(ev, dict) else None
+        if self.store.get_sleeping() == engine_id:
+            return {
+                "eligible": False,
+                "reason": "engine_sleeping",
+                "task": task,
+                "instance_id": inst_id,
+                "generation": entry_gen,
+                "model_evidence_state": ev_state,
+            }
+        if self.switch_target is not None:
+            return {
+                "eligible": False,
+                "reason": "engine_switching",
+                "task": task,
+                "instance_id": inst_id,
+                "generation": entry_gen,
+                "model_evidence_state": ev_state,
+            }
+        with self._inflight_lock:
+            if engine_id in self._draining:
+                return {
+                    "eligible": False,
+                    "reason": "engine_draining",
+                    "task": task,
+                    "instance_id": inst_id,
+                    "generation": entry_gen,
+                    "model_evidence_state": ev_state,
+                }
+        # 声明 device 的受管引擎必须已有实例记录且通过完整租约/代际准入门禁
+        if spec.get("device"):
+            if not self.is_managed_object(engine_id) or not self.admission_ready(engine_id):
+                return {
+                    "eligible": False,
+                    "reason": "admission_not_ready",
+                    "task": task,
+                    "instance_id": inst_id,
+                    "generation": entry_gen,
+                    "model_evidence_state": ev_state,
+                }
+        elif not self.admission_ready(engine_id):
+            return {
+                "eligible": False,
+                "reason": "admission_not_ready",
+                "task": task,
+                "instance_id": inst_id,
+                "generation": entry_gen,
+                "model_evidence_state": ev_state,
+            }
+        if spec.get("verify_served_model") or spec.get("managed_adapter"):
+            if not isinstance(ev, dict):
+                return {
+                    "eligible": False,
+                    "reason": "model_evidence_missing",
+                    "task": task,
+                    "instance_id": inst_id,
+                    "generation": entry_gen,
+                    "model_evidence_state": None,
+                }
+            if ev.get("state") != "matched":
+                return {
+                    "eligible": False,
+                    "reason": f"model_evidence_{ev.get('state') or 'invalid'}",
+                    "task": task,
+                    "instance_id": inst_id,
+                    "generation": entry_gen,
+                    "model_evidence_state": ev.get("state"),
+                }
+            if ev.get("instance_id") != inst_id or ev.get("generation") != entry_gen:
+                return {
+                    "eligible": False,
+                    "reason": "model_evidence_stale",
+                    "task": task,
+                    "instance_id": inst_id,
+                    "generation": entry_gen,
+                    "model_evidence_state": ev.get("state"),
+                }
+            ev_task = ev.get("task")
+            if required_task is not None and isinstance(ev_task, str) and ev_task != required_task:
+                return {
+                    "eligible": False,
+                    "reason": "task_mismatch",
+                    "task": ev_task,
+                    "instance_id": inst_id,
+                    "generation": entry_gen,
+                    "model_evidence_state": ev.get("state"),
+                }
+        return {
+            "eligible": True,
+            "reason": None,
+            "task": task,
+            "instance_id": inst_id,
+            "generation": entry_gen,
+            "model_evidence_state": ev_state,
+        }
 
     def request_begin(self, engine_id: str,
                       expected_generation: int | None = None) -> int | None:

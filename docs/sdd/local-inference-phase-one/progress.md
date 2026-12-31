@@ -590,3 +590,16 @@
 - **双端真机隔离演练全过**：
   - **Mac（Apple M3 Pro 36 GiB + `llama-server b12361` + `Qwen3-4B-Q4_K_M.gguf`）**：真实 M01/M02 预算与资产 SHA256 校验、Metal 卸载实证（`MTL0` `37/37` 层）、`/v1/models` 匹配与真实 `/v1/chat/completions` 200、M03/K03 跨根争抢拒绝零写零信号、R4c-c 真实 `footprint` + `pgid` + `holder` + `port` 停机释租约全过；
   - **Linux（RTX 5090 D + Docker 29.1.3 + `atlasinfer:0.2.26-sm120a` + Muse Glimmer 1.5 30B NVFP4）**：工作站桌面白名单策略放行并启动加固非 root 只读容器（`ReadonlyRootfs=True`、回环双口、`0600 serve.conf`、`docker inspect` 零令牌命中）、`/v1/models` 匹配 + `:admin/v1/status` 正常、双协议（`/v1/chat/completions` 与 `/v1/messages`）真实推理 200、受管 `stop()` 释租约+清理 `serve.conf`+显存回落基线（`1544 MiB → 1544 MiB`、遗留容器=0）。
+- **0.1.72 合入与双端确定性对拍回执（2026-12-31）**：PR #263 四门 CI 全绿合入 `main`（`f593c34f908316d00b0cb286e2c2619db54230e3`）；Mac 与 `vince-pc` 独立重建 5 值逐字节一致（Full SHA256 `1b7797e11c9b548cd53bf973c1ffd14e86cae5429bcc3364f48e165e10576892`、Tar-layer SHA256 `b8603d289572cebdf0bc4d877265e274bf3043812199d11804d17d3e0e1eaf45`、Size `61070714` B、SRI `sha512-bNi954GEZjjYR96GUsi2/1V8Boxu5Wu0WlD3QwywauJuci39zIDOr4rp5dy+ftSp9YNfMsVIdSVyThnYHNUo3Q==`、Shasum `e4e95003e65457dd2a987700111346c5f7380512`），Mac `product-e2e.sh` 与 `npm publish --dry-run` 通过，已打注解 tag `v0.1.72` 并提交 `publish.yml` 正式发布（双端随升终态回执随下一 patch `0.1.74` 补齐）。
+
+### 0.1.73（P3）三入口统一受管资格、任务防串与零出站保障（2026-12-31；分支 `feat/p3-unified-eligibility`）
+
+- **代码改动（TDD RED→GREEN）**：
+  - `engines.py`：新增 `is_managed_spec(spec)` 与 `EngineManager.managed_eligibility(engine_id, spec, required_task="llm")` 单一真值函数，统一校验任务类型、运行账本在场性、租约/代际准入（`admission_ready`）、非睡眠/切换/排空状态，以及同代同实例 `model_evidence.state == "matched"`（换代过期或失配均拒绝）。
+  - `cloud_handlers.py`：`_resolve_direct_target` 对受管本地引擎声明的裸别名强制锁定回落该受管本地引擎，停机/未就绪/证据失配/换代过期时绝不静默漂移至同名远程上游或云端（K07/K08 零出站）；非受管存量引擎行为零改动。
+  - `server.py`：`_handle_inference` 引擎分支前置任务分类门（非 `llm` 返 `400 task_mismatch` 零转发）与 `managed_eligibility` 门（不满足返 `503 local_not_ready` 零出站，携 `reason`/`instance_id`/`generation`）。
+  - `pools.py` / `pools_http.py`：`RequestRequirements` 增 `task="llm"`，`RuntimeView` 增 `local_model_tasks`，`select_pool` 显式以 `task_mismatch` 排除非 `llm` 本地候选；`_engine_runtime_states`、`_engine_ready`、`_pool_forward_once`（纵深防线）统一接入 `managed_eligibility`，确保池 `dry-run`、`/admin/pools/status`、`/admin/routing/explain` 与真实转发同真值。
+  - `engine_handlers.py`：新增 `_managed_alias_conflicts` 登记门禁，`PUT /admin/engines` 与受管 `POST /admin/packs/install` 若受管裸别名与现有池名、启用远程上游或启用云模型裸名碰撞，一律返 `409 alias_conflict` 零写盘（K11）。
+- **验证证据**：
+  - `tests/test_p3_unified_eligibility.py`：6/6 全绿（覆盖受管裸名与 `local/<alias>` 停机/mismatch/换代过期零出站、`embedding`/`rerank` 三入口防串、`local-only` 零出站 vs 跨位置回退、`/admin/routing/explain` 同真值、`PUT /admin/engines` 与 `POST /admin/packs/install` `409 alias_conflict` 零写盘）；
+  - 核心网关回归（D4 / Q37 / Pools / P1 / P2 / Packs / 原生契约）265 passed + `scripts/check-allow-reclaim.sh` 通过。

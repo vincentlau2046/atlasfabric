@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from . import cloud as cloud_mod
 from . import config
 from . import deploy_wizard as deploy_wizard_mod
 from . import device_contract
@@ -250,6 +251,18 @@ class EngineHandlersMixin:
                 "admin_port": payload.get("admin_port"),
                 "occupancy_policy": payload.get("occupancy_policy"),
             }
+        # 0.1.73 P3（K11 别名碰撞登记门禁）：受管条目安装的别名严禁与现有
+        # 池名、有效远程上游或已启用云模型裸名碰撞——409 alias_conflict 零写盘。
+        if install_opts.get("adapter") in ("llama_cpp_metal", "atlasinfer"):
+            conflicts = _managed_alias_conflicts(
+                self.deps.root,
+                {pid: {"managed_adapter": install_opts["adapter"],
+                       "models": [install_opts["model_alias"]]}})
+            if conflicts:
+                self._json(409, {"error": "alias_conflict", "pack_id": pid,
+                                 "conflicts": conflicts,
+                                 "message": "受管本地别名与现有池或远程模型冲突"})
+                return
         # 记账先于响应：所有权登记（installed_at 先空，worker 完成时补）
         state = packs_mod.read_state(self.deps.root)["packs"]
         state[pid] = {"pack_version": manifest["pack_version"], "status": "installing",
@@ -416,6 +429,15 @@ class EngineHandlersMixin:
                              "issues": ["expected_revision must be an integer"]})
             return
         issues = _validate_engines(payload.get("engines"))
+        # 0.1.73 P3（K11 别名碰撞登记门禁）：受管引擎声明的别名不得与现有池名、
+        # 启用远程上游或启用云模型裸名冲突——409 alias_conflict 零写入。
+        if not issues:
+            conflicts = _managed_alias_conflicts(self.deps.root, payload.get("engines"))
+            if conflicts:
+                self._json(409, {"error": "alias_conflict",
+                                 "conflicts": conflicts,
+                                 "message": "受管本地模型别名与现有池或远程模型冲突"})
+                return
         # D4 裁决（#92；ledger S5）：engine×profile 跨源同名硬写禁已删除
         # ——local/<m> 寻址消解；引擎域内唯一（M1）与 fabric- 写禁保留。
         if not issues:
@@ -535,6 +557,59 @@ _PROTECTED_ENV_KEYS = frozenset({
     "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES",          # IF 基线
     "ASCEND_RT_VISIBLE_DEVICES", "ASCEND_VISIBLE_DEVICES",  # NPU 可见性类（AF 扩展）
 })
+
+
+def _managed_alias_conflicts(root, engines_map) -> list[dict]:
+    """0.1.73 P3（K11）：检查受管引擎声明的裸别名是否与现有模型池名、有效远程
+    上游模型名或启用云端 provider 模型裸名碰撞。非受管引擎不触发（保留 D4
+    跨源同名并存语义）。"""
+    if not isinstance(engines_map, dict):
+        return []
+    managed_models: list[tuple[str, str]] = []
+    for eid, spec in engines_map.items():
+        if not engine_mod.is_managed_spec(spec):
+            continue
+        for m in spec.get("models") or []:
+            if isinstance(m, str) and m:
+                managed_models.append((eid, m))
+    if not managed_models:
+        return []
+    try:
+        pool_names = set((config.read_pools(root)["pools"] or {}).keys())
+    except Exception:
+        pool_names = set()
+    remote_models: set[str] = set()
+    try:
+        upstreams = config.read_effective_upstreams(root)["upstreams"]
+        for us in (upstreams or {}).values():
+            if isinstance(us, dict):
+                for m in us.get("models") or []:
+                    if isinstance(m, str) and m:
+                        remote_models.add(m)
+    except Exception:
+        pass
+    cloud_models: set[str] = set()
+    try:
+        cproviders = cloud_mod.read_cloud(root)["providers"]
+        for crec in (cproviders or {}).values():
+            if isinstance(crec, dict) and crec.get("enabled", True):
+                for m in crec.get("enabled_models") or []:
+                    if isinstance(m, str) and m:
+                        cloud_models.add(m)
+                for short in (crec.get("aliases") or {}).keys():
+                    if isinstance(short, str) and short:
+                        cloud_models.add(short)
+    except Exception:
+        pass
+    conflicts: list[dict] = []
+    for eid, m in managed_models:
+        if m in pool_names:
+            conflicts.append({"engine_id": eid, "model": m, "conflict_with": "pool"})
+        elif m in remote_models:
+            conflicts.append({"engine_id": eid, "model": m, "conflict_with": "upstream"})
+        elif m in cloud_models:
+            conflicts.append({"engine_id": eid, "model": m, "conflict_with": "cloud"})
+    return conflicts
 
 
 def _is_protected_env_key(key: str) -> bool:
