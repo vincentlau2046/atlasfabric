@@ -538,3 +538,18 @@
 - 验证：RED 先红（entry 级 cold_recovery 正例复现 container_rm_failed；wiring 级零 rm 1!=0）后绿；wiring+leases 190p；全量 r59 为 2312 passed、1 skipped、111 subtests，exit 0；3.11.18 py_compile 全过；allow_reclaim 零字面门 OK。
 - **R4c-b 段收口（仅 a394c0cb3f94712d4ef57ad7102691a1c03d923d）**：整体层票 8216453183（独立五套件 332 passed；Docker 定向 41 passed，与前者重叠）；Mac 交接面票 8216571968（Darwin 原样七套件 397 passed，exit 0）；同头 CI 四绿。Mac 为隔离账本及 Docker 假件验证，不是真容器或真机验收。双票仅覆盖本段；R4c-c 仅允许迁前审视及方案细化，Darwin 现场证据最低充分集待双席确认后才接线；真机、合入、发布及 P2 均未放行。
 - **R4c-c 审视草案**：`r4cc-review-draft.md`，基点 a394c0c，状态草案／阻塞接线。依 F4 与整体层预审意见逐项列 A01–A12，分开发射预算与回收释放，明确静态净上限非实时余量；独立释放证据来源、同代去重及旧行兼容／回退均待双席裁决，未获许可不得接线。草案提交不代表设计定稿。
+
+### 0.1.70 交接、发布与双端生产随升回执（2026-12-31；Mac 接管执行）
+
+- **主体切换（§4）**：按用户 2026-12-31 14:50 / 15:26 明确裁决，PR #256 由 `vince-pc` 交接至 `mac`（已核 HEAD `79baf0557ae545350516f006f15468da532e5064` 与 `vince-pc` `/tmp/af-p1` 干净工作树一致；`origin/main` 祖先 `b70914f753e636ce05416a38e3b37201c514a269`、`scripts/check-mainline.sh` RC=0、CI 四项全绿；交接回执落 [PR #256 comment-8247608666](https://github.com/vincentlau2046/atlasfabric/pull/256#issuecomment-8247608666)，PR 认领头已更 `owner: mac` 并 ping `vince-pc` inbox）。
+- **合入与双端制品对拍**：PR #256 标 ready 并合入 `main`，唯一合并提交 **`1389e17d3915ea02e0d4bd57cf737cc1bce8f46f`**（与 `79baf05` 代码零差异）。Mac（`darwin-arm64`）与 `vince-pc`（`linux-x64`）分别在隔离 worktree 独立重建 `atlaswork-atlasfabric-0.1.70.tgz`，四值逐字节完全一致：
+  - Full SHA256：`3c73453f475e32a0d0ae6c741e4434ef006556853b26c8592c914757836fcd81`
+  - Tar-layer SHA256：`f6e7a1b19c80bd27184257c66523fa8e6591b6c2681170c85f29721161402c12`
+  - Size：`61011110` bytes
+  - SRI：`sha512-NDfNAfX5xKS6cKjKJY6lu6qqu37fVsxlyZs5pfpoA0DrPrfafd9SHn0s1QuXX2+bl0h4B8MNUTs+Ohk8FBmrUA==`（shasum `bee7908cf479e07a2b3a95eb10577d214fcdc450`）
+  - Mac 端 `scripts/acceptance/product-e2e.sh` 全量通过（`PASS 70 / FAIL 0 / SKIP(platform) 3`，末行 `PRODUCT-E2E PASS`，RC=0）。
+- **发布与 npm 三验**：`npm --userconfig ~/.ssh/npmrc-atlas publish --dry-run` 通过（RC=0）→ 注解 tag `v0.1.70` @ `1389e17` → GitHub Release `v0.1.70`（`isDraft=false`，上传验收原件 tgz + `.sha256` 并回读 digest 一致）→ `publish.yml` Run [`52924020268`](https://github.com/vincentlau2046/atlasfabric/actions/runs/52924020268)（13m0s）全部通过。npm 三验全 PASS：① packument `dist-tags.latest=0.1.70`、`time=2026-12-31T07:44:22.889Z`、`dist.integrity` 与 `dist.shasum` 逐字一致、`dist.attestations` SLSA 证明在册；② 正源 tarball 下载（CDN 传播滞后约 4.5 分钟后收敛）与验收原件逐字节一致；③ Mac 隔离根/端口 9196 装机冒烟 `healthz`/`status`/`doctor`/`console 200` 全绿。
+- **双端生产随升（`0.1.69 → 0.1.70`）**：
+  - **Mac**（`127.0.0.1:9200`，`~/.atlasfabric`）：停服备份 `mac-before-0.1.70.tgz`（0600，保留 `0.1.69` 回退包）→ 全局安装验收原件 → 启服核验 `installed_version=0.1.70`、`runtime_marker_version=0.1.70`、`runtime_error=null`、PID `29583`、3 个云端 upstream 保留、`/healthz ok`、控制台 `1646362 B` 200、托盘进程 `29584`/`af-tray-helper 29585` 正常。
+  - **vince-pc**（`127.0.0.1:9200`，`~/.atlasfabric`，systemd 用户服务 `atlasfabric.service`）：`systemctl --user stop` → 备份 `linux-before-0.1.70.tgz`（0600，保留 `0.1.69` 回退包）→ 全局安装至 `/home/vince/.npm-global` 并调用 `lib.ensureRuntime` 重解包刷新运行时版本戳（`extracted=true`）→ `systemctl --user start` → 核验 `active`（PID `3027984`）、`installed_version=0.1.70`、`runtime_marker_version=0.1.70`、`runtime_error=null`、`capabilities.gpu=true`、`/healthz ok`、控制台 `1646362 B` 200。
+- **未完成专项诚实保留与后续闸门**：Linux 真卡 L03 正向与首次发射中断（已有私有不可达 socket 子项 `comment-8242365990` 与自有真实容器错身份子项 `comment-8246717118`）、Mac 本地推理专项（M02/M03 与 R4c-c）保持延期/待验，不宣称 PASS；按 2026-12-29 裁决（#258），`0.1.70` 发布后暂停 `0.1.71/P2` 开工，待后续增量复核与明确开工确认。
