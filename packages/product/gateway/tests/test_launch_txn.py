@@ -1226,7 +1226,7 @@ class InstanceIdentityTest(_TmpDirTestCase):
         bad_values = [
             ("instance_id", ""), ("instance_id", 5), ("instance_id", None),
             ("generation", 0), ("generation", -1), ("generation", True),
-            ("generation", "1"), ("config_fingerprint", ""), 
+            ("generation", "1"), ("config_fingerprint", ""),
             ("config_fingerprint", 9), ("config_fingerprint", None),
             ("created_at", "x"), ("created_at", None), ("created_at", True),
             ("updated_at", "x"), ("updated_at", None), ("updated_at", True),
