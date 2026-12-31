@@ -551,5 +551,14 @@
 - **发布与 npm 三验**：`npm --userconfig ~/.ssh/npmrc-atlas publish --dry-run` 通过（RC=0）→ 注解 tag `v0.1.70` @ `1389e17` → GitHub Release `v0.1.70`（`isDraft=false`，上传验收原件 tgz + `.sha256` 并回读 digest 一致）→ `publish.yml` Run [`52924020268`](https://github.com/vincentlau2046/atlasfabric/actions/runs/52924020268)（13m0s）全部通过。npm 三验全 PASS：① packument `dist-tags.latest=0.1.70`、`time=2026-12-31T07:44:22.889Z`、`dist.integrity` 与 `dist.shasum` 逐字一致、`dist.attestations` SLSA 证明在册；② 正源 tarball 下载（CDN 传播滞后约 4.5 分钟后收敛）与验收原件逐字节一致；③ Mac 隔离根/端口 9196 装机冒烟 `healthz`/`status`/`doctor`/`console 200` 全绿。
 - **双端生产随升（`0.1.69 → 0.1.70`）**：
   - **Mac**（`127.0.0.1:9200`，`~/.atlasfabric`）：停服备份 `mac-before-0.1.70.tgz`（0600，保留 `0.1.69` 回退包）→ 全局安装验收原件 → 启服核验 `installed_version=0.1.70`、`runtime_marker_version=0.1.70`、`runtime_error=null`、PID `29583`、3 个云端 upstream 保留、`/healthz ok`、控制台 `1646362 B` 200、托盘进程 `29584`/`af-tray-helper 29585` 正常。
-  - **vince-pc**（`127.0.0.1:9200`，`~/.atlasfabric`，systemd 用户服务 `atlasfabric.service`）：`systemctl --user stop` → 备份 `linux-before-0.1.70.tgz`（0600，保留 `0.1.69` 回退包）→ 全局安装至 `/home/vince/.npm-global` 并调用 `lib.ensureRuntime` 重解包刷新运行时版本戳（`extracted=true`）→ `systemctl --user start` → 核验 `active`（PID `3027984`）、`installed_version=0.1.70`、`runtime_marker_version=0.1.70`、`runtime_error=null`、`capabilities.gpu=true`、`/healthz ok`、控制台 `1646362 B` 200。
+  - **vince-pc**（`127.0.0.1:9200`，`~/.atlasfabric`，systemd 用户服务 `atlasfabric.service`）：`systemctl --user stop` → 备份 `linux-before-0.1.70.tgz`（0600，保留 `0.1.69` 回退包）→ 全局安装至 `~/.npm-global` 并调用 `lib.ensureRuntime` 重解包刷新运行时版本戳（`extracted=true`）→ `systemctl --user start` → 核验 `active`（PID `3027984`）、`installed_version=0.1.70`、`runtime_marker_version=0.1.70`、`runtime_error=null`、`capabilities.gpu=true`、`/healthz ok`、控制台 `1646362 B` 200。
 - **未完成专项诚实保留与后续闸门**：Linux 真卡 L03 正向与首次发射中断（已有私有不可达 socket 子项 `comment-8242365990` 与自有真实容器错身份子项 `comment-8246717118`）、Mac 本地推理专项（M02/M03 与 R4c-c）保持延期/待验，不宣称 PASS；按 2026-12-29 裁决（#258），`0.1.70` 发布后暂停 `0.1.71/P2` 开工，待后续增量复核与明确开工确认。
+
+### Wave 0 前置解闸与 L03 真机双缺陷捕获（2026-12-31，用户裁决全权推进）
+
+- **版本线统一**：按用户 2026-12-31 裁决，AtlasInfer 无 `0.3.0` 版本线，统一沿 `0.2.x` patch 线迭代；PR #257 已关闭归档，PR #259 按整体层 4 项必修整改并通过四门 CI 合入 `main`（`663a57c`）。
+- **环境卫生与 L03 真机演练**：已清理 `vince-pc` 14 个遗留 `_stub_engine` 进程；在真实 Docker 29.1.3 + RTX 5090 D 隔离演练中通过受管容器真实启动/全字段 inspect 及 K03 跨根零写零信号，并**实机捕获 `0.1.70` 两处 P0 缺陷**：
+  1. `engines.py:466`：`nvidia-smi --query-compute-apps=pid,uuid` 在真实驱动下恒返 `RC=2`（正确字段应为 `gpu_uuid`）；
+  2. `device_contract.py:597`：真实 Docker 停机后清空 `NetworkSettings.Ports`，退场复核未回查 `HostConfig.PortBindings` 导致合法停机恒报 `409 pending_reclaim`。
+- **双端资产登记与安全/观测定稿**：见 [p2-prereqs-and-r4cc-decision.md](p2-prereqs-and-r4cc-decision.md) 及 [platform-requirements.md](../../platform-requirements.md)（完成 L01 `atlasinfer:0.2.26-sm120a` + 候选双模型登记、M01 Apple M3 Pro `llama-server b12361` + `Qwen3-4B-Q4_K_M.gguf` Metal 实测与 `footprint -p <PID>` 观测实证、P2 只读 `0600` `--config FILE` 无明文令牌安全设计）。
+- **后续实施序**：`0.1.71`（修复上述两处 P0 真机缺陷 + G4 双协议原生直通与防伪造头回归 + 真机 L03 五场景全过）→ `0.1.72`（P2 双端真实引擎受管接入 + 令牌文件注入 + Mac R4c-c/M01–M03 & Linux L01–L02）→ `0.1.73`（P3 三入口统一受管资格与零出站）→ `0.1.74`（P4 只读 9 字段 RSI 诊断与原生契约）。

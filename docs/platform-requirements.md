@@ -100,5 +100,17 @@ OPEN 代码栈 #3→#19 共 **14 节点**逐节点验收完成（Vitest 全量 +
 | --- | --- |
 | 宿主与驱动 | Linux x86_64，NVIDIA GeForce RTX 5090 D，驱动 615.71.09。上文 2026-12-04 记录的 CUDA UMD 13.4 是驱动侧历史值。 |
 | 容器工具 | Docker Engine 29.1.3，NVIDIA Container Toolkit CLI 1.20.1。 |
-| AtlasInfer 制品 | 参考 v0.2.9；待固定 OCI 摘要，并核对该镜像声明的最低驱动/CUDA 条件、实际容器 CUDA runtime、模型格式与服务版本。宿主驱动值不能代替镜像运行时证据。 |
-| P2 真机门槛 | 确认设备和运行组合、管理与数据口实际端点，再在获准的 GPU 窗口执行 L01/L02。镜像兼容性及独占窗口当前待验。 |
+| AtlasInfer 制品（2026-12-31 静态核实） | 沿 `0.2.x` patch 线候选 **`atlasinfer:0.2.26-sm120a`**（本地 OCI ID `sha256:a6394e33e37899c27b9798b46a4280e2119618615767726b4472bed46755243d`、`ORIGIN.json` `version=0.2.26`/`cuda_arch=120a`、`NVIDIA_REQUIRE_CUDA=cuda>=13.0`、`atlasinfer-serve --version` 实测 `0.2.26+0015d7881 (nvcc 13.1.115, 120a)`、`--config FILE` 启动配置支持已核）。无 `0.3.0` 版本线。 |
+| Linux 候选模型制品（L01，脱敏） | 候选 A：`Muse-Glimmer-1.5-30B-NVFP4-ninferall-v4.ninfer`（`19,305,465,860 B`，单文件 v4，SHA256 `8233f24ad7c3e6c3572f78cb4946a2f8f8c2b12426ab5721e39ef08fc0de86da`）；候选 B：`qwen4-35b-a3b-nvfp4.ninfer`（`22,479,520,512 B`，SHA256 `b867f5769ab52645f2cc30ce19624e69e9f581612781c2ed72e32626c993902f`）+ 外置 PLE `Qwen4-35B-A3B-ngram-table-BF16-ninfer-v3.ninfer`（`40,960,921,600 B`，SHA256 `2dae82829102881527d4f8401146638d121c784cdbd622dd7661d9a6ae3d5c7b`）。宿主绝对路径仅留本地证据。 |
+| P2 真机门槛与工作站实测注记 | 2026-12-31 真机实查：Ubuntu Wayland 桌面进程（Chrome/GNOME/dsh 等，12–221 MiB）在驱动 `615.71.09` 下会出现在 `nvidia-smi --query-compute-apps=pid,gpu_uuid`；同时实测捕获 `0.1.70` 两处真机缺陷（`engines.py:466` 误用 `uuid` 字段、`device_contract.py:597` 停机后未回查 `HostConfig.PortBindings`），纳入 `0.1.71` 修复后再跑 L01/L02 真机容器窗口。 |
+
+## Mac M01 本地推理前置核对（2026-12-31 实测）
+
+依据 [本地推理首期方案](sdd/local-inference-phase-one/plan.md) 的 P2/M01 与 `#258`（Mac 默认约 4B 参数当代 SOTA 聊天模型）。2026-12-31 在 Mac arm64 验收机完成隔离实测（独立回环端口，零触碰生产实例；本地绝对路径仅留本机作业目录）：
+
+| 核对对象 | 实测结果 |
+| --- | --- |
+| 宿主与统一内存 | Darwin `arm64`，Apple M3 Pro，物理统一内存 `38,654,705,664 B`（36 GiB）；`llama-server --list-devices` 实报 `MTL0: Apple M3 Pro (28753 MiB, 28753 MiB free)`。 |
+| 候选运行时二进制 | `llama-server`（Mach-O 64-bit arm64 + `libggml-metal.1.0.0.dylib`，`version: 1.0.0-dev (build 12361, commit 951d465f5)`，AppleClang 21.0.0），二进制 SHA256 `685941b8df982e4e205fd20492f9aaa9418f2d1224ba3d311a686abd0edb0439`。 |
+| 候选 4B 聊天模型 | `Qwen3-4B-Q4_K_M.gguf`（`2,497,280,256 B` ≈ 2.33 GiB），SHA256 `7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5`。 |
+| Metal 隔离冒烟实测 | 加载耗时 ~1.3s，`/health` 200、`/v1/models` 广告别名 `qwen3-4b-q4km`、`/v1/chat/completions` 实测 `prompt 207.21 tok/s` / `decode 41.18 tok/s`；运行时 `ps` RSS `2.72 GiB`、无特权 `footprint -p <PID>` 实读总 Footprint `430 MB`（含 `Owned physical footprint (graphics) 68 MB`、`IOAccelerator (graphics) 4784 KB`）；`SIGTERM` 后进程干净退出。 |
