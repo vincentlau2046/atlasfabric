@@ -2,6 +2,7 @@
 
 - PR #256 评论 8240304495 记录用户裁决：0.1.70 优先 Linux P1、适用 K 项及 L03；Mac 本地推理专项含 M02/M03 与 R4c-c 转 0.1.71 待验，非 PASS，不降低现场证据标准。M01 资产/Metal 专项保留其后续窗口，双端通用隔离安装、同一 tar 层 SHA256 对拍及正式发布门不豁免。
 - 本次先审视再设计：见 `plan.md` 范围增量；Darwin 声明失败关闭、无声明 legacy 路径已源码核对，完整兼容回归待执行。无新增生产写者、自动认领或回收旁路；若需生产代码改变先送双席设计。专项顺延不自动开启 P2。Linux L03 须记录隔离根及 daemon 边界，不对共享 daemon 注入故障；生产操作另须授权。
+- **L03 私有 endpoint 子项（非完整验收）**：在隔离临时根的独立 Python 进程中清除 `DOCKER_CONTEXT`，以进程局部 `DOCKER_HOST` 指向不存在的私有 Unix socket，`DOCKER_CONFIG` 独立；实际 `EngineManager._docker_alive` 调用真实 Docker CLI `version`，错误明确指向该 socket，返回 `DockerUnavailable`。记录到的 Docker 调用仅 `version`，隔离目录条目前后相同。此为内部可达性方法的定点证据，不证明公开 stop/reconcile 的原账字节不变或完整 L03；不代表中途掉线，也未启动真实容器或连接共享 daemon。公开路径带合成租约的验证及正常对照待执行；真实中途掉线需独立环境。
 - 本增量及版本位须新头双席复核；待验证项均未宣称通过。历史台账保留原时点结论，与本条不一致处以本范围增量为准。
 
 # 本地推理首期评审台账
