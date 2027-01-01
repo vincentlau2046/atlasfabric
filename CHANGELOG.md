@@ -4,6 +4,14 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.76] - 2027-01-01
+
+- Phase 6 N2 HTTP/HTTPS CONNECT 代理传输工厂、进程级全局租约池与未迁辅助保护落地（T-28 / AC-28a–f）：
+  - **传输工厂与认证/CA 隔离（`proxy.py`）**：`_UpstreamTransport` 按出口决策动态构造直连 `httpcore.ConnectionPool` 或代理 `httpcore.HTTPProxy`（保留 `_WatchBackend`、`retries=0`、零重定向、`Accept-Encoding: identity`、四段超时与流关闭语义）；HTTP 目标走正向代理、HTTPS 目标走 `CONNECT` 隧道并追加受控企业 CA（不污染直连信任根、保留主机名校验）；剥离客户端伪造的 `Proxy-Authorization`/`Proxy-Connection`/`Connection` 逐跳头，确保代理凭据仅由代理传输注入、模型密钥仅在隧道内送达上游。
+  - **进程级全局预算与代际排空注册表（`EgressClientRegistry`）**：全代全出口共享进程级 `max_connections` 并发上限与空闲池上限，以非明文哈希摘要为池键；配置切代时旧代仅标记 `draining` 待在途长流自然结束再物理关闭，`server_close` 全量释放；代理失败严格保持原决策、零静默降级直连、不污染模型冷却。
+  - **跨线程 keepalive 看门狗防误杀（AC-28f）**：`_WatchedStream` 复用 keepalive socket 跨线程时即时重绑 `(tid, lease_id, ts)` 并解绑旧属主，`forward()` 结束即清注册槽位，确保旧请求迟到定时器绝不误杀新流，同时新请求期限仍可准确中断复用连接。
+  - **全局推理接线与 N2 最低辅助保护（AC-28e）**：`server.py` 与 `pools_http.py` 接入 `EgressClientRegistry` + `forward_with_egress` 启用全局 `direct`/`manual`/`environment` 代理；对尚归 N3 迁移的供应商独立覆盖及 `cloud_discover`/`cloud_probe`/`oauth`/`quota` 远端辅助入口在代理生效时显式拒绝（零直连、不入模型冷却）。
+
 ## [0.1.75] - 2027-01-01
 
 - Phase 6 N1 企业代理配置单写者、纯出口决策引擎与未支持策略外发保护落地（T-27 / AC-27a–i）：
