@@ -281,13 +281,26 @@ class _OriginStub:
 
 
 def _make_ca_and_cert(td: Path, hostname: str) -> tuple[Path, Path, Path]:
-    ca_key, ca_crt = td / "ca.key", td / "ca.pem"
+    ca_key, ca_crt, ca_cnf = td / "ca.key", td / "ca.pem", td / "ca.cnf"
     srv_key, srv_csr, srv_crt = td / "srv.key", td / "srv.csr", td / "srv.pem"
     ext = td / "ext.cnf"
-    ext.write_text(f"subjectAltName=DNS:{hostname}\n", encoding="utf-8")
+    ca_cnf.write_text(
+        "[req]\ndistinguished_name=dn\nx509_extensions=v3_ca\nprompt=no\n"
+        "[dn]\nCN=N3TestCA\n"
+        "[v3_ca]\nbasicConstraints=critical,CA:TRUE\n"
+        "keyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n",
+        encoding="utf-8",
+    )
+    ext.write_text(
+        "basicConstraints=CA:FALSE\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=serverAuth\n"
+        f"subjectAltName=DNS:{hostname}\n",
+        encoding="utf-8",
+    )
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                     "-keyout", str(ca_key), "-out", str(ca_crt), "-days", "1",
-                    "-subj", "/CN=N3TestCA"], check=True, capture_output=True)
+                    "-config", str(ca_cnf)], check=True, capture_output=True)
     subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes",
                     "-keyout", str(srv_key), "-out", str(srv_csr),
                     "-subj", f"/CN={hostname}"], check=True, capture_output=True)
