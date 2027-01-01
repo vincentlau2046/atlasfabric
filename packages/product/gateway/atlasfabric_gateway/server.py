@@ -93,6 +93,7 @@ from .cloud_handlers import (  # P0-3 T3：云端域搬移（mixin+符号回流�
 )
 from . import cloud as cloud_mod
 from . import device as device_mod
+from . import egress_policy
 from . import oauth as oauth_mod
 from . import quota as quota_mod
 from . import pools as pools_mod
@@ -379,10 +380,15 @@ class CloudRuntimeState:
 
 def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | None,
                 console_path: Path | None = None, *,
-                release_cache: upgrade_discovery.ReleaseCache | None = None) -> GatewayServer:
+                release_cache: upgrade_discovery.ReleaseCache | None = None,
+                proxy_mode: str | None = None,
+                env_snapshot: egress_policy.EnvSnapshot | None = None) -> GatewayServer:
     """组装网关服务；log=None 时在 <root>/data/requests.db 自建请求日志；
     console_path 缺省取包内 console/index.html（测试可注入）。"""
     root = Path(root)
+    egress_env = (env_snapshot if env_snapshot is not None
+                  else egress_policy.capture_env_snapshot())
+    cli_proxy_mode = proxy_mode
     # 0.1.8 ③：迁移前置备份（fail-closed）——旧 schema 库在打开迁移前先整代备份；
     # 备份失败即启动失败，绝不在无副本的情况下触发 schema 迁移。
     upgrade.ensure_backup(root)
@@ -2350,6 +2356,23 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                          "engine": eng_id,
                                          "detail": "引擎空闲归还在途（稍后重试）"})
                     return
+            else:
+                # Phase 6 N1（AC-27i）：未支持代理传输或配置无效时阻止外发，
+                # 零直连、零代理；回环与默认 direct 零影响。
+                ok_eg, err_eg, _eg_dec = egress_policy.n1_guard_decision(
+                    root, egress_env, target_url=base_url,
+                    provider_id=(req_provider or target_id),
+                    purpose="inference", cli_proxy_mode=cli_proxy_mode)
+                if not ok_eg:
+                    code_eg = err_eg or "policy_not_supported"
+                    self._record(req_route, model, target_id, 503, _ms(t0),
+                                 len(body), 0, code_eg)
+                    self._emit("routing", "warning", model, 503, code_eg,
+                               "出口代理策略受限或配置无效（N1 阶段拒绝隐式直连）",
+                               f"target={target_id} reason={code_eg}")
+                    self._err_json(503, {"error": code_eg,
+                                         "detail": "egress policy blocked or unsupported in N1"})
+                    return
             try:
                 for attempt in range(attempts):
                     if attempt > 0:
@@ -2864,7 +2887,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
         _scrub_pool_summary_models=_scrub_pool_summary_models,
         _domain_revision=_domain_revision, _gpu_capability=_gpu_capability,
         _ADMIN_WRITE_LOCK=_ADMIN_WRITE_LOCK,
-        _POOL_COOLDOWNS=_POOL_COOLDOWNS, _ms=_ms)
+        _POOL_COOLDOWNS=_POOL_COOLDOWNS, _ms=_ms,
+        egress_env=egress_env, cli_proxy_mode=cli_proxy_mode)
     cloud_rt = CloudRuntimeState(_cloud_candidates=_cloud_candidates,
                                  _cloud_last_discovery=_cloud_last_discovery)
     Handler.deps = deps
@@ -2890,6 +2914,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     engine_health.start()
     srv.mgr = mgr  # 测试/视图经 server.mgr 访问互斥态（switch_target 等）
     srv.anomalies = anomalies  # ③-3：异常缓冲（测试与诊断入口）
+    srv.egress_env = egress_env
+    srv.cli_proxy_mode = cli_proxy_mode
     # 块7 O1 S2（#92 §2.1.1）：进程级上游 httpx.Client——连接池
     # Limits(100/20/30s expiry)、follow_redirects=False、trust_env=False；
     # 直路与池路径全部 proxy.forward 调用点共用同一传输，server_close 释放。

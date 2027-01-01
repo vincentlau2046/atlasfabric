@@ -389,6 +389,8 @@ def main(argv=None) -> int:
     parser.add_argument("--port", type=int, default=connect.DEFAULT_PORT)
     parser.add_argument("--console", default=None,
                         help="控制台 index.html 路径（launcher 按包根显式传入；缺省从网关包位置派生）")
+    parser.add_argument("--proxy-mode", default=None,
+                        help="Phase 6 N1：覆盖全局代理模式（direct|environment|manual）")
     args = parser.parse_args(argv)
 
     if args.command == "init":
@@ -429,7 +431,8 @@ def main(argv=None) -> int:
     try:
         srv = server.make_server(root, args.host, args.port, lock.token, None,
                                  console_path=Path(args.console) if args.console else None,
-                                 release_cache=release_cache)
+                                 release_cache=release_cache,
+                                 proxy_mode=args.proxy_mode)
     except OSError as exc:
         locking.release(lock)
         print(json.dumps({"error": "port_unavailable", "detail": str(exc)}), flush=True)
