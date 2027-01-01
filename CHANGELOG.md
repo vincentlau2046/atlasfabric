@@ -4,6 +4,22 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.77] - 2027-01-01
+
+- Phase 6 N3 供应商独立代理覆盖、全辅助远端出口迁移与精准故障归属落地（T-29 / AC-29a–e）：
+  - **供应商独立覆盖与单请求固定配置代（`egress_policy.py`、`server.py`、`pools_http.py`）**：开放每个供应商独立 `proxy_mode` 覆盖（`inherit`/`direct`/`environment`/`manual`），单次池请求锁定同一网络配置代快照，按每个候选自身目标与供应商策略重算出口。
+  - **结构化 trace 阶段归属与共享代理同请求作用域（`proxy.py`、`pools.py`）**：利用 `httpcore` 公开 `trace` 扩展记录真实 CONNECT 状态码与 `start_tls` 阶段（严禁靠脆弱异常字符串推测 407）：精确区分 `proxy_connect`、`proxy_auth`（407 绝不重试同凭据、绝不透传 `Proxy-Authenticate`、不污染模型冷却）、`proxy_denied`（target 作用域：仅拒 A 目标时同代理 B 仍可选）、`proxy_handshake`（缺状态码保守回退）、`target_tls`（target 作用域）、`upstream`（HTTPS 隧道建立后模型 429/503 正常进入 R2 策略）、`ambiguous`（明文正向代理 502/503/504 保留阶段证据、绝不重放、C1 计量标 `uncertain`）与 `stream_broken`；同请求共享代理 P 发生 proxy 级故障时自动跳过 P 上后续候选，在零模型发送前提下尝试独立出口 Q。
+  - **全声明辅助入口迁移与本机回环防劫持（`cloud.py`、`cloud_handlers.py`、`oauth.py`、`quota.py`、`engines.py`）**：`cloud.probe`、`cloud/discover`、`oauth/*` 与 `QuotaStore` 全面迁至统一 `n3_guard_decision` + `proxy.request_with_egress`；池实发回环自调用（`/admin/pools/real-test`）与本地引擎 `sleep` 显式使用 `ProxyHandler({})` + 禁重定向，在恶意环境代理下命中代理 0 次。
+  - **R3 摘要与 C1 计量对账（`pools.py`、`requestlog.py`）**：`pool_summary` 逐 attempt 增可选出口字段（`egress_route`/`egress_stage`/`egress_revision`/`egress_reason`/`egress_proxy_id` 脱敏哈希），`requestlog.py` 同步入白名单（旧历史行缺键自动兼容）；未达模型的代理失败（`admitted=False`）不计入 C1 尝试行数，歧义响应标 `unknown_reason="uncertain"`。
+
+## [0.1.76] - 2027-01-01
+
+- Phase 6 N2 HTTP/HTTPS CONNECT 代理传输工厂、进程级全局租约池与未迁辅助保护落地（T-28 / AC-28a–f）：
+  - **传输工厂与认证/CA 隔离（`proxy.py`）**：`_UpstreamTransport` 按出口决策动态构造直连 `httpcore.ConnectionPool` 或代理 `httpcore.HTTPProxy`（保留 `_WatchBackend`、`retries=0`、零重定向、`Accept-Encoding: identity`、四段超时与流关闭语义）；HTTP 目标走正向代理、HTTPS 目标走 `CONNECT` 隧道并追加受控企业 CA（不污染直连信任根、保留主机名校验）；剥离客户端伪造的 `Proxy-Authorization`/`Proxy-Connection`/`Connection` 逐跳头，确保代理凭据仅由代理传输注入、模型密钥仅在隧道内送达上游。
+  - **进程级全局预算与代际排空注册表（`EgressClientRegistry`）**：全代全出口共享进程级 `max_connections` 并发上限与空闲池上限，以非明文哈希摘要为池键；配置切代时旧代仅标记 `draining` 待在途长流自然结束再物理关闭，`server_close` 全量释放；代理失败严格保持原决策、零静默降级直连、不污染模型冷却。
+  - **跨线程 keepalive 看门狗防误杀（AC-28f）**：`_WatchedStream` 复用 keepalive socket 跨线程时即时重绑 `(tid, lease_id, ts)` 并解绑旧属主，`forward()` 结束即清注册槽位，确保旧请求迟到定时器绝不误杀新流，同时新请求期限仍可准确中断复用连接。
+  - **全局推理接线与 N2 最低辅助保护（AC-28e）**：`server.py` 与 `pools_http.py` 接入 `EgressClientRegistry` + `forward_with_egress` 启用全局 `direct`/`manual`/`environment` 代理；对尚归 N3 迁移的供应商独立覆盖及 `cloud_discover`/`cloud_probe`/`oauth`/`quota` 远端辅助入口在代理生效时显式拒绝（零直连、不入模型冷却）。
+
 ## [0.1.75] - 2027-01-01
 
 - Phase 6 N1 企业代理配置单写者、纯出口决策引擎与未支持策略外发保护落地（T-27 / AC-27a–i）：
