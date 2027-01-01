@@ -12,7 +12,10 @@
 
 ```javascript
 if (cmd === 'preset') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'preset', ...raw], raw);
+if (cmd === 'scene') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'scene', ...raw], raw);
 ```
+
+> **运行期模式预设管理与场景一键启停/切换**：`atlasfabric preset save|delete`、`atlasfabric scene list|status|start|stop|switch|job` 以及 `/admin/engines/presets/custom*`、`/admin/engines/scenes/*` 完整契约、状态机与自动回滚机制详见 [scene-lifecycle-contract.md](./scene-lifecycle-contract.md)。
 
 Python 侧在 `packages/product/gateway/atlasfabric_gateway/__main__.py` 分派 `_cmd_preset(rest, root)`，加载内置 `atlasinfer_presets.json`（支持 `--catalog <file>` 指向外部目录用于离线验证）。
 
