@@ -2,6 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.77（2027-01-01）（Phase 6 N3：供应商独立代理覆盖、全辅助出口迁移与精准故障归属）
+
+- 开放按供应商独立 `proxy_mode` 覆盖（`inherit`/`direct`/`environment`/`manual`），单次池请求锁定同一网络配置代并按候选重算出口；`proxy.py` 新增 `request_with_egress` 与基于 `httpcore` 公开 `trace` 扩展的结构化阶段归属（`proxy_connect`/`proxy_auth`/`proxy_denied`/`proxy_handshake`/`target_tls`/`upstream`/`ambiguous`/`stream_broken`）。
+- 落实同请求共享代理故障作用域（AC-29a）：proxy 级故障跳过同代理后续候选、不污染模型冷却，零模型发送时转试独立出口；target 级拒连（403/`target_tls`）不影响同代理其他目标；明文正向代理 502/503/504 归 `ambiguous` 绝不重放、C1 计量标 `uncertain`。
+- `cloud.probe`、`cloud/discover`、`oauth`、`quota` 全量迁至统一出口传输；池实发回环自调用与本地引擎 `sleep` 显式禁代理禁重定向；R3 摘要与 `requestlog.py` 白名单同步接入脱敏出口归属字段与 C1 计量去重；新增 `tests/test_proxy_egress_n3.py` 覆盖 AC-29a–e。
+
 ## 0.1.76（2027-01-01）（Phase 6 N2：HTTP/HTTPS CONNECT 代理传输、全局租约池与未迁辅助保护）
 
 - `proxy.py` 新增 `_UpstreamTransport` 双模工厂（直连 `ConnectionPool` / 代理 `HTTPProxy`）、`ClientLease` 与进程级 `EgressClientRegistry`（全局并发预算共享、脱敏哈希池键、切代排空、`server_close` 清理）、逐跳头与代理认证隔离、企业 CA 目标上下文加载、脱敏代理错误分类与跨线程 keepalive 看门狗防误杀重绑。
