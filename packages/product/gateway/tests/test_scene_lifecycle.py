@@ -17,7 +17,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from atlasfabric_gateway import config, engine_presets, engines, scene_ops
+from atlasfabric_gateway import config, engine_presets, engines, launch_txn, scene_ops
 from tests._harness import GatewayFixture
 from tests.test_engine_presets import _http_json, _synthetic_catalog
 
@@ -28,6 +28,7 @@ class _FakeMgr:
     def __init__(self, root: Path):
         self.root = root
         self.running: dict[str, dict] = {}
+        self.launch_fp: dict[str, str] = {}
         self.labels: dict[str, dict[str, str | None]] = {}
         self.fail_start_for: set[str] = set()
         self.fail_start_once: set[str] = set()
@@ -72,6 +73,7 @@ class _FakeMgr:
             raise engines.EngineOpError(f"synthetic start failure: {eid}", code="start_failed", http=500)
         pm = spec.get("preset_meta") or {}
         self.running[eid] = spec
+        self.launch_fp[eid] = launch_txn.canonical_fingerprint(spec)
         self.labels[eid] = {
             "preset_id": pm.get("active_preset_id") or pm.get("preset_id"),
             "preset_fingerprint": pm.get("preset_fingerprint"),
@@ -84,9 +86,19 @@ class _FakeMgr:
             self.stop_entered.set()
         if self.stop_gate is not None:
             self.stop_gate.wait(timeout=5.0)
+        # 严格模拟 P1 managed_reclaim 的 canonical_fingerprint 强核验（0.1.80 回归钉）：
+        # 若 mgr.start() 之后 engines.json 被静默改动，stop 必须拒绝（409 pending_reclaim）。
+        expected_fp = self.launch_fp.get(eid)
+        if expected_fp is not None and launch_txn.canonical_fingerprint(spec) != expected_fp:
+            raise engines.EngineOpError(
+                "受管对象声明规范化指纹与记录/entry 不一致——零信号阻断不猜",
+                code="pending_reclaim",
+                http=409,
+            )
         if eid in self.sticky_stop_for:
             return {"engine_id": eid, "stopped": False}
         self.running.pop(eid, None)
+        self.launch_fp.pop(eid, None)
         self.labels.pop(eid, None)
         return {"engine_id": eid, "stopped": True}
 
@@ -324,9 +336,20 @@ class CustomPresetsAndSceneOpsTest(unittest.TestCase):
         self.assertEqual(code1, 200)
         self.assertEqual(job1["transition_kind"], "same_model_mode")
         self.assertEqual(job1["stage"], "committed")
+        # 0.1.80 回归断言：last_verified_preset_id 落独立 0600 sidecar 账本，
+        # engines.json 启动后指纹恒等于 launch_fp（不触发 P1 pending_reclaim）
+        vpath = self.root / "presets" / "verified.json"
+        self.assertEqual(stat.S_IMODE(os.lstat(vpath).st_mode), 0o600)
         self.assertEqual(
-            config.read_engines(self.root)["engines"]["eng-a"]["preset_meta"]["last_verified_preset_id"],
+            scene_ops.read_verified_presets(self.root)["eng-a"]["last_verified_preset_id"],
             "example-model-a/monorepo-1m-c2",
+        )
+        st_after = sm.scenes_status(catalog=self.cat, host_hw=self.hw)
+        eng_a_row = next(e for e in st_after["engines"] if e["engine_id"] == "eng-a")
+        self.assertEqual(eng_a_row["last_verified_preset_id"], "example-model-a/monorepo-1m-c2")
+        self.assertEqual(
+            launch_txn.canonical_fingerprint(config.read_engines(self.root)["engines"]["eng-a"]),
+            mgr.launch_fp["eng-a"],
         )
 
         # 2) request_id 幂等复用与不同载荷冲突 409

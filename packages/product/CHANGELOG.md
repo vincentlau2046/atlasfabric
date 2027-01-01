@@ -2,6 +2,10 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.80（2027-01-02）（修复场景切换/停止 P1 声明指纹漂移缺陷）
+
+- `scene_ops.py` 将 `last_verified_preset_id` 迁至独立 `0600` `O_NOFOLLOW` 账本 `<root>/presets/verified.json`（不再于 `mgr.start()` 后回写 `engines.json`），`engine_presets.switch_engine_preset` 对已在跑引擎改为先以旧 `cur_spec` 停机释租再写盘拉起；彻底消除实机 `scene stop` / 跨模型 `scene switch` 触发 `409 pending_reclaim` 声明指纹不一致问题，并在单测中接入真实 `launch_txn.canonical_fingerprint` 强核验回归钉。
+
 ## 0.1.79（2027-01-02）（AtlasInfer 模式预设管理、场景一键启停与原子切换全量落地）
 
 - 网关内置 `atlasinfer_presets.json`（Muse 4 档 + Qwen4 4 档共 8 档 `256K/512K/1M` 实测零 Swap 典配）、`engine_presets.py`（自定义模式 `custom:<model_id>/<name>` `0600` 存储与引用防删、三层 VRAM/RAM/SSD 零 Swap 规划、能力互斥校验、`/cache` 非嵌套与 `0600` `O_NOFOLLOW` `tuning.conf` 原子写）与 `engines.py` 防漂移容器标签（`af.preset_id`/`af.preset_fingerprint`）。

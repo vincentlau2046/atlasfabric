@@ -1463,6 +1463,25 @@ def switch_engine_preset(
     engines_map[engine_id] = new_spec
     _validate_next_engines(root, engines_map)
 
+    # 若目标引擎当前已由 AF 运行且需要立即生效：必须先以旧 cur_spec 执行 stop
+    # （满足 P1 managed_reclaim canonical_fingerprint(cur_spec) 强核验），再落盘新配置并 start。
+    was_owned = False
+    if start_now and mgr is not None:
+        from . import engines as engine_mod
+        try:
+            kind, _ = mgr.classify(engine_id, cur_spec)
+            if kind == "owned":
+                was_owned = True
+                mgr.stop(engine_id, cur_spec)
+        except engine_mod.EngineOpError as exc:
+            raise PresetError(
+                exc.code,
+                exc.detail,
+                http=exc.http,
+                exit_code=4 if exc.http == 409 else 1,
+                extra={"preset_applied": False, **exc.extra},
+            ) from exc
+
     write_tuning_conf_atomic(tuning_path, plan["tuning_ini"])
     try:
         new_rev = config.write_engines(root, engines_map, expected_revision)
@@ -1480,9 +1499,8 @@ def switch_engine_preset(
     if start_now and mgr is not None:
         from . import engines as engine_mod
         try:
-            kind, _ = mgr.classify(engine_id, new_spec)
-            if kind == "owned":
-                lifecycle = mgr.restart(engine_id, new_spec)
+            if was_owned:
+                lifecycle = mgr.start(engine_id, new_spec)
             else:
                 lifecycle = mgr.switch(engine_id, engines_map)
             started = True
