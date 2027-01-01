@@ -94,6 +94,7 @@ from .cloud_handlers import (  # P0-3 T3：云端域搬移（mixin+符号回流�
 from . import cloud as cloud_mod
 from . import device as device_mod
 from . import egress_policy
+from . import network_handlers
 from . import oauth as oauth_mod
 from . import quota as quota_mod
 from . import pools as pools_mod
@@ -1051,6 +1052,13 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 可读——聚合面受限态不带组身份/金额/status，评审裁决 ③）
                 self._json(200, config.read_budgets(root),
                            headers={"Cache-Control": "no-store"})
+            elif path == "/admin/network":
+                # Phase 6 N4（T-30）：只读脱敏企业代理状态读面
+                if not self._guard_local():
+                    return
+                self._json(200, network_handlers.build_network_view(
+                    root, egress_env, cli_proxy_mode=cli_proxy_mode),
+                    headers={"Cache-Control": "no-store"})
             elif path == "/admin/pools/status":
                 # 块4 T3：全池双协议决策表（同一选择函数，R2；零副作用）
                 self._handle_pools_status()
@@ -1330,6 +1338,17 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # C3 · T-20（FR-20）：金额阈值 CAS 全量替换（可变现行配置，
                 # 评审 C3-C；threshold 变更即时生效下次聚合；提示不参与选路）
                 self._handle_put_budgets(body)
+            elif path == "/admin/network":
+                # Phase 6 N4（T-30）：企业代理配置 CAS 原子写入 + 凭据安全轮换
+                try:
+                    payload = json.loads(body) if body else None
+                except ValueError:
+                    payload = None
+                st, res = network_handlers.handle_put_network(
+                    root, egress_env, payload,
+                    admin_write_lock=_ADMIN_WRITE_LOCK,
+                    cli_proxy_mode=cli_proxy_mode)
+                self._json(st, res, headers={"Cache-Control": "no-store"})
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
@@ -1579,6 +1598,24 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._handle_import_preview(self._read_body())
             elif path == "/admin/import/apply":
                 self._handle_import_apply(self._read_body())
+            elif path == "/admin/network/preview":
+                # Phase 6 N4（T-30）：零网络零副作用出口决策预览
+                try:
+                    payload = json.loads(self._read_body())
+                except ValueError:
+                    payload = None
+                st, res = network_handlers.handle_preview_network(
+                    root, egress_env, payload, cli_proxy_mode=cli_proxy_mode)
+                self._json(st, res, headers={"Cache-Control": "no-store"})
+            elif path == "/admin/network/test":
+                # Phase 6 N4（T-30）：受控连接阶段诊断（已保存配置 + 确认 + 零模型生成）
+                try:
+                    payload = json.loads(self._read_body())
+                except ValueError:
+                    payload = None
+                st, res = network_handlers.handle_test_network(
+                    root, egress_env, payload, cli_proxy_mode=cli_proxy_mode)
+                self._json(st, res, headers={"Cache-Control": "no-store"})
             else:
                 self._json(404, {"error": "not_found", "path": path})
 

@@ -136,6 +136,14 @@
 |---|---|---|---|---|
 | `/admin/costs/budgets` | GET+PUT | PUT=_guard_local | GET 阈值配置全量读（revision + display_enabled + thresholds，no-store；threshold 唯一管理读门——聚合面受限态不带）；PUT CAS 全量替换（**可变现行配置**，评审 C3-C：不复用价目区间不可变机器，阈值变更即时生效下次聚合）——校验 fail-closed：threshold 字符串形 Decimal 有限非负（threshold=0 允许=恒 reached）、窗口白名单 {24h,7d,30d}、币种 ISO 大写三字母、(provider,currency,window) 重复拒；400 invalid_config / 409 revision_conflict（返回当前代） | `config.write_budgets` / `_handle_put_budgets`（config_handlers.py） |
 
+## /admin/network（Phase 6 N4/T-30 企业代理管理与诊断域，0.1.78）
+
+| 路径 | 方法 | 门 | 语义 | 实现锚点 |
+|---|---|---|---|---|
+| `/admin/network` | GET+PUT | _guard_local；no-store | GET 脱敏网络与代理状态读面（区分已保存配置与运行实例快照、覆盖来源、凭据已设状态与不可反查标识、`restart_required`、可用 CA 清单；绝不回显凭据明文）；PUT 锁内 CAS（`expected_revision`）原子写并切代，支持显式 `credential_action`（`keep`/`replace`/`clear`，拒绝脱敏占位符回写），失败保留旧代并回收暂存凭据（409 返回当前代、400 字段错误） | `network_handlers.handle_get_network` / `handle_put_network` |
+| `/admin/network/preview` | POST | _guard_local；no-store | 零网络、零状态写出口决策预览：仅接受本机已登记 `provider_id` 与可选受限候选配置，服务端核准目标并返回将用出口、来源、绕行/阻断原因与配置代（拒绝自由 URL） | `network_handlers.handle_preview_network` |
+| `/admin/network/test` | POST | _guard_local；no-store | 受控连接阶段测试：仅接受已保存 `provider_id`、`expected_revision`（过期 409）与显式确认，限时限频仅测连接阶段（直连 DNS/TCP/TLS 或代理可达+适用 CONNECT/目标 TLS，零模型生成、HTTP 正向仅连代理不报告模型可用），返回脱敏阶段枚举与耗时 | `network_handlers.handle_test_network` |
+
 ## 变更规程
 
 1. 新增/修改 AF 原生族端点 → **先改本文档对应族表**（含方法、门、一句语义、实现锚点）；

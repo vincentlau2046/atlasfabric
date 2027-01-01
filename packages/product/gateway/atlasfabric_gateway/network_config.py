@@ -381,6 +381,38 @@ def validate_network_payload(raw: Any) -> dict[str, Any]:
     }
 
 
+def parse_network_config_dict(raw: Any, *, exists: bool = True,
+                              root: Path | None = None) -> NetworkConfigSnapshot:
+    """将内存字典解析为不可变 NetworkConfigSnapshot（供预览与校验复用，零写盘）。"""
+    try:
+        norm = validate_network_payload(raw)
+    except NetworkConfigError as exc:
+        return NetworkConfigSnapshot(
+            valid=False, exists=exists, revision=0,
+            proxy_mode="invalid", http_proxy=None, https_proxy=None,
+            no_proxy=(), credential_ref=None, ca_bundle=None, providers=(),
+            error_code=exc.code, issues=tuple(exc.issues),
+        )
+    pr = norm["proxy"]
+    if pr["ca_bundle"] is not None and root is not None:
+        ok_ca, _, err_ca = resolve_ca_bundle_path(root, pr["ca_bundle"])
+        if not ok_ca:
+            return NetworkConfigSnapshot(
+                valid=False, exists=exists, revision=norm["revision"],
+                proxy_mode="invalid", http_proxy=None, https_proxy=None,
+                no_proxy=(), credential_ref=None, ca_bundle=pr["ca_bundle"], providers=(),
+                error_code=err_ca or "invalid_ca_bundle",
+                issues=(err_ca or "invalid_ca_bundle",),
+            )
+    provs = tuple(sorted((pid, prec["proxy_mode"]) for pid, prec in norm["providers"].items()))
+    return NetworkConfigSnapshot(
+        valid=True, exists=exists, revision=norm["revision"],
+        proxy_mode=pr["mode"], http_proxy=pr["http"], https_proxy=pr["https"],
+        no_proxy=tuple(pr["no_proxy"]), credential_ref=pr["credential_ref"],
+        ca_bundle=pr["ca_bundle"], providers=provs,
+    )
+
+
 def network_config_path(root: Path) -> Path:
     return Path(root) / "network.json"
 

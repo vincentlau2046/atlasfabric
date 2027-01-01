@@ -57,6 +57,19 @@ def redacted_export(root: Path) -> dict[str, Any]:
     for ref in _secrets_refs(root):
         value = config.read_secret(root, ref)
         out["secrets"][ref] = _digest(value) if value else ""
+    # Phase 6 N4（AC-30c）：S1 脱敏导出附带网络策略形状（绝不含代理凭据明文或原始私网秘密）
+    from . import network_config
+    ncfg = network_config.load_network_config(root)
+    if ncfg.exists:
+        out["network"] = {
+            "schema_version": 1,
+            "valid": ncfg.valid,
+            "mode": ncfg.proxy_mode,
+            "no_proxy_count": len(ncfg.no_proxy),
+            "ca_bundle": ncfg.ca_bundle,
+            "credential_set": bool(ncfg.credential_ref),
+            "providers": {k: {"proxy_mode": v} for k, v in ncfg.providers},
+        }
     return out
 
 
