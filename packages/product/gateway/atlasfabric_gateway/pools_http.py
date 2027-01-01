@@ -1335,6 +1335,7 @@ class PoolsHandlersMixin:
             # 云入口边缘 CDN 客户端签名封禁
             headers["User-Agent"] = CLOUD_USER_AGENT
         _pf_token = None
+        _eg_dec = None
         if c.get("kind") == "local" and eng_id is not None:
             # S9b-2：候选校验通过、即将实发才占额（被拒请求不占额
             # 不刷 idle 计时）；S9b-加4：draining 拒绝 = admitted=False
@@ -1346,9 +1347,9 @@ class PoolsHandlersMixin:
                                                error="local_not_ready",
                                                admitted=False)
         elif c.get("kind") in ("cloud", "profile"):
-            # Phase 6 N1（AC-27i）：池路外部候选外发前强制过 N1 出口保护，
-            # 未支持代理策略或损坏配置时零直连零代理，且 admitted=False 不计模型冷却。
-            ok_eg, err_eg, _eg_dec = egress_policy.n1_guard_decision(
+            # Phase 6 N2：池路外部候选按全局代理决策执行，损坏或未支持覆盖
+            # 返回 admitted=False 不计模型冷却、零直连零代理。
+            ok_eg, err_eg, _eg_dec = egress_policy.n2_guard_decision(
                 self.deps.root, self.deps.egress_env,
                 target_url=base_url,
                 provider_id=(c.get("provider") or c.get("profile")),
@@ -1362,18 +1363,34 @@ class PoolsHandlersMixin:
         try:
             resp = None  # S9b-加3：转发前初始化——异常退出可关已获取响应
             try:
-                # A-B2（块6 T9）：池路径剩余预算传导——pre-commit（connect/
-                # headers）超时 = 剩余预算（IF 终审 #7 同构，排队堆积防线；
-                # 块7 O1 S2：请求级 read 取 min(remaining,120)，connect/write
-                # 四段钳制见 proxy.forward）；committed 后独立 idle =
-                # max(remaining, LOCAL_STREAM_IDLE_TIMEOUT=300)（IF
-                # forwarder.py:184-239 #41/#42 同构），长推理静默不截断已提交流
-                resp = proxy.forward(
-                    base_url, upstream_path, upstream_body, headers,
-                    timeout=remaining,
-                    post_commit_idle=proxy.effective_post_commit_idle(remaining),
-                    client=self.server.http_client)
+                if _eg_dec is not None and _eg_dec.route == "proxy":
+                    resp = proxy.forward_with_egress(
+                        base_url, upstream_path, upstream_body, headers,
+                        decision=_eg_dec,
+                        registry=self.deps.egress_registry,
+                        timeout=remaining,
+                        post_commit_idle=proxy.effective_post_commit_idle(remaining),
+                    )
+                else:
+                    # A-B2（块6 T9）：池路径剩余预算传导——pre-commit（connect/
+                    # headers）超时 = 剩余预算（IF 终审 #7 同构，排队堆积防线；
+                    # 块7 O1 S2：请求级 read 取 min(remaining,120)，connect/write
+                    # 四段钳制见 proxy.forward）；committed 后独立 idle =
+                    # max(remaining, LOCAL_STREAM_IDLE_TIMEOUT=300)（IF
+                    # forwarder.py:184-239 #41/#42 同构），长推理静默不截断已提交流
+                    resp = proxy.forward(
+                        base_url, upstream_path, upstream_body, headers,
+                        timeout=remaining,
+                        post_commit_idle=proxy.effective_post_commit_idle(remaining),
+                        client=self.server.http_client)
             except proxy.UpstreamUnreachable as up:
+                if up.proxy_error:
+                    # Phase 6 N2：代理握手/连接失败不进入模型冷却（admitted=False）
+                    return pools_mod.AttemptResult(
+                        status=None,
+                        error=up.error_kind or "proxy_error",
+                        admitted=False,
+                    )
                 # S3：phase 透传（R-O1-3）——connect 类供熔断 streak 计数
                 return pools_mod.AttemptResult(status=None, error="unreachable",
                                                phase=up.phase)

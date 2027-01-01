@@ -304,6 +304,7 @@ class GatewayServer(ThreadingHTTPServer):
     idle_reaper = None  # EngineIdleReaper（S9：make_server 注入并启动）
     engine_health_monitor = None  # EngineHealthMonitor（S7：make_server 注入并启动）
     http_client = None  # 进程级上游 httpx.Client（make_server 注入，块7 O1 S2）
+    egress_registry = None  # Phase 6 N2：进程级出口传输注册表（代理+直连租约池）
 
     def server_close(self):
         if self.health is not None:
@@ -312,6 +313,9 @@ class GatewayServer(ThreadingHTTPServer):
             self.idle_reaper.stop()  # S9：到期归还线程随监听关闭
         if self.engine_health_monitor is not None:
             self.engine_health_monitor.stop()  # S7：健康采集线程随监听关闭
+        if self.egress_registry is not None:
+            self.egress_registry.close_all()
+            self.egress_registry = None
         if self.http_client is not None:
             # 块7 O1 S2（#92 §2.1.1）：上游连接池随监听释放（空闲连接关闭、
             # 归还面收口——进程退出/测试停启不留悬 socket）
@@ -389,6 +393,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     egress_env = (env_snapshot if env_snapshot is not None
                   else egress_policy.capture_env_snapshot())
     cli_proxy_mode = proxy_mode
+    egress_registry = proxy.EgressClientRegistry(root)
     # 0.1.8 ③：迁移前置备份（fail-closed）——旧 schema 库在打开迁移前先整代备份；
     # 备份失败即启动失败，绝不在无副本的情况下触发 schema 迁移。
     upgrade.ensure_backup(root)
@@ -436,7 +441,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     _oauth_ledger = quota_mod.AccountCooldownLedger()
     # 块10 O4 S4：余量视图聚合（第一层探针 + Codex 窗口 + S5 头捕获并位；
     # 60s TTL 视图缓存——_gpu_capability 同族观测热路径纪律）
-    _quota_store = quota_mod.QuotaStore(root, ledger=_oauth_ledger)
+    _quota_store = quota_mod.QuotaStore(
+        root, ledger=_oauth_ledger,
+        egress_env=egress_env, cli_proxy_mode=cli_proxy_mode)
     # S2（FR-25）：导入预览标识表——仅内存（重启失效），进程内单表随实例。
     _import_previews = ImportPreviewStore()
 
@@ -1547,8 +1554,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._handle_oauth_login(self._read_body())
             elif path == "/admin/quota/refresh":
                 # 块10 O4 S4：强制刷余量视图（绕过 60s TTL）
-                self._json(200, _quota_store.view(force=True),
-                           headers={"Cache-Control": "no-store"})
+                qview = _quota_store.view(force=True)
+                if qview.get("egress_blocked"):
+                    self._json(503, {"error": "egress_auxiliary_not_migrated_in_n2",
+                                     "purpose": "quota",
+                                     "blocked": qview["egress_blocked"]},
+                               headers={"Cache-Control": "no-store"})
+                else:
+                    self._json(200, qview,
+                               headers={"Cache-Control": "no-store"})
             elif path == "/admin/cloud/reload":
                 # 终审 I-E9：CloudReloadResponse = {status, providers: n, cloud_models: n}
                 _view = self._cloud_view()
@@ -2344,6 +2358,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             _oauth_switch = {"account_id":
                              oauth_account_id if cloud_route else None,
                              "switched": False}
+            _eg_dec = None
             if eng_id is not None:
                 # S9/S9b：直路引擎在途/活动记账——占额返回代际令牌；
                 # draining（S9b-3）→ 未就绪 503 改道；try/finally 恰一次释放
@@ -2357,9 +2372,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                          "detail": "引擎空闲归还在途（稍后重试）"})
                     return
             else:
-                # Phase 6 N1（AC-27i）：未支持代理传输或配置无效时阻止外发，
-                # 零直连、零代理；回环与默认 direct 零影响。
-                ok_eg, err_eg, _eg_dec = egress_policy.n1_guard_decision(
+                # Phase 6 N2：直路全局代理决策与保护（代理模式走 EgressClientRegistry，
+                # 配置无效或未支持的供应商覆盖返回 503，绝不静默直连）。
+                ok_eg, err_eg, _eg_dec = egress_policy.n2_guard_decision(
                     root, egress_env, target_url=base_url,
                     provider_id=(req_provider or target_id),
                     purpose="inference", cli_proxy_mode=cli_proxy_mode)
@@ -2368,10 +2383,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     self._record(req_route, model, target_id, 503, _ms(t0),
                                  len(body), 0, code_eg)
                     self._emit("routing", "warning", model, 503, code_eg,
-                               "出口代理策略受限或配置无效（N1 阶段拒绝隐式直连）",
+                               "出口代理策略受限或配置无效",
                                f"target={target_id} reason={code_eg}")
                     self._err_json(503, {"error": code_eg,
-                                         "detail": "egress policy blocked or unsupported in N1"})
+                                         "detail": "egress policy blocked"})
                     return
             try:
                 for attempt in range(attempts):
@@ -2382,7 +2397,15 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                         if deadline - time.monotonic() <= 0:
                             break  # 截止窗耗尽：不早打（二轮 M4 收场）
                     try:
-                        if cloud_route:
+                        if _eg_dec is not None and _eg_dec.route == "proxy":
+                            resp = proxy.forward_with_egress(
+                                base_url, upstream_path, upstream_body, headers,
+                                decision=_eg_dec,
+                                registry=egress_registry,
+                                timeout=_DIRECT_PRE_COMMIT_TIMEOUT_S,
+                                deadline=deadline if cloud_route else None,
+                            )
+                        elif cloud_route:
                             # 二轮 M3：pre-response I/O 全程 enforce 同一绝对截止线
                             #（forward 内 per-op 钳制 + 看门狗关连，迟到处期响应头
                             # 在切 idle 前拒绝）；流式独立 idle 仅在最终响应接受后
@@ -2888,7 +2911,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
         _domain_revision=_domain_revision, _gpu_capability=_gpu_capability,
         _ADMIN_WRITE_LOCK=_ADMIN_WRITE_LOCK,
         _POOL_COOLDOWNS=_POOL_COOLDOWNS, _ms=_ms,
-        egress_env=egress_env, cli_proxy_mode=cli_proxy_mode)
+        egress_env=egress_env, cli_proxy_mode=cli_proxy_mode,
+        egress_registry=egress_registry)
     cloud_rt = CloudRuntimeState(_cloud_candidates=_cloud_candidates,
                                  _cloud_last_discovery=_cloud_last_discovery)
     Handler.deps = deps
@@ -2916,6 +2940,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     srv.anomalies = anomalies  # ③-3：异常缓冲（测试与诊断入口）
     srv.egress_env = egress_env
     srv.cli_proxy_mode = cli_proxy_mode
+    srv.egress_registry = egress_registry
     # 块7 O1 S2（#92 §2.1.1）：进程级上游 httpx.Client——连接池
     # Limits(100/20/30s expiry)、follow_redirects=False、trust_env=False；
     # 直路与池路径全部 proxy.forward 调用点共用同一传输，server_close 释放。

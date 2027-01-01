@@ -438,13 +438,46 @@ def n1_guard_decision(root: Path, env: EnvSnapshot, *,
     return True, None, dec
 
 
+def n2_guard_decision(root: Path, env: EnvSnapshot, *,
+                      target_url: str,
+                      provider_id: str | None = None,
+                      purpose: str = "inference",
+                      cli_proxy_mode: str | None = None) -> tuple[bool, str | None, EgressDecision]:
+    """Phase 6 N2（AC-28e）出口决策与最低保护：
+      - 推理（直路/池路）启用全局代理（direct / manual / environment 全部生效）；
+      - 供应商独立覆盖（与全局模式不同）归 N3，N2 显式拒绝且绝不降级为全局策略；
+      - 尚未迁移的远端辅助入口（cloud_discover / cloud_probe / oauth / quota）
+        在代理生效时显式阻止（零直连、不污染模型冷却，N3 逐项接通）。
+    """
+    cfg = network_config.load_network_config(root)
+    dec = decide_egress(
+        cfg, env, target_url=target_url,
+        provider_id=provider_id, purpose=purpose,
+        cli_proxy_mode=cli_proxy_mode, root=root,
+    )
+    if dec.route == "blocked":
+        return False, dec.reason, dec
+    if dec.mode_source == "provider_override":
+        global_dec = decide_egress(
+            cfg, env, target_url=target_url,
+            provider_id=None, purpose=purpose,
+            cli_proxy_mode=cli_proxy_mode, root=root,
+        )
+        if dec.mode != global_dec.mode:
+            return False, "provider_override_not_supported_in_n2", dec
+    if purpose in ("cloud_probe", "cloud_discover", "oauth", "quota") and dec.route == "proxy":
+        return False, "egress_auxiliary_not_migrated_in_n2", dec
+    return True, None, dec
+
+
 def network_diagnostics_summary(root: Path, env: EnvSnapshot, *,
                                 cli_proxy_mode: str | None = None) -> dict:
-    """N1 只读内部诊断摘要（禁止宣称代理已启用——N1 仅执行策略决策与未支持保护）。"""
+    """N2 只读内部诊断摘要（准确区分当前生效阶段与代理传输能力）。"""
     cfg = network_config.load_network_config(root)
+    eff_mode = cli_proxy_mode or env.get("ATLASFABRIC_PROXY_MODE") or cfg.proxy_mode
     return {
-        "egress_stage": "n1_policy_only",
-        "proxy_transport_enabled": False,
+        "egress_stage": "n2_global_proxy",
+        "proxy_transport_enabled": bool(cfg.valid and eff_mode in ("manual", "environment")),
         "config_exists": cfg.exists,
         "config_valid": cfg.valid,
         "revision": cfg.revision,

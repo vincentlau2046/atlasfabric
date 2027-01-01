@@ -359,7 +359,13 @@ class EgressPolicyN1GatewayGuardTest(unittest.TestCase):
             }
         })
 
-        # 1) External inference request MUST be blocked with 503 policy_not_supported, zero network
+        # 1) Provider override differing from global policy MUST be blocked in N2, zero network
+        (self.fx.root / "network.json").write_text(json.dumps({
+            "schema_version": 1,
+            "revision": 1,
+            "proxy": {"mode": "direct", "https": "http://proxy.example.test:8080"},
+            "providers": {"ext1": {"proxy_mode": "manual"}},
+        }), encoding="utf-8")
         with mock.patch("atlasfabric_gateway.proxy.forward", side_effect=AssertionError("MUST NOT forward")):
             c_inf, b_inf = _http_call(
                 f"{self.base}/v1/chat/completions", "POST",
@@ -367,7 +373,7 @@ class EgressPolicyN1GatewayGuardTest(unittest.TestCase):
                 self.auth,
             )
         self.assertEqual(c_inf, 503, b_inf)
-        self.assertEqual(b_inf.get("error"), "policy_not_supported", b_inf)
+        self.assertEqual(b_inf.get("error"), "provider_override_not_supported_in_n2", b_inf)
         self.assertEqual(hits["direct"], 0)
         self.assertEqual(hits["proxy"], 0)
 
@@ -390,12 +396,12 @@ class EgressPolicyN1GatewayGuardTest(unittest.TestCase):
         c_h2, _ = _http_call(f"{self.base}/healthz")
         self.assertEqual(c_h2, 200)
 
-        # 4) Pool-path AC-27i: external pool candidate blocked with zero network & zero model cooldown
+        # 4) Pool-path unsupported provider override blocked with zero network & zero model cooldown
         (self.fx.root / "network.json").write_text(json.dumps({
             "schema_version": 1,
             "revision": 2,
-            "proxy": {"mode": "manual", "https": "http://proxy.example.test:8080"},
-            "providers": {},
+            "proxy": {"mode": "direct"},
+            "providers": {"ext1": {"proxy_mode": "manual"}},
         }), encoding="utf-8")
         c_pput, b_pput = _http_call(f"{self.base}/admin/pools", "PUT", {
             "expected_revision": 0,
@@ -419,11 +425,10 @@ class EgressPolicyN1GatewayGuardTest(unittest.TestCase):
             )
         self.assertEqual(c_pinf, 503, b_pinf)
 
-        # 5) N1 internal diagnostics summary NEVER claims proxy is enabled; CAS write works
+        # 5) N2 internal diagnostics summary reports n2_global_proxy; CAS write works
         from atlasfabric_gateway import config as config_mod, egress_policy, network_config
         diag = egress_policy.network_diagnostics_summary(self.fx.root, self.fx.server.egress_env)
-        self.assertFalse(diag["proxy_transport_enabled"])
-        self.assertEqual(diag["egress_stage"], "n1_policy_only")
+        self.assertEqual(diag["egress_stage"], "n2_global_proxy")
         new_rev = network_config.write_network_config(
             self.fx.root,
             {"proxy": {"mode": "direct"}, "providers": {}},

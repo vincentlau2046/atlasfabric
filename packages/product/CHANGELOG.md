@@ -2,6 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.76（2027-01-01）（Phase 6 N2：HTTP/HTTPS CONNECT 代理传输、全局租约池与未迁辅助保护）
+
+- `proxy.py` 新增 `_UpstreamTransport` 双模工厂（直连 `ConnectionPool` / 代理 `HTTPProxy`）、`ClientLease` 与进程级 `EgressClientRegistry`（全局并发预算共享、脱敏哈希池键、切代排空、`server_close` 清理）、逐跳头与代理认证隔离、企业 CA 目标上下文加载、脱敏代理错误分类与跨线程 keepalive 看门狗防误杀重绑。
+- `server.py`、`pools_http.py` 接入全局代理传输（直路/池路 HTTP 正向 + HTTPS CONNECT + SSE 生效，代理失败绝不静默降级直连、不污染模型冷却）；`cloud_handlers.py` 与 `quota.py` 对未迁辅助远端入口（`discover`/`probe`/`oauth`/`quota`）及供应商独立覆盖落实 N2 最低保护（AC-28e，零直连）。
+- 新增 `tests/test_proxy_egress_n2.py` 覆盖真实 HTTP 正向 / HTTPS CONNECT / OpenSSL 企业 CA / SSE / 预算排空 / 跨线程 keepalive 看门狗防误杀 / 全网关集成（AC-28a–f）。
+
 ## 0.1.75（2027-01-01）（Phase 6 N1：企业代理配置校验、纯出口决策与未支持策略保护）
 
 - 新增 `network_config.py`（`<root>/network.json` schema v1 严格校验、PEM CA 路径校验、单端点凭据绑定约束与 CAS 原子写原语）与 `egress_policy.py`（启动环境快照、零 DNS/零网络五步决策引擎及内部只读诊断摘要，明确标注 N1 仅策略决策）。
