@@ -2,6 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.78（2027-01-01）（Phase 6 N4：企业代理管理面、CLI 只读诊断、S1 导出脱敏与控制台配置卡）
+
+- 新增 `network_handlers.py` 与原生受保护管理端点 `GET/PUT /admin/network`（CAS 409 冲突保护、`keep`/`replace`/`clear` 凭据显式轮换、拒绝掩码覆盖、受控 PEM CA 上传、独立 `*` 绕行显式确认）、零网络 `POST /admin/network/preview` 与确认门限流 `POST /admin/network/test`（零模型生成），并同步登载至 `af-native-api-contract.md` 与 `test_af_native_contract.py`。
+- `config_diff.py` S1 `redacted_export` 新增脱敏 `network` 段；启动器透传 `--proxy-mode`，`atlasfabric doctor` 新增只读 `network` 诊断（严格分离当前 shell 环境、已保存配置与运行实例快照，无凭据泄漏）。
+- 控制台设置页新增 `NetworkProxyCard`（`api/network.ts`），配套单测（`NetworkProxyCard.test.tsx`）、网关集成测（`tests/test_network_admin_n4.py`）与 AC-30c 8 矩阵 Playwright E2E（`e2e/network-proxy.spec.ts`），收口 Phase 6 N1–N4。
+
 ## 0.1.77（2027-01-01）（Phase 6 N3：供应商独立代理覆盖、全辅助出口迁移与精准故障归属）
 
 - 开放按供应商独立 `proxy_mode` 覆盖（`inherit`/`direct`/`environment`/`manual`），单次池请求锁定同一网络配置代并按候选重算出口；`proxy.py` 新增 `request_with_egress` 与基于 `httpcore` 公开 `trace` 扩展的结构化阶段归属（`proxy_connect`/`proxy_auth`/`proxy_denied`/`proxy_handshake`/`target_tls`/`upstream`/`ambiguous`/`stream_broken`）。
