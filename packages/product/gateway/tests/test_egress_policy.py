@@ -359,11 +359,11 @@ class EgressPolicyN1GatewayGuardTest(unittest.TestCase):
             }
         })
 
-        # 1) Provider override differing from global policy MUST be blocked in N2, zero network
+        # 1) Missing proxy endpoint (blocked policy) MUST block external inference with zero outbound
         (self.fx.root / "network.json").write_text(json.dumps({
             "schema_version": 1,
             "revision": 1,
-            "proxy": {"mode": "direct", "https": "http://proxy.example.test:8080"},
+            "proxy": {"mode": "direct"},
             "providers": {"ext1": {"proxy_mode": "manual"}},
         }), encoding="utf-8")
         with mock.patch("atlasfabric_gateway.proxy.forward", side_effect=AssertionError("MUST NOT forward")):
@@ -373,7 +373,7 @@ class EgressPolicyN1GatewayGuardTest(unittest.TestCase):
                 self.auth,
             )
         self.assertEqual(c_inf, 503, b_inf)
-        self.assertEqual(b_inf.get("error"), "provider_override_not_supported_in_n2", b_inf)
+        self.assertEqual(b_inf.get("error"), "proxy_missing", b_inf)
         self.assertEqual(hits["direct"], 0)
         self.assertEqual(hits["proxy"], 0)
 
@@ -425,10 +425,12 @@ class EgressPolicyN1GatewayGuardTest(unittest.TestCase):
             )
         self.assertEqual(c_pinf, 503, b_pinf)
 
-        # 5) N2 internal diagnostics summary reports n2_global_proxy; CAS write works
+        # 5) N3 internal diagnostics summary reports n3_full_egress; CAS write works
         from atlasfabric_gateway import config as config_mod, egress_policy, network_config
         diag = egress_policy.network_diagnostics_summary(self.fx.root, self.fx.server.egress_env)
-        self.assertEqual(diag["egress_stage"], "n2_global_proxy")
+        self.assertEqual(diag["egress_stage"], "n3_full_egress")
+        self.assertTrue(diag["provider_overrides_enabled"])
+        self.assertTrue(diag["auxiliary_migrated"])
         new_rev = network_config.write_network_config(
             self.fx.root,
             {"proxy": {"mode": "direct"}, "providers": {}},

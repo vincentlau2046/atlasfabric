@@ -408,7 +408,9 @@ def _probe_grade(status: str) -> str:
 
 def probe(url: str, api_key: str, protocol: str, probe_model: str | None,
           timeout: float = 30.0,
-          anthropic_auth: str | None = None) -> dict[str, Any]:
+          anthropic_auth: str | None = None,
+          *,
+          egress_request=None) -> dict[str, Any]:
     """对 base 探测：列模型 + 1-token 补全。pass = ok|ok_no_listing|rate_limited（IF 词族）。
     probe_model=None → listing-only（onboarding 连通性：列模型 200 即通过，不猜补全）。
     0.1.29（#128 评审 F07/F10/④）：签名去硬编码默认（取值链单写口在 server 侧
@@ -416,9 +418,27 @@ def probe(url: str, api_key: str, protocol: str, probe_model: str | None,
     `grade`（available/limited/auth_failed/unavailable/unverified_inference/error）；
     列模型 URL 按协议适配（anthropic 裸 base → /v1/models，尾 /v1 与 openai 不变）。
     Q03 #21：anthropic 面鉴权头经 apply_upstream_auth 单写口（anthropic_auth
-    缺省 x-api-key=现行为；bearer=#21 形）——探测⇔路由一致（D4）。"""
+    缺省 x-api-key=现行为；bearer=#21 形）——探测⇔路由一致（D4）。
+    Phase 6 N3：支持 egress_request(method, url, headers, content, timeout) ->
+    (status, body_bytes) 注入受控出口传输；缺省回落明确禁环境代理的 opener。"""
     import urllib.error as _ue
     import urllib.request as _ur
+
+    class _NoRedir(_ur.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    def _do_req(method: str, target: str, hdrs: dict[str, str],
+                content: bytes | None) -> tuple[int, bytes]:
+        if egress_request is not None:
+            return egress_request(method, target, hdrs, content, timeout)
+        req = _ur.Request(target, data=content, headers=hdrs, method=method)
+        opener = _ur.build_opener(_ur.ProxyHandler({}), _NoRedir())
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                return int(r.status), r.read(1024 * 1024)
+        except _ue.HTTPError as he:
+            return int(he.code), he.read(65536)
 
     base = (url or "").rstrip("/")
     reason = probe_target_reject_reason(base)
@@ -436,34 +456,34 @@ def probe(url: str, api_key: str, protocol: str, probe_model: str | None,
     listing_ok = False
     listing_path = upstream_face_path(base, "/models")
     try:
-        req = _ur.Request(listing_path, headers=headers)
-        with _ur.urlopen(req, timeout=timeout) as r:
-            if r.status == 200:
-                listing_ok = True
-                try:
-                    listed = len(json.loads(r.read()).get("data") or [])
-                except Exception:
-                    listed = 0
+        st_code, raw_body = _do_req("GET", listing_path, headers, None)
         stages["listing"] = {"path": listing_path[len(base):], "protocol": protocol,
-                             "http_status": 200, "auth": auth_masked}
-    except _ue.HTTPError as e:
-        stages["listing"] = {"path": listing_path[len(base):], "protocol": protocol,
-                             "http_status": e.code, "auth": auth_masked}
-        if e.code in (401, 403):
-            return {"status": "auth_failed", "pass": False, "http_status": e.code,
+                             "http_status": st_code, "auth": auth_masked}
+        if st_code == 200:
+            listing_ok = True
+            try:
+                listed = len(json.loads(raw_body).get("data") or [])
+            except Exception:
+                listed = 0
+        elif st_code in (401, 403):
+            return {"status": "auth_failed", "pass": False, "http_status": st_code,
                     "message": "鉴权失败（检查 key）", "stages": stages,
                     "grade": "auth_failed"}
-        if e.code == 429:
-            return {"status": "rate_limited", "pass": True, "http_status": e.code,
+        elif st_code == 429:
+            return {"status": "rate_limited", "pass": True, "http_status": st_code,
                     "message": "限流（key 有效性的旁证）", "stages": stages,
                     "grade": "limited"}
-        if e.code == 404:
+        elif st_code == 404:
             listing_ok = False  # 无列模型端点：靠补全探测
-        # 其余按补全结果判
     except Exception as e:
+        err_kind = getattr(e, "error_kind", None)
         stages["listing"] = {"path": listing_path[len(base):], "protocol": protocol,
                              "http_status": None, "auth": auth_masked,
-                             "error": str(e)}
+                             "error": err_kind or str(e)}
+        if getattr(e, "proxy_error", False):
+            return {"status": "error", "pass": False,
+                    "message": err_kind or "proxy_error",
+                    "stages": stages, "grade": "unavailable"}
         # 列表失败不终判：仍试补全（ok_no_listing 语义）
     if probe_model is None:
         # listing-only（终审 I-E6）：onboarding 连通性以列模型为准，不猜补全模型
@@ -482,37 +502,38 @@ def probe(url: str, api_key: str, protocol: str, probe_model: str | None,
         "model": probe_model, "max_tokens": 1,
         "messages": [{"role": "user", "content": "ping"}]}
     try:
-        req = _ur.Request(probe_url, data=json.dumps(body).encode(), headers=headers)
-        with _ur.urlopen(req, timeout=timeout) as r:
+        st_code, _ = _do_req("POST", probe_url, headers, json.dumps(body).encode())
+        stages["completion"] = {"path": probe_url[len(base):], "protocol": protocol,
+                                "http_status": st_code, "auth": auth_masked,
+                                "model": probe_model}
+        if 200 <= st_code < 300:
             status = "ok" if listing_ok or listed else "ok_no_listing"
-            stages["completion"] = {"path": probe_url[len(base):], "protocol": protocol,
-                                    "http_status": r.status, "auth": auth_masked,
-                                    "model": probe_model}
-            return {"status": status, "pass": True, "http_status": r.status,
+            return {"status": status, "pass": True, "http_status": st_code,
                     "model_count": listed, "message": "探测通过",
                     "stages": stages, "grade": "available"}
-    except _ue.HTTPError as e:
-        stages["completion"] = {"path": probe_url[len(base):], "protocol": protocol,
-                                "http_status": e.code, "auth": auth_masked,
-                                "model": probe_model}
-        if e.code in (401, 403):
-            return {"status": "auth_failed", "pass": False, "http_status": e.code,
+        if st_code in (401, 403):
+            return {"status": "auth_failed", "pass": False, "http_status": st_code,
                     "message": "鉴权失败（检查 key）", "stages": stages,
                     "grade": "auth_failed"}
-        if e.code == 429:
-            return {"status": "rate_limited", "pass": True, "http_status": e.code,
+        if st_code == 429:
+            return {"status": "rate_limited", "pass": True, "http_status": st_code,
                     "message": "限流（key 有效性的旁证）", "stages": stages,
                     "grade": "limited"}
-        if e.code == 404:
-            return {"status": "model_unavailable", "pass": False, "http_status": e.code,
+        if st_code == 404:
+            return {"status": "model_unavailable", "pass": False, "http_status": st_code,
                     "message": f"探测模型不可用（{probe_model}）", "stages": stages,
                     "grade": "unavailable"}
-        return {"status": "error", "pass": False, "http_status": e.code,
-                "message": f"上游返回 {e.code}", "stages": stages, "grade": "error"}
+        return {"status": "error", "pass": False, "http_status": st_code,
+                "message": f"上游返回 {st_code}", "stages": stages, "grade": "error"}
     except Exception as e:
+        err_kind = getattr(e, "error_kind", None)
         stages["completion"] = {"path": probe_url[len(base):], "protocol": protocol,
                                 "http_status": None, "auth": auth_masked,
-                                "model": probe_model, "error": str(e)}
+                                "model": probe_model, "error": err_kind or str(e)}
+        if getattr(e, "proxy_error", False):
+            return {"status": "error", "pass": False,
+                    "message": err_kind or "proxy_error",
+                    "stages": stages, "grade": "unavailable"}
         return {"status": "error", "pass": False, "message": f"上游不可达：{e}",
                 "stages": stages, "grade": "error"}
 

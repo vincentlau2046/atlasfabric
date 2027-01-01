@@ -15,6 +15,7 @@
 #   冷却为本注入层内部账本，对池透明）。
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -308,7 +309,8 @@ def probe_provider_quota(spec: dict[str, Any], base_url: str,
 
 def fetch_codex_window(root: Path, account_id: str, *,
                        endpoints: dict[str, str] | None = None,
-                       get_json=None, skew_s: int = 120) -> dict[str, Any] | None:
+                       get_json=None, post_form=None,
+                       skew_s: int = 120) -> dict[str, Any] | None:
     """Codex OAuth 账号原生 5h/周配额窗口查询（S4）。
 
     先经 S1 单飞刷新取有效 access_token（距过期 < skew 刷新，F-O4-1 语义
@@ -319,7 +321,8 @@ def fetch_codex_window(root: Path, account_id: str, *,
     try:
         rec = oauth_mod.refresh_if_needed(
             root, account_id, skew_s=skew_s,
-            refresher=oauth_mod.codex_refresh_refresher(endpoints=endpoints))
+            refresher=oauth_mod.codex_refresh_refresher(
+                endpoints=endpoints, post_form=post_form))
         ep = oauth_mod.endpoints_with(endpoints)
         status, body = get(ep["quota_window"],
                            {"Authorization":
@@ -401,6 +404,7 @@ class QuotaStore:
                  ledger: AccountCooldownLedger | None = None,
                  endpoints: dict[str, str] | None = None,
                  egress_env=None,
+                 egress_registry=None,
                  cli_proxy_mode: str | None = None):
         self.root = Path(root)
         self.ttl_s = float(ttl_s)
@@ -408,6 +412,7 @@ class QuotaStore:
         self.ledger = ledger if ledger is not None else AccountCooldownLedger()
         self._endpoints = endpoints  # None = oauth 端点常量（测试注入 fake）
         self._egress_env = egress_env
+        self._egress_registry = egress_registry
         self._cli_proxy_mode = cli_proxy_mode
         self.headers = QuotaHeaderStore()  # S5 头捕获账（server 同锁视图）
         self._cache = QuotaCache(ttl_s=self.ttl_s, clock=self._clock)
@@ -461,19 +466,41 @@ class QuotaStore:
                 out[acct["account_id"]] = hint
         return out
 
-    def _egress_guard(self, target_url: str, provider_id: str | None) -> tuple[bool, str | None]:
-        if self._egress_env is None:
-            return True, None
-        from . import egress_policy
-        ok_eg, err_eg, _ = egress_policy.n2_guard_decision(
-            self.root, self._egress_env,
-            target_url=target_url, provider_id=provider_id,
-            purpose="quota", cli_proxy_mode=self._cli_proxy_mode)
-        return ok_eg, err_eg
+    def _make_get_json(self, provider_id: str | None):
+        """Phase 6 N3：配额探针与 Codex 窗口经统一出口策略 + EgressClientRegistry 发起。"""
+        if self._egress_env is None or self._egress_registry is None:
+            return None
+        from . import egress_policy, proxy as proxy_mod
+
+        def _get(url: str, headers: dict[str, str], *, timeout: float = 10.0) -> tuple[int, Any]:
+            ok_eg, err_eg, dec = egress_policy.n3_guard_decision(
+                self.root, self._egress_env,
+                target_url=url, provider_id=provider_id,
+                purpose="quota", cli_proxy_mode=self._cli_proxy_mode)
+            if not ok_eg:
+                raise oauth_mod.OAuthTransportError(
+                    f"quota 出口策略阻断（{err_eg or 'blocked'}）")
+            try:
+                status, raw, _ = proxy_mod.request_with_egress(
+                    "GET", url, headers=headers, decision=dec,
+                    registry=self._egress_registry, timeout=timeout,
+                    max_bytes=512 * 1024)
+            except Exception as exc:  # noqa: BLE001 — 脱敏收口
+                kind = getattr(exc, "error_kind", None) or type(exc).__name__
+                raise oauth_mod.OAuthTransportError(
+                    f"探针端点传输失败（{kind}）") from exc
+            try:
+                body = json.loads(raw.decode("utf-8", "replace"))
+                if not isinstance(body, dict):
+                    body = None
+            except Exception:
+                body = None
+            return int(status), body
+
+        return _get
 
     def _build(self) -> dict[str, Any]:
         providers_out: dict[str, Any] = {}
-        egress_blocked: list[dict[str, str]] = []
         # 1) preset 探针（cloud_presets.json 可选 quota_probe；override 链既有）
         try:
             presets = cloud_mod.load_presets(self.root)
@@ -500,19 +527,14 @@ class QuotaStore:
                 if spec is not None:
                     base = rec.get("openai_base") or ""
                     if base:
-                        ok_eg, err_eg = self._egress_guard(base, name)
-                        if not ok_eg:
-                            egress_blocked.append({
-                                "provider": name,
-                                "reason": err_eg or "egress_auxiliary_not_migrated_in_n2",
-                            })
-                        else:
-                            credential = ""
-                            env = rec.get("key_env_var") or ""
-                            if env:
-                                credential = (cloud_mod.secrets_get(self.root, env)
-                                              or os.environ.get(env) or "")
-                            probe = probe_provider_quota(spec, base, credential)
+                        credential = ""
+                        env = rec.get("key_env_var") or ""
+                        if env:
+                            credential = (cloud_mod.secrets_get(self.root, env)
+                                          or os.environ.get(env) or "")
+                        probe = probe_provider_quota(
+                            spec, base, credential,
+                            get_json=self._make_get_json(name))
             providers_out[name] = {"preset_id": preset_id, "probe": probe,
                                    "accounts": []}
         # 2) OAuth 账号原生窗口（Codex）并入（账号 provider 维度）
@@ -525,47 +547,36 @@ class QuotaStore:
             entry = providers_out.setdefault(
                 provider, {"preset_id": None, "probe": None, "accounts": []})
             window: dict[str, Any] | None = None
-            # S7 实锚（e2e 步 35f）：过期但可刷新（has_refresh）账号的视图
-            # 构建即复活路径——fetch_codex_window 先单飞刷新（成功清 expired
-            # 落档）再取窗口；刷新终态拒绝则维持 expired、窗口 None（不误
-            # 报）。视图/刷新面付这一次刷新往返（60s TTL + admin 频度），
-            # 热路径选号器零网络纪律不变（选号仍跳过 expired——复活由本面
-            # 完成后下一轮选号自然恢复候选）。
             if provider == oauth_mod.CODEX_PROVIDER \
                     and (not s.get("expired") or s.get("has_refresh")):
-                try:
-                    ep = oauth_mod.endpoints_with(self._endpoints)
-                    qw_url = ep["quota_window"]
-                except Exception:
-                    qw_url = ""
-                ok_eg, err_eg = (self._egress_guard(qw_url, provider)
-                                 if qw_url else (True, None))
-                if not ok_eg:
-                    egress_blocked.append({
-                        "provider": provider,
-                        "reason": err_eg or "egress_auxiliary_not_migrated_in_n2",
-                    })
-                else:
-                    window = fetch_codex_window(self.root, s.get("account_id"),
-                                                endpoints=self._endpoints)
-                    if s.get("expired"):
-                        fresh = oauth_mod.account_status(
-                            self.root, s.get("account_id") or "")
-                        if fresh is not None:
-                            s = fresh  # 复活/失败后的最新掩码态，不回显旧快照
+                post_fn = (
+                    oauth_mod.make_egress_post_form(
+                        self.root, self._egress_env, self._egress_registry,
+                        provider_id=provider,
+                        cli_proxy_mode=self._cli_proxy_mode)
+                    if (self._egress_env is not None and self._egress_registry is not None)
+                    else None
+                )
+                window = fetch_codex_window(
+                    self.root, s.get("account_id"),
+                    endpoints=self._endpoints,
+                    get_json=self._make_get_json(provider),
+                    post_form=post_fn)
+                if s.get("expired"):
+                    fresh = oauth_mod.account_status(
+                        self.root, s.get("account_id") or "")
+                    if fresh is not None:
+                        s = fresh  # 复活/失败后的最新掩码态，不回显旧快照
             entry["accounts"].append({
                 "account_id": s.get("account_id"),
                 "expired": bool(s.get("expired")),
                 "window": window,
             })
-        out_view: dict[str, Any] = {
+        return {
             "generated_at": _now_iso(),
             "window_ttl_s": self.ttl_s,
             "providers": providers_out,
         }
-        if egress_blocked:
-            out_view["egress_blocked"] = egress_blocked
-        return out_view
 
 
 def _now_iso() -> str:

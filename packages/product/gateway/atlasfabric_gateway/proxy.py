@@ -37,12 +37,18 @@ class UpstreamUnreachable(Exception):
     def __init__(self, detail: str, *, phase: str = "connect",
                  timed_out: bool = False,
                  proxy_error: bool = False,
-                 error_kind: str | None = None):
+                 error_kind: str | None = None,
+                 egress_stage: str | None = None,
+                 proxy_scope: str | None = None,
+                 proxy_id: str | None = None):
         super().__init__(detail)
         self.phase = phase
         self.timed_out = timed_out
         self.proxy_error = proxy_error
         self.error_kind = error_kind
+        self.egress_stage = egress_stage or error_kind
+        self.proxy_scope = proxy_scope
+        self.proxy_id = proxy_id
 
     @property
     def retryable(self) -> bool:
@@ -661,11 +667,13 @@ def _is_loopback_host(name: str | None) -> bool:
 class UpstreamResponse:
     def __init__(self, response: httpx.Response,
                  request: httpx.Request | None = None,
-                 lease: ClientLease | None = None):
+                 lease: ClientLease | None = None,
+                 egress_stage: str = "upstream"):
         self._resp = response
         self._request = request
         self._conn = response.stream  # 连接侧句柄（httpx 绑定流）
         self._lease = lease
+        self.egress_stage = egress_stage
 
     @property
     def status(self) -> int:
@@ -743,6 +751,94 @@ class UpstreamResponse:
             self._close_stream_quietly()
 
 
+def _has_ssl_cause(exc: BaseException) -> bool:
+    cur: BaseException | None = exc
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, ssl.SSLError):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _make_proxy_trace(scheme: str):
+    """基于 httpcore 公开 trace 扩展收集结构化阶段证据（严禁靠异常文本猜测 407）。"""
+    state: dict[str, object] = {
+        "in_start_tls": False,
+        "tls_done": False,
+        "connect_status": None,
+    }
+
+    def _trace(event_name: str, info: dict) -> None:
+        if event_name.endswith(".start_tls.started"):
+            state["in_start_tls"] = True
+        elif event_name.endswith(".start_tls.complete"):
+            state["in_start_tls"] = False
+            state["tls_done"] = True
+        elif (scheme == "https"
+              and not state["tls_done"]
+              and event_name.endswith(".receive_response_headers.complete")):
+            rv = info.get("return_value")
+            if isinstance(rv, tuple) and len(rv) >= 2 and isinstance(rv[1], int):
+                state["connect_status"] = rv[1]
+
+    return state, _trace
+
+
+def _classify_proxy_exception(exc: BaseException, *,
+                              via_proxy: bool,
+                              scheme: str,
+                              trace_state: dict[str, object],
+                              proxy_id: str | None) -> UpstreamUnreachable:
+    """N3 精确阶段归属（AC-29a/b/e）：
+      - CONNECT 状态来自结构化 trace（仅 407→proxy_auth / 403→proxy_denied[target]），
+        缺失或无可靠状态时一律回退通用 proxy_handshake（禁靠不稳定字符串推测）；
+      - 已建立隧道后的 start_tls 阶段或 ssl.SSLError → target_tls（target 作用域）；
+      - 代理 TCP 连接失败 → proxy_connect（proxy 作用域）。
+    """
+    if isinstance(exc, (httpcore.ProxyError, httpx.ProxyError)):
+        cstatus = trace_state.get("connect_status")
+        if cstatus == 407:
+            return UpstreamUnreachable(
+                "proxy_auth_required",
+                phase="connect", timed_out=False, proxy_error=True,
+                error_kind="proxy_auth", egress_stage="proxy_auth",
+                proxy_scope="proxy", proxy_id=proxy_id,
+            )
+        if cstatus == 403:
+            return UpstreamUnreachable(
+                "proxy_denied",
+                phase="connect", timed_out=False, proxy_error=True,
+                error_kind="proxy_denied", egress_stage="proxy_denied",
+                proxy_scope="target", proxy_id=proxy_id,
+            )
+        return UpstreamUnreachable(
+            "proxy_handshake_failed",
+            phase="connect", timed_out=False, proxy_error=True,
+            error_kind="proxy_handshake", egress_stage="proxy_handshake",
+            proxy_scope="proxy", proxy_id=proxy_id,
+        )
+    phase, timed_out = _classify_transport_error(exc)
+    if via_proxy and scheme == "https" and (trace_state.get("in_start_tls") or _has_ssl_cause(exc)):
+        return UpstreamUnreachable(
+            "target_tls_failed",
+            phase="connect", timed_out=timed_out, proxy_error=True,
+            error_kind="target_tls", egress_stage="target_tls",
+            proxy_scope="target", proxy_id=proxy_id,
+        )
+    is_pxy_err = via_proxy and phase == "connect"
+    detail = ("proxy_connect_failed" if is_pxy_err else str(exc))
+    return UpstreamUnreachable(
+        detail, phase=phase, timed_out=timed_out,
+        proxy_error=is_pxy_err,
+        error_kind=("proxy_connect" if is_pxy_err else None),
+        egress_stage=("proxy_connect" if is_pxy_err else None),
+        proxy_scope=("proxy" if is_pxy_err else None),
+        proxy_id=(proxy_id if is_pxy_err else None),
+    )
+
+
 def forward(base_url: str, path: str, body: bytes, headers: dict[str, str],
             timeout: float = 610.0,
             post_commit_idle: float | None = None,
@@ -750,7 +846,8 @@ def forward(base_url: str, path: str, body: bytes, headers: dict[str, str],
             client: httpx.Client | None = None,
             *,
             _lease: ClientLease | None = None,
-            _via_proxy: bool = False) -> UpstreamResponse:
+            _via_proxy: bool = False,
+            _proxy_id: str | None = None) -> UpstreamResponse:
     """POST body → 上游，返回未读流式响应（headers 已到 = committed 界面）。
 
     两段 read 语义（A-B2/R-O1-1）：请求级 read = 池路径 min(remaining,120)
@@ -767,7 +864,11 @@ def forward(base_url: str, path: str, body: bytes, headers: dict[str, str],
         if remaining <= 0:
             raise UpstreamUnreachable(
                 "pre-response deadline exhausted before connect",
-                phase="connect", timed_out=True, proxy_error=_via_proxy)
+                phase="connect", timed_out=True, proxy_error=_via_proxy,
+                error_kind=("proxy_connect" if _via_proxy else None),
+                egress_stage=("proxy_connect" if _via_proxy else None),
+                proxy_scope=("proxy" if _via_proxy else None),
+                proxy_id=(_proxy_id if _via_proxy else None))
         timeout = min(timeout, remaining)
     cli = client if client is not None else _default_client()
     connect_cap = (_CONNECT_LOOPBACK_S if _is_loopback_host(parsed.hostname)
@@ -783,6 +884,7 @@ def forward(base_url: str, path: str, body: bytes, headers: dict[str, str],
     prev_lease_id = getattr(_CURRENT_LEASE_TLS, "lease_id", 0)
     _CURRENT_LEASE_TLS.lease_id = lease_id
     cur_tid = threading.get_ident()
+    trace_state, trace_cb = _make_proxy_trace(parsed.scheme)
     watchdog = None
     if deadline is not None:
         since = time.monotonic()
@@ -792,46 +894,54 @@ def forward(base_url: str, path: str, body: bytes, headers: dict[str, str],
         watchdog.start()
     try:
         try:
+            extensions = {"trace": trace_cb} if _via_proxy else None
             request = cli.build_request(
                 "POST", _upstream_url(parsed, path), content=body,
-                headers=forward_headers, timeout=request_timeout)
+                headers=forward_headers, timeout=request_timeout,
+                extensions=extensions)
             _prune_default_headers(request, forward_headers)
         except Exception as exc:  # noqa: BLE001 — 目标/头构造失败 = 零发送
             raise UpstreamUnreachable(f"invalid upstream target: {exc}",
                                       phase="connect",
-                                      proxy_error=_via_proxy) from exc
+                                      proxy_error=_via_proxy,
+                                      proxy_id=_proxy_id) from exc
         try:
             response = cli.send(request, stream=True)
         except _UPSTREAM_ERRORS as exc:
-            if isinstance(exc, (httpcore.ProxyError, httpx.ProxyError)):
-                # 不透传原始代理正文/URL，返回脱敏枚举
-                raise UpstreamUnreachable(
-                    "proxy_handshake_failed",
-                    phase="connect", timed_out=False,
-                    proxy_error=True, error_kind="proxy_handshake",
-                ) from exc
-            phase, timed_out = _classify_transport_error(exc)
-            # 通过代理传输时的连接失败标 proxy_error，防止静默降级直连或误记模型冷却
-            is_pxy_err = _via_proxy and phase == "connect"
-            detail = ("proxy_connect_failed" if is_pxy_err else str(exc))
-            raise UpstreamUnreachable(
-                detail, phase=phase, timed_out=timed_out,
-                proxy_error=is_pxy_err,
-                error_kind=("proxy_connect" if is_pxy_err else None),
+            raise _classify_proxy_exception(
+                exc, via_proxy=_via_proxy, scheme=parsed.scheme,
+                trace_state=trace_state, proxy_id=_proxy_id,
             ) from exc
     finally:
         _CURRENT_LEASE_TLS.lease_id = prev_lease_id
         _deadline_sock_clear(cur_tid, lease_id)
         if watchdog is not None:
             watchdog.cancel()
+    # N3 HTTP 正向代理 407：严禁透传 Proxy-Authenticate 或当作模型 407，按代理认证失败收口
+    if _via_proxy and parsed.scheme == "http" and response.status_code == 407:
+        _close_response_quietly(response)
+        raise UpstreamUnreachable(
+            "proxy_auth_required",
+            phase="connect", timed_out=False, proxy_error=True,
+            error_kind="proxy_auth", egress_stage="proxy_auth",
+            proxy_scope="proxy", proxy_id=_proxy_id,
+        )
     if deadline is not None and time.monotonic() > deadline:
         _close_response_quietly(response)
         raise UpstreamUnreachable(
             "pre-response deadline expired at response headers",
-            phase="send", timed_out=True, proxy_error=_via_proxy)
+            phase="send", timed_out=True, proxy_error=_via_proxy,
+            proxy_id=_proxy_id)
     if post_commit_idle is not None:
         _relax_post_commit_timeout(response, request, post_commit_idle)
-    return UpstreamResponse(response, request, lease=_lease)
+    # N3 归属：HTTP 明文正向代理的 502/503/504 来源不可证（代理或源站均可能产生）→ ambiguous；
+    # HTTPS 隧道 TLS 建立后或直连响应均为已证实上游响应 → upstream。
+    eg_stage = (
+        "ambiguous"
+        if (_via_proxy and parsed.scheme == "http" and response.status_code in (502, 503, 504))
+        else "upstream"
+    )
+    return UpstreamResponse(response, request, lease=_lease, egress_stage=eg_stage)
 
 
 def forward_with_egress(base_url: str, path: str, body: bytes, headers: dict[str, str],
@@ -841,11 +951,12 @@ def forward_with_egress(base_url: str, path: str, body: bytes, headers: dict[str
                         timeout: float = 610.0,
                         post_commit_idle: float | None = None,
                         deadline: float | None = None) -> UpstreamResponse:
-    """Phase 6 N2 出口受控转发：按 EgressDecision 取租约、剥离客户端逐跳头并转交 forward。"""
+    """Phase 6 N2/N3 出口受控转发：按 EgressDecision 取租约、剥离客户端逐跳头并转交 forward。"""
     if decision.route == "blocked":
         raise UpstreamUnreachable(
             decision.reason, phase="connect",
             proxy_error=True, error_kind=decision.reason,
+            egress_stage="policy", proxy_scope="target",
         )
     lease = registry.acquire_lease(
         decision,
@@ -861,10 +972,86 @@ def forward_with_egress(base_url: str, path: str, body: bytes, headers: dict[str
             client=lease.client,
             _lease=lease,
             _via_proxy=(decision.route == "proxy"),
+            _proxy_id=getattr(decision, "proxy_id", None),
         )
     except Exception:
         lease.release()
         raise
+
+
+def request_with_egress(method: str, url: str, *,
+                        headers: dict[str, str] | None = None,
+                        content: bytes | None = None,
+                        data: dict[str, str] | None = None,
+                        decision,
+                        registry: EgressClientRegistry,
+                        timeout: float = 30.0,
+                        max_bytes: int = 2 * 1024 * 1024) -> tuple[int, bytes, dict[str, str]]:
+    """Phase 6 N3 辅助远端受控请求（cloud probe/discover、OAuth、quota 共用）：
+    统一经 EgressClientRegistry 租约发送，保留无重定向、大小上限、脱敏归因与租约归还。"""
+    if decision.route == "blocked":
+        raise UpstreamUnreachable(
+            decision.reason, phase="connect",
+            proxy_error=True, error_kind=decision.reason,
+            egress_stage="policy", proxy_scope="target",
+        )
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https"):
+        raise UpstreamUnreachable(f"unsupported scheme: {parsed.scheme!r}")
+    via_proxy = (decision.route == "proxy")
+    proxy_id = getattr(decision, "proxy_id", None)
+    lease = registry.acquire_lease(decision, timeout=min(_POOL_ACQUIRE_S, timeout))
+    trace_state, trace_cb = _make_proxy_trace(parsed.scheme)
+    req_headers = _strip_hop_by_hop_headers(dict(headers or {}))
+    req_headers.setdefault("Connection", "close")
+    request_timeout = httpx.Timeout(
+        connect=min(_CONNECT_LOOPBACK_S if _is_loopback_host(parsed.hostname) else _CONNECT_REMOTE_S, timeout),
+        write=min(_WRITE_TIMEOUT_S, timeout),
+        read=timeout,
+        pool=min(_POOL_ACQUIRE_S, timeout),
+    )
+    prev_lease_id = getattr(_CURRENT_LEASE_TLS, "lease_id", 0)
+    _CURRENT_LEASE_TLS.lease_id = lease.lease_id
+    cur_tid = threading.get_ident()
+    try:
+        extensions = {"trace": trace_cb} if via_proxy else None
+        req = lease.client.build_request(
+            method.upper(), url,
+            headers=req_headers,
+            content=content,
+            data=data,
+            timeout=request_timeout,
+            extensions=extensions,
+        )
+        try:
+            resp = lease.client.send(req, stream=True)
+        except _UPSTREAM_ERRORS as exc:
+            raise _classify_proxy_exception(
+                exc, via_proxy=via_proxy, scheme=parsed.scheme,
+                trace_state=trace_state, proxy_id=proxy_id,
+            ) from exc
+        try:
+            if via_proxy and parsed.scheme == "http" and resp.status_code == 407:
+                raise UpstreamUnreachable(
+                    "proxy_auth_required",
+                    phase="connect", timed_out=False, proxy_error=True,
+                    error_kind="proxy_auth", egress_stage="proxy_auth",
+                    proxy_scope="proxy", proxy_id=proxy_id,
+                )
+            buf = bytearray()
+            for chunk in resp.iter_raw():
+                if len(buf) + len(chunk) > max_bytes:
+                    buf += chunk[: max(0, max_bytes - len(buf))]
+                    break
+                buf += chunk
+            out_headers = {str(k).lower(): str(v) for k, v in resp.headers.items()}
+            return int(resp.status_code), bytes(buf), out_headers
+        finally:
+            _close_response_quietly(resp)
+    finally:
+        _CURRENT_LEASE_TLS.lease_id = prev_lease_id
+        _deadline_sock_clear(cur_tid, lease.lease_id)
+        lease.release()
 
 
 def _upstream_url(parsed, path: str) -> str:

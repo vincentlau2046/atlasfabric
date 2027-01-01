@@ -57,11 +57,11 @@ def engine_spec(port: int, mode: str = "healthy", **over) -> dict:
 
 
 class GatewayFixture:
-    def __init__(self):
+    def __init__(self, **server_kwargs):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "afroot"
         config.load_root(self.root)
-        self.server = server_mod.make_server(self.root, "127.0.0.1", 0, "test-token", None)
+        self.server = server_mod.make_server(self.root, "127.0.0.1", 0, "test-token", None, **server_kwargs)
         self.port = self.server.server_address[1]
         self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self._thread.start()

@@ -78,6 +78,14 @@ class EgressDecision:
     warnings: tuple[str, ...] = ()
     ca_bundle: str | None = None
     credential_ref: str | None = None
+    proxy_id: str | None = None
+
+
+def redacted_proxy_id(proxy_uri: str | None) -> str | None:
+    """脱敏代理端点标识（仅非秘密 12 位哈希，绝不携带原始 URL/凭据）。"""
+    if not proxy_uri:
+        return None
+    return "pxy-" + hashlib.sha256(proxy_uri.encode("utf-8")).hexdigest()[:12]
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -229,6 +237,7 @@ def _make_decision(*, route: str, mode: str, mode_source: str,
         warnings=warnings,
         ca_bundle=ca_bundle,
         credential_ref=credential_ref,
+        proxy_id=redacted_proxy_id(proxy_uri) if route == "proxy" else None,
     )
 
 
@@ -470,14 +479,42 @@ def n2_guard_decision(root: Path, env: EnvSnapshot, *,
     return True, None, dec
 
 
+def n3_guard_decision(root: Path, env: EnvSnapshot, *,
+                      target_url: str,
+                      provider_id: str | None = None,
+                      purpose: str = "inference",
+                      cli_proxy_mode: str | None = None,
+                      cfg: network_config.NetworkConfigSnapshot | None = None) -> tuple[bool, str | None, EgressDecision]:
+    """Phase 6 N3（T-29 / AC-29）全声明范围出口决策：
+      - 支持全局代理与按供应商显式覆盖（direct / environment / manual / inherit）；
+      - 覆盖推理、cloud_probe、cloud_discover、oauth、quota 全声明范围；
+      - 允许调用方传入固定配置代 cfg（同请求池多候选共享同一配置代快照）；
+      - 策略或配置阻塞仍 fail-closed（零隐式直连）。
+    """
+    snap = cfg if cfg is not None else network_config.load_network_config(root)
+    dec = decide_egress(
+        snap, env, target_url=target_url,
+        provider_id=provider_id, purpose=purpose,
+        cli_proxy_mode=cli_proxy_mode, root=root,
+    )
+    if dec.route == "blocked":
+        return False, dec.reason, dec
+    return True, None, dec
+
+
 def network_diagnostics_summary(root: Path, env: EnvSnapshot, *,
                                 cli_proxy_mode: str | None = None) -> dict:
-    """N2 只读内部诊断摘要（准确区分当前生效阶段与代理传输能力）。"""
+    """N3 只读内部诊断摘要（含全局/供应商覆盖与辅助入口迁移状态）。"""
     cfg = network_config.load_network_config(root)
     eff_mode = cli_proxy_mode or env.get("ATLASFABRIC_PROXY_MODE") or cfg.proxy_mode
     return {
-        "egress_stage": "n2_global_proxy",
-        "proxy_transport_enabled": bool(cfg.valid and eff_mode in ("manual", "environment")),
+        "egress_stage": "n3_full_egress",
+        "proxy_transport_enabled": bool(cfg.valid and (
+            eff_mode in ("manual", "environment")
+            or any(v in ("manual", "environment") for _, v in cfg.providers)
+        )),
+        "provider_overrides_enabled": True,
+        "auxiliary_migrated": True,
         "config_exists": cfg.exists,
         "config_valid": cfg.valid,
         "revision": cfg.revision,

@@ -3293,7 +3293,12 @@ class EngineManager:
                 req = urllib.request.Request(
                     f"http://127.0.0.1:{spec['port']}/sleep?level=2", method="POST",
                     data=b"")
-                with urllib.request.urlopen(req, timeout=30) as r:
+                class _NoRedir(urllib.request.HTTPRedirectHandler):
+                    def redirect_request(self, req, fp, code, msg, headers, newurl):
+                        return None
+                opener = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({}), _NoRedir())
+                with opener.open(req, timeout=30) as r:
                     if r.status != 200:
                         raise EngineOpError(f"引擎睡眠端点返回 {r.status}",
                                             code="engine_sleep_failed", http=502)

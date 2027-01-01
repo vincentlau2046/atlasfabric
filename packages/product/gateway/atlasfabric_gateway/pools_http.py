@@ -725,7 +725,12 @@ class PoolsHandlersMixin:
             req = _ur.Request(url, data=json.dumps(req_body).encode(),
                               headers={"Content-Type": "application/json",
                                        "Authorization": f"Bearer {api_key}"})
-            with _ur.urlopen(req, timeout=90) as r:
+            # Phase 6 N3（AC-29c）：池实发本机回环自调用显式禁代理、不跟随重定向
+            class _NoRedir(_ur.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    return None
+            opener = _ur.build_opener(_ur.ProxyHandler({}), _NoRedir())
+            with opener.open(req, timeout=90) as r:
                 resp = json.loads(r.read())
                 duration = int((time.monotonic() - t0) * 1000)
                 content = ((resp.get("choices") or [{}])[0].get("message") or {}).get("content", "")
@@ -1118,7 +1123,9 @@ class PoolsHandlersMixin:
                            remaining: float,
                            resp_mode: bool = False,
                            resp_original: dict | None = None,
-                           local_engine_id: str | None = None
+                           local_engine_id: str | None = None,
+                           req_net_cfg=None,
+                           failed_proxy_ids: set | None = None
                            ) -> "pools_mod.AttemptResult":
         """块4 T5（修订 A）：池候选单次传输——非 200 缓冲不落笔（交动作表）、
         200 落笔即 committed、连接失败不写客户端；直路由转发段零改动。
@@ -1347,19 +1354,39 @@ class PoolsHandlersMixin:
                                                error="local_not_ready",
                                                admitted=False)
         elif c.get("kind") in ("cloud", "profile"):
-            # Phase 6 N2：池路外部候选按全局代理决策执行，损坏或未支持覆盖
-            # 返回 admitted=False 不计模型冷却、零直连零代理。
-            ok_eg, err_eg, _eg_dec = egress_policy.n2_guard_decision(
+            # Phase 6 N3（AC-29a–e）：按请求固定配置代与候选供应商覆盖求值；
+            # 同请求共享出口已故障时跳过同出口后续候选（零直连、不污染模型冷却）。
+            ok_eg, err_eg, _eg_dec = egress_policy.n3_guard_decision(
                 self.deps.root, self.deps.egress_env,
                 target_url=base_url,
                 provider_id=(c.get("provider") or c.get("profile")),
                 purpose="inference",
-                cli_proxy_mode=self.deps.cli_proxy_mode)
+                cli_proxy_mode=self.deps.cli_proxy_mode,
+                cfg=req_net_cfg)
             if not ok_eg:
                 return pools_mod.AttemptResult(
                     status=None,
                     error=err_eg or "policy_not_supported",
-                    admitted=False)
+                    admitted=False,
+                    egress_route="blocked",
+                    egress_stage="policy",
+                    egress_revision=_eg_dec.revision,
+                    egress_reason=err_eg or "policy_not_supported")
+            if (_eg_dec.route == "proxy" and _eg_dec.proxy_id
+                    and failed_proxy_ids is not None
+                    and _eg_dec.proxy_id in failed_proxy_ids):
+                return pools_mod.AttemptResult(
+                    status=None,
+                    error="shared_proxy_failed",
+                    admitted=False,
+                    egress_route="proxy",
+                    egress_stage="proxy_skipped",
+                    egress_revision=_eg_dec.revision,
+                    egress_reason="shared_proxy_failed",
+                    egress_proxy_id=_eg_dec.proxy_id)
+        _eg_route = _eg_dec.route if _eg_dec is not None else "direct"
+        _eg_rev = _eg_dec.revision if _eg_dec is not None else 0
+        _eg_pxy = _eg_dec.proxy_id if _eg_dec is not None else None
         try:
             resp = None  # S9b-加3：转发前初始化——异常退出可关已获取响应
             try:
@@ -1372,12 +1399,6 @@ class PoolsHandlersMixin:
                         post_commit_idle=proxy.effective_post_commit_idle(remaining),
                     )
                 else:
-                    # A-B2（块6 T9）：池路径剩余预算传导——pre-commit（connect/
-                    # headers）超时 = 剩余预算（IF 终审 #7 同构，排队堆积防线；
-                    # 块7 O1 S2：请求级 read 取 min(remaining,120)，connect/write
-                    # 四段钳制见 proxy.forward）；committed 后独立 idle =
-                    # max(remaining, LOCAL_STREAM_IDLE_TIMEOUT=300)（IF
-                    # forwarder.py:184-239 #41/#42 同构），长推理静默不截断已提交流
                     resp = proxy.forward(
                         base_url, upstream_path, upstream_body, headers,
                         timeout=remaining,
@@ -1385,15 +1406,37 @@ class PoolsHandlersMixin:
                         client=self.server.http_client)
             except proxy.UpstreamUnreachable as up:
                 if up.proxy_error:
-                    # Phase 6 N2：代理握手/连接失败不进入模型冷却（admitted=False）
+                    # Phase 6 N3（AC-29a）：仅 proxy 级故障记入同请求共享出口故障集；
+                    # target 级拒绝（proxy_denied / target_tls）不影响同代理其他目标。
+                    if (up.proxy_scope == "proxy" and up.proxy_id
+                            and failed_proxy_ids is not None):
+                        failed_proxy_ids.add(up.proxy_id)
                     return pools_mod.AttemptResult(
                         status=None,
                         error=up.error_kind or "proxy_error",
                         admitted=False,
+                        egress_route=_eg_route,
+                        egress_stage=up.egress_stage or up.error_kind or "proxy_handshake",
+                        egress_revision=_eg_rev,
+                        egress_reason=up.error_kind or "proxy_error",
+                        egress_proxy_id=up.proxy_id or _eg_pxy,
                     )
                 # S3：phase 透传（R-O1-3）——connect 类供熔断 streak 计数
-                return pools_mod.AttemptResult(status=None, error="unreachable",
-                                               phase=up.phase)
+                return pools_mod.AttemptResult(
+                    status=None, error="unreachable", phase=up.phase,
+                    egress_route=_eg_route, egress_stage="upstream",
+                    egress_revision=_eg_rev, egress_proxy_id=_eg_pxy)
+            if resp.egress_stage == "ambiguous":
+                # Phase 6 N3（AC-29b/e）：明文正向代理 502/503/504 来源/写入不明，
+                # 排空关闭、保留 ambiguous 证据，绝不重放、不污染模型冷却。
+                for _chunk in resp.iter_chunks():
+                    pass
+                return pools_mod.AttemptResult(
+                    status=resp.status, error="ambiguous", admitted=True,
+                    direction=row_direction,
+                    egress_route=_eg_route, egress_stage="ambiguous",
+                    egress_revision=_eg_rev, egress_reason="ambiguous",
+                    egress_proxy_id=_eg_pxy)
             if c.get("kind") == "cloud":
                 # 块10 O4 S5：池云候选响应头捕获（主路径一次轻量提取，
                 # 白名单头名、无网络无重 IO；原始头值不落日志 R-O4-5）
@@ -1493,7 +1536,11 @@ class PoolsHandlersMixin:
                                                retry_after=retry_after,
                                                incompatible=incompatible,
                                                usage=fail_usage_dict,
-                                               direction=row_direction)
+                                               direction=row_direction,
+                                               egress_route=_eg_route,
+                                               egress_stage="upstream",
+                                               egress_revision=_eg_rev,
+                                               egress_proxy_id=_eg_pxy)
             is_sse = "event-stream" in (resp.content_type or "").lower()
             scanner = (ResponsesSseScanner(t0) if native
                        else obs.SseUsageScanner(t0))
@@ -1590,6 +1637,8 @@ class PoolsHandlersMixin:
                            else (bridge_err or scan_err or premature)))
             ok = rec_status == 200 and error is None and not client_broken
             committed = sent > 0
+            final_eg_stage = ("stream_broken" if (committed and error is not None)
+                              else "upstream")
             return pools_mod.AttemptResult(
                 ok=ok, committed=committed, status=rec_status, error=error,
                 direction=row_direction,
@@ -1597,7 +1646,9 @@ class PoolsHandlersMixin:
                 usage={"tokens_in": tokens_in, "tokens_in_cached": tokens_cached,
                        "tokens_out": tokens_out, "sent": sent,
                        "cache_read": usage_detail["cache_read"],
-                       "cache_creation": usage_detail["cache_creation"]})
+                       "cache_creation": usage_detail["cache_creation"]},
+                egress_route=_eg_route, egress_stage=final_eg_stage,
+                egress_revision=_eg_rev, egress_proxy_id=_eg_pxy)
         finally:
             if _pf_token is not None:
                 # S9b-2：finally 恰一次释放，只覆盖已受理尝试
@@ -1762,6 +1813,10 @@ class PoolsHandlersMixin:
                 f"pool={model}")
 
         self._pool_client_write = False
+        # Phase 6 N3：单次池请求固定同一网络配置代，并在请求内跟踪共享代理故障集
+        from . import network_config as _net_cfg_mod
+        req_net_cfg = _net_cfg_mod.load_network_config(self.deps.root)
+        failed_proxy_ids: set[str] = set()
 
         def _pf_local_engine(cand):
             c = cand.candidate
@@ -1782,7 +1837,9 @@ class PoolsHandlersMixin:
                     cand, path, model, payload, body, t0, cproviders,
                     engines_cfg, upstreams_cfg, remaining,
                     resp_mode=resp_mode, resp_original=resp_original,
-                    local_engine_id=_pf_local_engine(cand))
+                    local_engine_id=_pf_local_engine(cand),
+                    req_net_cfg=req_net_cfg,
+                    failed_proxy_ids=failed_proxy_ids)
             except Exception:
                 # 终审 I7 保守语义的腐坏防线：落笔后异常 → committed 形态
                 # 收场（绝不写第二响应）；未落笔异常照常交动作表

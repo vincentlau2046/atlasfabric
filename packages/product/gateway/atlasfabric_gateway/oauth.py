@@ -463,6 +463,38 @@ def _http_post_form(url: str, data: dict[str, str],
     return int(resp.status_code), body
 
 
+def make_egress_post_form(root: Path, egress_env, egress_registry, *,
+                          provider_id: str | None = None,
+                          cli_proxy_mode: str | None = None) -> Callable[[str, dict], tuple[int, dict]]:
+    """Phase 6 N3：构造经统一出口策略 + EgressClientRegistry 转发的 OAuth post_form。
+    回环端点强制直连（零代理），远端按全局/供应商策略走代理或直连，异常脱敏收口。"""
+    from . import egress_policy, proxy as proxy_mod
+
+    def _post(url: str, data: dict[str, str], *, timeout: float = 10.0) -> tuple[int, dict]:
+        ok_eg, err_eg, dec = egress_policy.n3_guard_decision(
+            root, egress_env, target_url=url,
+            provider_id=provider_id, purpose="oauth",
+            cli_proxy_mode=cli_proxy_mode)
+        if not ok_eg:
+            raise OAuthTransportError(f"oauth 出口策略阻断（{err_eg or 'blocked'}）")
+        try:
+            status, raw, _ = proxy_mod.request_with_egress(
+                "POST", url, data=data, decision=dec,
+                registry=egress_registry, timeout=timeout, max_bytes=256 * 1024)
+        except Exception as exc:  # noqa: BLE001 — 脱敏收口
+            kind = getattr(exc, "error_kind", None) or type(exc).__name__
+            raise OAuthTransportError(f"oauth 端点传输失败（{kind}）") from exc
+        try:
+            body = json.loads(raw.decode("utf-8", "replace"))
+            if not isinstance(body, dict):
+                body = {}
+        except Exception:
+            body = {}
+        return int(status), body
+
+    return _post
+
+
 def generate_code_verifier(length: int = 64) -> str:
     """RFC 7636 code_verifier：43..128 位 [A-Za-z0-9-._~]（secrets 加随机）。"""
     if not isinstance(length, int) or isinstance(length, bool) \
