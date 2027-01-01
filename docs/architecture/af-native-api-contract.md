@@ -144,15 +144,28 @@
 | `/admin/network/preview` | POST | _guard_local；no-store | 零网络、零状态写出口决策预览：仅接受本机已登记 `provider_id` 与可选受限候选配置，服务端核准目标并返回将用出口、来源、绕行/阻断原因与配置代（拒绝自由 URL） | `network_handlers.handle_preview_network` |
 | `/admin/network/test` | POST | _guard_local；no-store | 受控连接阶段测试：仅接受已保存 `provider_id`、`expected_revision`（过期 409）与显式确认，限时限频仅测连接阶段（直连 DNS/TCP/TLS 或代理可达+适用 CONNECT/目标 TLS，零模型生成、HTTP 正向仅连代理不报告模型可用），返回脱敏阶段枚举与耗时 | `network_handlers.handle_test_network` |
 
-## /admin/engines/presets（AtlasInfer 分模型全长上下文典配与场景化一键切换，0.1.79）
+## /admin/engines/presets（AtlasInfer 分模型全长上下文典配与自定义模式，0.1.79）
 
 | 路径 | 方法 | 门 | 语义 | 实现锚点 |
 |---|---|---|---|---|
-| `/admin/engines/presets` | GET | 回环绑定；no-store | 列出内置分模型全长上下文典配目录（支持 `?adapter=atlasinfer&model=<model_id>`），返回 `schema_version`、`ram_sizing_policy`、各模型独立 `models.<id>.scenarios` 与 `presets[]` | `engine_presets.list_presets`（`engine_handlers.py`） |
-| `/admin/engines/presets/<preset_id>` | GET | 回环绑定；no-store | 返回单个典配详情与所属模型独立场景/能力声明（支持 `<model_id>` 解析默认典配）；未知返回 404 `unknown_preset_id` | `engine_presets.get_preset_detail`（`engine_handlers.py`） |
-| `/admin/engines/presets/plan` | POST | _guard_local；no-store | 零副作用只读规划：按宿主机 `device.host_facts()` + RAM 探测或显式参数计算三层内存（VRAM/流式 RAM/热 RAM/SSD）零 Swap 配比、最终 `tuning`、预览 INI、`warnings` 与 `blocking_errors` | `engine_presets.plan_preset`（`engine_handlers.py`） |
+| `/admin/engines/presets` | GET | 回环绑定；no-store | 列出内置分模型全长上下文典配目录及用户自定义模式（支持 `?adapter=atlasinfer&model=<model_id>`），返回 `schema_version`、`ram_sizing_policy`、各模型独立 `models.<id>.scenarios`、`presets[]` 与 `custom_presets[]` | `engine_presets.list_presets`（`engine_handlers.py`） |
+| `/admin/engines/presets/<preset_id>` | GET | 回环绑定；no-store | 返回单个内置或自定义典配详情与所属模型独立场景/能力声明（支持 `<model_id>` 解析默认典配）；未知返回 404 `unknown_preset_id` | `engine_presets.get_preset_detail`（`engine_handlers.py`） |
+| `/admin/engines/presets/custom` | GET+POST | GET=回环绑定 no-store；POST=_guard_local no-store | 列出或保存用户自定义模式预设（`custom:<model_id>/<name>`，`<root>/presets/custom/` `0600` `O_NOFOLLOW` 原子写），强检白名单/禁止键/模型能力矩阵/零 Swap 规划 | `engine_presets.list_custom_presets` / `save_custom_preset`（`engine_handlers.py`） |
+| `/admin/engines/presets/plan` | POST | _guard_local；no-store | 零副作用只读规划：按宿主机 `device.host_facts()` + RAM 探测或显式参数计算三层内存（VRAM/流式 RAM/热 RAM/SSD）零 Swap 配比、最终 `tuning`、预览 INI、`preset_fingerprint`、`warnings` 与 `blocking_errors` | `engine_presets.plan_preset`（`engine_handlers.py`） |
 | `/admin/engines/presets/import` | POST | _guard_local；no-store | 典配导入与引擎注册：校验模型非软链/可选 SHA-256、`/cache` 非嵌套、能力互斥、零 Swap 规划与 K11 别名冲突；`dry_run=true` 零写盘预览，`dry_run=false` 原子写 `0600` `O_NOFOLLOW` `<root>/presets/engines/<engine_id>.conf` 并 CAS 更新 `engines.json` | `engine_presets.import_preset`（`engine_handlers.py`） |
 | `/admin/engines/presets/switch` | POST | _guard_local；no-store | 已登记 AtlasInfer 受管引擎场景化一键切换与启动：校验目标典配归属本引擎模型、CAS `expected_revision` 与零 Swap 规划，原子更新 `<root>/presets/engines/<engine_id>.conf`（`0600`）与 `engines.json`；`start=true` 时同引擎在跑执行 `mgr.restart`，否则执行 `mgr.switch` 自动停净竞争独占 GPU 引擎并拉起目标场景 | `engine_presets.switch_engine_preset`（`engine_handlers.py`） |
+
+> 配套删除端点（`DELETE` 方法不入上表三方法比对器，与 `DELETE /admin/oauth/<provider>` 同则）：`DELETE /admin/engines/presets/custom/<id>`（`_guard_local`；no-store；`engine_presets.delete_custom_preset`）——删除指定用户自定义模式预设，若正被任何受管引擎 `preset_meta.active_preset_id` 引用则返回 `409 preset_in_use`。
+
+## /admin/engines/scenes（AtlasInfer 场景一键启停、原子切换与异步账本，0.1.79）
+
+| 路径 | 方法 | 门 | 语义 | 实现锚点 |
+|---|---|---|---|---|
+| `/admin/engines/scenes/status` | GET | 回环绑定；no-store | 返回宿主硬件态势、每张 GPU 活跃场景、所有已注册 AtlasInfer 引擎的可切换模式（内置 + 自定义）、基于容器标签 `af.preset_id`/`af.preset_fingerprint` 的零猜测漂移检测（`drift`）与在途/最近任务 | `scene_ops.SceneManager.scenes_status`（`engine_handlers.py`） |
+| `/admin/engines/scenes/start` | POST | _guard_local；no-store | 一键启动场景（`{scene_id\|preset_id, engine_id?, request_id?, wait?, timeout_s?}`，同步支持查询串 `?wait=true&timeout_s=<N>`）；同模式已运行返 `200 already_running`，同 GPU 已被他引擎占用返 `409 gpu_occupied_by_engine`；正常受理写入 `<root>/scene-jobs/` 并返 `202`（或 `wait=true` 返终态） | `scene_ops.SceneManager.start_scene`（`engine_handlers.py`） |
+| `/admin/engines/scenes/stop` | POST | _guard_local；no-store | 一键优雅停止场景（`{engine_id? \| active?: true, gpu_uuid?, request_id?, wait?, timeout_s?}`）；经 P1 `managed_reclaim` 核实退场与租约释放（未证实返 `409 pending_reclaim`），严格保留 64 GiB `/cache` 与 `0600 tuning.conf` | `scene_ops.SceneManager.stop_scene`（`engine_handlers.py`） |
+| `/admin/engines/scenes/switch` | POST | _guard_local；no-store | 一键原子切换场景（`{target_scene_id\|target_preset_id, target_engine_id?, auto_rollback?: true, expected_revision?, request_id?, wait?, timeout_s?}`）；统一编排同模型切模式、跨模型独占热切换与冷启动，含同 GPU 单飞互斥（`409 scene_transition_in_progress`）、15 分钟 `request_id` 幂等（`409 idempotency_conflict`）与失败自动回滚（`rolling_back`→`rolled_back`/`rollback_failed`） | `scene_ops.SceneManager.switch_scene`（`engine_handlers.py`） |
+| `/admin/engines/scenes/jobs/<job_id>` | GET | 回环绑定；no-store | 查询单次启停/切换任务实时阶段与耗时明细（支持网关重启后离线读 `<root>/scene-jobs/job-<16hex>.json`）；非法或未知 `job_id` 返回 404 `unknown_scene_job` | `scene_ops.SceneManager.scene_job_snapshot`（`engine_handlers.py`） |
 
 ## 变更规程
 

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 import copy
+import datetime as _dt
+import hashlib
 import json
 import math
 import os
@@ -30,7 +32,221 @@ DEFAULT_MIN_BUILTIN_CONTEXT = 262144
 DEFAULT_PREFILL_CHUNK_MULTIPLE = 128
 
 _ENGINE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_CUSTOM_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _CONTROL_OR_NEWLINE_RE = re.compile(r"[\r\n\x00-\x1f\x7f]")
+
+
+def preset_fingerprint(tuning_ini: str) -> str:
+    """计算已渲染 tuning.conf 的稳定 SHA-256 指纹（用于容器 af.preset_fingerprint 防漂移）。"""
+    return hashlib.sha256(tuning_ini.encode("utf-8")).hexdigest()
+
+
+def _custom_presets_root(root: Path) -> Path:
+    return Path(root) / "presets" / "custom"
+
+
+def _parse_custom_id(raw: str) -> tuple[str, str]:
+    """解析 custom:<model_id>/<name> 或 <model_id>/<name> → (model_id, name)。"""
+    s = (raw or "").strip()
+    if s.startswith("custom:"):
+        s = s[len("custom:"):]
+    if "/" not in s:
+        raise PresetError(
+            "invalid_preset_schema",
+            f"自定义模式标识须为 custom:<model_id>/<name> 或 <model_id>/<name>：{raw!r}",
+            http=400,
+        )
+    mid, name = s.split("/", 1)
+    mid, name = mid.strip(), name.strip()
+    if not _CUSTOM_NAME_RE.fullmatch(mid) or not _CUSTOM_NAME_RE.fullmatch(name):
+        raise PresetError(
+            "invalid_preset_schema",
+            f"自定义模式 model_id 或 name 含非法字符：{raw!r}",
+            http=400,
+        )
+    return mid, name
+
+
+def _custom_preset_path(root: Path, model_id: str, name: str) -> Path:
+    if not _CUSTOM_NAME_RE.fullmatch(model_id) or not _CUSTOM_NAME_RE.fullmatch(name):
+        raise PresetError("invalid_preset_schema", f"非法自定义模式路径：{model_id}/{name}", http=400)
+    return _custom_presets_root(root) / model_id / f"{name}.json"
+
+
+def list_custom_presets(root: Path | None, *, model_id: str | None = None) -> list[dict[str, Any]]:
+    """列出 <root>/presets/custom/ 下所有合法用户自定义模式预设（跳过软链/损坏项）。"""
+    if root is None:
+        return []
+    base = _custom_presets_root(root)
+    if not base.is_dir() or base.is_symlink():
+        return []
+    out: list[dict[str, Any]] = []
+    for mdir in sorted(base.iterdir()):
+        if mdir.is_symlink() or not mdir.is_dir():
+            continue
+        if model_id and mdir.name != model_id:
+            continue
+        for f in sorted(mdir.glob("*.json")):
+            try:
+                st = os.lstat(f)
+                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                    continue
+                rec = json.loads(f.read_text(encoding="utf-8"))
+                if isinstance(rec, dict) and isinstance(rec.get("preset_id"), str):
+                    out.append(rec)
+            except (OSError, ValueError):
+                continue
+    return out
+
+
+def save_custom_preset(
+    root: Path,
+    payload: dict[str, Any],
+    *,
+    catalog: dict[str, Any] | None = None,
+    host_hw: dict[str, Any] | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """创建或更新用户自定义模式预设 custom:<model_id>/<name>（REQ-AF-PRESET-09）。"""
+    if not isinstance(payload, dict):
+        raise PresetError("invalid_preset_schema", "请求体必须为 JSON 对象", http=400)
+    cat = catalog if catalog is not None else load_catalog()
+    models = cat["models"]
+
+    raw_target = payload.get("preset_id") or payload.get("target")
+    mid = payload.get("model_id")
+    name = payload.get("name")
+    if raw_target and (not mid or not name):
+        mid, name = _parse_custom_id(str(raw_target))
+    if not isinstance(mid, str) or not isinstance(name, str) or not mid.strip() or not name.strip():
+        raise PresetError("invalid_preset_schema", "必须提供 model_id 与 name（或 preset_id）", http=400)
+    mid, name = mid.strip(), name.strip()
+    if not _CUSTOM_NAME_RE.fullmatch(name):
+        raise PresetError("invalid_preset_schema", f"自定义模式名称非法：{name!r}", http=400)
+    if mid not in models:
+        raise PresetError("unknown_preset_id", f"未知模型：{mid}", http=404, exit_code=2)
+
+    mrec = models[mid]
+    base_pid = payload.get("base_preset_id") or payload.get("from_preset_id") or mrec.get("default_preset_id")
+    base_preset, _, _ = resolve_preset(str(base_pid), catalog=cat, root=root)
+    if base_preset["model_id"] != mid:
+        raise PresetError(
+            "preset_model_mismatch",
+            f"基础典配 {base_preset['preset_id']} 属于模型 {base_preset['model_id']}，不能用于 {mid}",
+            http=422,
+        )
+
+    tuning = copy.deepcopy(base_preset["tuning"])
+    overrides = payload.get("tuning") if isinstance(payload.get("tuning"), dict) else {}
+    for k, v in overrides.items():
+        tuning[k] = v
+    if payload.get("max_concurrency") is not None:
+        tuning["max-concurrency"] = payload["max_concurrency"]
+    if payload.get("max_context") is not None:
+        tuning["max-context"] = payload["max_context"]
+    if payload.get("disk_kv_gib") is not None:
+        dg = payload["disk_kv_gib"]
+        if isinstance(dg, bool) or not isinstance(dg, int) or dg < 0:
+            raise PresetError("invalid_preset_schema", "disk_kv_gib 必须为非负整数", http=400)
+        tuning["disk-kv-gib"] = dg
+        if dg == 0:
+            tuning.pop("disk-kv-path", None)
+            tuning.pop("disk-kv-restore", None)
+            tuning.pop("disk-kv-async", None)
+        else:
+            tuning.setdefault("disk-kv-path", "/cache/spill")
+            tuning.setdefault("disk-kv-restore", True)
+            tuning.setdefault("disk-kv-async", True)
+
+    issues = validate_tuning_dict(tuning, mrec, cat, require_long_context=True)
+    if issues:
+        first = issues[0]
+        raise PresetError(
+            first["code"], first["message"],
+            http=int(first.get("http", 400)), exit_code=2,
+            extra={"issues": issues},
+        )
+
+    full_id = f"custom:{mid}/{name}"
+    display_name = str(payload.get("display_name") or "").strip() or f"{mrec.get('display_name', mid)} · {name}"
+    if _CONTROL_OR_NEWLINE_RE.search(display_name):
+        raise PresetError("invalid_preset_schema", "display_name 含非法控制字符", http=400)
+
+    record: dict[str, Any] = {
+        "schema_version": 1,
+        "preset_id": full_id,
+        "model_id": mid,
+        "name": name,
+        "custom": True,
+        "base_preset_id": base_preset["preset_id"],
+        "scenario": base_preset["scenario"],
+        "display_name": display_name,
+        "recommended": False,
+        "tuning": tuning,
+        "resources": copy.deepcopy(base_preset.get("resources") or {}),
+        "atlasfabric": copy.deepcopy(base_preset.get("atlasfabric") or {}),
+        "updated_at": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+    # 先以虚拟自定义记录跑一次零副作用三层 RAM 规划核验（含零 Swap 拦截）
+    temp_cat = copy.deepcopy(cat)
+    temp_cat["presets"].append(record)
+    plan = plan_preset(
+        full_id,
+        catalog=temp_cat,
+        host_ram_gib=payload.get("host_ram_gib"),
+        gpu_vram_gib=payload.get("gpu_vram_gib"),
+        disk_kv_gib=payload.get("disk_kv_gib"),
+        host_hw=host_hw,
+    )
+    if plan["blocking_errors"]:
+        first = plan["blocking_errors"][0]
+        raise PresetError(
+            first["code"], first["message"],
+            http=int(first.get("http", 422)), exit_code=2,
+            extra={"blocking_errors": plan["blocking_errors"], "plan": plan},
+        )
+    record["tuning"] = plan["tuning"]
+    record["preset_fingerprint"] = preset_fingerprint(plan["tuning_ini"])
+
+    _ensure_dir_0700_no_symlink(_custom_presets_root(root))
+    target_path = _custom_preset_path(root, mid, name)
+    write_tuning_conf_atomic(target_path, json.dumps(record, ensure_ascii=False, indent=2) + "\n")
+    return 200, {"ok": True, "preset": record, "plan": plan, "path": str(target_path)}
+
+
+def delete_custom_preset(root: Path, raw_id: str) -> tuple[int, dict[str, Any]]:
+    """删除未被任何受管引擎引用的用户自定义模式预设（引用中返 409 preset_in_use）。"""
+    mid, name = _parse_custom_id(raw_id)
+    full_id = f"custom:{mid}/{name}"
+    target_path = _custom_preset_path(root, mid, name)
+    try:
+        st = os.lstat(target_path)
+    except FileNotFoundError:
+        raise PresetError("unknown_preset_id", f"未找到自定义模式预设：{full_id}", http=404, exit_code=2)
+    except OSError as exc:
+        raise PresetError("symlink_target_rejected", f"无法核验自定义模式文件：{exc}", http=400) from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise PresetError("symlink_target_rejected", f"拒绝删除符号链接或非常规文件：{target_path}", http=400)
+
+    # 检查 engines.json 是否正在引用该自定义模式
+    engines_map = config.read_engines(root)["engines"]
+    used_by: list[str] = []
+    for eid, sp in sorted(engines_map.items()):
+        if not isinstance(sp, dict):
+            continue
+        pm = sp.get("preset_meta") if isinstance(sp.get("preset_meta"), dict) else {}
+        if pm.get("active_preset_id") == full_id or pm.get("preset_id") == full_id:
+            used_by.append(eid)
+    if used_by:
+        raise PresetError(
+            "preset_in_use",
+            f"自定义模式 {full_id} 正被受管引擎 {used_by} 引用，请先切换引擎模式后再删除",
+            http=409,
+            exit_code=4,
+            extra={"engines": used_by},
+        )
+    target_path.unlink()
+    return 200, {"ok": True, "deleted": full_id}
 
 
 class PresetError(Exception):
@@ -321,9 +537,10 @@ def validate_catalog(catalog: dict[str, Any]) -> list[dict[str, Any]]:
     return issues
 
 
-def resolve_preset(preset_id_or_model: str, *, catalog: dict[str, Any] | None = None
+def resolve_preset(preset_id_or_model: str, *, catalog: dict[str, Any] | None = None,
+                   root: Path | None = None
                    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """按 preset_id 或 model_id 解析 (preset, model_rec, catalog)；未知抛出 unknown_preset_id (404)。"""
+    """按内置 preset_id、custom:<model_id>/<name> 或 model_id 解析 (preset, model_rec, catalog)。"""
     cat = catalog if catalog is not None else load_catalog()
     key = (preset_id_or_model or "").strip()
     if not key:
@@ -333,6 +550,17 @@ def resolve_preset(preset_id_or_model: str, *, catalog: dict[str, Any] | None = 
     if key in presets_by_id:
         p = presets_by_id[key]
         return copy.deepcopy(p), copy.deepcopy(models[p["model_id"]]), cat
+    if key.startswith("custom:") and root is not None:
+        mid, cname = _parse_custom_id(key)
+        pfile = _custom_preset_path(root, mid, cname)
+        try:
+            st = os.lstat(pfile)
+            if not stat.S_ISLNK(st.st_mode) and stat.S_ISREG(st.st_mode):
+                rec = json.loads(pfile.read_text(encoding="utf-8"))
+                if isinstance(rec, dict) and rec.get("model_id") in models:
+                    return copy.deepcopy(rec), copy.deepcopy(models[rec["model_id"]]), cat
+        except (OSError, ValueError):
+            pass
     if key in models:
         mrec = models[key]
         default_pid = mrec.get("default_preset_id")
@@ -347,8 +575,9 @@ def resolve_preset(preset_id_or_model: str, *, catalog: dict[str, Any] | None = 
 
 
 def list_presets(*, adapter: str | None = None, model_id: str | None = None,
-                 catalog: dict[str, Any] | None = None) -> dict[str, Any]:
-    """列出分模型典配目录（支持 adapter 与 model_id 过滤）。"""
+                 catalog: dict[str, Any] | None = None,
+                 root: Path | None = None) -> dict[str, Any]:
+    """列出分模型典配目录（含内置典配与可选 root 下的用户自定义模式预设）。"""
     cat = catalog if catalog is not None else load_catalog()
     models_out: dict[str, Any] = {}
     presets_out: list[dict[str, Any]] = []
@@ -362,6 +591,9 @@ def list_presets(*, adapter: str | None = None, model_id: str | None = None,
         mid = p["model_id"]
         if mid not in models_out and mid in cat["models"]:
             models_out[mid] = copy.deepcopy(cat["models"][mid])
+    custom_out = list_custom_presets(root, model_id=model_id) if root is not None else []
+    if adapter:
+        custom_out = [c for c in custom_out if (c.get("atlasfabric") or {}).get("managed_adapter", "atlasinfer") == adapter]
     return {
         "schema_version": cat["schema_version"],
         "catalog_id": cat.get("catalog_id"),
@@ -373,13 +605,14 @@ def list_presets(*, adapter: str | None = None, model_id: str | None = None,
         "ram_sizing_policy": copy.deepcopy(cat.get("ram_sizing_policy") or {}),
         "models": models_out,
         "presets": presets_out,
+        "custom_presets": custom_out,
     }
 
 
-def get_preset_detail(preset_id_or_model: str, *, catalog: dict[str, Any] | None = None
-                      ) -> dict[str, Any]:
+def get_preset_detail(preset_id_or_model: str, *, catalog: dict[str, Any] | None = None,
+                      root: Path | None = None) -> dict[str, Any]:
     """获取单个典配详情及所属模型独立场景/能力声明。"""
-    preset, model_rec, cat = resolve_preset(preset_id_or_model, catalog=catalog)
+    preset, model_rec, cat = resolve_preset(preset_id_or_model, catalog=catalog, root=root)
     scen_id = preset["scenario"]
     scen_info = (model_rec.get("scenarios") or {}).get(scen_id)
     return {
@@ -474,6 +707,7 @@ def plan_preset(
     preset_id_or_model: str,
     *,
     catalog: dict[str, Any] | None = None,
+    root: Path | None = None,
     host_ram_gib: float | int | None = None,
     gpu_vram_gib: float | int | None = None,
     disk_kv_gib: int | None = None,
@@ -482,7 +716,7 @@ def plan_preset(
     host_hw: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """零副作用只读三层内存（VRAM : RAM : SSD）与 tuning 规划。"""
-    preset, model_rec, cat = resolve_preset(preset_id_or_model, catalog=catalog)
+    preset, model_rec, cat = resolve_preset(preset_id_or_model, catalog=catalog, root=root)
     policy = cat.get("ram_sizing_policy") or {}
     ram_os_desktop = int(policy.get("ram_os_desktop_mib", 12288))
     ram_headroom = int(policy.get("ram_runtime_headroom_mib", 4096))
@@ -646,6 +880,7 @@ def plan_preset(
         "default_image": cat.get("default_image"),
         "tuning": tuning,
         "tuning_ini": tuning_ini,
+        "preset_fingerprint": preset_fingerprint(tuning_ini),
         "resources": {
             "min_vram_gib": min_vram_gib,
             "estimated_vram_mib": res_meta.get("estimated_vram_mib"),
@@ -899,6 +1134,9 @@ def _build_engine_spec(
         },
         "preset_meta": {
             "preset_id": preset["preset_id"],
+            "active_preset_id": preset["preset_id"],
+            "last_verified_preset_id": None,
+            "preset_fingerprint": preset_fingerprint(plan["tuning_ini"]),
             "scenario": preset["scenario"],
             "catalog_schema_version": 1,
             "engine_version": plan.get("engine_version") or "0.2.27",
@@ -963,7 +1201,7 @@ def import_preset(
     if not isinstance(preset_key, str) or not preset_key.strip():
         raise PresetError("invalid_preset_schema", "必须提供 preset_id（或 model_id）", http=400)
 
-    preset, _, cat = resolve_preset(preset_key, catalog=catalog)
+    preset, _, cat = resolve_preset(preset_key, catalog=catalog, root=root)
 
     port = payload.get("port")
     admin_port = payload.get("admin_port")
@@ -983,6 +1221,7 @@ def import_preset(
     plan = plan_preset(
         preset["preset_id"],
         catalog=cat,
+        root=root,
         host_ram_gib=payload.get("host_ram_gib"),
         gpu_vram_gib=payload.get("gpu_vram_gib"),
         disk_kv_gib=payload.get("disk_kv_gib"),
@@ -1131,7 +1370,7 @@ def switch_engine_preset(
             exit_code=2,
         )
 
-    preset, _, cat = resolve_preset(preset_key, catalog=catalog)
+    preset, _, cat = resolve_preset(preset_key, catalog=catalog, root=root)
     declared_models = cur_spec.get("models") or []
     if preset["model_id"] not in declared_models:
         raise PresetError(
@@ -1144,6 +1383,7 @@ def switch_engine_preset(
     plan = plan_preset(
         preset["preset_id"],
         catalog=cat,
+        root=root,
         host_ram_gib=payload.get("host_ram_gib"),
         gpu_vram_gib=payload.get("gpu_vram_gib"),
         disk_kv_gib=payload.get("disk_kv_gib"),
@@ -1205,9 +1445,17 @@ def switch_engine_preset(
         "ctx_size": int(plan["tuning"].get("max-context", 524288)),
         "batch_size": max(1, int(plan["tuning"].get("prefill-chunk") or 1024)),
     }
+    old_pm = cur_spec.get("preset_meta") if isinstance(cur_spec.get("preset_meta"), dict) else {}
+    avail_ids = [p["preset_id"] for p in cat["presets"] if p.get("model_id") == preset["model_id"]]
+    for cp in list_custom_presets(root, model_id=preset["model_id"]):
+        avail_ids.append(cp["preset_id"])
     new_spec["preset_meta"] = {
         "preset_id": preset["preset_id"],
+        "active_preset_id": preset["preset_id"],
+        "last_verified_preset_id": old_pm.get("last_verified_preset_id"),
+        "preset_fingerprint": preset_fingerprint(plan["tuning_ini"]),
         "scenario": preset["scenario"],
+        "available_presets": avail_ids,
         "catalog_schema_version": 1,
         "engine_version": plan.get("engine_version") or "0.2.27",
     }
@@ -1368,6 +1616,22 @@ def cmd_preset(argv: list[str], root: Path) -> int:
     p_sw.add_argument("--no-start", action="store_true", help="仅切换场景配置不触发启动/重启")
     p_sw.add_argument("--json", action="store_true", dest="as_json")
 
+    p_save = sub.add_parser("save", help="基于既有典配派生并保存用户自定义模式预设（custom:<model_id>/<name>）")
+    p_save.add_argument("target", help="<model_id>/<custom_name> 或 custom:<model_id>/<custom_name>")
+    p_save.add_argument("--from", dest="from_preset", default=None, help="基础典配 ID（缺省取模型默认典配）")
+    p_save.add_argument("--display-name", default=None)
+    p_save.add_argument("--concurrency", type=int, default=None)
+    p_save.add_argument("--max-context", type=int, default=None)
+    p_save.add_argument("--ram-gib", default="auto")
+    p_save.add_argument("--vram-gib", default="auto")
+    p_save.add_argument("--ssd-gib", type=int, default=None)
+    p_save.add_argument("--set", dest="set_pairs", action="append", default=[], help="覆盖 tuning 键值 key=val（可重复）")
+    p_save.add_argument("--json", action="store_true", dest="as_json")
+
+    p_del = sub.add_parser("delete", help="删除未被活跃引用的用户自定义模式预设")
+    p_del.add_argument("target", help="custom:<model_id>/<name>")
+    p_del.add_argument("--json", action="store_true", dest="as_json")
+
     try:
         a = parser.parse_args(argv)
     except SystemExit as exc:
@@ -1377,26 +1641,26 @@ def cmd_preset(argv: list[str], root: Path) -> int:
         cat = load_catalog(a.catalog)
 
         if a.sub == "list":
-            res = list_presets(adapter=a.adapter, model_id=a.model, catalog=cat)
+            res = list_presets(adapter=a.adapter, model_id=a.model, catalog=cat, root=root)
             if a.as_json:
                 print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
             else:
-                for p in res["presets"]:
-                    mark = "[*]" if p.get("recommended") else "   "
+                for p in res["presets"] + res.get("custom_presets", []):
+                    mark = "[*]" if p.get("recommended") else ("[C]" if p.get("custom") else "   ")
                     t = p.get("tuning") or {}
                     r = p.get("resources") or {}
                     print(
                         f"{mark} {p['preset_id']}  "
                         f"ctx={t.get('max-context')} bs={t.get('max-concurrency')} "
                         f"vram~{r.get('estimated_vram_mib')}MiB "
-                        f"ram_hot={r.get('recommended_host_cache_mib')}MiB "
-                        f"ssd={r.get('recommended_disk_kv_gib')}GiB",
+                        f"ram_hot={r.get('recommended_host_cache_mib', t.get('host-cache-mib'))}MiB "
+                        f"ssd={r.get('recommended_disk_kv_gib', t.get('disk-kv-gib'))}GiB",
                         flush=True,
                     )
             return 0
 
         if a.sub == "show":
-            res = get_preset_detail(a.target, catalog=cat)
+            res = get_preset_detail(a.target, catalog=cat, root=root)
             print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
             return 0
 
@@ -1404,6 +1668,7 @@ def cmd_preset(argv: list[str], root: Path) -> int:
             res = plan_preset(
                 a.target,
                 catalog=cat,
+                root=root,
                 host_ram_gib=_parse_auto_num(a.ram_gib),
                 gpu_vram_gib=_parse_auto_num(a.vram_gib),
                 disk_kv_gib=a.ssd_gib,
@@ -1487,6 +1752,43 @@ def cmd_preset(argv: list[str], root: Path) -> int:
                 "dry_run": dry_run,
             }
             _, out = import_preset(root, payload, catalog=cat)
+            print(json.dumps(out, ensure_ascii=False, indent=2), flush=True)
+            return 0
+
+        if a.sub == "save":
+            tuning_overrides: dict[str, Any] = {}
+            for pair in a.set_pairs or []:
+                if "=" not in pair:
+                    raise PresetError("invalid_preset_schema", f"--set 参数必须为 key=val：{pair!r}", http=400)
+                k_raw, v_raw = pair.split("=", 1)
+                k = k_raw.strip()
+                vs = v_raw.strip()
+                bv = _as_bool_or_none(vs)
+                if bv is not None:
+                    tuning_overrides[k] = bv
+                else:
+                    iv = _as_int_or_none(vs)
+                    tuning_overrides[k] = iv if iv is not None else vs
+            _, out = save_custom_preset(
+                root,
+                {
+                    "target": a.target,
+                    "base_preset_id": a.from_preset,
+                    "display_name": a.display_name,
+                    "max_concurrency": a.concurrency,
+                    "max_context": a.max_context,
+                    "disk_kv_gib": a.ssd_gib,
+                    "host_ram_gib": _parse_auto_num(a.ram_gib),
+                    "gpu_vram_gib": _parse_auto_num(a.vram_gib),
+                    "tuning": tuning_overrides,
+                },
+                catalog=cat,
+            )
+            print(json.dumps(out, ensure_ascii=False, indent=2), flush=True)
+            return 0
+
+        if a.sub == "delete":
+            _, out = delete_custom_preset(root, a.target)
             print(json.dumps(out, ensure_ascii=False, indent=2), flush=True)
             return 0
 

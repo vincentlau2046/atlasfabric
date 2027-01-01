@@ -9,8 +9,12 @@ test.beforeEach(async ({ page }, info) => {
 });
 
 test.describe("AtlasInfer 场景化典配目录与三层规划（8 矩阵）", () => {
-  test("按模型切换独立长上下文场景 + 实时规划与 tuning.conf 预览 + 无横向溢出", async ({ page }) => {
+  test("按模型切换独立长上下文场景 + 顶部场景快捷控制栏 + 实时规划与 tuning.conf 预览 + 无横向溢出", async ({ page }) => {
     await page.goto("#/local");
+    await expect(page.getByTestId("scene-switcher-bar")).toBeVisible();
+    await expect(page.getByTestId("scene-host-strip")).toBeVisible();
+    await expect(page.getByTestId("scene-active-badge")).toBeVisible();
+
     const catalog = page.getByTestId("local-preset-catalog");
     await expect(catalog).toBeVisible();
     await expect(page.getByTestId("local-preset-count")).toContainText("8 档内置典配");

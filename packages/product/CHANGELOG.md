@@ -2,11 +2,11 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
-## 0.1.79（2027-01-02）（AtlasInfer 分模型全长上下文典配、CLI 与场景化一键切换启动）
+## 0.1.79（2027-01-02）（AtlasInfer 模式预设管理、场景一键启停与原子切换全量落地）
 
-- 网关内置 `atlasinfer_presets.json`（Muse 4 档 + Qwen4 4 档共 8 档 `256K/512K/1M` 实测零 Swap 典配）与 `engine_presets.py`（三层 VRAM/RAM/SSD 零 Swap 规划、白名单/黑名单/能力互斥校验、`/cache` 非嵌套校验、`0600` `O_NOFOLLOW` 原子写 `tuning.conf` 及删引擎清理）。
-- 新增 5 条原生管理端点 `/admin/engines/presets*`（含场景化一键切换并启动 `/admin/engines/presets/switch`，联动独占 GPU 安全 `switch`/`restart`）并同步登载至 `af-native-api-contract.md`；启动器新增 `atlasfabric preset <list|show|plan|validate|render|import|switch>` 直通命令。
-- 控制台 `#/local` 新增 `AtlasInferScenarioSwitcher`（按模型专属场景一键切换并启动）与 `AtlasInferPresetImportCard`（典配目录、实时三层预算预览与一键导入），配套单测、网关测与 8 矩阵 Playwright E2E。
+- 网关内置 `atlasinfer_presets.json`（Muse 4 档 + Qwen4 4 档共 8 档 `256K/512K/1M` 实测零 Swap 典配）、`engine_presets.py`（自定义模式 `custom:<model_id>/<name>` `0600` 存储与引用防删、三层 VRAM/RAM/SSD 零 Swap 规划、能力互斥校验、`/cache` 非嵌套与 `0600` `O_NOFOLLOW` `tuning.conf` 原子写）与 `engines.py` 防漂移容器标签（`af.preset_id`/`af.preset_fingerprint`）。
+- 新增 `scene_ops.py` 场景一键启停与原子切换状态机（同模型切模式 / 跨模型独占热切换 / 失败自动回滚 / 同 GPU 单飞互斥 / 15 分钟 `request_id` 幂等 / `<root>/scene-jobs/` `0600` 异步账本），开放 `/admin/engines/presets*` 与 `/admin/engines/scenes/*` 全部原生契约端点并纳入 `af-native-api-contract.md` 双向守卫；启动器直通 `atlasfabric preset`（含 `save`/`delete`）与 `atlasfabric scene <list|status|start|stop|switch|job>`。
+- 控制台 `#/local` 顶部新增 `SceneSwitcherBar`（宿主硬件态势条、当前在线场景 + `[一键停止]`、分模型内置/自定义模式胶囊与保存删除抽屉、含实时零 Swap 预算与自动回滚的切换确认框、1.5s 轮询内联阶段进度条），并同步保留 `AtlasInferScenarioSwitcher` 与 `AtlasInferPresetImportCard`，配套全量网关测、启动器测、Vitest 与 8 矩阵 Playwright E2E。
 
 ## 0.1.78（2027-01-01）（Phase 6 N4：企业代理管理面、CLI 只读诊断、S1 导出脱敏与控制台配置卡）
 

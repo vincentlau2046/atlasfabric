@@ -129,11 +129,12 @@ export function AtlasInferScenarioSwitcher({
 
   const engineModels = useMemo(() => new Set(spec.models ?? []), [spec.models]);
   const modelPresets: EnginePresetItem[] = useMemo(() => {
-    const all = catalogQ.data?.presets ?? [];
-    return all.filter((p) => engineModels.has(p.model_id));
+    const builtins = catalogQ.data?.presets ?? [];
+    const customs = catalogQ.data?.custom_presets ?? [];
+    return [...builtins, ...customs].filter((p) => engineModels.has(p.model_id));
   }, [catalogQ.data, engineModels]);
 
-  const currentPresetId = spec.preset_meta?.preset_id ?? "";
+  const currentPresetId = spec.preset_meta?.active_preset_id ?? spec.preset_meta?.preset_id ?? "";
   const [selectedPreset, setSelectedPreset] = useState("");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);

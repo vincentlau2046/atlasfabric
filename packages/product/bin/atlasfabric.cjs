@@ -747,7 +747,8 @@ async function main() {
   if (cmd === 'tray') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'tray', ...raw], raw);
   if (cmd === 'open') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'open', ...raw], raw);
   if (cmd === 'preset') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'preset', ...raw], raw);
-  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|preset|tray|open|upgrade check|upgrade status> [--port N] [--root R] [--no-tray]'
+  if (cmd === 'scene') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'scene', ...raw], raw);
+  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|preset|scene|tray|open|upgrade check|upgrade status> [--port N] [--root R] [--no-tray]'
     + '\n（start 缺省随启托盘伴侣；不需要时用 --no-tray 退出）'
     + '\n（upgrade status [--job <id>|--latest]：离线读取升级任务目录，断线续查同源）');
 }

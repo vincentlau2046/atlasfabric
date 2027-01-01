@@ -6,16 +6,20 @@
 
 ## [0.1.79] - 2027-01-02
 
-- AtlasInfer 分模型全长上下文 Coding Agent 内置典配、三层零 Swap 规划、CLI 导入与控制台场景化一键切换启动落地（REQ-AF-PRESET-01..08）：
-  - **内置分模型全长上下文典配目录与校验规划器（`atlasinfer_presets.json`、`engine_presets.py`）**：
+- AtlasInfer 分模型全长上下文 Coding Agent 典配、自定义模式预设、场景一键启停/原子切换状态机与控制台 `#/local` 快捷控制栏全量落地（PR #270 + PR #271 / `REQ-AF-PRESET-01..12`）：
+  - **内置分模型全长上下文典配与自定义模式预设（`atlasinfer_presets.json`、`engine_presets.py`）**：
     - 内置 8 档经 RTX 5090 D 32 GB / 61 GiB RAM 实测零 Swap 验证的全长上下文典配（Muse `256K×16 / 512K×6 ★ / 512K×8 / 1M×2` + Qwen4 `256K×12 / 512K×4 / 512K×6 ★ / 1M×2`，强制 `max-context >= 262144` 零短序列，每模型独立场景表）；
-    - 落实三层内存（VRAM : 流式 RAM / 热 KV RAM : SSD）零 Swap 确定性规划、白名单/禁止键/能力互斥（`kv-page-budget`/`kv-resident`/`qsa-indexer-dtype`/`dflash2_max_concurrency`/`certified_kv_dtypes`）fail-closed 校验、`/cache` 与只读模型目录非嵌套检查及 `O_NOFOLLOW` + `fsync` + `os.replace` + `0600` 原子落盘 `<root>/presets/engines/<engine_id>.conf`（移除引擎时幂等清理）。
-  - **5 条原生管理端点与契约守卫（`engine_handlers.py`、`server.py`、`af-native-api-contract.md`、`test_af_native_contract.py`）**：
-    - 开放 `GET /admin/engines/presets`、`GET /admin/engines/presets/<preset_id>`、`POST /admin/engines/presets/plan`（零副作用只读规划）、`POST /admin/engines/presets/import`（`dry_run`/CAS + K11 别名门禁）与 `POST /admin/engines/presets/switch`（对已登记 AtlasInfer 引擎一键切换本模型场景：原子更新 `0600` `tuning.conf` 与 CAS `engines.json`，`start=true` 时同引擎在跑自动 `restart`、未跑则调用独占 GPU 安全 `switch` 自动停净竞争引擎并拉起）；同步登载原生契约并纳入双向防漏守卫。
-  - **CLI 直通（`packages/product/bin/atlasfabric.cjs`、`__main__.py`）**：
-    - 新增 `atlasfabric preset <list|show|plan|validate|render|import|switch>` 子命令族，支持 `--json`、`--catalog`、默认 `--dry-run` 与 `--apply`，`preset switch` 默认经本机回环网关执行受管切换启动。
-  - **控制台 `#/local` 场景化一键切换启动与导入（`api/af/enginePresets.ts`、`LocalPresetPanels.tsx`、`LocalWorkbench.tsx`）**：
-    - 在受管 AtlasInfer 引擎详情页挂载 `AtlasInferScenarioSwitcher`（仅显示本模型专属场景、实时三层 VRAM/RAM/SSD 预算与 `tuning.conf` 预览、提供「一键切换场景并启动 / 重启」与「仅应用场景配置」）；新增 `#local-presets` 分区提供按模型联动浏览 8 档典配与导入新引擎抽屉，配套 Vitest 与 8 矩阵 Playwright E2E（`e2e/local-presets.spec.ts`）。
+    - 新增用户自定义模式预设（`custom:<model_id>/<name>`，落盘 `<root>/presets/custom/` `0600` `O_NOFOLLOW`），与内置典配共享白名单/禁止键/能力互斥（`kv-page-budget`/`kv-resident`/`qsa-indexer-dtype`/`dflash2_max_concurrency`/`certified_kv_dtypes`）及三层内存（VRAM : 流式 RAM / 热 KV RAM : SSD）零 Swap 确定性规划，正被引用时删除返 `409 preset_in_use`；
+    - 落实 `/cache` 与只读模型目录非嵌套检查及 `O_NOFOLLOW` + `fsync` + `os.replace` + `0600` 原子落盘 `<root>/presets/engines/<engine_id>.conf`（移除引擎时幂等清理）。
+  - **容器防漂移标签与场景一键启停 / 原子切换状态机（`engines.py`、`scene_ops.py`）**：
+    - 受管容器发射追加只读标签 `--label af.preset_id=...` 与 `--label af.preset_fingerprint=...`（SHA-256），支持只读 `inspect_preset_labels` 零猜测判别运行态与声明态漂移；
+    - 新增 `SceneManager` 异步状态机（`preflight → draining_source → releasing_lease → applying_preset → starting_target → verifying_ready → committed`，失败自动 `rolling_back → rolled_back / rollback_failed`）、`<root>/scene-jobs/job-<16hex>.json`（`0600` 断线续查账本）、同 GPU 单飞互斥（`409 scene_transition_in_progress`）、15 分钟 `request_id` 幂等（`409 idempotency_conflict`）、`start` 同模式幂等（`200 already_running`）/ 他引擎占卡保护（`409 gpu_occupied_by_engine`）与 `stop` 优雅释租（`pending_reclaim` 409 显式拒吞、完整保留 `/cache` 与 `tuning.conf`）。
+  - **原生管理端点与契约守卫（`engine_handlers.py`、`server.py`、`af-native-api-contract.md`、`test_af_native_contract.py`）**：
+    - 开放 `/admin/engines/presets*`（`GET` 目录/详情、`GET/POST/DELETE` 自定义模式、`POST` `plan`/`import`/`switch`）与 `/admin/engines/scenes/*`（`GET` `status`/`jobs/<job_id>`、`POST` `start`/`stop`/`switch`，支持 `?wait=true&timeout_s=<N>`），全部登载至原生契约并纳入双向防漏守卫。
+  - **CLI 双子命令族直通（`packages/product/bin/atlasfabric.cjs`、`__main__.py`）**：
+    - 新增 `atlasfabric preset <list|show|plan|validate|render|import|switch|save|delete>` 与 `atlasfabric scene <list|status|start|stop|switch|job>`，支持 `--json`、默认 `--dry-run`（`import`）与离线 `scene job <id|--latest>` 查询。
+  - **控制台 `#/local` 顶部场景快捷控制栏与典配导入（`api/af/enginePresets.ts`、`SceneSwitcherBar.tsx`、`LocalPresetPanels.tsx`、`LocalWorkbench.tsx`）**：
+    - 保持 6 工作台 IA，在 `#/local` 顶部挂载 `SceneSwitcherBar`（宿主 GPU/VRAM/RAM 态势条、当前在线场景与 `[一键停止]`、分模型内置+自定义模式胶囊与保存/删除抽屉、含实时零 Swap 预算与自动回滚开关的切换确认面板、1.5s 轮询内联阶段进度条），同步在引擎详情页与典配分区提供切换与导入能力，配套 Vitest、网关单测与 8 矩阵 Playwright E2E（`e2e/local-presets.spec.ts`）。
 
 ## [0.1.78] - 2027-01-01
 

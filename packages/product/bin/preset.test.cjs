@@ -43,5 +43,26 @@ describe('atlasfabric preset CLI passthrough', () => {
     });
     assert.equal(rVal.status, 0, `preset validate failed: ${rVal.stderr}`);
     assert.equal(JSON.parse(rVal.stdout).ok, true);
+
+    const tmpRoot = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'af-scene-cli-'));
+    try {
+      const rSceneStatus = spawnSync(process.execPath, [CLI, 'scene', 'status', '--root', tmpRoot, '--json'], {
+        env,
+        encoding: 'utf8',
+      });
+      assert.equal(rSceneStatus.status, 0, `scene status failed: ${rSceneStatus.stderr}`);
+      const stJson = JSON.parse(rSceneStatus.stdout);
+      assert.equal(stJson.active_scene, null);
+      assert.ok(Array.isArray(stJson.engines));
+
+      const rSceneList = spawnSync(process.execPath, [CLI, 'scene', 'list', '--root', tmpRoot, '--json'], {
+        env,
+        encoding: 'utf8',
+      });
+      assert.equal(rSceneList.status, 0, `scene list failed: ${rSceneList.stderr}`);
+      assert.ok(Array.isArray(JSON.parse(rSceneList.stdout).engines));
+    } finally {
+      require('node:fs').rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

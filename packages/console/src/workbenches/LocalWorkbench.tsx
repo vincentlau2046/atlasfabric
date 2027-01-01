@@ -29,6 +29,7 @@ import { useSaveGuard, withWriteTimeout, WRITE_CONFIG, type VerifyOutcome } from
 import { setRouteDirty } from "../lib/dirtyForm";
 import { SectionLinks, WorkbenchSection } from "./WorkbenchSections";
 import { AtlasInferPresetImportCard, AtlasInferScenarioSwitcher } from "./LocalPresetPanels";
+import { SceneSwitcherBar } from "./SceneSwitcherBar";
 import "./workbenches.css";
 import "./workbenchLayout.css";
 
@@ -399,10 +400,14 @@ export function LocalWorkbench() {
   return (
     <div className="af-product wb-wide" data-testid="workbench-local">
       <SectionLinks label="本地推理分区" sections={[
+        { id: "local-scenes", label: "场景切换" },
         { id: "local-engines", label: "引擎实例" },
         { id: "local-presets", label: "场景化典配" },
         { id: "local-packs", label: "能力包目录" },
       ]} />
+      <WorkbenchSection id="local-scenes" title="场景快捷控制">
+        <SceneSwitcherBar />
+      </WorkbenchSection>
       <WorkbenchSection id="local-engines" title="引擎实例">
         <Card actions={configQ.isSuccess && <Badge tone="neutral">{ids.length} 个引擎</Badge>}>
           <p className="wb-note">选择引擎，查看运行状态、操作实例或编辑启动配置。</p>

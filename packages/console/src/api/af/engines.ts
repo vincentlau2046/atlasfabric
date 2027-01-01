@@ -26,9 +26,13 @@ export interface EngineSpec {
   openai_native?: boolean;
   /** 0.1.72 P2：受管适配器类型。 */
   managed_adapter?: "llama_cpp_metal" | "atlasinfer";
-  /** 0.1.79：AtlasInfer 典配来源元数据（只读展示用）。 */
+  /** 0.1.79：AtlasInfer 典配来源元数据（只读展示用，含 PR #271 防漂移字段）。 */
   preset_meta?: {
     preset_id?: string;
+    active_preset_id?: string;
+    last_verified_preset_id?: string | null;
+    preset_fingerprint?: string;
+    available_presets?: string[];
     scenario?: string;
     catalog_schema_version?: number;
     engine_version?: string;

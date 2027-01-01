@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AtlasInferPresetImportCard, AtlasInferScenarioSwitcher } from "./LocalPresetPanels";
+import { SceneSwitcherBar } from "./SceneSwitcherBar";
 import type { EngineSpec } from "../api/af/engines";
 
 afterEach(() => {
@@ -209,5 +210,208 @@ describe("LocalPresetPanels (0.1.79)", () => {
     await waitFor(() => expect(presetSel.options).toHaveLength(1));
     expect(presetSel.value).toBe("example-model-b/swarm-256k-c12");
     expect(await screen.findByTestId("catalog-plan-errors")).toHaveTextContent("insufficient_host_ram");
+  });
+
+  it("SceneSwitcherBar supports one-click stop, switch confirmation + polling, and custom preset save/delete", async () => {
+    const user = userEvent.setup();
+    const switchBodies: unknown[] = [];
+    const stopBodies: unknown[] = [];
+    const customSaves: unknown[] = [];
+    const customDeletes: string[] = [];
+
+    const scenesStatus = {
+      revision: 3,
+      host: {
+        gpu_name: "Synthetic 32G",
+        vram_used_mb: 29900,
+        vram_total_mb: 32607,
+        host_ram_mib: 65536,
+        gpu_mode: "active",
+      },
+      active_scene: {
+        engine_id: "eng-a",
+        model_id: "example-model-a",
+        model_display_name: "Synthetic Model A",
+        preset_id: "example-model-a/workstation-512k-c6",
+        scene_id: "eng-a@workstation-512k-c6",
+        gpu_key: "GPU-SYNTH-0000",
+        health: "healthy",
+        drift: false,
+      },
+      gpus: [],
+      engines: [
+        {
+          engine_id: "eng-a",
+          model_id: "example-model-a",
+          model_display_name: "Synthetic Model A",
+          gpu_key: "GPU-SYNTH-0000",
+          ownership: "owned",
+          pid: 4242,
+          health: "healthy",
+          declared_preset_id: "example-model-a/workstation-512k-c6",
+          running_preset_id: "example-model-a/workstation-512k-c6",
+          last_verified_preset_id: "example-model-a/workstation-512k-c6",
+          preset_fingerprint: "a".repeat(64),
+          running_preset_fingerprint: "a".repeat(64),
+          drift: false,
+          active_scene_id: "eng-a@workstation-512k-c6",
+          available_presets: [
+            {
+              preset_id: "example-model-a/workstation-512k-c6",
+              scene_id: "eng-a@workstation-512k-c6",
+              name: "workstation-512k-c6",
+              recommended: true,
+              custom: false,
+              max_context: 524288,
+              max_concurrency: 6,
+              estimated_vram_mib: 29900,
+              recommended_host_cache_mib: 16384,
+              recommended_disk_kv_gib: 64,
+            },
+            {
+              preset_id: "example-model-a/monorepo-1m-c2",
+              scene_id: "eng-a@monorepo-1m-c2",
+              name: "monorepo-1m-c2",
+              recommended: false,
+              custom: false,
+              max_context: 1048576,
+              max_concurrency: 2,
+              estimated_vram_mib: 29150,
+              recommended_host_cache_mib: 16384,
+              recommended_disk_kv_gib: 64,
+            },
+            {
+              preset_id: "custom:example-model-a/my-c4",
+              scene_id: "eng-a@custom:my-c4",
+              name: "my-c4",
+              recommended: false,
+              custom: true,
+              max_context: 524288,
+              max_concurrency: 4,
+              estimated_vram_mib: 29500,
+              recommended_host_cache_mib: 16384,
+              recommended_disk_kv_gib: 64,
+            },
+          ],
+        },
+      ],
+      active_jobs: [],
+      recent_jobs: [],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        const path = url.pathname;
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (path === "/admin/engines/scenes/status") {
+          return new Response(JSON.stringify(scenesStatus), { status: 200 });
+        }
+        if (path === "/admin/engines/presets/plan") {
+          const b = JSON.parse(String(init?.body ?? "{}")) as { preset_id: string };
+          return new Response(JSON.stringify(makePlan(b.preset_id)), { status: 200 });
+        }
+        if (path === "/admin/engines/scenes/switch" && method === "POST") {
+          const b = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          switchBodies.push(b);
+          return new Response(
+            JSON.stringify({
+              job_id: "abcdef0123456789",
+              action: "switch",
+              transition_kind: "same_model_mode",
+              gpu_key: "GPU-SYNTH-0000",
+              source_engine_id: "eng-a",
+              source_preset_id: "example-model-a/workstation-512k-c6",
+              source_scene_id: "eng-a@workstation-512k-c6",
+              target_engine_id: "eng-a",
+              target_preset_id: "example-model-a/monorepo-1m-c2",
+              target_scene_id: "eng-a@monorepo-1m-c2",
+              stage: "committed",
+              stages_history: [{ stage: "preflight", started_at: "2027-01-02T00:00:00Z" }],
+              auto_rollback: true,
+              cache_preserved: true,
+            }),
+            { status: 202 },
+          );
+        }
+        if (path === "/admin/engines/scenes/jobs/abcdef0123456789") {
+          return new Response(
+            JSON.stringify({
+              job_id: "abcdef0123456789",
+              action: "switch",
+              transition_kind: "same_model_mode",
+              gpu_key: "GPU-SYNTH-0000",
+              source_engine_id: "eng-a",
+              source_preset_id: "example-model-a/workstation-512k-c6",
+              source_scene_id: "eng-a@workstation-512k-c6",
+              target_engine_id: "eng-a",
+              target_preset_id: "example-model-a/monorepo-1m-c2",
+              target_scene_id: "eng-a@monorepo-1m-c2",
+              stage: "committed",
+              stages_history: [
+                { stage: "preflight", started_at: "2027-01-02T00:00:00Z" },
+                { stage: "committed", started_at: "2027-01-02T00:00:15Z" },
+              ],
+              auto_rollback: true,
+              cache_preserved: true,
+            }),
+            { status: 200 },
+          );
+        }
+        if (path === "/admin/engines/scenes/stop" && method === "POST") {
+          stopBodies.push(JSON.parse(String(init?.body ?? "{}")));
+          return new Response(JSON.stringify({ ok: true, status: "already_stopped" }), { status: 200 });
+        }
+        if (path === "/admin/engines/presets/custom" && method === "POST") {
+          const b = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          customSaves.push(b);
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              preset: { preset_id: `custom:${String(b.model_id)}/${String(b.name)}` },
+              plan: makePlan("example-model-a/workstation-512k-c6"),
+            }),
+            { status: 200 },
+          );
+        }
+        if (path.startsWith("/admin/engines/presets/custom/") && method === "DELETE") {
+          customDeletes.push(decodeURIComponent(path.slice("/admin/engines/presets/custom/".length)));
+          return new Response(JSON.stringify({ ok: true, deleted: "custom:example-model-a/my-c4" }), { status: 200 });
+        }
+        return new Response("{}", { status: 404 });
+      }),
+    );
+
+    wrap(<SceneSwitcherBar />);
+
+    expect(await screen.findByTestId("scene-active-badge")).toHaveTextContent("当前在线");
+    expect(screen.getByTestId("scene-host-strip")).toHaveTextContent("Synthetic 32G");
+
+    // 点击非活跃模式胶囊 → 确认框出现 + 提交切换 + 展示阶段进度条
+    await user.click(screen.getByTestId("scene-pill-eng-a-monorepo-1m-c2"));
+    expect(await screen.findByTestId("scene-confirm-panel")).toHaveTextContent("eng-a@monorepo-1m-c2");
+    expect(await screen.findByTestId("scene-confirm-plan")).toHaveTextContent("零 Swap");
+    await user.click(screen.getByTestId("scene-confirm-submit"));
+
+    expect(await screen.findByTestId("scene-job-stage")).toHaveTextContent("已就绪");
+    expect(switchBodies).toHaveLength(1);
+    expect((switchBodies[0] as Record<string, unknown>).target_scene_id).toBe("eng-a@monorepo-1m-c2");
+    expect((switchBodies[0] as Record<string, unknown>).auto_rollback).toBe(true);
+
+    // 一键停止
+    await user.click(screen.getByTestId("scene-stop-active"));
+    await waitFor(() => expect(stopBodies).toHaveLength(1));
+
+    // 删除自定义模式
+    await user.click(screen.getByTestId("scene-custom-delete-my-c4"));
+    await waitFor(() => expect(customDeletes).toEqual(["custom:example-model-a/my-c4"]));
+
+    // 保存自定义模式
+    await user.click(screen.getByTestId("scene-custom-add-eng-a"));
+    await user.type(screen.getByTestId("scene-custom-name-eng-a"), "deep-c4");
+    await user.click(screen.getByTestId("scene-custom-submit-eng-a"));
+    await waitFor(() => expect(customSaves).toHaveLength(1));
+    expect((customSaves[0] as Record<string, unknown>).name).toBe("deep-c4");
   });
 });
