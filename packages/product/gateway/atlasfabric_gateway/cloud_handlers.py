@@ -284,6 +284,30 @@ class CloudHandlersMixin:
                                       path == ANTHROPIC_MESSAGES,
                                       credential, anthropic_auth)
 
+    def _make_egress_request(self, *, provider_id: str | None, purpose: str):
+        """Phase 6 N3：为 cloud.probe / discover 构造统一受控出口请求回调。"""
+        from . import proxy as proxy_mod
+
+        def _req(method: str, url: str, headers: dict[str, str],
+                 content: bytes | None, timeout: float) -> tuple[int, bytes]:
+            ok_eg, err_eg, dec = egress_policy.n3_guard_decision(
+                self.deps.root, self.deps.egress_env,
+                target_url=url, provider_id=provider_id,
+                purpose=purpose, cli_proxy_mode=self.deps.cli_proxy_mode)
+            if not ok_eg:
+                raise proxy_mod.UpstreamUnreachable(
+                    err_eg or "egress_blocked", phase="connect",
+                    proxy_error=True, error_kind=err_eg or "egress_blocked",
+                    egress_stage="policy", proxy_scope="target",
+                )
+            st, raw, _ = proxy_mod.request_with_egress(
+                method, url, headers=headers, content=content,
+                decision=dec, registry=self.deps.egress_registry,
+                timeout=timeout, max_bytes=2 * 1024 * 1024)
+            return st, raw
+
+        return _req
+
     def _handle_oauth_login(self, body: bytes) -> None:
         payload = self._cloud_parse(body) or {}
         provider = payload.get("provider") or oauth_mod.CODEX_PROVIDER
@@ -292,27 +316,16 @@ class CloudHandlersMixin:
             self._json(400, {"error": "unsupported_provider",
                              "provider": provider})
             return
-        try:
-            ep = oauth_mod.endpoints_with(None)
-        except oauth_mod.OAuthError as exc:
-            self._json(502, {"error": "oauth_upstream_error",
-                             "detail": str(exc)})
-            return
-        ok_eg, err_eg, _ = egress_policy.n2_guard_decision(
-            self.deps.root, self.deps.egress_env,
-            target_url=ep["device_code"], provider_id=provider,
-            purpose="oauth", cli_proxy_mode=self.deps.cli_proxy_mode)
-        if not ok_eg:
-            self._json(503, {"error": err_eg or "egress_auxiliary_not_migrated_in_n2",
-                             "purpose": "oauth"},
-                       headers={"Cache-Control": "no-store"})
-            return
         scope = payload.get("scope")
+        post_fn = oauth_mod.make_egress_post_form(
+            self.deps.root, self.deps.egress_env, self.deps.egress_registry,
+            provider_id=provider, cli_proxy_mode=self.deps.cli_proxy_mode)
         try:
             flow = oauth_mod.start_device_flow(
                 self.deps.root, provider=provider,
                 scope=scope if isinstance(scope, str) and scope
-                else oauth_mod.CODEX_DEFAULT_SCOPE)
+                else oauth_mod.CODEX_DEFAULT_SCOPE,
+                post_form=post_fn)
         except oauth_mod.OAuthError as exc:
             # message 已脱敏（R-O4-2）；端点不可达按上游错误面出 502
             self._json(502, {"error": "oauth_upstream_error",
@@ -321,22 +334,13 @@ class CloudHandlersMixin:
         self._json(200, flow, headers={"Cache-Control": "no-store"})
 
     def _handle_oauth_login_status(self, flow_id: str) -> None:
+        post_fn = oauth_mod.make_egress_post_form(
+            self.deps.root, self.deps.egress_env, self.deps.egress_registry,
+            provider_id=oauth_mod.CODEX_PROVIDER,
+            cli_proxy_mode=self.deps.cli_proxy_mode)
         try:
-            ep = oauth_mod.endpoints_with(None)
-        except oauth_mod.OAuthError:
-            ep = None
-        if ep is not None:
-            ok_eg, err_eg, _ = egress_policy.n2_guard_decision(
-                self.deps.root, self.deps.egress_env,
-                target_url=ep["token"], provider_id=oauth_mod.CODEX_PROVIDER,
-                purpose="oauth", cli_proxy_mode=self.deps.cli_proxy_mode)
-            if not ok_eg:
-                self._json(503, {"error": err_eg or "egress_auxiliary_not_migrated_in_n2",
-                                 "purpose": "oauth"},
-                           headers={"Cache-Control": "no-store"})
-                return
-        try:
-            state = oauth_mod.poll_device_flow(self.deps.root, flow_id)
+            state = oauth_mod.poll_device_flow(
+                self.deps.root, flow_id, post_form=post_fn)
         except oauth_mod.OAuthError:
             self._json(404, {"error": "unknown_flow"})
             return
@@ -346,22 +350,13 @@ class CloudHandlersMixin:
         self._json(200, state, headers={"Cache-Control": "no-store"})
 
     def _handle_oauth_delete(self, account_id: str) -> None:
+        post_fn = oauth_mod.make_egress_post_form(
+            self.deps.root, self.deps.egress_env, self.deps.egress_registry,
+            provider_id=oauth_mod.CODEX_PROVIDER,
+            cli_proxy_mode=self.deps.cli_proxy_mode)
         try:
-            ep = oauth_mod.endpoints_with(None)
-        except oauth_mod.OAuthError:
-            ep = None
-        if ep is not None:
-            ok_eg, err_eg, _ = egress_policy.n2_guard_decision(
-                self.deps.root, self.deps.egress_env,
-                target_url=ep["revoke"], provider_id=oauth_mod.CODEX_PROVIDER,
-                purpose="oauth", cli_proxy_mode=self.deps.cli_proxy_mode)
-            if not ok_eg:
-                self._json(503, {"error": err_eg or "egress_auxiliary_not_migrated_in_n2",
-                                 "purpose": "oauth"},
-                           headers={"Cache-Control": "no-store"})
-                return
-        try:
-            out = oauth_mod.revoke_account(self.deps.root, account_id)
+            out = oauth_mod.revoke_account(
+                self.deps.root, account_id, post_form=post_fn)
         except ValueError:
             self._json(400, {"error": "invalid_account_id"})
             return
@@ -531,22 +526,20 @@ class CloudHandlersMixin:
             # 裸 base（尾段无 /v1，如 https://host/maas-api）此前裸拼 /models
             # → 上游 404（刷新模型失败）；尾 /v1 base 钉不双写前缀。
             url = cloud_mod.upstream_face_path(base, "/models")
-            # Phase 6 N2（AC-28e）：发现辅助入口 N3 才迁，代理生效时显式阻止（零直连）
-            ok_eg, err_eg, _ = egress_policy.n2_guard_decision(
-                self.deps.root, self.deps.egress_env,
-                target_url=url, provider_id=name,
-                purpose="cloud_discover", cli_proxy_mode=self.deps.cli_proxy_mode)
-            if not ok_eg:
-                errors.append(f"{name}: {err_eg}")
-                continue
+            # Phase 6 N3（AC-29c）：发现入口迁至统一出口决策 + EgressClientRegistry
             headers = {"Authorization": f"Bearer {self._cloud_key(rec)}"}
+            eg_req = self._make_egress_request(provider_id=name, purpose="cloud_discover")
             try:
-                with urllib.request.urlopen(urllib.request.Request(url, headers=headers),
-                                            timeout=min(rec.get("timeout", 600), 30)) as r:
-                    ids = [m.get("id") for m in (json.loads(r.read()).get("data") or [])
-                           if isinstance(m, dict) and m.get("id")]
+                st_code, raw_body = eg_req("GET", url, headers, None,
+                                           min(rec.get("timeout", 600), 30))
+                if st_code != 200:
+                    errors.append(f"{name}: HTTP {st_code}")
+                    continue
+                ids = [m.get("id") for m in (json.loads(raw_body).get("data") or [])
+                       if isinstance(m, dict) and m.get("id")]
             except Exception as exc:
-                errors.append(f"{name}: {exc}")
+                kind = getattr(exc, "error_kind", None)
+                errors.append(f"{name}: {kind or exc}")
                 continue
             pat = rec.get("include_pattern")
             if pat:
@@ -577,20 +570,13 @@ class CloudHandlersMixin:
         if protocol not in ("openai", "anthropic"):
             self._json(400, {"error": "invalid_protocol", "protocol": protocol})
             return
-        ok_eg, err_eg, _ = egress_policy.n2_guard_decision(
-            self.deps.root, self.deps.egress_env,
-            target_url=url, provider_id=None,
-            purpose="cloud_probe", cli_proxy_mode=self.deps.cli_proxy_mode)
-        if not ok_eg:
-            self._json(200, {"status": "error", "pass": False,
-                             "protocol": protocol, "url": url,
-                             "http_status": None, "model_count": 0,
-                             "message": err_eg or "egress_auxiliary_not_migrated_in_n2"})
-            return
         # 终审 I-E6：未带 probe_model → listing-only（onboarding 连通性不猜补全模型）
+        # Phase 6 N3：经统一出口策略 + EgressClientRegistry 探测
+        eg_req = self._make_egress_request(provider_id=None, purpose="cloud_probe")
         try:
             result = cloud_mod.probe(url, payload.get("api_key") or "", protocol,
-                                     payload.get("probe_model") or None)
+                                     payload.get("probe_model") or None,
+                                     egress_request=eg_req)
         except Exception as exc:  # 探针永不抛（IF 语义：响应永不 throw）
             result = {"status": "error", "pass": False, "message": str(exc)}
         self._json(200, {"status": result["status"], "pass": result["pass"],
@@ -610,32 +596,16 @@ class CloudHandlersMixin:
         results = []
         probe_model = _cloud_probe_model(rec, payload)
         timeout = min(rec.get("timeout", 600), 60)
+        eg_req = self._make_egress_request(provider_id=name, purpose="cloud_probe")
         if rec.get("openai_base"):
-            ok_eg, err_eg, _ = egress_policy.n2_guard_decision(
-                self.deps.root, self.deps.egress_env,
-                target_url=rec["openai_base"], provider_id=name,
-                purpose="cloud_probe", cli_proxy_mode=self.deps.cli_proxy_mode)
-            if not ok_eg:
-                results.append({"status": "error", "pass": False,
-                                "message": err_eg or "egress_blocked",
-                                "grade": "unavailable", "base": "openai"})
-            else:
-                results.append(dict(cloud_mod.probe(rec["openai_base"], key, "openai",
-                                                    probe_model, timeout), base="openai"))
+            results.append(dict(cloud_mod.probe(
+                rec["openai_base"], key, "openai", probe_model, timeout,
+                egress_request=eg_req), base="openai"))
         if rec.get("anthropic_base"):
-            ok_eg, err_eg, _ = egress_policy.n2_guard_decision(
-                self.deps.root, self.deps.egress_env,
-                target_url=rec["anthropic_base"], provider_id=name,
-                purpose="cloud_probe", cli_proxy_mode=self.deps.cli_proxy_mode)
-            if not ok_eg:
-                results.append({"status": "error", "pass": False,
-                                "message": err_eg or "egress_blocked",
-                                "grade": "unavailable", "base": "anthropic"})
-            else:
-                results.append(dict(cloud_mod.probe(
-                    rec["anthropic_base"], key, "anthropic",
-                    probe_model, timeout,
-                    anthropic_auth=rec.get("anthropic_auth")), base="anthropic"))
+            results.append(dict(cloud_mod.probe(
+                rec["anthropic_base"], key, "anthropic", probe_model, timeout,
+                anthropic_auth=rec.get("anthropic_auth"),
+                egress_request=eg_req), base="anthropic"))
         if not results:
             results = [{"status": "error", "pass": False, "message": "未配置任何 base",
                         "grade": "unconfigured"}]
@@ -882,20 +852,9 @@ class CloudHandlersMixin:
             post_base = changes.get(f"{proto}_base", rec.get(f"{proto}_base"))
             if not post_base:
                 continue
-            ok_eg, err_eg, _ = egress_policy.n2_guard_decision(
-                self.deps.root, self.deps.egress_env,
-                target_url=post_base, provider_id=name,
-                purpose="cloud_probe", cli_proxy_mode=self.deps.cli_proxy_mode)
-            if not ok_eg:
-                self._json(400, {"error": "probe_failed", "kind": "probe",
-                                 "probe": {"status": "error", "pass": False,
-                                           "message": err_eg or "egress_auxiliary_not_migrated_in_n2",
-                                           "grade": "unavailable"},
-                                 "protocol": proto,
-                                 "config_fingerprint": current_fp})
-                return
+            eg_req = self._make_egress_request(provider_id=name, purpose="cloud_probe")
             result = cloud_mod.probe(post_base, eff_key(), proto, probe_model,
-                                     timeout=timeout)
+                                     timeout=timeout, egress_request=eg_req)
             result["cred_gen"] = gen_probe  # A5：探测代际快照（D5 聚合消费面）
             if not cloud_mod.probe_passes_for_update(result):
                 self._json(400, {"error": "probe_failed", "kind": "probe",

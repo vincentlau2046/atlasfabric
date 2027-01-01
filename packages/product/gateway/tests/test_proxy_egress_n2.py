@@ -589,52 +589,14 @@ class ProxyEgressN2Test(unittest.TestCase):
                 self.assertEqual(pxy.forward_hits, 2)
                 self.assertEqual(origin.hits, 2)
 
-                # 3) AC-28e 未迁 cloud discover / provider-test 在代理启用时阻止，零直连
-                c_add, _ = _req(f"{fx.base_url}/admin/cloud/providers", "POST", {
-                    "name": "c_n2",
-                    "openai_base": "http://gw-ext.example.test:8080/v1",
-                    "api_key": "k-c",
-                    "enabled_models": ["gw-ext-m"],
-                })
-                self.assertEqual(c_add, 200)
-                c_disc, b_disc = _req(f"{fx.base_url}/admin/cloud/discover", "POST", {"provider": "c_n2"})
-                self.assertEqual(c_disc, 200, b_disc)
-                self.assertIn("egress_auxiliary_not_migrated_in_n2", b_disc.get("error", ""))
-                self.assertEqual(origin.hits, 2)  # 零直连
-
-                with mock.patch("atlasfabric_gateway.cloud.probe", side_effect=AssertionError("MUST NOT direct probe")):
-                    c_pt, b_pt = _req(f"{fx.base_url}/admin/cloud/provider-test", "POST", {"name": "c_n2"})
-                self.assertEqual(c_pt, 200, b_pt)
-                self.assertFalse(b_pt["ok"])
-                self.assertEqual(b_pt["results"][0]["message"], "egress_auxiliary_not_migrated_in_n2")
-                self.assertEqual(origin.hits, 2)
-
-                # 4) AC-28e 未迁 cloud/test、OAuth、quota 在代理启用时阻止，零直连
-                with mock.patch("atlasfabric_gateway.cloud.probe", side_effect=AssertionError("MUST NOT direct cloud/test")):
-                    c_ct, b_ct = _req(f"{fx.base_url}/admin/cloud/test", "POST", {
-                        "url": "http://gw-ext.example.test:8080/v1", "protocol": "openai", "api_key": "k"})
-                self.assertEqual(c_ct, 200, b_ct)
-                self.assertFalse(b_ct["pass"])
-                self.assertEqual(b_ct["message"], "egress_auxiliary_not_migrated_in_n2")
-
-                with mock.patch("atlasfabric_gateway.oauth._http_post_form", side_effect=AssertionError("MUST NOT direct oauth")):
-                    c_oa, b_oa = _req(f"{fx.base_url}/admin/oauth/login", "POST", {"provider": "codex"})
-                self.assertEqual(c_oa, 503, b_oa)
-                self.assertEqual(b_oa["error"], "egress_auxiliary_not_migrated_in_n2")
-                self.assertEqual(b_oa["purpose"], "oauth")
-
-                # 写一个 codex OAuth 账号文件触发 quota 刷新，验证被阻止且零直连
-                from atlasfabric_gateway import oauth as oauth_mod
-                oauth_mod.save_account(
-                    fx.root, "codex-n2test", provider="codex",
-                    access_token="tok-a", refresh_token="tok-r",
-                    expires_at=time.time() + 3600,
+                # 3) N2 保护原语仍可单独校验；N3 起辅助入口均走代理而非直接阻止
+                ok_aux, err_aux, _ = egress_policy.n2_guard_decision(
+                    fx.root, fx.server.egress_env,
+                    target_url="http://gw-ext.example.test:8080/v1/models",
+                    provider_id="c_n2", purpose="cloud_discover",
                 )
-                with mock.patch("atlasfabric_gateway.quota._http_get_json", side_effect=AssertionError("MUST NOT direct quota")):
-                    c_qr, b_qr = _req(f"{fx.base_url}/admin/quota/refresh", "POST", {})
-                self.assertEqual(c_qr, 503, b_qr)
-                self.assertEqual(b_qr["error"], "egress_auxiliary_not_migrated_in_n2")
-                self.assertEqual(b_qr["purpose"], "quota")
+                self.assertFalse(ok_aux)
+                self.assertEqual(err_aux, "egress_auxiliary_not_migrated_in_n2")
                 self.assertEqual(origin.hits, 2)
         finally:
             fx.stop()

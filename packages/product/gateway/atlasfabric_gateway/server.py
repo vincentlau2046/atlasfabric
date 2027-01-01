@@ -440,10 +440,11 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     # ——对 O1 池冷却透明；TTL 语义分立见 quota 模块头注释）
     _oauth_ledger = quota_mod.AccountCooldownLedger()
     # 块10 O4 S4：余量视图聚合（第一层探针 + Codex 窗口 + S5 头捕获并位；
-    # 60s TTL 视图缓存——_gpu_capability 同族观测热路径纪律）
+    # 60s TTL 视图缓存——_gpu_capability 同族观测热路径纪律；N3 接统一出口注册表）
     _quota_store = quota_mod.QuotaStore(
         root, ledger=_oauth_ledger,
-        egress_env=egress_env, cli_proxy_mode=cli_proxy_mode)
+        egress_env=egress_env, egress_registry=egress_registry,
+        cli_proxy_mode=cli_proxy_mode)
     # S2（FR-25）：导入预览标识表——仅内存（重启失效），进程内单表随实例。
     _import_previews = ImportPreviewStore()
 
@@ -1553,16 +1554,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 # 块10 O4 S2：发起 OAuth Device 授权流（掩码设备码面返回）
                 self._handle_oauth_login(self._read_body())
             elif path == "/admin/quota/refresh":
-                # 块10 O4 S4：强制刷余量视图（绕过 60s TTL）
-                qview = _quota_store.view(force=True)
-                if qview.get("egress_blocked"):
-                    self._json(503, {"error": "egress_auxiliary_not_migrated_in_n2",
-                                     "purpose": "quota",
-                                     "blocked": qview["egress_blocked"]},
-                               headers={"Cache-Control": "no-store"})
-                else:
-                    self._json(200, qview,
-                               headers={"Cache-Control": "no-store"})
+                # 块10 O4 S4 + Phase 6 N3：强制刷余量视图（经统一出口决策）
+                self._json(200, _quota_store.view(force=True),
+                           headers={"Cache-Control": "no-store"})
             elif path == "/admin/cloud/reload":
                 # 终审 I-E9：CloudReloadResponse = {status, providers: n, cloud_models: n}
                 _view = self._cloud_view()
@@ -2372,9 +2366,9 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                          "detail": "引擎空闲归还在途（稍后重试）"})
                     return
             else:
-                # Phase 6 N2：直路全局代理决策与保护（代理模式走 EgressClientRegistry，
-                # 配置无效或未支持的供应商覆盖返回 503，绝不静默直连）。
-                ok_eg, err_eg, _eg_dec = egress_policy.n2_guard_decision(
+                # Phase 6 N3：直路统一出口决策（支持全局代理与供应商独立覆盖，
+                # 策略/配置阻塞返回 503，绝不静默直连）。
+                ok_eg, err_eg, _eg_dec = egress_policy.n3_guard_decision(
                     root, egress_env, target_url=base_url,
                     provider_id=(req_provider or target_id),
                     purpose="inference", cli_proxy_mode=cli_proxy_mode)
@@ -2941,6 +2935,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     srv.egress_env = egress_env
     srv.cli_proxy_mode = cli_proxy_mode
     srv.egress_registry = egress_registry
+    srv._quota_store = _quota_store
     # 块7 O1 S2（#92 §2.1.1）：进程级上游 httpx.Client——连接池
     # Limits(100/20/30s expiry)、follow_redirects=False、trust_env=False；
     # 直路与池路径全部 proxy.forward 调用点共用同一传输，server_close 释放。

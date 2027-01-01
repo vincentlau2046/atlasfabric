@@ -55,7 +55,10 @@ _POOL_SUMMARY_ATTEMPT_KEYS = frozenset({
     "tokens_out", "usage_known", "wait_ms", "switch",
     # C1 · T-18（0.1.57）：计量随行字段——缓存分列（评审 C1-1）+ 供应方/
     # 实际模型身份（计量投影数据源）。
-    "cache_read", "cache_creation", "provider", "physical_model"})
+    "cache_read", "cache_creation", "provider", "physical_model",
+    # Phase 6 N3（0.1.77 AC-29d）：可选出口归属字段（旧历史行缺键自动兼容）
+    "egress_route", "egress_stage", "egress_revision", "egress_reason",
+    "egress_proxy_id"})
 _POOL_SUMMARY_ORDER_KEYS = frozenset({
     "candidate_id", "disposition", "reason"})
 
@@ -220,8 +223,12 @@ def _metering_rows_for(rid: int, ts: str, summary, *, truncated=None) -> list[di
                       a.get("cache_creation"), a.get("tokens_out"))
         else:
             err = a.get("error")
-            unknown_reason = ("stream_no_tail" if err in _STREAM_INTERRUPT_ERRORS
-                              else "no_usage_evidence")
+            if a.get("egress_stage") == "ambiguous":
+                unknown_reason = "uncertain"
+            elif err in _STREAM_INTERRUPT_ERRORS:
+                unknown_reason = "stream_no_tail"
+            else:
+                unknown_reason = "no_usage_evidence"
             tokens = (None, None, None, None)
         rows.append({
             "request_id": rid, "ordinal": ordinal, "ts": ts,

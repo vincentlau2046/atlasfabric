@@ -575,6 +575,12 @@ class AttemptResult:
     # responses_bridge/chat/anthropic）——仅真实传输尝试行携带；
     # responses 面 native/桥自此在 ledger 可辨（Q38-3 残留收口）。
     direction: str | None = None
+    # Phase 6 N3：出口阶段归属（R3 摘要 + C1 计量对账；脱敏固定码，零明文 URL/凭据）
+    egress_route: str | None = None
+    egress_stage: str | None = None
+    egress_revision: int | None = None
+    egress_reason: str | None = None
+    egress_proxy_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -595,17 +601,15 @@ class AttemptRecord:
     tokens_in: int | None = None
     tokens_out: int | None = None
     usage_known: bool = False
-    # R3 · T-15 历史轨迹（FR-15）：本记录**之前**发生的等待与切换归因——
-    # wait_ms = 同目标重试前实际等待（Retry-After 兑现值，非上游宣称值）；
-    # switch = 上一尝试为何让位（固定码枚举，见 _SWITCH_CODES；首记录 None）。
     wait_ms: float = 0.0
     switch: str | None = None
-    # C1 · T-18 计量（FR-18，0.1.57）：逐尝试缓存分列（tokens_in/out 复用
-    # 上方既有字段——真实上游调用行才携带）。tokens_in 跨协议恒为总输入
-    # （含 cache_read+cache_creation）；分列不压扁（评审 C1-1：Anthropic
-    # 写价/读价异价，压扁则 C2 无法纠正）。
     cache_read: int | None = None
     cache_creation: int | None = None
+    egress_route: str | None = None
+    egress_stage: str | None = None
+    egress_revision: int | None = None
+    egress_reason: str | None = None
+    egress_proxy_id: str | None = None
 
 
 # R3 · T-15：切换原因固定码枚举（C1 纪律——解释按当时动作表分支落码，
@@ -946,7 +950,12 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
                     cooldowns.release_probe(key, now=mono())
             add_record(candidate_id=cand.id,
                        route=res.route, error=res.error or "not_admitted",
-                       admitted=False, duration_ms=(mono() - t0) * 1000.0)
+                       admitted=False, duration_ms=(mono() - t0) * 1000.0,
+                       egress_route=res.egress_route,
+                       egress_stage=res.egress_stage,
+                       egress_revision=res.egress_revision,
+                       egress_reason=res.egress_reason,
+                       egress_proxy_id=res.egress_proxy_id)
             queue.pop(0)
             pending["switch"] = "prev_not_admitted"
             continue
@@ -966,7 +975,29 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
                    tokens_in=(u.get("tokens_in") if u else None),
                    tokens_out=(u.get("tokens_out") if u else None),
                    cache_read=(u.get("cache_read") if u else None),
-                   cache_creation=(u.get("cache_creation") if u else None))
+                   cache_creation=(u.get("cache_creation") if u else None),
+                   egress_route=res.egress_route,
+                   egress_stage=res.egress_stage,
+                   egress_revision=res.egress_revision,
+                   egress_reason=res.egress_reason,
+                   egress_proxy_id=res.egress_proxy_id)
+
+        # Phase 6 N3（AC-29b/e）：明文正向代理 502/503/504 来源/写入状态不明，
+        # 保留 ambiguous 证据，绝不重放、绝不污染模型冷却/熔断。
+        if res.egress_stage == "ambiguous":
+            if cooldowns is not None:
+                for key in _cooldown_keys(cand):
+                    cooldowns.release_probe(key, now=mono())
+            return AttemptOutcome(ok=False, committed=False, status=res.status,
+                                  error="ambiguous",
+                                  error_code="ambiguous_proxy_response",
+                                  candidate_id=cand.id,
+                                  route=res.route,
+                                  physical_model=cand.physical_model,
+                                  cloud_provider=cand.cloud_provider,
+                                  attempts=tuple(records),
+                                  cooldown_events=tuple(cd_events),
+                                  direction=res.direction)
 
         # 半开探测回写（健康端点未注册 → no-op）；incompatible 视作探测通过
         #（端点有应答、只是拒绝该请求形状——不得把健康端点续冷一整个 TTL）
@@ -1082,10 +1113,21 @@ def run_attempts(pool: dict, candidates: list, transport, cooldowns=None, *,
                           cooldown_events=tuple(cd_events))
 
 
+_EGRESS_SAFE_ERRORS = frozenset({
+    "proxy_auth", "proxy_connect", "proxy_denied", "proxy_handshake",
+    "target_tls", "shared_proxy_failed", "ambiguous", "policy_not_supported",
+    "proxy_missing", "invalid_ca_bundle", "invalid_proxy_uri",
+    "invalid_proxy_credential", "config_invalid", "env_conflict",
+    "invalid_no_proxy", "invalid_mode", "pool_budget_timeout",
+})
+
+
 def _safe_attempt_error(r: AttemptRecord) -> str | None:
     """C1 纪律：摘要只落固定码，上游错误体原文不入 RequestLog metadata。"""
     if r.error == "cooldown_admission":
         return "cooldown_admission"
+    if r.error in _EGRESS_SAFE_ERRORS:
+        return r.error
     if not r.admitted:
         return "not_admitted"
     if r.error and r.error.startswith("transport error"):
@@ -1207,6 +1249,13 @@ def build_pool_summary(outcome: AttemptOutcome, *, pool_name: str,
         "physical_model": _cap_str(cands[r.candidate_id].physical_model
                                    if r.candidate_id in cands else None),
         "wait_ms": r.wait_ms, "switch": r.switch,
+        **({
+            "egress_route": _cap_str(r.egress_route),
+            "egress_stage": _cap_str(r.egress_stage),
+            "egress_revision": r.egress_revision,
+            "egress_reason": _cap_str(r.egress_reason),
+            "egress_proxy_id": _cap_str(r.egress_proxy_id),
+        } if (r.egress_route is not None or r.egress_stage is not None) else {}),
     } for r in outcome.attempts]
     truncated = len(attempts_all) > SUMMARY_ATTEMPTS_CAP
 
