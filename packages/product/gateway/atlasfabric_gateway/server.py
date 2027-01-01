@@ -969,6 +969,40 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     self._json(500, {"error": "diagnostics_failed",
                                      "detail": type(exc).__name__},
                                headers={"Cache-Control": "no-store"})
+            elif path.startswith("/admin/diagnostics/rsi/"):
+                # 0.1.74 P4（L04 / K12）：Linux AtlasInfer 实例级只读 9 字段 RSI
+                # 诊断——回环守卫 + no-store + 零副作用（绝不写配置/路由健康账本）。
+                if not self._guard_local():
+                    return
+                eid = path[len("/admin/diagnostics/rsi/"):]
+                if not eid or "/" in eid:
+                    self._json(400, {"error": "invalid_request"},
+                               headers={"Cache-Control": "no-store"})
+                    return
+                engines_cfg = config.read_engines(root)["engines"]
+                spec = engines_cfg.get(eid)
+                if not isinstance(spec, dict):
+                    self._json(404, {"error": "no_such_engine", "engine": eid},
+                               headers={"Cache-Control": "no-store"})
+                    return
+                q = parse_qs(urlsplit(self.path).query)
+                gen_raw = (q.get("generation") or [None])[0]
+                expected_gen = None
+                if gen_raw is not None:
+                    if not re.fullmatch(r"\d+", gen_raw):
+                        self._json(400, {"error": "invalid_request",
+                                         "detail": "generation must be non-negative integer"},
+                                   headers={"Cache-Control": "no-store"})
+                        return
+                    expected_gen = int(gen_raw)
+                inst_raw = (q.get("instance_id") or [None])[0]
+                from . import rsi_diagnostics
+                payload_rsi = rsi_diagnostics.collect_rsi_diagnostics(
+                    eid, spec, mgr=mgr,
+                    expected_generation=expected_gen,
+                    expected_instance_id=inst_raw,
+                )
+                self._json(200, payload_rsi, headers={"Cache-Control": "no-store"})
             elif path == "/admin/security/status":
                 self._handle_security_status()
             elif path == "/admin/packs/catalog":

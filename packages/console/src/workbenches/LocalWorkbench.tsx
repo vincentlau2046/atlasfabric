@@ -16,6 +16,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge, Card } from "@atlaswork/ui-kit";
 import {
   engineAction,
+  fetchEngineRsi,
   fetchEnginesConfig,
   fetchEnginesRuntime,
   type EngineRuntime,
@@ -503,6 +504,9 @@ export function LocalWorkbench() {
                       }}>重新查询</button>
                   </div>
                   <span data-testid={`engine-restart-flag-${activeId}`} style={{ display: restartFlags[activeId] ? undefined : "none" }} />
+                  {spec.managed_adapter === "atlasinfer" && (
+                    <AtlasInferRsiPanel engineId={activeId} />
+                  )}
                   <div className="af-product__form">
                     <label>
                       监听端口 (port)
@@ -723,6 +727,46 @@ function EffectiveBadge({ runtime, restartFlag }: { runtime?: EngineRuntime; res
   if (runtime.spec_match !== "match" || restartFlag)
     return <Badge tone="warn">已保存·待生效（重启后核对）</Badge>;
   return <Badge tone="ok">已生效</Badge>;
+}
+
+/** 0.1.74 P4（L04）：仅对 managed_adapter === "atlasinfer" 渲染的只读 9 字段 RSI 诊断面板。
+ * Mac 工作台或非 AtlasInfer 实例完全不挂载（不发起任何 RSI 请求）；绝不含任何调优/写操作按钮。 */
+function AtlasInferRsiPanel({ engineId }: { engineId: string }) {
+  const rsiQ = useQuery({
+    queryKey: ["af-engine-rsi", engineId],
+    queryFn: () => fetchEngineRsi(engineId),
+    refetchInterval: 10000,
+  });
+  const data = rsiQ.data;
+  const tone = data?.collection_state === "ok"
+    ? "ok"
+    : data?.collection_state === "degraded" || data?.collection_state === "stale_generation"
+      ? "warn"
+      : "neutral";
+  return (
+    <div className="af-fold__body" data-testid={`engine-rsi-panel-${engineId}`}>
+      <div className="af-conn__row">
+        <strong>AtlasInfer 只读 RSI 诊断</strong>
+        <Badge tone={tone} data-testid={`engine-rsi-state-${engineId}`}>
+          {rsiQ.isLoading ? "采集中" : (data?.collection_state ?? "unavailable")}
+        </Badge>
+        <button type="button" className="af-btn" data-testid={`engine-rsi-refresh-${engineId}`}
+          onClick={() => { void rsiQ.refetch(); }}>
+          刷新 RSI
+        </button>
+      </div>
+      {data && (
+        <p className="af-sb__hint af-product__muted" data-testid={`engine-rsi-fields-${engineId}`}>
+          版本：{data.engine_version ?? "未知"}
+          {" · "}运行态：{data.runtime_state ?? "未知"}
+          {" · "}服务模型：{data.served_model ?? "未知"}
+          {" · "}排队：{data.queue_depth ?? "未知"}
+          {" · "}运行代：{data.runtime_generation ?? "未知"}
+          {data.reason_code ? ` · 原因：${data.reason_code}` : ""}
+        </p>
+      )}
+    </div>
+  );
 }
 
 /** W3（P2）：冲突差异——字段名级呈现；env 只报键名集合差异，不打印值明文。 */

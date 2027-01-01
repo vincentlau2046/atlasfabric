@@ -590,7 +590,7 @@
 - **双端真机隔离演练全过**：
   - **Mac（Apple M3 Pro 36 GiB + `llama-server b12361` + `Qwen3-4B-Q4_K_M.gguf`）**：真实 M01/M02 预算与资产 SHA256 校验、Metal 卸载实证（`MTL0` `37/37` 层）、`/v1/models` 匹配与真实 `/v1/chat/completions` 200、M03/K03 跨根争抢拒绝零写零信号、R4c-c 真实 `footprint` + `pgid` + `holder` + `port` 停机释租约全过；
   - **Linux（RTX 5090 D + Docker 29.1.3 + `atlasinfer:0.2.26-sm120a` + Muse Glimmer 1.5 30B NVFP4）**：工作站桌面白名单策略放行并启动加固非 root 只读容器（`ReadonlyRootfs=True`、回环双口、`0600 serve.conf`、`docker inspect` 零令牌命中）、`/v1/models` 匹配 + `:admin/v1/status` 正常、双协议（`/v1/chat/completions` 与 `/v1/messages`）真实推理 200、受管 `stop()` 释租约+清理 `serve.conf`+显存回落基线（`1544 MiB → 1544 MiB`、遗留容器=0）。
-- **0.1.72 合入与双端确定性对拍回执（2026-12-31）**：PR #263 四门 CI 全绿合入 `main`（`f593c34f908316d00b0cb286e2c2619db54230e3`）；Mac 与 `vince-pc` 独立重建 5 值逐字节一致（Full SHA256 `1b7797e11c9b548cd53bf973c1ffd14e86cae5429bcc3364f48e165e10576892`、Tar-layer SHA256 `b8603d289572cebdf0bc4d877265e274bf3043812199d11804d17d3e0e1eaf45`、Size `61070714` B、SRI `sha512-bNi954GEZjjYR96GUsi2/1V8Boxu5Wu0WlD3QwywauJuci39zIDOr4rp5dy+ftSp9YNfMsVIdSVyThnYHNUo3Q==`、Shasum `e4e95003e65457dd2a987700111346c5f7380512`），Mac `product-e2e.sh` 与 `npm publish --dry-run` 通过，已打注解 tag `v0.1.72` 并提交 `publish.yml` 正式发布（双端随升终态回执随下一 patch `0.1.74` 补齐）。
+- **0.1.72 合入与双端确定性对拍回执（2026-12-31）**：PR #263 四门 CI 全绿合入 `main`（`f593c34f908316d00b0cb286e2c2619db54230e3`）；Mac 与 `vince-pc` 独立重建 5 值逐字节一致（Full SHA256 `1b7797e11c9b548cd53bf973c1ffd14e86cae5429bcc3364f48e165e10576892`、Tar-layer SHA256 `b8603d289572cebdf0bc4d877265e274bf3043812199d11804d17d3e0e1eaf45`、Size `61070714` B、SRI `sha512-bNi954GEZjjYR96GUsi2/1V8Boxu5Wu0WlD3QwywauJuci39zIDOr4rp5dy+ftSp9YNfMsVIdSVyThnYHNUo3Q==`、Shasum `e4e95003e65457dd2a987700111346c5f7380512`），Mac `product-e2e.sh` 与 `npm publish --dry-run` 通过，注解 tag `v0.1.72` + GitHub Release `v0.1.72` + `publish.yml` Run `53009659085` 成功；npm 三验全 PASS（`latest=0.1.72`、tarball 逐字节一致、隔离根 9197 冒烟通过）；双端 0600 备份后平滑随升 `0.1.71 → 0.1.72`（Mac PID `62633`、`upstreams=3` 全 `ok`、`tray=true`、控制台 `1647257 B`；`vince-pc` `atlasfabric.service` active PID `3380904`、`runtime_marker=0.1.72`、`gpu=true`、控制台 `1647257 B`，已写 `vince-pc` inbox `release-done`）。
 
 ### 0.1.73（P3）三入口统一受管资格、任务防串与零出站保障（2026-12-31；分支 `feat/p3-unified-eligibility`）
 
@@ -600,6 +600,19 @@
   - `server.py`：`_handle_inference` 引擎分支前置任务分类门（非 `llm` 返 `400 task_mismatch` 零转发）与 `managed_eligibility` 门（不满足返 `503 local_not_ready` 零出站，携 `reason`/`instance_id`/`generation`）。
   - `pools.py` / `pools_http.py`：`RequestRequirements` 增 `task="llm"`，`RuntimeView` 增 `local_model_tasks`，`select_pool` 显式以 `task_mismatch` 排除非 `llm` 本地候选；`_engine_runtime_states`、`_engine_ready`、`_pool_forward_once`（纵深防线）统一接入 `managed_eligibility`，确保池 `dry-run`、`/admin/pools/status`、`/admin/routing/explain` 与真实转发同真值。
   - `engine_handlers.py`：新增 `_managed_alias_conflicts` 登记门禁，`PUT /admin/engines` 与受管 `POST /admin/packs/install` 若受管裸别名与现有池名、启用远程上游或启用云模型裸名碰撞，一律返 `409 alias_conflict` 零写盘（K11）。
-- **验证证据**：
-  - `tests/test_p3_unified_eligibility.py`：6/6 全绿（覆盖受管裸名与 `local/<alias>` 停机/mismatch/换代过期零出站、`embedding`/`rerank` 三入口防串、`local-only` 零出站 vs 跨位置回退、`/admin/routing/explain` 同真值、`PUT /admin/engines` 与 `POST /admin/packs/install` `409 alias_conflict` 零写盘）；
-  - 核心网关回归（D4 / Q37 / Pools / P1 / P2 / Packs / 原生契约）265 passed + `scripts/check-allow-reclaim.sh` 通过。
+- **验证证据与合入对拍回执（2027-01-01）**：
+  - `tests/test_p3_unified_eligibility.py` 6/6 全绿；核心网关回归 265 passed + `scripts/check-allow-reclaim.sh` 通过；
+  - PR #264 四门 CI 全绿合入 `main`（`d3df11f276e36751ffaa6a434bf4ee96b44ff559`）；Mac 与 `vince-pc` 独立重建 5 值逐字节一致（Full SHA256 `e675a924a2c3a9fbb644fafeedc8bd5e777e08e11f13ceae075c8e6f51f95224`、Tar-layer SHA256 `fc6d3198e1d36692c811c8c5c00a58df0159b274108927411debff84941273a9`、Size `61084198` B、SRI `sha512-aXGIDzF308eMKD+nlA8572esqS6DfSj7+LWwJkA0QopWjpn9wzRq4aQ+XZ4tNzdQJLUMhpoTvX7qN2/qKzndIA==`、Shasum `4eeb645a7a7e95fdc5a9c0a5797434c1595983ed`），Mac `product-e2e.sh` 与 `npm publish --dry-run` 通过，已打注解 tag `v0.1.73` 并触发 `publish.yml`（Run `53085772467`）。
+
+### 0.1.74（P4）只读 9 字段 RSI 诊断、原生契约守护与 Hint 第 4 步定型（2027-01-01；分支 `feat/p4-rsi-diagnostics`）
+
+- **代码与契约改动（TDD RED→GREEN）**：
+  - 新增纯只读叶模块 `rsi_diagnostics.py`（零 import `server`/`pools`/`*_handlers` 满足 K12 架构分层边界）：仅回环 GET `:admin/v1/status`、拒 HTTP 3xx 重定向、≤2s 超时、≤256 KiB 上限、读取 `0600` 受管配置文件管理令牌且永不外泄；严格输出 9 字段白名单（`deployment_id`、`runtime_generation`、`observed_at`、`collection_state`、`reason_code`、`engine_version`、`runtime_state`、`served_model`、`queue_depth`），按实机 `atlasinfer:0.2.26-sm120a` 样本映射 `build_version`/`state`/`model_id`/`queued_requests`，彻底剥离内部调试/配置/路径字段；零写配置、零写路由健康账本。
+  - `server.py` 新增 `GET /admin/diagnostics/rsi/<id>`（`_guard_local` + `Cache-Control: no-store` + 可选 `?generation=<int>&instance_id=<str>`）；`docs/architecture/af-native-api-contract.md` 同步登载端点与 9 字段实机映射表，`tests/test_af_native_contract.py` 新增 `RsiContractRegistrationTest` 双向锁定。
+  - `packages/console`：`engines.ts` 增 `RsiDiagnostics`/`fetchEngineRsi`；`LocalWorkbench.tsx` 增 `AtlasInferRsiPanel`，严格仅在 `spec.managed_adapter === "atlasinfer"` 时挂载，Mac 纯本地金属实例及通用引擎完全隐藏且零请求（L04）。
+  - `docs/sdd/architecture-hints/progress.md` 完成第 4 步保留裁决（`keep`），Hint 四步计划闭环收束。
+- **验证与 Linux L04 实机实证**：
+  - 网关：`tests/test_p4_rsi_diagnostics.py` + `tests/test_af_native_contract.py` 10/10 全绿（覆盖实时 9 字段白名单、全 7 类负例注入、健康账本隔离与 K12 AST 分层边界）；
+  - 控制台：`eslint`、`tsc --noEmit`、Vitest 562/562 + ui-kit 14/14 全绿（含 L04 Mac 零请求隐藏与 Linux AtlasInfer 渲染断言）；
+  - **Linux RTX 5090 D + `atlasinfer:0.2.26-sm120a` + Muse Glimmer 1.5 30B NVFP4 实机 L04 演练全过**：实测 `GET /admin/diagnostics/rsi/ai_l04` 返 200 + `Cache-Control: no-store` + 严格 9 字段（`collection_state=ok`、`engine_version="0.2.26+0015d7881"`、`runtime_state="L0_ACTIVE"`、`served_model="glimmer-30b-l04"`、`queue_depth=0`），过期代查询返 `stale_generation`，配置 revision 与路由健康账本零改动，受管停机后 `LEFT_CONTAINERS=0`、显存回落基线 `1561 MiB`。
+- **本地推理首期（P1–P4：0.1.70 → 0.1.74）全部代码、契约与双端真机验收项闭环**。

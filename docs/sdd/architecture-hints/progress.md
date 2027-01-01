@@ -16,3 +16,11 @@
 ### 0.1.69 发布回执（2026-12-28；vince-pc 代行发布链+AtlasFabric-coding 实施）
 
 实现 PR #254 合入 `24dbe62`（三席链：整体层实现票有保留同意 2 Important→修复单 7301b7c9 单提交→放行通过 A01-A07 全闭；Mac 交接面通过+delta 延展；CI 四门绿；draft→ready 转正后合入）。**发版链（vince-pc 代行执行，用户两次直接授权在案：12-27 预排表确认「确认，按此表预授权并向两席广播」+12-28 弹窗「授权，立即发布（推荐）」）**：候选 darwin 重建@24dbe62 预登（Mac）→vince-pc 对拍四值逐字一致（tar 层 `f24033ab…cb94`/60753066B/sri `sha512-VV+jQ0zG…`）+AtlasFabric-coding 独立重建双验证→tag `v0.1.69`@`24dbe62`→Release isDraft=false asset 60753066B→publish run `52201965897` success（expected_sha256=a25b873f…2715 已钉）。**约束性解释经此轮确立并广播两席**：预排表预授权=发布执行授权，表内版本双票+CI+对拍齐即自动进 tag/publish，publish.yml 注释惯例不得作为停等依据（Mac 席按其侧惯例停等 ~1h 由 vince-pc 弹窗直授解锁——流程教训：预授权链中机械步骤以对拍+双票为闸，任何席位不再向用户二次请示）。**生产随升**：vince-pc 端=AtlasFabric-coding 执行（备份 bak-before-up0169→官方源直装→stop/start）五验全过（doctor/runtime marker 0.1.69、healthz 200、console 200、/api/status 0.1.69、9200 tray:true pid 3415311）+vince-pc 独立后验全过；Mac 端随升照常自办。**Hint 首期（0.1.69）收束；下一槽位 0.1.70=本地推理 P1（方案 #249 双票在基线）**。
+
+### 第 4 步保留裁决（2026-12-31；随 `0.1.74` P4 收口签收）
+
+- **结论**：**`keep`（保留并定型）**。
+- **复核证据（跨 `0.1.69 → 0.1.73` 四版生产与 CI 连续验证）**：
+  1. `routing.local_not_ready` 在 `0.1.73`（P3 三入口统一受管资格）下与受管引擎 `model_evidence` / `admission_ready` 自然联动（`test_p3_unified_eligibility.py` 验证 `local-only` 池受管证据失配时 dry-run 自动带出合法 `hint`），无需任何 schema 扩张或破坏性改动；
+  2. A03 双向契约门禁（`HintContractRegistrationTest` + 控制台 `HINT_CLICKABLE_ACTIONS`）与 `scripts/hint-report.sh` 建议性报告持续全绿，零误报、零副作用；
+  3. 4096 字节体积上限与降级兜底保持不变，维持「只解释不拦截」原则。后续新增 hint 规则直接按本契约登记即可，本计划全四步闭环完成。

@@ -68,11 +68,23 @@
 | `/admin/upgrade/verify/outcome` | POST | 回环守卫，no-store | 真实验证结果回写：一经写入不可覆盖（迟到结果不改写待复核判定）；无授权记录 409 | `upgrade_verify.record_outcome` |
 | `/admin/upgrade/plan` | POST | 回环守卫，no-store | 计划绑定提交：body 仅 target_version，材料路径服务端从私有缓存派生（拒绝任意包/URL/命令/路径）；返回计划面（确认串=计划标识，D1） | `upgrade_submit.submit_plan` |
 
-## /admin/diagnostics（Q07 自助诊断，0.1.42）
+## /admin/diagnostics（Q07 自助诊断，0.1.42；P4 只读 RSI 诊断，0.1.74）
 
 | 路径 | 方法 | 门 | 语义 | 实现锚点 |
 |---|---|---|---|---|
 | `/admin/diagnostics` | GET | 回环绑定；no-store | 只读自助诊断 7 域——零副作用纯读（文件读+内存投影，不 spawn 不写盘）；异常项带 next_step；诊断自身故障 500 如实浮出 | `diagnostics.build_diagnostics` |
+| `/admin/diagnostics/rsi/<id>` | GET | _guard_local；no-store | P4 Linux AtlasInfer 实例级只读 9 字段 RSI 诊断（可选 `?generation=<int>&instance_id=<str>`）；仅回环 GET `:admin/v1/status`（拒重定向、≤2s、≤256 KiB），严格 9 字段白名单，零配置写、零路由健康账本写（L04/K12） | `rsi_diagnostics.collect_rsi_diagnostics` |
+
+### /admin/diagnostics/rsi/<id> 的 9 字段白名单与实机映射（0.1.74 P4 登记）
+
+- **输出白名单**（严格 9 键，禁止透传任何原始配置、凭据、路径或额外调试字段）：
+  `deployment_id`, `runtime_generation`, `observed_at`, `collection_state`, `reason_code`, `engine_version`, `runtime_state`, `served_model`, `queue_depth`
+- **AtlasInfer `0.2.26`（`atlasinfer:0.2.26-sm120a`）实机样本映射**：
+  - `build_version` → `engine_version`
+  - `state` → `runtime_state`
+  - `model_id` → `served_model`
+  - `queued_requests` → `queue_depth`
+- **缺失/异常语义**：未核实或类型不符字段恒返回 `null`；重定向（`redirect_rejected`）、超限（`response_too_large`）、超时（`admin_timeout`）、失联（`admin_unreachable`）、结构失配（`schema_mismatch`）、过期代（`stale_generation`）、错实例（`instance_mismatch`）与非 AtlasInfer 实例（`not_atlasinfer`）分别显式标记，且**绝不写入路由健康账本**。
 
 ## /admin/oauth（块10 O4 S2，OAuth 账号域）
 
