@@ -40,6 +40,10 @@
 | **REQ-AF-PRESET-06** | CLI 命令 | 新增 `atlasfabric preset <list\|show\|plan\|validate\|render\|import>` 子命令组（`atlasfabric.cjs` 直通至 Python 网关入口，与 `config`/`init`/`tray`/`open` 同构） | 支持 `--json` 输出、默认 `--dry-run` 零副作用预览、`--apply` 走 CAS 与 K11 别名冲突检查 |
 | **REQ-AF-PRESET-07** | 网关 API | 新增 4 条 AF 原生管理端点（`/admin/engines/presets*`）并同步登载至 `docs/architecture/af-native-api-contract.md` | 写端点强制 `_guard_local`、CAS `expected_revision`、K11 别名冲突与资产 SHA-256 校验；读端点带 `Cache-Control: no-store` |
 | **REQ-AF-PRESET-08** | 控制台与脱敏 | 在 `#/local` 新建/编辑本地引擎抽屉中提供「按模型选择独立场景典配」与 VRAM/RAM/SSD 预估卡片（保持固定 6 工作台 IA）；单测 fixture 严格脱敏 | 单测用例使用合成 `example-model` 典配（符合 `CLAUDE.md` fixture 脱敏红线）；内置目录结构与 `cloud_presets.json` 对齐 |
+| **REQ-AF-PRESET-09** | 模式预设管理 | 支持为每个已注册模型维护一组可切换的**模式预设**（内置 4 档 + 用户派生保存的 `custom:<model_id>/<name>`，落 `<root>/presets/custom/` `0600`），在 `engines.json` `preset_meta` 记录 `active_preset_id`、`last_verified_preset_id` 与 `preset_fingerprint` | 自定义模式强制走与内置典配完全一致的白名单、模型能力互斥与零 Swap 校验；容器携带 `af.preset_id` / `af.preset_fingerprint` 标签实现声明≠运行零猜测漂移检测 |
+| **REQ-AF-PRESET-10** | 场景一键启停 | 提供 `atlasfabric scene start / stop` 与 `/admin/engines/scenes/{start,stop}`，实现指定场景一键启动（同模式运行幂等、他引擎占卡 fail-closed `409`）与一键优雅停止（`-t 90` + P1 `managed_reclaim` 证毕释租） | 一键停止**严禁删除持久化 `/cache/spill` SSD KV 与 `0600` `tuning.conf`**；未证实释租返 `409 pending_reclaim` 不吞错 |
+| **REQ-AF-PRESET-11** | 场景一键原子切换 | 提供 `atlasfabric scene switch` 与 `POST /admin/engines/scenes/switch`（异步 `scene-jobs/` 任务 + 同 GPU 单飞互斥 `409` + 幂等 `request_id`），统一编排**同模型切模式**与**跨模型独占热切换** | 严格走 `preflight → draining_source → releasing_lease → applying_preset → starting_target → verifying_ready → committed`；启动/核验失败默认自动回滚至上一已验证场景并留证 |
+| **REQ-AF-PRESET-12** | `#/local` 场景快捷切换栏 | 在 `#/local` 顶部（固定 6 工作台 IA 内）增加「场景快捷控制栏」，按模型直接平铺各独立长上下文模式胶囊，支持一键启动、一键停止、一键切换（带资源差值确认弹窗与内联阶段进度条） | 切换耗时 20–50 s 期间可实时观测阶段进度、不阻塞网关其他路由；断线可经 `scene job` 续查 |
 
 ---
 
@@ -47,4 +51,5 @@
 
 - 配置规范与三层内存配比算法：[preset-config-spec.md](./preset-config-spec.md)
 - CLI 命令与网关 HTTP API 契约：[cli-and-api-contract.md](./cli-and-api-contract.md)
+- **模式预设与场景一键启停 / 原子切换契约**：[scene-lifecycle-contract.md](./scene-lifecycle-contract.md)
 - 预置分模型全长上下文典配目录原件：[atlasinfer_presets.v1.json](./atlasinfer_presets.v1.json)
