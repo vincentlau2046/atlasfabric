@@ -2,6 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.79（2027-01-02）（AtlasInfer 分模型全长上下文典配、CLI 与场景化一键切换启动）
+
+- 网关内置 `atlasinfer_presets.json`（Muse 4 档 + Qwen4 4 档共 8 档 `256K/512K/1M` 实测零 Swap 典配）与 `engine_presets.py`（三层 VRAM/RAM/SSD 零 Swap 规划、白名单/黑名单/能力互斥校验、`/cache` 非嵌套校验、`0600` `O_NOFOLLOW` 原子写 `tuning.conf` 及删引擎清理）。
+- 新增 5 条原生管理端点 `/admin/engines/presets*`（含场景化一键切换并启动 `/admin/engines/presets/switch`，联动独占 GPU 安全 `switch`/`restart`）并同步登载至 `af-native-api-contract.md`；启动器新增 `atlasfabric preset <list|show|plan|validate|render|import|switch>` 直通命令。
+- 控制台 `#/local` 新增 `AtlasInferScenarioSwitcher`（按模型专属场景一键切换并启动）与 `AtlasInferPresetImportCard`（典配目录、实时三层预算预览与一键导入），配套单测、网关测与 8 矩阵 Playwright E2E。
+
 ## 0.1.78（2027-01-01）（Phase 6 N4：企业代理管理面、CLI 只读诊断、S1 导出脱敏与控制台配置卡）
 
 - 新增 `network_handlers.py` 与原生受保护管理端点 `GET/PUT /admin/network`（CAS 409 冲突保护、`keep`/`replace`/`clear` 凭据显式轮换、拒绝掩码覆盖、受控 PEM CA 上传、独立 `*` 绕行显式确认）、零网络 `POST /admin/network/preview` 与确认门限流 `POST /admin/network/test`（零模型生成），并同步登载至 `af-native-api-contract.md` 与 `test_af_native_contract.py`。

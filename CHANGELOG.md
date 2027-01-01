@@ -4,6 +4,19 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.79] - 2027-01-02
+
+- AtlasInfer 分模型全长上下文 Coding Agent 内置典配、三层零 Swap 规划、CLI 导入与控制台场景化一键切换启动落地（REQ-AF-PRESET-01..08）：
+  - **内置分模型全长上下文典配目录与校验规划器（`atlasinfer_presets.json`、`engine_presets.py`）**：
+    - 内置 8 档经 RTX 5090 D 32 GB / 61 GiB RAM 实测零 Swap 验证的全长上下文典配（Muse `256K×16 / 512K×6 ★ / 512K×8 / 1M×2` + Qwen4 `256K×12 / 512K×4 / 512K×6 ★ / 1M×2`，强制 `max-context >= 262144` 零短序列，每模型独立场景表）；
+    - 落实三层内存（VRAM : 流式 RAM / 热 KV RAM : SSD）零 Swap 确定性规划、白名单/禁止键/能力互斥（`kv-page-budget`/`kv-resident`/`qsa-indexer-dtype`/`dflash2_max_concurrency`/`certified_kv_dtypes`）fail-closed 校验、`/cache` 与只读模型目录非嵌套检查及 `O_NOFOLLOW` + `fsync` + `os.replace` + `0600` 原子落盘 `<root>/presets/engines/<engine_id>.conf`（移除引擎时幂等清理）。
+  - **5 条原生管理端点与契约守卫（`engine_handlers.py`、`server.py`、`af-native-api-contract.md`、`test_af_native_contract.py`）**：
+    - 开放 `GET /admin/engines/presets`、`GET /admin/engines/presets/<preset_id>`、`POST /admin/engines/presets/plan`（零副作用只读规划）、`POST /admin/engines/presets/import`（`dry_run`/CAS + K11 别名门禁）与 `POST /admin/engines/presets/switch`（对已登记 AtlasInfer 引擎一键切换本模型场景：原子更新 `0600` `tuning.conf` 与 CAS `engines.json`，`start=true` 时同引擎在跑自动 `restart`、未跑则调用独占 GPU 安全 `switch` 自动停净竞争引擎并拉起）；同步登载原生契约并纳入双向防漏守卫。
+  - **CLI 直通（`packages/product/bin/atlasfabric.cjs`、`__main__.py`）**：
+    - 新增 `atlasfabric preset <list|show|plan|validate|render|import|switch>` 子命令族，支持 `--json`、`--catalog`、默认 `--dry-run` 与 `--apply`，`preset switch` 默认经本机回环网关执行受管切换启动。
+  - **控制台 `#/local` 场景化一键切换启动与导入（`api/af/enginePresets.ts`、`LocalPresetPanels.tsx`、`LocalWorkbench.tsx`）**：
+    - 在受管 AtlasInfer 引擎详情页挂载 `AtlasInferScenarioSwitcher`（仅显示本模型专属场景、实时三层 VRAM/RAM/SSD 预算与 `tuning.conf` 预览、提供「一键切换场景并启动 / 重启」与「仅应用场景配置」）；新增 `#local-presets` 分区提供按模型联动浏览 8 档典配与导入新引擎抽屉，配套 Vitest 与 8 矩阵 Playwright E2E（`e2e/local-presets.spec.ts`）。
+
 ## [0.1.78] - 2027-01-01
 
 - Phase 6 N4 企业代理管理接口、CLI 脱敏诊断、S1 导出脱敏与控制台配置卡落地（T-30 / AC-30a–d，Phase 6 全面收口）：

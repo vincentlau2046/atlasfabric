@@ -26,6 +26,13 @@ export interface EngineSpec {
   openai_native?: boolean;
   /** 0.1.72 P2：受管适配器类型。 */
   managed_adapter?: "llama_cpp_metal" | "atlasinfer";
+  /** 0.1.79：AtlasInfer 典配来源元数据（只读展示用）。 */
+  preset_meta?: {
+    preset_id?: string;
+    scenario?: string;
+    catalog_schema_version?: number;
+    engine_version?: string;
+  };
   /** docker 形态镜像（af-synthetic/ 前缀 = 合成保留命名空间）。 */
   image?: string;
 }

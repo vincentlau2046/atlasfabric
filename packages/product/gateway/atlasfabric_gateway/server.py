@@ -1041,6 +1041,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                      _affected_pools_for_models(root, models)})
             elif path == "/admin/engines":
                 self._json(200, config.read_engines(root))
+            elif path == "/admin/engines/presets":
+                self._handle_engines_presets_list()
+            elif path.startswith("/admin/engines/presets/"):
+                self._handle_engines_preset_detail(path[len("/admin/engines/presets/"):])
             elif path == "/admin/prices":
                 # C2 · T-19（FR-19）：价目管理读（revision + 区间全量；
                 # 写面 PUT /admin/prices CAS 全量替换，校验 fail-closed）。
@@ -1421,6 +1425,18 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     forced_pool=f"fabric-{m_pool_entry.group(1)}")
             elif path == "/admin/engines/switch":
                 self._handle_engines_switch(self._read_body())
+            elif path == "/admin/engines/presets/plan":
+                if not self._guard_local():
+                    return
+                self._handle_engines_presets_plan(self._read_body())
+            elif path == "/admin/engines/presets/import":
+                if not self._guard_local():
+                    return
+                self._handle_engines_presets_import(self._read_body())
+            elif path == "/admin/engines/presets/switch":
+                if not self._guard_local():
+                    return
+                self._handle_engines_presets_switch(self._read_body())
             elif path == "/admin/ops/reconcile":
                 self._eng_call(lambda: self._reconcile_with_packs())
             elif path == "/admin/ops/reset":

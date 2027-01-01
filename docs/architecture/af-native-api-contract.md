@@ -144,6 +144,16 @@
 | `/admin/network/preview` | POST | _guard_local；no-store | 零网络、零状态写出口决策预览：仅接受本机已登记 `provider_id` 与可选受限候选配置，服务端核准目标并返回将用出口、来源、绕行/阻断原因与配置代（拒绝自由 URL） | `network_handlers.handle_preview_network` |
 | `/admin/network/test` | POST | _guard_local；no-store | 受控连接阶段测试：仅接受已保存 `provider_id`、`expected_revision`（过期 409）与显式确认，限时限频仅测连接阶段（直连 DNS/TCP/TLS 或代理可达+适用 CONNECT/目标 TLS，零模型生成、HTTP 正向仅连代理不报告模型可用），返回脱敏阶段枚举与耗时 | `network_handlers.handle_test_network` |
 
+## /admin/engines/presets（AtlasInfer 分模型全长上下文典配与场景化一键切换，0.1.79）
+
+| 路径 | 方法 | 门 | 语义 | 实现锚点 |
+|---|---|---|---|---|
+| `/admin/engines/presets` | GET | 回环绑定；no-store | 列出内置分模型全长上下文典配目录（支持 `?adapter=atlasinfer&model=<model_id>`），返回 `schema_version`、`ram_sizing_policy`、各模型独立 `models.<id>.scenarios` 与 `presets[]` | `engine_presets.list_presets`（`engine_handlers.py`） |
+| `/admin/engines/presets/<preset_id>` | GET | 回环绑定；no-store | 返回单个典配详情与所属模型独立场景/能力声明（支持 `<model_id>` 解析默认典配）；未知返回 404 `unknown_preset_id` | `engine_presets.get_preset_detail`（`engine_handlers.py`） |
+| `/admin/engines/presets/plan` | POST | _guard_local；no-store | 零副作用只读规划：按宿主机 `device.host_facts()` + RAM 探测或显式参数计算三层内存（VRAM/流式 RAM/热 RAM/SSD）零 Swap 配比、最终 `tuning`、预览 INI、`warnings` 与 `blocking_errors` | `engine_presets.plan_preset`（`engine_handlers.py`） |
+| `/admin/engines/presets/import` | POST | _guard_local；no-store | 典配导入与引擎注册：校验模型非软链/可选 SHA-256、`/cache` 非嵌套、能力互斥、零 Swap 规划与 K11 别名冲突；`dry_run=true` 零写盘预览，`dry_run=false` 原子写 `0600` `O_NOFOLLOW` `<root>/presets/engines/<engine_id>.conf` 并 CAS 更新 `engines.json` | `engine_presets.import_preset`（`engine_handlers.py`） |
+| `/admin/engines/presets/switch` | POST | _guard_local；no-store | 已登记 AtlasInfer 受管引擎场景化一键切换与启动：校验目标典配归属本引擎模型、CAS `expected_revision` 与零 Swap 规划，原子更新 `<root>/presets/engines/<engine_id>.conf`（`0600`）与 `engines.json`；`start=true` 时同引擎在跑执行 `mgr.restart`，否则执行 `mgr.switch` 自动停净竞争独占 GPU 引擎并拉起目标场景 | `engine_presets.switch_engine_preset`（`engine_handlers.py`） |
+
 ## 变更规程
 
 1. 新增/修改 AF 原生族端点 → **先改本文档对应族表**（含方法、门、一句语义、实现锚点）；
