@@ -370,6 +370,9 @@ class ProxyEgressN3Test(unittest.TestCase):
                 })
                 self.assertEqual(c_put, 200)
 
+                before_cooling = set(
+                    fx.server.RequestHandlerClass.deps._POOL_COOLDOWNS.cooling_fingerprints()
+                )
                 code, body = _req(
                     f"{fx.base_url}/v1/chat/completions", "POST",
                     {"model": "fabric-n3-pq", "messages": [{"role": "user", "content": "hi"}]},
@@ -383,8 +386,11 @@ class ProxyEgressN3Test(unittest.TestCase):
                 self.assertEqual(orig_a.hits, 0)
                 self.assertEqual(orig_b.hits, 0)
                 self.assertEqual(orig_c.hits, 1)
-                # 代理 407 不得污染模型冷却账本
-                self.assertEqual(len(fx.server.RequestHandlerClass.deps._POOL_COOLDOWNS.cooling_fingerprints()), 0)
+                # 代理 407 不得污染模型冷却账本（进程全局 _POOL_COOLDOWNS 按前后增量断言）
+                after_cooling = set(
+                    fx.server.RequestHandlerClass.deps._POOL_COOLDOWNS.cooling_fingerprints()
+                )
+                self.assertEqual(after_cooling - before_cooling, set())
 
                 # AC-29d：检查 R3 历史摘要与 C1 计量去重（A/B 未发送到模型 → 仅 C 占 1 条计量行）
                 c_rec, rec_body = _req(f"{fx.base_url}/api/requests?limit=5", headers=auth)
