@@ -438,10 +438,11 @@ class EnginePresetsImportSwitchAndHttpTest(unittest.TestCase):
             self.assertIn("max-context = 1048576", tpath.read_text(encoding="utf-8"))
             self.assertIn("prefill-chunk = 512", tpath.read_text(encoding="utf-8"))
 
-            # 已在跑（owned）再切回 512k-c6 → 调 mgr.restart 使新场景生效
+            # 已在跑（owned）再切回 512k-c6 → 先以旧 cur_spec 调 mgr.stop 满足 P1 指纹核验，再写盘并调 mgr.start
             fake_mgr.reset_mock()
             fake_mgr.classify.return_value = ("owned", 12345)
-            fake_mgr.restart.return_value = {"status": "restarted", "engine": "eng-a"}
+            fake_mgr.stop.return_value = {"status": "stopped", "engine": "eng-a"}
+            fake_mgr.start.return_value = {"status": "started", "engine": "eng-a"}
             code_sw2, out_sw2 = engine_presets.switch_engine_preset(
                 root, fake_mgr,
                 {
@@ -453,8 +454,13 @@ class EnginePresetsImportSwitchAndHttpTest(unittest.TestCase):
                 catalog=cat, host_hw=hw,
             )
             self.assertEqual(code_sw2, 200)
-            self.assertEqual(out_sw2["lifecycle"]["status"], "restarted")
-            fake_mgr.restart.assert_called_once()
+            self.assertEqual(out_sw2["lifecycle"]["status"], "started")
+            fake_mgr.stop.assert_called_once()
+            fake_mgr.start.assert_called_once()
+            stop_spec = fake_mgr.stop.call_args.args[1]
+            start_spec = fake_mgr.start.call_args.args[1]
+            self.assertEqual(stop_spec["preset_meta"]["preset_id"], "example-model-a/monorepo-1m-c2")
+            self.assertEqual(start_spec["preset_meta"]["preset_id"], "example-model-a/workstation-512k-c6")
 
             # 跨模型错配 → 422 preset_model_mismatch
             with self.assertRaises(engine_presets.PresetError) as ctx_mm:

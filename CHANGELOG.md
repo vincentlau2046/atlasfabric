@@ -4,6 +4,13 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.80] - 2027-01-02
+
+- 修复场景启停 / 原子切换在 RTX 5090 D 实机 P1 `managed_reclaim` 强指纹校验下的 `409 pending_reclaim` 缺陷：
+  - **`scene_ops.py` 独立 `verified.json` 账本**：`last_verified_preset_id` 改落独立 `0600` `O_NOFOLLOW` 账本 `<root>/presets/verified.json` 并投影至 `GET /admin/engines/scenes/status`，**严禁在 `mgr.start()` 之后再回写 `engines.json`**，确保在跑容器声明指纹 `launch_txn.canonical_fingerprint(spec)` 终生不变，后续一键停止与跨模型热切换 100% 通过 P1 回收核验；
+  - **`engine_presets.py` `switch_engine_preset` 顺序修正**：对已在跑（`owned`）引擎执行 `start=true` 切换时，先按旧 `cur_spec` 调 `mgr.stop` 完成 P1 指纹核验释租，再原子落盘新 `tuning.conf` 与 `engines.json` 并调 `mgr.start`；
+  - **回归钉（`test_scene_lifecycle.py`、`test_engine_presets.py`）**：假引擎接入真实 `launch_txn.canonical_fingerprint` 强核验，确保启后零指纹漂移。
+
 ## [0.1.79] - 2027-01-02
 
 - AtlasInfer 分模型全长上下文 Coding Agent 典配、自定义模式预设、场景一键启停/原子切换状态机与控制台 `#/local` 快捷控制栏全量落地（PR #270 + PR #271 / `REQ-AF-PRESET-01..12`）：

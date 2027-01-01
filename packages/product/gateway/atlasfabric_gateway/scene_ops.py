@@ -43,6 +43,23 @@ def _scene_jobs_dir(root: Path) -> Path:
     return Path(root) / "scene-jobs"
 
 
+def _verified_ledger_path(root: Path) -> Path:
+    return Path(root) / "presets" / "verified.json"
+
+
+def read_verified_presets(root: Path) -> dict[str, dict[str, Any]]:
+    """只读读取 <root>/presets/verified.json（记录每引擎最近核验通过的 preset_id，不写 engines.json 防漂移）。"""
+    p = _verified_ledger_path(root)
+    try:
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            return {}
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def _scene_job_path(root: Path, job_id: str) -> Path:
     if not isinstance(job_id, str) or not _JOB_ID_RE.fullmatch(job_id):
         raise engine_presets.PresetError("unknown_scene_job", f"非法 job_id：{job_id!r}", http=404, exit_code=2)
@@ -432,6 +449,7 @@ class SceneManager:
         engines_out: list[dict[str, Any]] = []
         gpus_map: dict[str, dict[str, Any]] = {}
         active_scene: dict[str, Any] | None = None
+        verified_map = read_verified_presets(self.root)
 
         for eid, sp in sorted(engines_map.items()):
             if not isinstance(sp, dict) or sp.get("managed_adapter") != "atlasinfer":
@@ -443,7 +461,8 @@ class SceneManager:
             pm = sp.get("preset_meta") if isinstance(sp.get("preset_meta"), dict) else {}
             declared_pid = pm.get("active_preset_id") or pm.get("preset_id")
             declared_fp = pm.get("preset_fingerprint")
-            last_verified = pm.get("last_verified_preset_id")
+            ver_rec = verified_map.get(eid) if isinstance(verified_map.get(eid), dict) else {}
+            last_verified = ver_rec.get("last_verified_preset_id") or pm.get("last_verified_preset_id")
             labels = self._inspect_labels_safe(eid) if kind == "owned" else {"preset_id": None, "preset_fingerprint": None}
             running_pid = labels.get("preset_id")
             running_fp = labels.get("preset_fingerprint")
@@ -643,6 +662,11 @@ class SceneManager:
             "batch_size": max(1, int(plan["tuning"].get("prefill-chunk") or 1024)),
         }
         old_pm = old_spec.get("preset_meta") if isinstance(old_spec.get("preset_meta"), dict) else {}
+        ver_rec = read_verified_presets(self.root).get(engine_id) or {}
+        prev_verified = (
+            ver_rec.get("last_verified_preset_id")
+            if isinstance(ver_rec, dict) else None
+        ) or old_pm.get("last_verified_preset_id")
         fp = engine_presets.preset_fingerprint(plan["tuning_ini"])
         avail_ids = [p["preset_id"] for p in cat["presets"] if p.get("model_id") == preset["model_id"]]
         for cp in engine_presets.list_custom_presets(self.root, model_id=preset["model_id"]):
@@ -650,7 +674,7 @@ class SceneManager:
         new_spec["preset_meta"] = {
             "preset_id": preset["preset_id"],
             "active_preset_id": preset["preset_id"],
-            "last_verified_preset_id": old_pm.get("last_verified_preset_id"),
+            "last_verified_preset_id": prev_verified,
             "preset_fingerprint": fp,
             "scenario": preset["scenario"],
             "available_presets": avail_ids,
@@ -664,21 +688,21 @@ class SceneManager:
         new_rev = config.write_engines(self.root, engines_map, cur_rev)
         return new_rev, new_spec, engines_map, old_spec, old_conf_bytes
 
-    def _mark_verified_preset(self, engine_id: str, preset_id: str) -> None:
-        for _ in range(3):
-            view = config.read_engines(self.root)
-            engines_map = copy.deepcopy(view["engines"])
-            sp = engines_map.get(engine_id)
-            if not isinstance(sp, dict):
-                return
-            pm = dict(sp.get("preset_meta") or {})
-            pm["last_verified_preset_id"] = preset_id
-            sp["preset_meta"] = pm
-            try:
-                config.write_engines(self.root, engines_map, view["revision"])
-                return
-            except config.RevisionConflict:
-                continue
+    def _mark_verified_preset(self, engine_id: str, preset_id: str,
+                              preset_fingerprint: str | None = None) -> None:
+        """写入独立 0600 sidecar 账本 <root>/presets/verified.json。
+
+        严禁在 mgr.start() 之后回写 engines.json：P1 launch_txn / managed_reclaim
+        以 launch_txn.canonical_fingerprint(spec) 强绑定在跑容器声明指纹，启后改动
+        engines.json 会导致后续 stop/switch 触发 409 pending_reclaim。"""
+        with self._lock:
+            ledger = read_verified_presets(self.root)
+            ledger[engine_id] = {
+                "last_verified_preset_id": preset_id,
+                "preset_fingerprint": preset_fingerprint,
+                "verified_at": _now_iso(),
+            }
+            _write_json_0600_atomic(_verified_ledger_path(self.root), ledger)
 
     def _restore_engine_backup(self, engine_id: str, old_spec: dict[str, Any],
                                old_conf_bytes: bytes | None) -> None:
@@ -1048,7 +1072,11 @@ class SceneManager:
                         }
                     except Exception:  # noqa: BLE001 — P4 只读观测降级不阻断已就绪数据面
                         pass
-                self._mark_verified_preset(target_eid, preset["preset_id"])
+                self._mark_verified_preset(
+                    target_eid,
+                    preset["preset_id"],
+                    preset_fingerprint=(new_spec.get("preset_meta") or {}).get("preset_fingerprint"),
+                )
                 job["lifecycle"] = start_out
                 self._set_stage(job, "committed", detail=f"已就绪 {job['target_scene_id']}")
 
