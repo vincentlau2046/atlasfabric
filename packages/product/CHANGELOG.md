@@ -2,6 +2,13 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.74（2027-01-01）（本地推理 P4：只读 9 字段 RSI 诊断、原生契约守护与 Hint 定型）
+
+- 新增只读叶模块 `rsi_diagnostics.py` 与受回环保护端点 `GET /admin/diagnostics/rsi/<id>`（`Cache-Control: no-store`）：严格 9 字段白名单、拒重定向、≤2s 超时、≤256 KiB 上限、基于 `atlasinfer:0.2.26-sm120a` 实机字段映射，零配置写、零路由健康账本写。
+- 原生契约文档 `af-native-api-contract.md` 与 `test_af_native_contract.py` 双向锁定 `/admin/diagnostics/rsi/<id>` 及 9 字段白名单；`test_p4_rsi_diagnostics.py` 覆盖全负例矩阵（失联/重定向/超限/超时/过期代/错实例/结构失配）与 K12 架构分层边界。
+- 控制台 `LocalWorkbench` 条件渲染只读 RSI 面板：仅 `managed_adapter === "atlasinfer"` 实例可见，Mac 工作台无符合条件实例时完全隐藏且零请求（L04）。
+- 完成 Hint 架构第 4 步正式保留裁决（`keep`）。
+
 ## 0.1.73（2026-12-31）（本地推理 P3：三入口统一受管资格、任务防串与零出站保障）
 
 - 新增 `engines.is_managed_spec` 与 `EngineManager.managed_eligibility` 单一真值函数，统一直连裸名、`local/<alias>`、路由池（预览/状态/实发）及 `/admin/routing/explain` 的受管就绪判据（租约/代际准入 + 同代同实例 `model_evidence=="matched"` + 任务分类）。

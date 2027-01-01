@@ -125,5 +125,21 @@ class HintContractRegistrationTest(unittest.TestCase):
         self.assertEqual(m.group(1), pools_http.HINT_RULE_LOCAL_NOT_READY)
 
 
+class RsiContractRegistrationTest(unittest.TestCase):
+    """0.1.74 P4（K12）：af-native 契约登记的 RSI 9 字段白名单必须与
+    rsi_diagnostics.RSI_OUTPUT_FIELDS 双向严格一致。"""
+
+    def test_registered_rsi_whitelist_equals_producer_fields(self):
+        from atlasfabric_gateway import rsi_diagnostics
+        m = re.search(
+            r"输出白名单[^\n]*\n\s*((?:`[a-z_]+`(?:,\s*)?)+)",
+            _DOC,
+        )
+        self.assertIsNotNone(m, "契约文档缺少 RSI 9 字段输出白名单登载行")
+        doc_fields = tuple(re.findall(r"`([a-z_]+)`", m.group(1)))
+        self.assertEqual(len(doc_fields), 9)
+        self.assertEqual(doc_fields, rsi_diagnostics.RSI_OUTPUT_FIELDS)
+
+
 if __name__ == "__main__":
     unittest.main()

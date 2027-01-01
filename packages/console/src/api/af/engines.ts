@@ -211,6 +211,24 @@ export async function opsReset(): Promise<EngineActionVerdict> {
   return actionVerdict(res);
 }
 
+/** 0.1.74 P4（L04）：Linux AtlasInfer 只读 9 字段 RSI 诊断白名单。 */
+export interface RsiDiagnostics {
+  deployment_id: string;
+  runtime_generation: number | null;
+  observed_at: string;
+  collection_state: "ok" | "degraded" | "unavailable" | "stale_generation" | "ineligible";
+  reason_code: string | null;
+  engine_version: string | null;
+  runtime_state: string | null;
+  served_model: string | null;
+  queue_depth: number | null;
+}
+
+export async function fetchEngineRsi(id: string): Promise<RsiDiagnostics> {
+  const { data } = await apiFetch<RsiDiagnostics>(`/admin/diagnostics/rsi/${encodeURIComponent(id)}`);
+  return data;
+}
+
 /** 引擎配置 → 模型目录投影：模型/来源(source=engine)/标识(engine id)/host。
  * host = 127.0.0.1:port（引擎固定本机监听）。 */
 export function aggregateEngineModels(view: EnginesConfigView): ModelDirRow[] {

@@ -4,6 +4,14 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.74] - 2027-01-01
+
+- 本地推理首期 P4 只读 9 字段 RSI 诊断、原生契约双向守护与 Hint 第 4 步定型落地（L04 / K12）：
+  - **独立只读 RSI 诊断模块（`rsi_diagnostics.py`）与原生端点 `GET /admin/diagnostics/rsi/<id>`**：严格 9 字段白名单（`deployment_id`、`runtime_generation`、`observed_at`、`collection_state`、`reason_code`、`engine_version`、`runtime_state`、`served_model`、`queue_depth`）；按 `atlasinfer:0.2.26-sm120a` 实机样本映射 `build_version`/`state`/`model_id`/`queued_requests`，彻底剥离原始配置、路径、凭据与内部调试字段；仅回环 GET、拒重定向、≤2s 超时、≤256 KiB 体积上限、`Cache-Control: no-store`，诊断采集与降级均**零写入**配置域与路由健康账本。
+  - **原生契约双向守护（K12）**：同步登载 `/admin/diagnostics/rsi/<id>` 及 9 字段白名单于 `docs/architecture/af-native-api-contract.md`，`test_af_native_contract.py` 增加 RSI 9 字段双向断言；AST 边界测试确保 `rsi_diagnostics.py` 独立于 HTTP/路由层。
+  - **控制台条件渲染（L04）**：`LocalWorkbench` 仅在选中 `managed_adapter === "atlasinfer"` 实例时挂载只读 RSI 面板，Mac 纯本地金属实例及通用引擎完全隐藏且零请求。
+  - **Hint 架构第 4 步保留裁决**：`docs/sdd/architecture-hints/progress.md` 正式签收 `keep`，四步计划闭环收束。
+
 ## [0.1.73] - 2026-12-31
 
 - 本地推理首期 P3 三入口统一受管资格、任务防串与零出站保障落地（K07–K09、K11）：

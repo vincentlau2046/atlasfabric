@@ -523,5 +523,103 @@ describe("K02 宿主事实统一投影：页面回归", () => {
     expect(mev.textContent).toContain("模型就绪: qwen3-4b-q4km");
     expect(screen.getByTestId("engine-admin-plane-e1").textContent).toContain("管理口降级");
     expect(screen.getByTestId("engine-metal-evidence-e1").textContent).toContain("Metal 37/37 层");
+    // L04：非 AtlasInfer 实例（含 Mac / 通用引擎）绝不展示 RSI 入口
+    expect(screen.queryByTestId("engine-rsi-panel-e1")).toBeNull();
+  });
+
+  it("P4 L04：仅对 managed_adapter=atlasinfer 展示只读 9 字段 RSI 面板，非 AtlasInfer 实例零请求且隐藏", async () => {
+    const rsiCalls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      if (path === "/api/status") return jsonResponse(STATUS_OK);
+      if (path === "/admin/engines") {
+        return jsonResponse({
+          revision: 1,
+          engines: {
+            ai_linux: {
+              type: "docker", managed_adapter: "atlasinfer", models: ["glimmer-30b"],
+              port: 18520, gpu_role: "exclusive", image: "atlasinfer:0.2.26-sm120a",
+              launch: { argv: [] },
+            },
+            mac_metal: {
+              type: "generic", managed_adapter: "llama_cpp_metal", models: ["qwen-4b"],
+              port: 18521, gpu_role: "exclusive", launch: { argv: ["/bin/true"] },
+            },
+          },
+        });
+      }
+      if (path === "/api/engines") return jsonResponse({ engines: {}, switch_target: null });
+      if (path === "/api/gpu") return jsonResponse({ mode: "idle", exclusive: [], shared: [], source: "s", vram_used_mb: null, vram_total_mb: null, util_pct: null, host: { source: "s", state: "unknown" } });
+      if (path === "/admin/deploy/options") return jsonResponse(DEPLOY_OPTIONS);
+      if (path === "/admin/packs/catalog") return jsonResponse(PACKS_CATALOG);
+      if (path === "/admin/packs/status") return jsonResponse({ packs: [] });
+      if (path === "/admin/packs/policy") return jsonResponse({ max_model_parameters_b: 4, system_reserved_memory_mb: 8192 });
+      if (path.startsWith("/admin/diagnostics/rsi/")) {
+        rsiCalls.push(path);
+        return jsonResponse({
+          deployment_id: "ai_linux",
+          runtime_generation: 2,
+          observed_at: "2026-12-31T10:00:00+00:00",
+          collection_state: "ok",
+          reason_code: null,
+          engine_version: "0.2.26+0015d7881",
+          runtime_state: "L0_ACTIVE",
+          served_model: "Glimmer-30B-NVFP4",
+          queue_depth: 0,
+        });
+      }
+      return jsonResponse({}, 404);
+    }));
+    const user = userEvent.setup();
+    renderBench();
+    // 1) 选中 Mac Metal 引擎 -> RSI 面板隐藏，零 RSI 请求
+    await user.click(await screen.findByTestId("engine-item-mac_metal"));
+    expect(screen.queryByTestId("engine-rsi-panel-mac_metal")).toBeNull();
+    // 2) 切换到 AtlasInfer 引擎 -> 渲染只读 9 字段 RSI 面板
+    await user.click(screen.getByTestId("engine-item-ai_linux"));
+    const fields = await screen.findByTestId("engine-rsi-fields-ai_linux");
+    expect(fields.textContent).toContain("0.2.26+0015d7881");
+    expect(fields.textContent).toContain("L0_ACTIVE");
+    expect(fields.textContent).toContain("Glimmer-30B-NVFP4");
+    expect(fields.textContent).toContain("排队：0");
+    // 仅向 ai_linux 发过 RSI 请求，对 mac_metal 严格零请求
+    expect(rsiCalls.length).toBeGreaterThanOrEqual(1);
+    expect(rsiCalls.every((p) => p === "/admin/diagnostics/rsi/ai_linux")).toBe(true);
+  });
+
+  it("P4 L04（Mac 纯本地金属实例）：无 AtlasInfer 实例时完全隐藏且零 RSI 请求", async () => {
+    const rsiCalls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+      const path = url.pathname;
+      if (path === "/api/status") return jsonResponse(STATUS_OK);
+      if (path === "/admin/engines") {
+        return jsonResponse({
+          revision: 1,
+          engines: {
+            mac_only: {
+              type: "generic", managed_adapter: "llama_cpp_metal", models: ["qwen-4b"],
+              port: 18521, gpu_role: "exclusive", launch: { argv: ["/bin/true"] },
+            },
+          },
+        });
+      }
+      if (path === "/api/engines") return jsonResponse({ engines: {}, switch_target: null });
+      if (path === "/api/gpu") return jsonResponse({ mode: "idle", exclusive: [], shared: [], source: "s", vram_used_mb: null, vram_total_mb: null, util_pct: null, host: { source: "s", state: "unknown" } });
+      if (path === "/admin/deploy/options") return jsonResponse(DEPLOY_OPTIONS);
+      if (path === "/admin/packs/catalog") return jsonResponse(PACKS_CATALOG);
+      if (path === "/admin/packs/status") return jsonResponse({ packs: [] });
+      if (path === "/admin/packs/policy") return jsonResponse({ max_model_parameters_b: 4, system_reserved_memory_mb: 8192 });
+      if (path.startsWith("/admin/diagnostics/rsi/")) {
+        rsiCalls.push(path);
+        return jsonResponse({});
+      }
+      return jsonResponse({}, 404);
+    }));
+    renderBench();
+    await screen.findByTestId("engine-detail-mac_only");
+    expect(screen.queryByTestId("engine-rsi-panel-mac_only")).toBeNull();
+    expect(rsiCalls).toEqual([]);
   });
 });
