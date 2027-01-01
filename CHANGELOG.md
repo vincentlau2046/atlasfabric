@@ -4,6 +4,14 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.73] - 2026-12-31
+
+- 本地推理首期 P3 三入口统一受管资格、任务防串与零出站保障落地（K07–K09、K11）：
+  - **三入口统一受管资格真值（`engines.managed_eligibility`）**：直连裸名、`local/<alias>` 显式寻址与逻辑模型池（dry-run、`/admin/pools/status`、`/admin/routing/explain` 与真实转发）共享同一受管就绪判据（租约与代际准入、非睡眠/切换/排空、同代同实例 `model_evidence=="matched"` 及任务分类校验）。
+  - **受管本地零出站保证**：受管引擎声明的裸别名在停机、未就绪、模型证据失配或换代过期时，直路由一律锁定回落受管本地引擎并返回 `503 local_not_ready` / `engine_unavailable`，绝不静默漂移至同名远程上游或云端；`local-only` 池严格零出站，跨位置池保持显式策略回退；存量非受管引擎行为完全不变。
+  - **任务分类防串（K09）**：会话面（`/v1/chat/completions`、`/v1/messages`、`/v1/responses`）与模型池选择器全路径拦截 `embedding` / `rerank` 等非 `llm` 引擎（直连 `400 task_mismatch`，池 dry-run 显式标 `task_mismatch`、实发 `503` 零转发）。
+  - **别名碰撞登记门禁（K11）**：`PUT /admin/engines` 与 `POST /admin/packs/install` 对受管本地别名校验与现有池名、启用远程上游及启用云模型裸名碰撞，冲突即返 `409 alias_conflict` 且零写盘。
+
 ## [0.1.72] - 2026-12-31
 
 - 本地推理首期 P2 双端真实受管引擎与模型级就绪落地：

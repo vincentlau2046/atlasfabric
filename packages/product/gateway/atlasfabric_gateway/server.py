@@ -1935,6 +1935,21 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             eng_id = resolved[1] if resolved[0] == "engine" else None
             if eng_id is not None:
                 es = resolved[2]
+                # 0.1.73 P3（K09 任务防串）：/v1/chat/completions、/v1/messages、
+                # /v1/responses 均属 llm 会话面；非 llm 任务（embedding/rerank 等）
+                # 在转发前硬拒且零出站。
+                eng_task = (es.get("task") or "llm") if isinstance(es, dict) else "llm"
+                if eng_task != "llm":
+                    self._record(req_route, model, eng_id, 400, _ms(t0), len(body), 0,
+                                 "task_mismatch")
+                    self._emit("routing", "warning", model, 400, "task_mismatch",
+                               f"本地引擎任务类型 {eng_task} 不支持会话推理（要求 llm）",
+                               f"engine={eng_id} task={eng_task}")
+                    self._err_json(400, {"error": "task_mismatch",
+                                         "engine": eng_id,
+                                         "task": eng_task,
+                                         "required_task": "llm"})
+                    return
                 # D4 寻址改写：转发模型名 = 引擎声明形（local/<m> → <m>；
                 # 记账 model 列保留客户端请求名——与云别名「记账用原名」同则）
                 addr_aliased = resolved[3] != model
@@ -1991,6 +2006,27 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                          "engine": eng_id,
                                          "detail": "引擎未运行（控制台可启动）"})
                     return
+                # 0.1.73 P3（K07/K08 统一受管资格门）：受管引擎须同时通过租约/
+                # 代际准入与同代模型级证据校验，否则 503 local_not_ready 零出站。
+                if engine_mod.is_managed_spec(es):
+                    elig = mgr.managed_eligibility(eng_id, es, required_task="llm")
+                    if not elig["eligible"]:
+                        err_code = ("task_mismatch" if elig["reason"] == "task_mismatch"
+                                    else "local_not_ready")
+                        http_code = 400 if err_code == "task_mismatch" else 503
+                        self._record(req_route, model, eng_id, http_code, _ms(t0),
+                                     len(body), 0, err_code)
+                        self._emit("routing", "warning", model, http_code, err_code,
+                                   f"受管本地引擎不满足统一就绪资格（{elig['reason']}）",
+                                   f"engine={eng_id} reason={elig['reason']}")
+                        self._err_json(http_code, {
+                            "error": err_code,
+                            "reason": elig["reason"],
+                            "engine": eng_id,
+                            "instance_id": elig.get("instance_id"),
+                            "generation": elig.get("generation"),
+                        })
+                        return
                 target_id = eng_id
                 # S9b-加2：所有权门捕获运行代——准入（request_begin）须同代
                 _af_gate_gen = mgr.current_generation(eng_id)

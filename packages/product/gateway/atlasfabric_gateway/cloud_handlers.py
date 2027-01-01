@@ -10,6 +10,7 @@ import server（pools_http→本模块单向允许）；跨域调用经 self. �
 """
 from . import cloud
 from . import config
+from . import engines as engine_mod
 from . import oauth
 from . import quota
 import fnmatch
@@ -150,12 +151,24 @@ class CloudHandlersMixin:
             return None
         # ---- 1) 整串精确字面（裸名确定性解析） ----
         stalled = None
+        managed_hit = None
         for eid, es in engines_cfg.items():
             if isinstance(es, dict) and model in (es.get("models") or []):
-                if stalled is None:
-                    stalled = (eid, es)
-                if self._engine_ready(eid, es):
-                    return ("engine", eid, es, model)  # tier1：本地就绪引擎
+                if engine_mod.is_managed_spec(es):
+                    if managed_hit is None:
+                        managed_hit = (eid, es)
+                    if self._engine_ready(eid, es):
+                        return ("engine", eid, es, model)  # tier1：受管本地就绪引擎
+                else:
+                    if stalled is None:
+                        stalled = (eid, es)
+                    if self._engine_ready(eid, es):
+                        return ("engine", eid, es, model)  # tier1：本地就绪引擎
+        if managed_hit is not None:
+            # 0.1.73 P3（K07/K08 零出站保证）：受管本地引擎声明的裸名无论
+            # 停机、未就绪、模型证据失配、换代过期还是任务不匹配，一律锁定
+            # 回落该受管本地引擎，绝不静默漂移至同名远程 upstream 或 cloud。
+            return ("engine", managed_hit[0], managed_hit[1], model)
         # tier2+tier3：启用远程源——default_route 优先，其后字典序
         route_pids = sorted(
             (uid for uid, spec in (upstreams or {}).items()

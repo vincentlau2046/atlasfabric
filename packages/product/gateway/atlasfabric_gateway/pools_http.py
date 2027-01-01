@@ -29,6 +29,7 @@ from .anthropic_sanitize import native_messages_bytes
 from .config import now_iso
 from . import cloud as cloud_mod
 from . import config
+from . import engines as engine_mod
 from . import packs as packs_mod
 from . import pools as pools_mod
 from . import translate as translate_mod
@@ -383,16 +384,27 @@ class PoolsHandlersMixin:
             except Exception:
                 kind = "stopped"
             health = self.deps.mgr.cached_health(eid, es)
+            managed_eligible = True
             # Mac 8197805886④：候选/预览快照与准入同源（不等下一采集拍）
             # ——pending_verify/跨代/跨根失配时直路由拒而池快照亦按
             # not-ready 展示（S7b-1 同口径；非受管面 admission 恒 True）
             if kind == "owned" and not self.deps.mgr.admission_ready(eid):
                 health = None
+            # 0.1.73 P3（K07/K08 统一受管资格）：池快照/dry-run/实发与直路由
+            # 共用同一 managed_eligibility 判据（required_task=None 保留
+            # select_pool 的显式 task_mismatch 排除理由，不被 local_not_ready 掩盖）
+            if engine_mod.is_managed_spec(es):
+                elig = self.deps.mgr.managed_eligibility(
+                    eid, es, required_task=None)
+                managed_eligible = bool(elig["eligible"])
+                if not managed_eligible:
+                    health = None
             states[eid] = {
                 "ownership": kind,
                 "sleeping": self.deps.mgr.store.get_sleeping() == eid,
                 "switching": self.deps.mgr.switch_target == eid,
                 "removing": eid in removing,
+                "managed_eligible": managed_eligible,
                 # 块9 O3 S7：健康快照读（独立节拍采集缓存；S7b-2：绑当前
                 # 实例代与 spec 身份核验）——本函数是快照组装点，绝不在此
                 # 探活。None=无新鲜观测 → 池就绪门按 not-ready（S7b-1）
@@ -418,6 +430,15 @@ class PoolsHandlersMixin:
         # commit+完整发布+同代（reserved/候选形/待回收不开门，与池路由/
         # 采集拍统一口径）；探活到 healthy 也不采信
         if not self.deps.mgr.admission_ready(eid):
+            return False
+        # 0.1.73 P3（K07/K08/K09）：受管引擎须通过统一受管资格（含任务匹配
+        # 与同代同实例模型级证据 matched）才视作直路由就绪。
+        if engine_mod.is_managed_spec(es):
+            elig = self.deps.mgr.managed_eligibility(
+                eid, es, required_task="llm")
+            if not elig["eligible"]:
+                return False
+        elif (es.get("task") or "llm") != "llm":
             return False
         if self.deps.mgr.store.get_sleeping() == eid or self.deps.mgr.switch_target == eid:
             return False
@@ -1227,6 +1248,21 @@ class PoolsHandlersMixin:
                 return pools_mod.AttemptResult(status=None,
                                                error="local_not_ready")
             es = engines_cfg[eng_id]
+            # 0.1.73 P3 纵深防线：选择与传输窗内若受管资格失效（如模型证据
+            # 换代/任务不匹配），在实发前立即按未准入拦截，绝不误发。
+            if engine_mod.is_managed_spec(es):
+                elig = self.deps.mgr.managed_eligibility(
+                    eng_id, es, required_task="llm")
+                if not elig["eligible"]:
+                    return pools_mod.AttemptResult(
+                        status=None,
+                        error=("task_mismatch"
+                               if elig["reason"] == "task_mismatch"
+                               else "local_not_ready"),
+                        admitted=False)
+            elif (es.get("task") or "llm") != "llm":
+                return pools_mod.AttemptResult(
+                    status=None, error="task_mismatch", admitted=False)
             base_url = f"http://127.0.0.1:{es['port']}"
             eng_key = es.get("api_key") or ""
             pl = dict(payload) if isinstance(payload, dict) else {}

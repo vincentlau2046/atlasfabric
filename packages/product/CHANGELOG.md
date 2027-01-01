@@ -2,6 +2,13 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.73（2026-12-31）（本地推理 P3：三入口统一受管资格、任务防串与零出站保障）
+
+- 新增 `engines.is_managed_spec` 与 `EngineManager.managed_eligibility` 单一真值函数，统一直连裸名、`local/<alias>`、路由池（预览/状态/实发）及 `/admin/routing/explain` 的受管就绪判据（租约/代际准入 + 同代同实例 `model_evidence=="matched"` + 任务分类）。
+- 落实受管本地零出站保证（K07/K08）：受管裸别名未就绪/失配/换代过期时锁定回落本地受管错误，绝不漂移至同名远端；`local-only` 池零出站，跨位置池按策略回退；存量非受管引擎兼容不变。
+- 落实任务分类防串（K09）：`embedding` / `rerank` 引擎在直连、显式寻址与池三入口均以 `task_mismatch` 拦阻且零转发。
+- 落实别名碰撞登记门禁（K11）：`PUT /admin/engines` 与受管 `POST /admin/packs/install` 遇现有池名或启用远程/云模型裸名冲突一律 `409 alias_conflict` 零写盘。
+
 ## 0.1.72（2026-12-31）（本地推理 P2：双端真实受管引擎、无明文令牌与模型级就绪）
 
 - 新增 `readiness.py`：有界无重定向 `/v1/models` served-name 三态证据（`matched`/`mismatch`/`unverifiable`）、非符号链接+SHA256 资产校验、Mac `llama-server -lv 4` Metal 层卸载核验与 AtlasInfer `0600` 配置文件无明文管理令牌管理。
