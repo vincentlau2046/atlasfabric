@@ -29,6 +29,7 @@ from .anthropic_sanitize import native_messages_bytes
 from .config import now_iso
 from . import cloud as cloud_mod
 from . import config
+from . import egress_policy
 from . import engines as engine_mod
 from . import packs as packs_mod
 from . import pools as pools_mod
@@ -1344,6 +1345,20 @@ class PoolsHandlersMixin:
                 return pools_mod.AttemptResult(status=None,
                                                error="local_not_ready",
                                                admitted=False)
+        elif c.get("kind") in ("cloud", "profile"):
+            # Phase 6 N1（AC-27i）：池路外部候选外发前强制过 N1 出口保护，
+            # 未支持代理策略或损坏配置时零直连零代理，且 admitted=False 不计模型冷却。
+            ok_eg, err_eg, _eg_dec = egress_policy.n1_guard_decision(
+                self.deps.root, self.deps.egress_env,
+                target_url=base_url,
+                provider_id=(c.get("provider") or c.get("profile")),
+                purpose="inference",
+                cli_proxy_mode=self.deps.cli_proxy_mode)
+            if not ok_eg:
+                return pools_mod.AttemptResult(
+                    status=None,
+                    error=err_eg or "policy_not_supported",
+                    admitted=False)
         try:
             resp = None  # S9b-加3：转发前初始化——异常退出可关已获取响应
             try:

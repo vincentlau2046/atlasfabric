@@ -2,6 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.75（2027-01-01）（Phase 6 N1：企业代理配置校验、纯出口决策与未支持策略保护）
+
+- 新增 `network_config.py`（`<root>/network.json` schema v1 严格校验、PEM CA 路径校验、单端点凭据绑定约束与 CAS 原子写原语）与 `egress_policy.py`（启动环境快照、零 DNS/零网络五步决策引擎及内部只读诊断摘要，明确标注 N1 仅策略决策）。
+- 新增 `--proxy-mode` 启动参数与直路/池路 N1 外发保护（AC-27i）：提前写入非默认代理策略或损坏配置时阻止受影响外发（零直连、零代理、不污染模型冷却），同时保持回环管理与修复面可用；缺配置默认直连零回归。
+- 新增 `tests/test_egress_policy.py` 覆盖 AC-27a–i 全量真值表与集成防线。
+
 ## 0.1.74（2027-01-01）（本地推理 P4：只读 9 字段 RSI 诊断、原生契约守护与 Hint 定型）
 
 - 新增只读叶模块 `rsi_diagnostics.py` 与受回环保护端点 `GET /admin/diagnostics/rsi/<id>`（`Cache-Control: no-store`）：严格 9 字段白名单、拒重定向、≤2s 超时、≤256 KiB 上限、基于 `atlasinfer:0.2.26-sm120a` 实机字段映射，零配置写、零路由健康账本写。

@@ -4,6 +4,13 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.75] - 2027-01-01
+
+- Phase 6 N1 企业代理配置单写者、纯出口决策引擎与未支持策略外发保护落地（T-27 / AC-27a–i）：
+  - **网络配置单写者（`network_config.py`）**：定义 `<root>/network.json` schema v1 严格校验与 CAS 原子写原语；缺文件默认 `direct`（revision 0）；损坏、未知字段、版本越界、非法 URI（首版仅允许无 userinfo/query/fragment 的 `http://host:port`）、非法 CIDR / 混合通配符、`ca_bundle` 穿越或非 PEM、多端点共享单一 `credential_ref` 均 fail-closed 拒绝，绝不静默降级直连。
+  - **纯出口决策引擎（`egress_policy.py`）**：启动期捕获不可变环境快照（区分空白/未设、检测大小写变量冲突，零网络/零 DNS/零读取系统代理注册表）；严格按五步决策序求值（回环/管理/本地引擎强制直连 → `CLI > ATLASFABRIC_PROXY_MODE > 文件 > default` 与供应商覆盖 → `environment`/`manual` 端点解析 → 零 DNS `NO_PROXY` 域名/CIDR/端口/独立 `*` 匹配）。
+  - **N1 未支持策略外发保护（AC-27i）**：`__main__.py` 接入 `--proxy-mode`，`server.py` 与 `pools_http.py` 外部外发前过 `n1_guard_decision`——显式非默认代理策略或损坏配置阻止外发（返回 `503 policy_not_supported` / `config_invalid`，零直连零代理，池路不计模型冷却），本机回环与管理修复面保持可用；缺配置旧安装默认直连行为零变化。
+
 ## [0.1.74] - 2027-01-01
 
 - 本地推理首期 P4 只读 9 字段 RSI 诊断、原生契约双向守护与 Hint 第 4 步定型落地（L04 / K12）：
