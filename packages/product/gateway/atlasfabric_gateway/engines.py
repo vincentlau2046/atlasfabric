@@ -995,6 +995,27 @@ class EngineManager:
             raise DockerUnavailable("docker daemon 不可达："
                                     f"{(r.stderr or '').strip()[:300]}")
 
+    def inspect_preset_labels(self, engine_id: str) -> dict[str, str | None]:
+        """只读读取受管容器的 af.preset_id 与 af.preset_fingerprint 标签（PR #271 零猜测漂移检测）。
+        容器不存在或 docker 不可达时返回双 None，绝不抛异常。"""
+        out: dict[str, str | None] = {"preset_id": None, "preset_fingerprint": None}
+        try:
+            r = self._docker(["docker", "inspect", "--format",
+                              "{{json .Config.Labels}}", _container_name(engine_id)])
+            if getattr(r, "returncode", 1) != 0:
+                return out
+            labels = json.loads(r.stdout or "{}")
+            if isinstance(labels, dict):
+                pid = labels.get("af.preset_id")
+                fp = labels.get("af.preset_fingerprint")
+                if isinstance(pid, str) and pid.strip():
+                    out["preset_id"] = pid.strip()
+                if isinstance(fp, str) and fp.strip():
+                    out["preset_fingerprint"] = fp.strip()
+        except Exception:  # noqa: BLE001 — 只读观测面永不拖垮状态查询
+            pass
+        return out
+
     def _docker_inspect_running(self, name: str) -> bool | None:
         """容器按名三态查询：True=running / False=存在非 running /
         None=名不存在。daemon 不可用 → DockerUnavailable。8209308884②：
@@ -2565,11 +2586,20 @@ class EngineManager:
             argv += ["-e", f"{k}={env[k]}"]
         # 受管 GPU 绑定：声明选入覆盖 gpu_role 的 --gpus all（R4b）
         argv += ["--gpus", f"device={value}"]
-        # 受管标签（辅助声明面——DeviceRequests 才是设备绑定权威证据）
+        # 受管标签（辅助声明面——DeviceRequests 才是设备绑定权威证据；
+        # PR #271：追加 af.preset_id / af.preset_fingerprint 实现零猜测漂移检测）
         argv += ["--label", "af.managed=1",
                  "--label", f"af.instance={rec['instance_id']}",
                  "--label", f"af.generation={rec['generation']}",
                  "--label", f"af.device={value}"]
+        pm = spec.get("preset_meta") if isinstance(spec.get("preset_meta"), dict) else None
+        if pm:
+            pid_lbl = pm.get("active_preset_id") or pm.get("preset_id")
+            if isinstance(pid_lbl, str) and pid_lbl.strip():
+                argv += ["--label", f"af.preset_id={pid_lbl.strip()}"]
+            fp_lbl = pm.get("preset_fingerprint")
+            if isinstance(fp_lbl, str) and fp_lbl.strip():
+                argv += ["--label", f"af.preset_fingerprint={fp_lbl.strip()}"]
         if spec.get("synthetic_placeholder") or \
                 spec.get("pull_policy") == "never" or \
                 normalize_image_ref(spec.get("image")).startswith(

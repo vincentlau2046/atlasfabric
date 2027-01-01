@@ -419,3 +419,22 @@
 .af-product .af-input, .af-product select.af-input { height: 34px; border-radius: 8px; }
 .af-product .af-input:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
 .af-product .af-btn, .af-product .af-md__item { transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease; }
+
+/* ===== #/local 顶部场景快捷控制栏（0.1.79 PR #271，仅复用既有令牌） ===== */
+.af-scene-bar { display: flex; flex-direction: column; gap: 12px; }
+.af-scene-active { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+.af-scene-rows { display: flex; flex-direction: column; gap: 10px; }
+.af-scene-row { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.af-scene-row:first-child { border-top: none; padding-top: 0; }
+.af-scene-row__head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.af-scene-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.af-scene-pill-wrap { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; }
+.af-scene-pill-del { border: 1px solid var(--border); background: transparent; color: var(--ink-3); border-radius: var(--radius-pill, 999px); width: 20px; height: 20px; padding: 0; line-height: 1; font-size: 13px; cursor: pointer; }
+.af-scene-pill-del:hover { color: var(--ink); border-color: var(--ink-3); }
+.af-scene-confirm { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--accent); border-radius: 10px; background: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
+.af-scene-progress { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+.af-scene-steps { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.af-scene-step { font-size: 12px; padding: 2px 8px; border-radius: var(--radius-pill, 999px); border: 1px solid var(--border); color: var(--ink-3); }
+.af-scene-step.is-done { color: var(--ok-ink); border-color: color-mix(in srgb, var(--ok) 35%, transparent); background: color-mix(in srgb, var(--ok) 10%, transparent); }
+.af-scene-step.is-active { color: var(--accent-strong); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.af-scene-step.is-warn { color: var(--ink); border-color: var(--ink-2); }

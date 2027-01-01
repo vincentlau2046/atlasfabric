@@ -20,6 +20,7 @@ _DOC = (_REPO_ROOT / "docs" / "architecture"
 _AF_NATIVE_PREFIXES = ("/admin/pools", "/admin/diagnostics", "/admin/upgrade", "/admin/oauth",
                        "/admin/quota", "/admin/config", "/admin/instance",
                        "/admin/prices", "/admin/costs", "/admin/network",
+                       "/admin/engines/presets", "/admin/engines/scenes",
                        "/api/metrics/daily", "/api/metrics/providers",
                        "/api/metrics/costs")
 

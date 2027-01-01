@@ -28,6 +28,8 @@ import { apiErrorMessage } from "../api/client";
 import { useSaveGuard, withWriteTimeout, WRITE_CONFIG, type VerifyOutcome } from "../lib/useSaveGuard";
 import { setRouteDirty } from "../lib/dirtyForm";
 import { SectionLinks, WorkbenchSection } from "./WorkbenchSections";
+import { AtlasInferPresetImportCard, AtlasInferScenarioSwitcher } from "./LocalPresetPanels";
+import { SceneSwitcherBar } from "./SceneSwitcherBar";
 import "./workbenches.css";
 import "./workbenchLayout.css";
 
@@ -398,9 +400,14 @@ export function LocalWorkbench() {
   return (
     <div className="af-product wb-wide" data-testid="workbench-local">
       <SectionLinks label="本地推理分区" sections={[
+        { id: "local-scenes", label: "场景切换" },
         { id: "local-engines", label: "引擎实例" },
+        { id: "local-presets", label: "场景化典配" },
         { id: "local-packs", label: "能力包目录" },
       ]} />
+      <WorkbenchSection id="local-scenes" title="场景快捷控制">
+        <SceneSwitcherBar />
+      </WorkbenchSection>
       <WorkbenchSection id="local-engines" title="引擎实例">
         <Card actions={configQ.isSuccess && <Badge tone="neutral">{ids.length} 个引擎</Badge>}>
           <p className="wb-note">选择引擎，查看运行状态、操作实例或编辑启动配置。</p>
@@ -439,6 +446,7 @@ export function LocalWorkbench() {
                       <span className="af-md__meta">
                         {(s.models ?? []).join(", ") || "—"} · 端口 {s.port}
                         {s.params?.ctx_size ? ` · ctx ${s.params.ctx_size}` : ""}
+                        {s.preset_meta?.preset_id ? ` · ${s.preset_meta.preset_id.split("/")[1] ?? s.preset_meta.preset_id}` : ""}
                       </span>
                       <span className="wb-badges" data-testid={`engine-health-${id}`}>
                         <HealthBadge runtime={runtimeQ.isError ? undefined : r} />
@@ -504,6 +512,20 @@ export function LocalWorkbench() {
                       }}>重新查询</button>
                   </div>
                   <span data-testid={`engine-restart-flag-${activeId}`} style={{ display: restartFlags[activeId] ? undefined : "none" }} />
+                  {spec.managed_adapter === "atlasinfer" && (
+                    <AtlasInferScenarioSwitcher
+                      engineId={activeId}
+                      spec={spec}
+                      revision={configQ.data?.revision ?? 0}
+                      running={running}
+                      onSwitched={() => {
+                        const flags = { ...readRestartFlags() };
+                        delete flags[activeId];
+                        writeRestartFlags(flags);
+                        setRestartFlags(flags);
+                      }}
+                    />
+                  )}
                   {spec.managed_adapter === "atlasinfer" && (
                     <AtlasInferRsiPanel engineId={activeId} />
                   )}
@@ -633,6 +655,13 @@ export function LocalWorkbench() {
           )}
         </Card>
 
+      </WorkbenchSection>
+
+      <WorkbenchSection id="local-presets" title="场景化典配">
+        <AtlasInferPresetImportCard
+          revision={configQ.data?.revision ?? 0}
+          onImported={(newId) => setSelected(newId)}
+        />
       </WorkbenchSection>
 
       <WorkbenchSection id="local-packs" title="能力包目录">

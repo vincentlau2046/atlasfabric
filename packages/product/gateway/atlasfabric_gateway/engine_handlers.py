@@ -26,6 +26,7 @@ from . import cloud as cloud_mod
 from . import config
 from . import deploy_wizard as deploy_wizard_mod
 from . import device_contract
+from . import engine_presets as engine_presets_mod
 from . import engines as engine_mod
 from . import packs as packs_mod
 from . import readiness
@@ -473,6 +474,8 @@ class EngineHandlersMixin:
         for eid, old_spec in old_engines.items():
             if eid in payload["engines"]:
                 continue
+            # REQ-AF-PRESET-04：引擎移除时无条件幂等清理受管 <root>/presets/engines/<eid>.conf
+            engine_presets_mod.cleanup_managed_tuning_conf(self.deps.root, eid)
             try:
                 kind, _ = self.deps.mgr.classify(eid, old_spec)
             except Exception:  # noqa: BLE001 — 探针失败不影响配置写
@@ -528,6 +531,198 @@ class EngineHandlersMixin:
                              "issues": ["target must be an engine id or \"idle\""]})
             return
         self._eng_call(lambda: self.deps.mgr.switch(target, config.read_engines(self.deps.root)["engines"]))
+
+    # ---------- AtlasInfer 分模型全长上下文典配、自定义模式与场景一键启停/切换（0.1.79） ----------
+
+    def _merge_scene_wait_qs(self, payload: dict) -> dict:
+        """合并查询参数 ?wait=true&timeout_s=<N> 至场景请求载荷（与请求体等价）。"""
+        qs = parse_qs(urlsplit(self.path).query)
+        out = dict(payload)
+        if "wait" not in out and "wait" in qs:
+            w = (qs["wait"][0] or "").strip().lower()
+            out["wait"] = w in ("1", "true", "yes")
+        if "timeout_s" not in out and "timeout_s" in qs:
+            try:
+                out["timeout_s"] = float(qs["timeout_s"][0])
+            except ValueError:
+                pass
+        return out
+
+    def _handle_engines_presets_list(self) -> None:
+        qs = parse_qs(urlsplit(self.path).query)
+        adapter = qs.get("adapter", [None])[0] or None
+        model_id = qs.get("model", [None])[0] or None
+        try:
+            data = engine_presets_mod.list_presets(
+                adapter=adapter, model_id=model_id, root=self.deps.root
+            )
+        except engine_presets_mod.PresetError as exc:
+            self._json(exc.http, exc.to_payload(), headers={"Cache-Control": "no-store"})
+            return
+        self._json(200, data, headers={"Cache-Control": "no-store"})
+
+    def _handle_engines_presets_custom_list(self) -> None:
+        qs = parse_qs(urlsplit(self.path).query)
+        model_id = qs.get("model", [None])[0] or None
+        items = engine_presets_mod.list_custom_presets(self.deps.root, model_id=model_id)
+        self._json(200, {"custom_presets": items}, headers={"Cache-Control": "no-store"})
+
+    def _handle_engines_presets_custom_save(self, body: bytes) -> None:
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            self._json(400, {"error": "invalid_json"}, headers={"Cache-Control": "no-store"})
+            return
+        try:
+            code, data = engine_presets_mod.save_custom_preset(self.deps.root, payload)
+        except engine_presets_mod.PresetError as exc:
+            self._json(exc.http, exc.to_payload(), headers={"Cache-Control": "no-store"})
+            return
+        self._json(code, data, headers={"Cache-Control": "no-store"})
+
+    def _handle_engines_presets_custom_delete(self, raw_id: str) -> None:
+        from urllib.parse import unquote
+        cid = unquote(raw_id).strip("/")
+        try:
+            code, data = engine_presets_mod.delete_custom_preset(self.deps.root, cid)
+        except engine_presets_mod.PresetError as exc:
+            self._json(exc.http, exc.to_payload(), headers={"Cache-Control": "no-store"})
+            return
+        self._json(code, data, headers={"Cache-Control": "no-store"})
+
+    def _handle_engines_preset_detail(self, raw_preset_id: str) -> None:
+        from urllib.parse import unquote
+        preset_id = unquote(raw_preset_id).strip("/")
+        try:
+            data = engine_presets_mod.get_preset_detail(preset_id, root=self.deps.root)
+        except engine_presets_mod.PresetError as exc:
+            self._json(exc.http, exc.to_payload(), headers={"Cache-Control": "no-store"})
+            return
+        self._json(200, data, headers={"Cache-Control": "no-store"})
+
+    def _handle_engines_presets_plan(self, body: bytes) -> None:
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            self._json(400, {"error": "invalid_json"}, headers={"Cache-Control": "no-store"})
+            return
+        if not isinstance(payload, dict):
+            self._json(400, {"error": "invalid_preset_schema", "message": "请求体必须为 JSON 对象"},
+                       headers={"Cache-Control": "no-store"})
+            return
+        target = payload.get("preset_id") or payload.get("model_id") or ""
+        try:
+            data = engine_presets_mod.plan_preset(
+                str(target),
+                root=self.deps.root,
+                host_ram_gib=payload.get("host_ram_gib"),
+                gpu_vram_gib=payload.get("gpu_vram_gib"),
+                disk_kv_gib=payload.get("disk_kv_gib"),
+                max_concurrency=payload.get("max_concurrency"),
+                max_context=payload.get("max_context"),
+            )
+        except engine_presets_mod.PresetError as exc:
+            self._json(exc.http, exc.to_payload(), headers={"Cache-Control": "no-store"})
+            return
+        self._json(200, data, headers={"Cache-Control": "no-store"})
+
+    def _handle_engines_presets_import(self, body: bytes) -> None:
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            self._json(400, {"error": "invalid_json"}, headers={"Cache-Control": "no-store"})
+            return
+        try:
+            code, data = engine_presets_mod.import_preset(self.deps.root, payload)
+        except engine_presets_mod.PresetError as exc:
+            self._json(exc.http, exc.to_payload(), headers={"Cache-Control": "no-store"})
+            return
+        self._json(code, data, headers={"Cache-Control": "no-store"})
+
+    def _handle_engines_presets_switch(self, body: bytes) -> None:
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            self._json(400, {"error": "invalid_json"}, headers={"Cache-Control": "no-store"})
+            return
+        try:
+            code, data = engine_presets_mod.switch_engine_preset(
+                self.deps.root, self.deps.mgr, payload
+            )
+        except engine_presets_mod.PresetError as exc:
+            self._json(exc.http, exc.to_payload(), headers={"Cache-Control": "no-store"})
+            return
+        self._json(code, data, headers={"Cache-Control": "no-store"})
+
+    def _handle_engines_scenes_status(self) -> None:
+        qs = parse_qs(urlsplit(self.path).query)
+        gpu_uuid = qs.get("gpu", [None])[0] or None
+        try:
+            data = self.deps.scene_mgr.scenes_status(gpu_uuid=gpu_uuid)
+        except engine_presets_mod.PresetError as exc:
+            self._json(exc.http, exc.to_payload(), headers={"Cache-Control": "no-store"})
+            return
+        self._json(200, data, headers={"Cache-Control": "no-store"})
+
+    def _handle_engines_scenes_start(self, body: bytes) -> None:
+        try:
+            payload = json.loads(body) if body else {}
+        except json.JSONDecodeError:
+            self._json(400, {"error": "invalid_json"}, headers={"Cache-Control": "no-store"})
+            return
+        if not isinstance(payload, dict):
+            self._json(400, {"error": "invalid_preset_schema", "message": "请求体必须为 JSON 对象"},
+                       headers={"Cache-Control": "no-store"})
+            return
+        try:
+            code, data = self.deps.scene_mgr.start_scene(self._merge_scene_wait_qs(payload))
+        except engine_presets_mod.PresetError as exc:
+            self._json(exc.http, exc.to_payload(), headers={"Cache-Control": "no-store"})
+            return
+        self._json(code, data, headers={"Cache-Control": "no-store"})
+
+    def _handle_engines_scenes_stop(self, body: bytes) -> None:
+        try:
+            payload = json.loads(body) if body else {}
+        except json.JSONDecodeError:
+            self._json(400, {"error": "invalid_json"}, headers={"Cache-Control": "no-store"})
+            return
+        if not isinstance(payload, dict):
+            self._json(400, {"error": "invalid_preset_schema", "message": "请求体必须为 JSON 对象"},
+                       headers={"Cache-Control": "no-store"})
+            return
+        try:
+            code, data = self.deps.scene_mgr.stop_scene(self._merge_scene_wait_qs(payload))
+        except engine_presets_mod.PresetError as exc:
+            self._json(exc.http, exc.to_payload(), headers={"Cache-Control": "no-store"})
+            return
+        self._json(code, data, headers={"Cache-Control": "no-store"})
+
+    def _handle_engines_scenes_switch(self, body: bytes) -> None:
+        try:
+            payload = json.loads(body) if body else {}
+        except json.JSONDecodeError:
+            self._json(400, {"error": "invalid_json"}, headers={"Cache-Control": "no-store"})
+            return
+        if not isinstance(payload, dict):
+            self._json(400, {"error": "invalid_preset_schema", "message": "请求体必须为 JSON 对象"},
+                       headers={"Cache-Control": "no-store"})
+            return
+        try:
+            code, data = self.deps.scene_mgr.switch_scene(self._merge_scene_wait_qs(payload))
+        except engine_presets_mod.PresetError as exc:
+            self._json(exc.http, exc.to_payload(), headers={"Cache-Control": "no-store"})
+            return
+        self._json(code, data, headers={"Cache-Control": "no-store"})
+
+    def _handle_engines_scenes_job(self, raw_job_id: str) -> None:
+        job_id = raw_job_id.strip("/")
+        try:
+            data = self.deps.scene_mgr.scene_job_snapshot(job_id)
+        except engine_presets_mod.PresetError as exc:
+            self._json(exc.http, exc.to_payload(), headers={"Cache-Control": "no-store"})
+            return
+        self._json(200, data, headers={"Cache-Control": "no-store"})
 
 
     def _handle_deploy_search(self) -> None:
@@ -1045,6 +1240,9 @@ def _validate_engines(engines) -> list[str]:
                     if sha is not None and (not isinstance(sha, str)
                                             or not readiness._SHA256_RE.fullmatch(sha.strip())):
                         issues.append(f"{eid}: assets.{role}.sha256 must be 64-hex string")
+        pm = spec.get("preset_meta")
+        if pm is not None and not isinstance(pm, dict):
+            issues.append(f"{eid}: preset_meta must be an object")
         hu = spec.get("health_url")  # A-ENG5：可选健康端点覆盖（相对路径）
         if hu is not None and (
                 not isinstance(hu, str) or not hu.startswith("/")

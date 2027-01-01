@@ -99,6 +99,7 @@ from . import oauth as oauth_mod
 from . import quota as quota_mod
 from . import pools as pools_mod
 from . import engines as engine_mod
+from . import scene_ops as scene_ops_mod
 from . import observability as obs
 from . import packs as packs_mod
 from . import deploy_wizard as deploy_wizard_mod
@@ -408,6 +409,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
         return upgrade_discovery.local_report(root, __version__, release, instance_token=token)
     # 引擎管理器（③-2）：网关进程内单实例；跨进程由 gateway.lock 单写者保证。
     mgr = engine_mod.EngineManager(root)
+    scene_mgr = scene_ops_mod.SceneManager(root, mgr)
     anomalies = AnomalyCollector()  # ③-3：纯内存环形缓冲；引擎健康断连事件经 sink 注入
     mgr.anomaly_sink = anomalies.record
 
@@ -1041,6 +1043,16 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                      _affected_pools_for_models(root, models)})
             elif path == "/admin/engines":
                 self._json(200, config.read_engines(root))
+            elif path == "/admin/engines/presets":
+                self._handle_engines_presets_list()
+            elif path == "/admin/engines/presets/custom":
+                self._handle_engines_presets_custom_list()
+            elif path.startswith("/admin/engines/presets/"):
+                self._handle_engines_preset_detail(path[len("/admin/engines/presets/"):])
+            elif path == "/admin/engines/scenes/status":
+                self._handle_engines_scenes_status()
+            elif path.startswith("/admin/engines/scenes/jobs/"):
+                self._handle_engines_scenes_job(path[len("/admin/engines/scenes/jobs/"):])
             elif path == "/admin/prices":
                 # C2 · T-19（FR-19）：价目管理读（revision + 区间全量；
                 # 写面 PUT /admin/prices CAS 全量替换，校验 fail-closed）。
@@ -1421,6 +1433,34 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     forced_pool=f"fabric-{m_pool_entry.group(1)}")
             elif path == "/admin/engines/switch":
                 self._handle_engines_switch(self._read_body())
+            elif path == "/admin/engines/presets/custom":
+                if not self._guard_local():
+                    return
+                self._handle_engines_presets_custom_save(self._read_body())
+            elif path == "/admin/engines/presets/plan":
+                if not self._guard_local():
+                    return
+                self._handle_engines_presets_plan(self._read_body())
+            elif path == "/admin/engines/presets/import":
+                if not self._guard_local():
+                    return
+                self._handle_engines_presets_import(self._read_body())
+            elif path == "/admin/engines/presets/switch":
+                if not self._guard_local():
+                    return
+                self._handle_engines_presets_switch(self._read_body())
+            elif path == "/admin/engines/scenes/start":
+                if not self._guard_local():
+                    return
+                self._handle_engines_scenes_start(self._read_body())
+            elif path == "/admin/engines/scenes/stop":
+                if not self._guard_local():
+                    return
+                self._handle_engines_scenes_stop(self._read_body())
+            elif path == "/admin/engines/scenes/switch":
+                if not self._guard_local():
+                    return
+                self._handle_engines_scenes_switch(self._read_body())
             elif path == "/admin/ops/reconcile":
                 self._eng_call(lambda: self._reconcile_with_packs())
             elif path == "/admin/ops/reset":
@@ -1628,6 +1668,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             elif path.startswith("/admin/oauth/"):
                 # 块10 O4 S2：注销删档 + 撤销尽力而为
                 self._handle_oauth_delete(path[len("/admin/oauth/"):])
+            elif path.startswith("/admin/engines/presets/custom/"):
+                self._handle_engines_presets_custom_delete(path[len("/admin/engines/presets/custom/"):])
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
@@ -2933,7 +2975,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     # T3/T4 搬移方法改经 self.deps/self.cloud_rt（injection-ledger.json 销账）。
     deps = ServerDeps(
         root=root, log=log, console_file=console_file, started_at=started_at,
-        mgr=mgr, anomalies=anomalies, health_mon=health_mon,
+        mgr=mgr, scene_mgr=scene_mgr, anomalies=anomalies, health_mon=health_mon,
         _instance_id=_instance_id, _oauth_ledger=_oauth_ledger,
         _quota_store=_quota_store, _generation_meta_locked=_generation_meta_locked,
         _sanitize_acct_text=_sanitize_acct_text, _scrub_secret_text=_scrub_secret_text,
@@ -2968,6 +3010,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
     srv.engine_health_monitor = engine_health
     engine_health.start()
     srv.mgr = mgr  # 测试/视图经 server.mgr 访问互斥态（switch_target 等）
+    srv.scene_mgr = scene_mgr  # 0.1.79：场景一键启停/原子切换状态机与异步任务账本
     srv.anomalies = anomalies  # ③-3：异常缓冲（测试与诊断入口）
     srv.egress_env = egress_env
     srv.cli_proxy_mode = cli_proxy_mode

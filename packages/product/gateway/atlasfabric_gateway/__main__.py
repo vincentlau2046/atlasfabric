@@ -25,7 +25,7 @@ def _bootstrap_vendor() -> None:
 
 _bootstrap_vendor()
 
-from . import __version__, config, connect, locking, server, upgrade_discovery  # noqa: E402
+from . import __version__, config, connect, engine_presets, locking, scene_ops, server, upgrade_discovery  # noqa: E402
 from . import tray_helper, tray_linux  # noqa: E402
 
 
@@ -375,6 +375,14 @@ def main(argv=None) -> int:
         # 块12 O6 S1：独立托盘伴侣（无头静默跳过；S2 落 gdbus 驱动实现）。
         root_arg, rest = _extract_root(argv[1:])
         return _cmd_tray(rest, config.resolve_root(root_arg, os.environ))
+    if argv and argv[0] == "preset":
+        # 0.1.79：AtlasInfer 分模型全长上下文典配 CLI（list/show/plan/validate/render/import/switch/save/delete）
+        root_arg, rest = _extract_root(argv[1:])
+        return engine_presets.cmd_preset(rest, config.resolve_root(root_arg, os.environ))
+    if argv and argv[0] == "scene":
+        # 0.1.79：AtlasInfer 场景一键启停、原子切换与异步任务查询 CLI（list/status/start/stop/switch/job）
+        root_arg, rest = _extract_root(argv[1:])
+        return scene_ops.cmd_scene(rest, config.resolve_root(root_arg, os.environ))
     parser = argparse.ArgumentParser(prog="atlasfabric-gateway")
     parser.add_argument("command", nargs="?", choices=("init", "start"),
                         default=None,
