@@ -57,6 +57,19 @@ function stubAll(opts: {
     if (path === "/admin/config/diff") return jsonResponse(opts.diffBody ?? { diff: [] });
     if (path === "/admin/config/snapshots") return jsonResponse(opts.snapshots ?? { snapshots: [] });
     if (path === "/admin/config/restore") return jsonResponse({ restored: true, restored_domains: ["profiles"], note: "" });
+    if (path === "/admin/network") {
+      return jsonResponse({
+        schema_version: 1, revision: 0, config_exists: false, config_valid: true, error_code: null,
+        saved: { mode: "direct", http: null, https: null, no_proxy: [], ca_bundle: null, credential_set: false, credential_id: null, providers: {} },
+        runtime: {
+          egress_stage: "n4_managed_egress", effective_mode: "direct", mode_source: "default",
+          overridden_by: null, cli_proxy_mode: null,
+          env_snapshot: { proxy_mode: null, http_proxy: null, https_proxy: null, all_proxy: null, no_proxy_set: false, wildcard_bypass: false },
+          restart_required: false, scope_note: "覆盖推理与辅助远端。",
+        },
+        available_ca_bundles: [], registered_providers: [], warnings: [],
+      });
+    }
     if (path === "/v1/chat/completions" || path === "/v1/messages" || path === "/v1/responses") {
       return opts.infer ? opts.infer(path) : jsonResponse({ choices: [{ message: { content: "pong" } }] });
     }

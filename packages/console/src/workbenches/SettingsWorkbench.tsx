@@ -30,6 +30,7 @@ import {
 } from "../api/configBackup";
 import { IntegrityCard } from "./settings/IntegrityCard";
 import { ImportCard } from "./settings/ImportCard";
+import { NetworkProxyCard } from "./settings/NetworkProxyCard";
 import { SectionLinks, WorkbenchSection } from "./WorkbenchSections";
 import "./workbenches.css";
 import "./workbenchLayout.css";
@@ -178,6 +179,9 @@ export function SettingsWorkbench() {
       </WorkbenchSection>
 
       <WorkbenchSection id="settings-configuration" title="配置维护">
+
+        {/* Phase 6 N4（T-30）：企业代理与出站网络策略管理卡 */}
+        <NetworkProxyCard />
 
         {/* Q09 T2（0.1.44）：配置备份与恢复——脱敏导出/差异预览/快照历史/
             CAS 恢复（二次确认）；草稿守卫三动作（双标签页——绝不静默覆盖） */}

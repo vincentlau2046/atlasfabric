@@ -101,7 +101,7 @@ async function cmdStart(args) {
   }
   const gwDir = gatewaySourceDir({ binDir: __dirname, runtime });
 
-  const child = spawn(py.path, buildStartArgs({ root, host: HOST, port, console: consoleIndexPath({ binDir: __dirname }), tray: args.tray }), {
+  const child = spawn(py.path, buildStartArgs({ root, host: HOST, port, console: consoleIndexPath({ binDir: __dirname }), tray: args.tray, proxyMode: args['proxy-mode'] }), {
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, PYTHONPATH: gwDir, PYTHONSAFEPATH: '1',
@@ -231,6 +231,42 @@ async function cmdStop(args) {
   process.stdout.write(`${JSON.stringify({ ok: true, stopped: true, pid: lock.pid })}\n`);
 }
 
+function redactProxyEnvUri(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s) return null;
+  try {
+    const u = new URL(s);
+    return `${u.protocol}//${u.hostname}${u.port ? ':' + u.port : ''}`;
+  } catch {
+    return '[invalid]';
+  }
+}
+
+function readSavedNetworkSummary(root) {
+  const p = path.join(root, 'network.json');
+  if (!fs.existsSync(p)) {
+    return { exists: false, revision: 0, mode: 'direct', credential_set: false, ca_bundle: null, provider_overrides: 0 };
+  }
+  const j = readJson(p);
+  if (!j || typeof j !== 'object') {
+    return { exists: true, valid: false, error: 'config_invalid' };
+  }
+  const pr = (j.proxy && typeof j.proxy === 'object') ? j.proxy : {};
+  const provs = (j.providers && typeof j.providers === 'object') ? j.providers : {};
+  return {
+    exists: true,
+    valid: true,
+    revision: Number.isInteger(j.revision) ? j.revision : 0,
+    mode: typeof pr.mode === 'string' ? pr.mode : 'direct',
+    http: redactProxyEnvUri(pr.http),
+    https: redactProxyEnvUri(pr.https),
+    ca_bundle: typeof pr.ca_bundle === 'string' ? pr.ca_bundle : null,
+    credential_set: Boolean(pr.credential_ref),
+    provider_overrides: Object.keys(provs).length,
+  };
+}
+
 async function cmdDoctor(args) {
   const root = resolveRoot(args, process.env);
   let runtime = null;
@@ -260,6 +296,24 @@ async function cmdDoctor(args) {
   // Q07（0.1.42 T3b）：网关运行时（lock 持有者存活）→ 只读合并
   // /admin/diagnostics（7 域口径单源）；未运行 → next_step 提示保持
   // 离线探测形态（不伪造空域）。
+  // Phase 6 N4（AC-30b/c）：只读网络与代理诊断——明确区分当前终端环境、已保存文件与运行实例快照；
+  // 运行实例不可达时固定标记 state="unknown"，严禁从当前终端或文件推断已生效，绝不输出任何凭据。
+  const envHttp = process.env.HTTP_PROXY || process.env.http_proxy || '';
+  const envHttps = process.env.HTTPS_PROXY || process.env.https_proxy || '';
+  const envAll = process.env.ALL_PROXY || process.env.all_proxy || '';
+  const envNo = process.env.NO_PROXY || process.env.no_proxy || '';
+  out.network = {
+    current_shell_env: {
+      proxy_mode: (process.env.ATLASFABRIC_PROXY_MODE || '').trim() || null,
+      http_proxy: redactProxyEnvUri(envHttp),
+      https_proxy: redactProxyEnvUri(envHttps),
+      all_proxy: redactProxyEnvUri(envAll),
+      no_proxy_set: Boolean(envNo.trim()),
+      wildcard_bypass: envNo.trim() === '*',
+    },
+    saved_config: readSavedNetworkSummary(root),
+    running_instance: { state: 'unknown', reason: 'gateway_not_running' },
+  };
   if (out.lock.present && out.lock.holder_alive) {
     try {
       const r = await fetch(`http://${HOST}:${out.lock.port}/admin/diagnostics`, { signal: AbortSignal.timeout(5000) });
@@ -270,6 +324,26 @@ async function cmdDoctor(args) {
       }
     } catch (e) {
       out.gateway_diagnostics_error = String(e.message || e);
+    }
+    try {
+      const nr = await fetch(`http://${HOST}:${out.lock.port}/admin/network`, { signal: AbortSignal.timeout(5000) });
+      if (nr.ok) {
+        const nj = await nr.json();
+        out.network.running_instance = {
+          state: 'reachable',
+          revision: nj.revision,
+          config_valid: nj.config_valid,
+          effective_mode: nj.runtime?.effective_mode ?? null,
+          mode_source: nj.runtime?.mode_source ?? null,
+          overridden_by: nj.runtime?.overridden_by ?? null,
+          restart_required: Boolean(nj.runtime?.restart_required),
+          env_snapshot: nj.runtime?.env_snapshot ?? null,
+        };
+      } else {
+        out.network.running_instance = { state: 'unknown', reason: `HTTP ${nr.status}` };
+      }
+    } catch {
+      out.network.running_instance = { state: 'unknown', reason: 'unreachable' };
     }
   } else if (!out.lock.present) {
     out.next_step = '网关未运行——atlasfabric start 起服后重跑 doctor（运行时将合并 /admin/diagnostics 7 域诊断）';

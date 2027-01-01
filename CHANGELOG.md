@@ -4,6 +4,17 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.78] - 2027-01-01
+
+- Phase 6 N4 企业代理管理接口、CLI 脱敏诊断、S1 导出脱敏与控制台配置卡落地（T-30 / AC-30a–d，Phase 6 全面收口）：
+  - **受保护管理 API 与原生契约登记（`network_handlers.py`、`server.py`、`af-native-api-contract.md`、`test_af_native_contract.py`）**：
+    - 开放 `GET /admin/network`（返回脱敏已保存配置 + 运行实例生效快照与 CLI/环境覆盖提示 + 可用 CA 列表 + 已注册供应商，绝不回显凭据明文）、`PUT /admin/network`（强制 CAS `expected_revision` 409 冲突保护、`credential_action=keep|replace|clear` 显式意图、拒绝占位掩码、独立 `*` 绕行需 `confirm_wildcard_bypass=true`、受控 PEM `ca_upload` 与 `proxies/cred-*` 暂存原子提交与失败清理）；
+    - 开放零网络副作用 `POST /admin/network/preview`（仅接受已注册 `provider_id` 拒自由 URL）与受限阶段测试 `POST /admin/network/test`（需已保存 `provider_id` + `expected_revision` + `confirmed=true` + 限流 + 零模型生成；明文正向代理标 `proxy_reachable_only` 且 `model_reachability="skipped"`）；
+    - 同步登载 `/admin/network*` 至 `docs/architecture/af-native-api-contract.md` 并纳入 `test_af_native_contract.py` 防漏守卫。
+  - **S1 导出脱敏（`config_diff.py`）**：`redacted_export` 新增安全脱敏 `network` 段（不含凭据明文或 `credential_ref` 原始内容）。
+  - **CLI 与只读诊断（`packages/product/bin/lib.cjs`、`atlasfabric.cjs`）**：透传 `--proxy-mode` 至网关；`atlasfabric doctor` 新增只读 `network` 段，清晰区分 `current_shell_env`（脱敏、零凭据）、`saved_config` 与 `running_instance`（网关停服或不可达时实报 `state="unknown"`）。
+  - **控制台企业代理管理卡（`api/network.ts`、`workbenches/settings/NetworkProxyCard.tsx`、`e2e/network-proxy.spec.ts`）**：挂载于设置工作台，区分已保存值与运行实例覆盖提示、支持 CAS 409 重载、凭据轮换不回显、零网络预览与确认门测试；新增 AC-30c 8 矩阵（4 视口 × 明暗双主题）真网关 Playwright E2E。
+
 ## [0.1.77] - 2027-01-01
 
 - Phase 6 N3 供应商独立代理覆盖、全辅助远端出口迁移与精准故障归属落地（T-29 / AC-29a–e）：
