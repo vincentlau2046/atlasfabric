@@ -259,18 +259,38 @@ class _OriginServer:
 
 
 def _make_test_ca_and_server_cert(td: Path, hostname: str = "api.example.test") -> tuple[Path, Path, Path]:
-    """用本机 openssl 生成一次性测试 CA 与服务端证书（CN/SAN=api.example.test）。"""
+    """用本机 openssl 生成一次性 RFC 5280 测试 CA（含 critical CA/keyUsage，兼容 Python 3.13 VERIFY_X509_STRICT）与服务端证书。"""
     ca_key = td / "ca.key"
     ca_crt = td / "ca.pem"
+    ca_cnf = td / "ca.cnf"
     srv_key = td / "srv.key"
     srv_csr = td / "srv.csr"
     srv_crt = td / "srv.pem"
     ext = td / "ext.cnf"
-    ext.write_text(f"subjectAltName=DNS:{hostname}\n", encoding="utf-8")
+    ca_cnf.write_text(
+        "[req]\n"
+        "distinguished_name=dn\n"
+        "x509_extensions=v3_ca\n"
+        "prompt=no\n"
+        "[dn]\n"
+        "CN=AtlasTestCA\n"
+        "[v3_ca]\n"
+        "basicConstraints=critical,CA:TRUE\n"
+        "keyUsage=critical,keyCertSign,cRLSign\n"
+        "subjectKeyIdentifier=hash\n",
+        encoding="utf-8",
+    )
+    ext.write_text(
+        "basicConstraints=CA:FALSE\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=serverAuth\n"
+        f"subjectAltName=DNS:{hostname}\n",
+        encoding="utf-8",
+    )
     subprocess.run(
         ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
          "-keyout", str(ca_key), "-out", str(ca_crt), "-days", "1",
-         "-subj", "/CN=AtlasTestCA"],
+         "-config", str(ca_cnf)],
         check=True, capture_output=True,
     )
     subprocess.run(
