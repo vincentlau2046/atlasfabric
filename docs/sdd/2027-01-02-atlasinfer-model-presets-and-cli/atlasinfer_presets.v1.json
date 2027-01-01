@@ -4,6 +4,8 @@
   "engine_version": "0.2.27",
   "default_image": "atlasinfer:0.2.27-sm120a",
   "certified_hardware": "Single NVIDIA Blackwell GPU (RTX 5090 / RTX 5090 D 32 GB, sm_120a, Linux x86_64)",
+  "workload_focus": "Long-context Coding Agent (256K / 512K / 1M context only; per-model independent scenarios)",
+  "min_builtin_context_tokens": 262144,
   "ram_sizing_policy": {
     "formula": "R_hot_kv_mib = clamp(min(R_safe_ceiling_mib, R_workload_demand_mib), min_host_cache_mib, max_host_cache_mib)",
     "ceiling_formula": "R_safe_ceiling_mib = floor((ram_total_mib - ram_os_desktop_mib - ram_streamed_kv_mib - ram_runtime_headroom_mib) * safety_factor / step_mib) * step_mib",
@@ -14,33 +16,13 @@
     "min_host_cache_mib": 2048,
     "target_pyramid_ratio": "1 : 2.5 : 10",
     "zero_swap_invariant": true,
-    "scenario_multipliers": {
-      "single_agent_short": {
-        "vram_kv_multiplier": 1.0,
-        "recommended_disk_kv_gib": 32,
-        "description": "Single-session short-context coding or reproducibility verification"
-      },
-      "multi_agent_standard": {
-        "vram_kv_multiplier": 1.5,
-        "recommended_disk_kv_gib": 32,
-        "description": "Multi-session standard 32K-64K coding agent workload on 32 GiB RAM hosts"
-      },
-      "workstation_coding_512k": {
-        "vram_kv_multiplier": 2.5,
-        "recommended_disk_kv_gib": 64,
-        "description": "Primary edge workstation Coding Agent (C=6, 512K) balancing 1:2.5:10 VRAM:RAM:SSD pyramid"
-      },
-      "heavy_monorepo_team": {
-        "vram_kv_multiplier": 4.0,
-        "recommended_disk_kv_gib": 128,
-        "description": "128 GiB+ RAM workstation running many concurrent monorepo agents"
-      }
-    }
+    "scenario_resolution": "Each model defines its own independent `models.<model_id>.scenarios` table; presets never borrow scenario policies from another model."
   },
   "allowed_tuning_keys": [
     "profile",
     "max-concurrency",
     "max-context",
+    "prefill-chunk",
     "kv-dtype",
     "kv-page-budget",
     "kv-resident",
@@ -85,6 +67,7 @@
       "display_name": "Meta Muse Glimmer 1.5 30B NVFP4",
       "model_family": "muse_glimmer",
       "architecture": "MuseGlimmerForCausalLM",
+      "native_max_position_embeddings": 1048576,
       "artifact_format": "ninfer-v4-single",
       "artifact_filename": "Muse-Glimmer-1.5-30B-NVFP4-ninferall-v4.ninfer",
       "artifact_size_bytes": 19305465860,
@@ -95,12 +78,13 @@
         "dflash2",
         "vision"
       ],
-      "attention_layout": "52L Dense (39 SWA-2048 + 13 Global-NoPE, 32Q/2KV, head_dim=128)",
+      "attention_layout": "52L Dense (39 SWA-2048 + 13 Global-NoPE, 32Q/2KV, head_dim=128, native 1M context)",
       "capabilities": {
         "supports_kv_page_budget": true,
         "supports_kv_resident_streaming": false,
         "supports_qsa_indexer_dtype": false,
         "supports_dflash2": true,
+        "dflash2_max_concurrency": 8,
         "supports_mtp": false,
         "supports_qwen4_fixed_rows": false,
         "supports_nvfp4_w4a16": true,
@@ -111,13 +95,40 @@
           "bf16"
         ]
       },
-      "default_preset_id": "muse-glimmer-1.5-30b-nvfp4/workstation-512k-c6-nvfp4",
+      "scenarios": {
+        "muse_swarm_256k_c16": {
+          "display_name": "Muse 256K 16-Way Agent Swarm",
+          "vram_kv_multiplier": 2.0,
+          "recommended_disk_kv_gib": 64,
+          "description": "16 parallel Coding Agent lanes (256K each); disables DFlash2 (--spec none) to unlock BS=16 and reclaim 2.4 GiB VRAM for an 8 GiB VMM KV pool (~2.29M pooled tokens)."
+        },
+        "muse_workstation_512k_c6": {
+          "display_name": "Muse 512K 6-Way Primary Workstation",
+          "vram_kv_multiplier": 2.5,
+          "recommended_disk_kv_gib": 64,
+          "description": "Primary RTX 5090 D Coding Agent workstation (512K x 6, DFlash2-7, nvfp4 VMM 6656 MiB, 16 GiB RAM hot KV + 64 GiB SSD; 1,692-task accuracy certified)."
+        },
+        "muse_workstation_512k_c8": {
+          "display_name": "Muse 512K 8-Way High-Concurrency Workstation",
+          "vram_kv_multiplier": 2.6,
+          "recommended_disk_kv_gib": 64,
+          "description": "Peak DFlash2-enabled 512K concurrency (BS=8) with 6144 MiB VMM KV pool (~1.72M pooled tokens) and 16 GiB RAM hot KV."
+        },
+        "muse_monorepo_1m_c2": {
+          "display_name": "Muse 1M 2-Way Full-VRAM Monorepo Refactor",
+          "vram_kv_multiplier": 2.2,
+          "recommended_disk_kv_gib": 64,
+          "description": "Dual 1,048,576-token Coding Agent sessions with prefill-chunk=512 and 7680 MiB nvfp4 VMM pool (~2.15M tokens: 100% full 2x1M resident in VRAM with 3.0 GiB free)."
+        }
+      },
+      "default_preset_id": "muse-glimmer-1.5-30b-nvfp4/workstation-512k-c6",
       "default_cache_subdir": "muse-glimmer-1.5"
     },
     "qwen4-35b-a3b-nvfp4": {
       "display_name": "Qwen4-35B-A3B NVFP4",
       "model_family": "qwen4_exp",
       "architecture": "Qwen4ExpForCausalLM",
+      "native_max_position_embeddings": 1048576,
       "artifact_format": "ninfer-v3-with-external-ple",
       "artifact_filename": "qwen4-35b-a3b-nvfp4.ninfer",
       "artifact_size_bytes": 22481207296,
@@ -129,7 +140,7 @@
         "text",
         "mtp"
       ],
-      "attention_layout": "40L Hybrid MoE (30 GDN + 10 QSA sparse attention, 256E/8A, external 38.15 GiB BF16 PLE)",
+      "attention_layout": "40L Hybrid MoE (30 GDN + 10 QSA sparse attention, 256E/8A, native 1M context, external 38.15 GiB BF16 PLE)",
       "capabilities": {
         "supports_kv_page_budget": false,
         "supports_kv_resident_streaming": true,
@@ -144,26 +155,53 @@
           "bf16"
         ]
       },
-      "default_preset_id": "qwen4-35b-a3b-nvfp4/workstation-512k-c6-stream",
+      "scenarios": {
+        "qwen4_swarm_256k_c12": {
+          "display_name": "Qwen4 256K 12-Way Agent Swarm",
+          "vram_kv_multiplier": 1.2,
+          "recommended_disk_kv_gib": 64,
+          "description": "RTX 5090 D 32 GB / 61 GiB RAM verified maximum zero-swap 256K swarm (BS=12, 3.15M KV slots, kv-resident=2048, 8 GiB RAM hot KV; BS=16 exceeds safe 32 GB/61 GiB envelope)."
+        },
+        "qwen4_workstation_512k_c4": {
+          "display_name": "Qwen4 512K 4-Way High-RAM-Cache Workstation",
+          "vram_kv_multiplier": 2.5,
+          "recommended_disk_kv_gib": 64,
+          "description": "High-headroom 512K Coding Agent tier (BS=4, 2.10M KV slots, 16.4 GiB streamed RAM) unlocking 16 GiB RAM hot KV and 3.25 GiB free VRAM."
+        },
+        "qwen4_workstation_512k_c6": {
+          "display_name": "Qwen4 512K 6-Way Primary Workstation",
+          "vram_kv_multiplier": 1.2,
+          "recommended_disk_kv_gib": 64,
+          "description": "Primary RTX 5090 D Coding Agent workstation (BS=6, 3.15M KV slots, 24.5 GiB streamed RAM + ceiling-bound 8 GiB RAM hot KV + 64 GiB SSD, 0 Swap)."
+        },
+        "qwen4_monorepo_1m_c2": {
+          "display_name": "Qwen4 1M 2-Way Monorepo Deep Refactor",
+          "vram_kv_multiplier": 2.5,
+          "recommended_disk_kv_gib": 64,
+          "description": "Dual 1,048,576-token Coding Agent sessions (2.10M KV slots, 16.4 GiB streamed RAM + 16 GiB RAM hot KV + 64 GiB SSD, 3.25 GiB free VRAM, 0 Swap)."
+        }
+      },
+      "default_preset_id": "qwen4-35b-a3b-nvfp4/workstation-512k-c6",
       "default_cache_subdir": "qwen4-35b"
     }
   },
   "presets": [
     {
-      "preset_id": "muse-glimmer-1.5-30b-nvfp4/workstation-512k-c6-nvfp4",
+      "preset_id": "muse-glimmer-1.5-30b-nvfp4/swarm-256k-c16",
       "model_id": "muse-glimmer-1.5-30b-nvfp4",
-      "name": "workstation-512k-c6-nvfp4",
-      "display_name": "Muse 1.5 Workstation 512K C6 (NVFP4 KV, Recommended)",
-      "scenario": "workstation_coding_512k",
-      "recommended": true,
-      "summary": "RTX 5090 D 32 GB verified primary Coding Agent preset: C=6, 512K context, unsealed nvfp4 KV via CUDA VMM 6656 MiB (~1.8M pooled tokens), 16 GiB RAM hot KV + 64 GiB persistent SSD KV (1:2.5:10 pyramid). 1,692-task accuracy certified.",
-      "conf_file": "muse-glimmer-1.5-30b-nvfp4/workstation-512k-c6-nvfp4.conf",
+      "name": "swarm-256k-c16",
+      "display_name": "Muse 1.5 Agent Swarm 256K C16 (NVFP4 VMM 8 GiB)",
+      "scenario": "muse_swarm_256k_c16",
+      "recommended": false,
+      "summary": "RTX 5090 D verified 16-way 256K Coding Agent swarm: disables DFlash2 (spec=none) to unlock BS=16 and reclaim 2.4 GiB VRAM for an 8192 MiB nvfp4 VMM pool (~2.29M pooled tokens) + 16 GiB RAM hot KV + 64 GiB SSD.",
+      "conf_file": "muse-glimmer-1.5-30b-nvfp4/swarm-256k-c16.conf",
       "tuning": {
         "profile": "balanced",
-        "max-concurrency": 6,
-        "max-context": 524288,
+        "spec": "none",
+        "max-concurrency": 16,
+        "max-context": 262144,
         "kv-dtype": "nvfp4",
-        "kv-page-budget": 6656,
+        "kv-page-budget": 8192,
         "host-cache-mib": 16384,
         "disk-kv-path": "/cache/spill",
         "disk-kv-gib": 64,
@@ -172,16 +210,17 @@
       },
       "resources": {
         "min_vram_gib": 32,
-        "estimated_vram_mib": 29927,
-        "vram_kv_mib": 6656,
+        "estimated_vram_mib": 29680,
+        "vram_free_mib": 2488,
+        "vram_kv_mib": 8192,
         "ram_streamed_kv_mib": 0,
         "min_host_ram_gib": 48,
         "recommended_host_ram_gib": 64,
         "recommended_host_cache_mib": 16384,
         "max_host_cache_mib": 32768,
         "recommended_disk_kv_gib": 64,
-        "estimated_peak_rss_mib": 17837,
-        "kv_pool_tokens": 1800000,
+        "estimated_peak_rss_mib": 20084,
+        "kv_pool_tokens": 2290000,
         "container_memory_limit_gib": 40
       },
       "atlasfabric": {
@@ -203,48 +242,49 @@
       },
       "verification": {
         "status": "verified_rtx5090d_v0.2.27",
-        "accuracy_tasks": 1692,
-        "humaneval_pass1": 96.95,
-        "humaneval_plus_pass1": 92.07,
-        "mbpp_pass1": 92.33,
-        "mbpp_plus_pass1": 76.19,
-        "livecodebench_lite_pass1": 74.00,
-        "bfcl_v3_ast": 91.80
+        "ready_seconds": 16,
+        "stop_seconds": 0,
+        "measured_vram_mib": 29680,
+        "measured_vram_free_mib": 2488,
+        "swap_delta_mib": 0.0,
+        "infer_smoke": "ok"
       }
     },
     {
-      "preset_id": "muse-glimmer-1.5-30b-nvfp4/balanced-64k-c8-int8",
+      "preset_id": "muse-glimmer-1.5-30b-nvfp4/workstation-512k-c6",
       "model_id": "muse-glimmer-1.5-30b-nvfp4",
-      "name": "balanced-64k-c8-int8",
-      "display_name": "Muse 1.5 Balanced 64K C8 (INT8 KV, 32 GB RAM Safe)",
-      "scenario": "multi_agent_standard",
-      "recommended": false,
-      "summary": "Default built-in balanced profile for 32 GB RAM hosts or lower VRAM footprint (~25.0 GiB VRAM): C=8, 64K context, INT8 KV, DFlash2-7 + 8-gram, 8 GiB RAM hot KV + 32 GiB SSD.",
-      "conf_file": "muse-glimmer-1.5-30b-nvfp4/balanced-64k-c8-int8.conf",
+      "name": "workstation-512k-c6",
+      "display_name": "Muse 1.5 Workstation 512K C6 (NVFP4 VMM 6.5 GiB, Recommended)",
+      "scenario": "muse_workstation_512k_c6",
+      "recommended": true,
+      "summary": "RTX 5090 D 32 GB verified primary Coding Agent preset: C=6, 512K context, DFlash2-7, unsealed nvfp4 KV via CUDA VMM 6656 MiB (~1.86M pooled tokens), 16 GiB RAM hot KV + 64 GiB persistent SSD KV (1:2.5:10 pyramid). 1,692-task accuracy certified.",
+      "conf_file": "muse-glimmer-1.5-30b-nvfp4/workstation-512k-c6.conf",
       "tuning": {
         "profile": "balanced",
-        "max-concurrency": 8,
-        "max-context": 65536,
-        "kv-dtype": "int8",
-        "host-cache-mib": 8192,
+        "max-concurrency": 6,
+        "max-context": 524288,
+        "kv-dtype": "nvfp4",
+        "kv-page-budget": 6656,
+        "host-cache-mib": 16384,
         "disk-kv-path": "/cache/spill",
-        "disk-kv-gib": 32,
+        "disk-kv-gib": 64,
         "disk-kv-restore": true,
         "disk-kv-async": true
       },
       "resources": {
         "min_vram_gib": 32,
-        "estimated_vram_mib": 25000,
-        "vram_kv_mib": 5500,
+        "estimated_vram_mib": 29927,
+        "vram_free_mib": 2260,
+        "vram_kv_mib": 6656,
         "ram_streamed_kv_mib": 0,
-        "min_host_ram_gib": 32,
-        "recommended_host_ram_gib": 32,
-        "recommended_host_cache_mib": 8192,
-        "max_host_cache_mib": 24576,
-        "recommended_disk_kv_gib": 32,
-        "estimated_peak_rss_mib": 11500,
-        "kv_pool_tokens": 524288,
-        "container_memory_limit_gib": 24
+        "min_host_ram_gib": 48,
+        "recommended_host_ram_gib": 64,
+        "recommended_host_cache_mib": 16384,
+        "max_host_cache_mib": 32768,
+        "recommended_disk_kv_gib": 64,
+        "estimated_peak_rss_mib": 17837,
+        "kv_pool_tokens": 1860000,
+        "container_memory_limit_gib": 40
       },
       "atlasfabric": {
         "managed_adapter": "atlasinfer",
@@ -265,29 +305,161 @@
       },
       "verification": {
         "status": "verified_rtx5090d_v0.2.27",
-        "accuracy_tasks": 1542,
+        "measured_vram_mib": 29927,
+        "measured_vram_free_mib": 2260,
+        "swap_delta_mib": 0.0,
+        "accuracy_tasks": 1692,
         "humaneval_pass1": 96.95,
-        "humaneval_plus_pass1": 92.68,
-        "mbpp_pass1": 90.21,
+        "humaneval_plus_pass1": 92.07,
+        "mbpp_pass1": 92.33,
         "mbpp_plus_pass1": 76.19,
-        "bfcl_v3_ast": 92.10
+        "livecodebench_lite_pass1": 74.00,
+        "bfcl_v3_ast": 91.80
       }
     },
     {
-      "preset_id": "muse-glimmer-1.5-30b-nvfp4/desktop-64k-c8-specstitch",
+      "preset_id": "muse-glimmer-1.5-30b-nvfp4/workstation-512k-c8",
       "model_id": "muse-glimmer-1.5-30b-nvfp4",
-      "name": "desktop-64k-c8-specstitch",
-      "display_name": "Muse 1.5 Desktop 64K C8 (+ ATEM Tool-Gap SpecStitch)",
-      "scenario": "multi_agent_standard",
+      "name": "workstation-512k-c8",
+      "display_name": "Muse 1.5 Workstation 512K C8 (NVFP4 VMM 6 GiB, Max DFlash2 Concurrency)",
+      "scenario": "muse_workstation_512k_c8",
       "recommended": false,
-      "summary": "Interactive desktop Coding Agent preset enabling background Muse ATEM to=self think stripping and CP_clean prefix stitching during tool-call pauses.",
-      "conf_file": "muse-glimmer-1.5-30b-nvfp4/desktop-64k-c8-specstitch.conf",
+      "summary": "RTX 5090 D verified 8-way 512K Coding Agent workstation: keeps DFlash2-7 at its maximum BS=8 ceiling with a 6144 MiB nvfp4 VMM pool (~1.72M pooled tokens), 16 GiB RAM hot KV + 64 GiB SSD.",
+      "conf_file": "muse-glimmer-1.5-30b-nvfp4/workstation-512k-c8.conf",
       "tuning": {
-        "profile": "desktop",
+        "profile": "balanced",
         "max-concurrency": 8,
-        "max-context": 65536,
-        "kv-dtype": "int8",
-        "think-stitch": "tool-gap-spec",
+        "max-context": 524288,
+        "kv-dtype": "nvfp4",
+        "kv-page-budget": 6144,
+        "host-cache-mib": 16384,
+        "disk-kv-path": "/cache/spill",
+        "disk-kv-gib": 64,
+        "disk-kv-restore": true,
+        "disk-kv-async": true
+      },
+      "resources": {
+        "min_vram_gib": 32,
+        "estimated_vram_mib": 30082,
+        "vram_free_mib": 2087,
+        "vram_kv_mib": 6144,
+        "ram_streamed_kv_mib": 0,
+        "min_host_ram_gib": 48,
+        "recommended_host_ram_gib": 64,
+        "recommended_host_cache_mib": 16384,
+        "max_host_cache_mib": 32768,
+        "recommended_disk_kv_gib": 64,
+        "estimated_peak_rss_mib": 22118,
+        "kv_pool_tokens": 1720000,
+        "container_memory_limit_gib": 40
+      },
+      "atlasfabric": {
+        "managed_adapter": "atlasinfer",
+        "gpu_role": "exclusive",
+        "openai_native": true,
+        "anthropic_native": true,
+        "verify_served_model": true,
+        "pull_policy": "never",
+        "health_url": "/readyz",
+        "container_port": 8080,
+        "admin_container_port": 8081,
+        "tuning_mount_target": "/run/atlasinfer/tuning.conf",
+        "cache_mount_target": "/cache",
+        "default_occupancy_policy": {
+          "allow_desktop_gui": true,
+          "max_desktop_process_mib": 2048
+        }
+      },
+      "verification": {
+        "status": "verified_rtx5090d_v0.2.27",
+        "ready_seconds": 19,
+        "stop_seconds": 0,
+        "measured_vram_mib": 30082,
+        "measured_vram_free_mib": 2087,
+        "swap_delta_mib": 0.0,
+        "infer_smoke": "ok"
+      }
+    },
+    {
+      "preset_id": "muse-glimmer-1.5-30b-nvfp4/monorepo-1m-c2",
+      "model_id": "muse-glimmer-1.5-30b-nvfp4",
+      "name": "monorepo-1m-c2",
+      "display_name": "Muse 1.5 Monorepo 1M C2 (Full 2x1M VRAM Resident, DFlash2-7)",
+      "scenario": "muse_monorepo_1m_c2",
+      "recommended": false,
+      "summary": "RTX 5090 D verified dual 1M-context Coding Agent preset: prefill-chunk=512 halves mask_full (saves 1 GiB) and kv-page-budget=7680 (~2.15M nvfp4 tokens) holds 100% of both 1M contexts simultaneously in VRAM with 3.0 GiB free.",
+      "conf_file": "muse-glimmer-1.5-30b-nvfp4/monorepo-1m-c2.conf",
+      "tuning": {
+        "profile": "balanced",
+        "max-concurrency": 2,
+        "max-context": 1048576,
+        "prefill-chunk": 512,
+        "kv-dtype": "nvfp4",
+        "kv-page-budget": 7680,
+        "host-cache-mib": 16384,
+        "disk-kv-path": "/cache/spill",
+        "disk-kv-gib": 64,
+        "disk-kv-restore": true,
+        "disk-kv-async": true
+      },
+      "resources": {
+        "min_vram_gib": 32,
+        "estimated_vram_mib": 29155,
+        "vram_free_mib": 3014,
+        "vram_kv_mib": 7680,
+        "ram_streamed_kv_mib": 0,
+        "min_host_ram_gib": 48,
+        "recommended_host_ram_gib": 64,
+        "recommended_host_cache_mib": 16384,
+        "max_host_cache_mib": 32768,
+        "recommended_disk_kv_gib": 64,
+        "estimated_peak_rss_mib": 22148,
+        "kv_pool_tokens": 2150000,
+        "container_memory_limit_gib": 40
+      },
+      "atlasfabric": {
+        "managed_adapter": "atlasinfer",
+        "gpu_role": "exclusive",
+        "openai_native": true,
+        "anthropic_native": true,
+        "verify_served_model": true,
+        "pull_policy": "never",
+        "health_url": "/readyz",
+        "container_port": 8080,
+        "admin_container_port": 8081,
+        "tuning_mount_target": "/run/atlasinfer/tuning.conf",
+        "cache_mount_target": "/cache",
+        "default_occupancy_policy": {
+          "allow_desktop_gui": true,
+          "max_desktop_process_mib": 2048
+        }
+      },
+      "verification": {
+        "status": "verified_rtx5090d_v0.2.27",
+        "ready_seconds": 16,
+        "stop_seconds": 0,
+        "measured_vram_mib": 29155,
+        "measured_vram_free_mib": 3014,
+        "swap_delta_mib": 0.0,
+        "infer_smoke": "ok"
+      }
+    },
+    {
+      "preset_id": "qwen4-35b-a3b-nvfp4/swarm-256k-c12",
+      "model_id": "qwen4-35b-a3b-nvfp4",
+      "name": "swarm-256k-c12",
+      "display_name": "Qwen4-35B Agent Swarm 256K C12 (rk8v4 + Streamed KV, 0 Swap)",
+      "scenario": "qwen4_swarm_256k_c12",
+      "recommended": false,
+      "summary": "RTX 5090 D 32 GB / 61 GiB RAM verified maximum zero-swap 256K swarm: BS=12 (3.15M KV slots), kv-resident=2048, qsa-indexer-dtype=int8, 8 GiB RAM hot KV + 64 GiB SSD (BS=16 exceeds safe VRAM/RAM envelope on 32 GB/61 GiB).",
+      "conf_file": "qwen4-35b-a3b-nvfp4/swarm-256k-c12.conf",
+      "tuning": {
+        "profile": "persistent",
+        "max-concurrency": 12,
+        "max-context": 262144,
+        "kv-dtype": "rk8v4",
+        "kv-resident": 2048,
+        "qsa-indexer-dtype": "int8",
         "host-cache-mib": 8192,
         "disk-kv-path": "/cache/spill",
         "disk-kv-gib": 64,
@@ -296,17 +468,18 @@
       },
       "resources": {
         "min_vram_gib": 32,
-        "estimated_vram_mib": 25100,
-        "vram_kv_mib": 5500,
-        "ram_streamed_kv_mib": 0,
-        "min_host_ram_gib": 32,
-        "recommended_host_ram_gib": 32,
+        "estimated_vram_mib": 30610,
+        "vram_free_mib": 1559,
+        "vram_kv_mib": 6800,
+        "ram_streamed_kv_mib": 25088,
+        "min_host_ram_gib": 56,
+        "recommended_host_ram_gib": 64,
         "recommended_host_cache_mib": 8192,
         "max_host_cache_mib": 24576,
         "recommended_disk_kv_gib": 64,
-        "estimated_peak_rss_mib": 11600,
-        "kv_pool_tokens": 524288,
-        "container_memory_limit_gib": 24
+        "estimated_peak_rss_mib": 35080,
+        "kv_pool_tokens": 3145728,
+        "container_memory_limit_gib": 48
       },
       "atlasfabric": {
         "managed_adapter": "atlasinfer",
@@ -326,40 +499,51 @@
         }
       },
       "verification": {
-        "status": "verified_rtx5090d_v0.2.27"
+        "status": "verified_rtx5090d_v0.2.27",
+        "ready_seconds": 24,
+        "measured_vram_mib": 30610,
+        "measured_vram_free_mib": 1559,
+        "swap_delta_mib": 0.0,
+        "infer_smoke": "ok",
+        "notes": "BS=16 tested on same 32 GB/61 GiB host: kv-resident=4096 hit 32013 MiB VRAM (156 MiB free) + 300.8 MiB swap; kv-resident=2048 OOMed CUDA graph capture. BS=12 is the verified zero-swap ceiling."
       }
     },
     {
-      "preset_id": "muse-glimmer-1.5-30b-nvfp4/exact-32k-c1-bf16",
-      "model_id": "muse-glimmer-1.5-30b-nvfp4",
-      "name": "exact-32k-c1-bf16",
-      "display_name": "Muse 1.5 Exact 32K C1 (W4A16 + BF16 KV Reference)",
-      "scenario": "single_agent_short",
+      "preset_id": "qwen4-35b-a3b-nvfp4/workstation-512k-c4",
+      "model_id": "qwen4-35b-a3b-nvfp4",
+      "name": "workstation-512k-c4",
+      "display_name": "Qwen4-35B Workstation 512K C4 (rk8v4 + 16 GiB RAM Hot KV)",
+      "scenario": "qwen4_workstation_512k_c4",
       "recommended": false,
-      "summary": "Single-slot greedy numerical reference baseline using W4A16 dequantized activations, BF16 KV cache, deterministic draft GEMV order, and in-memory only prefix store.",
-      "conf_file": "muse-glimmer-1.5-30b-nvfp4/exact-32k-c1-bf16.conf",
+      "summary": "RTX 5090 D verified high-headroom 512K Coding Agent tier: BS=4 (2.10M KV slots, 16.4 GiB streamed RAM) leaves 3.25 GiB free VRAM and doubles RAM hot-KV cache to 16 GiB + 64 GiB SSD with 0 Swap.",
+      "conf_file": "qwen4-35b-a3b-nvfp4/workstation-512k-c4.conf",
       "tuning": {
-        "profile": "exact",
-        "max-concurrency": 1,
-        "max-context": 32768,
-        "kv-dtype": "bf16",
-        "nvfp4-w4a16": true,
-        "draft-gemv-order": true,
-        "host-cache-mib": 4096
+        "profile": "persistent",
+        "max-concurrency": 4,
+        "max-context": 524288,
+        "kv-dtype": "rk8v4",
+        "kv-resident": "auto",
+        "qsa-indexer-dtype": "int8",
+        "host-cache-mib": 16384,
+        "disk-kv-path": "/cache/spill",
+        "disk-kv-gib": 64,
+        "disk-kv-restore": true,
+        "disk-kv-async": true
       },
       "resources": {
         "min_vram_gib": 32,
-        "estimated_vram_mib": 22500,
-        "vram_kv_mib": 2100,
-        "ram_streamed_kv_mib": 0,
-        "min_host_ram_gib": 24,
-        "recommended_host_ram_gib": 32,
-        "recommended_host_cache_mib": 4096,
-        "max_host_cache_mib": 8192,
-        "recommended_disk_kv_gib": 0,
-        "estimated_peak_rss_mib": 7200,
-        "kv_pool_tokens": 32768,
-        "container_memory_limit_gib": 24
+        "estimated_vram_mib": 28923,
+        "vram_free_mib": 3246,
+        "vram_kv_mib": 6500,
+        "ram_streamed_kv_mib": 16725,
+        "min_host_ram_gib": 48,
+        "recommended_host_ram_gib": 64,
+        "recommended_host_cache_mib": 16384,
+        "max_host_cache_mib": 32768,
+        "recommended_disk_kv_gib": 64,
+        "estimated_peak_rss_mib": 36904,
+        "kv_pool_tokens": 2097152,
+        "container_memory_limit_gib": 48
       },
       "atlasfabric": {
         "managed_adapter": "atlasinfer",
@@ -379,24 +563,24 @@
         }
       },
       "verification": {
-        "status": "verified_rtx5090d_v0.2.21",
-        "accuracy_tasks": 1542,
-        "humaneval_pass1": 95.73,
-        "humaneval_plus_pass1": 90.85,
-        "mbpp_pass1": 90.74,
-        "mbpp_plus_pass1": 75.40,
-        "bfcl_v3_ast": 91.90
+        "status": "verified_rtx5090d_v0.2.27",
+        "ready_seconds": 22,
+        "stop_seconds": 1,
+        "measured_vram_mib": 28923,
+        "measured_vram_free_mib": 3246,
+        "swap_delta_mib": 0.0,
+        "infer_smoke": "ok"
       }
     },
     {
-      "preset_id": "qwen4-35b-a3b-nvfp4/workstation-512k-c6-stream",
+      "preset_id": "qwen4-35b-a3b-nvfp4/workstation-512k-c6",
       "model_id": "qwen4-35b-a3b-nvfp4",
-      "name": "workstation-512k-c6-stream",
+      "name": "workstation-512k-c6",
       "display_name": "Qwen4-35B Workstation 512K C6 (rk8v4 + Streamed KV, Recommended)",
-      "scenario": "workstation_coding_512k",
+      "scenario": "qwen4_workstation_512k_c6",
       "recommended": true,
-      "summary": "RTX 5090 D 32 GB verified 512K C=6 preset: rk8v4 KV + int8 QSA indexer + auto host-streamed sparse-attention KV (24.5 GiB pinned RAM, 3.15M tokens), ceiling-bound 8 GiB RAM hot KV + 64 GiB persistent SSD KV + external O_DIRECT BF16 PLE.",
-      "conf_file": "qwen4-35b-a3b-nvfp4/workstation-512k-c6-stream.conf",
+      "summary": "RTX 5090 D 32 GB verified primary 512K C=6 preset: rk8v4 KV + int8 QSA indexer + auto host-streamed sparse-attention KV (24.5 GiB pinned RAM, 3.15M tokens), ceiling-bound 8 GiB RAM hot KV + 64 GiB persistent SSD KV + external O_DIRECT BF16 PLE.",
+      "conf_file": "qwen4-35b-a3b-nvfp4/workstation-512k-c6.conf",
       "tuning": {
         "profile": "persistent",
         "max-concurrency": 6,
@@ -413,6 +597,7 @@
       "resources": {
         "min_vram_gib": 32,
         "estimated_vram_mib": 30968,
+        "vram_free_mib": 1639,
         "vram_kv_mib": 7400,
         "ram_streamed_kv_mib": 25088,
         "min_host_ram_gib": 56,
@@ -443,24 +628,29 @@
       },
       "verification": {
         "status": "verified_rtx5090d_v0.2.27",
-        "notes": "Verified live under AtlasFabric 0.1.78 on RTX 5090 D 32 GB / 61 GiB host RAM (vram=30968 MiB, kv_pool=3145728 tok, swap=0, auto-discovered sibling BF16 PLE)"
+        "measured_vram_mib": 30968,
+        "measured_vram_free_mib": 1639,
+        "swap_delta_mib": 0.0,
+        "notes": "Verified live under AtlasFabric 0.1.78 on RTX 5090 D 32 GB / 61 GiB host RAM (kv_pool=3145728 tok, auto-discovered sibling BF16 PLE, 48.1s single-GPU hot-switch with Muse)"
       }
     },
     {
-      "preset_id": "qwen4-35b-a3b-nvfp4/persistent-32k-c8-rk8v4",
+      "preset_id": "qwen4-35b-a3b-nvfp4/monorepo-1m-c2",
       "model_id": "qwen4-35b-a3b-nvfp4",
-      "name": "persistent-32k-c8-rk8v4",
-      "display_name": "Qwen4-35B Persistent 32K C8 (Full-VRAM Peak TPS, 32 GB RAM Safe)",
-      "scenario": "multi_agent_standard",
+      "name": "monorepo-1m-c2",
+      "display_name": "Qwen4-35B Monorepo 1M C2 (rk8v4 + 16 GiB RAM Hot KV)",
+      "scenario": "qwen4_monorepo_1m_c2",
       "recommended": false,
-      "summary": "Peak-throughput full-VRAM preset for 32 GB RAM hosts: C=8, 32K context, rk8v4 KV (0 host-streamed KV), 4 GiB RAM hot KV + 64 GiB SSD + 4-tier PLE adaptive spill backoff.",
-      "conf_file": "qwen4-35b-a3b-nvfp4/persistent-32k-c8-rk8v4.conf",
+      "summary": "RTX 5090 D verified dual 1M-context Coding Agent preset: 2.10M KV slots via rk8v4 + kv-resident=auto + int8 QSA indexer, 16.4 GiB streamed RAM + 16 GiB RAM hot KV + 64 GiB SSD with 3.25 GiB free VRAM and 0 Swap.",
+      "conf_file": "qwen4-35b-a3b-nvfp4/monorepo-1m-c2.conf",
       "tuning": {
         "profile": "persistent",
-        "max-concurrency": 8,
-        "max-context": 32768,
+        "max-concurrency": 2,
+        "max-context": 1048576,
         "kv-dtype": "rk8v4",
-        "host-cache-mib": 4096,
+        "kv-resident": "auto",
+        "qsa-indexer-dtype": "int8",
+        "host-cache-mib": 16384,
         "disk-kv-path": "/cache/spill",
         "disk-kv-gib": 64,
         "disk-kv-restore": true,
@@ -468,17 +658,18 @@
       },
       "resources": {
         "min_vram_gib": 32,
-        "estimated_vram_mib": 29306,
-        "vram_kv_mib": 6144,
-        "ram_streamed_kv_mib": 0,
-        "min_host_ram_gib": 32,
-        "recommended_host_ram_gib": 32,
-        "recommended_host_cache_mib": 4096,
-        "max_host_cache_mib": 16384,
+        "estimated_vram_mib": 28919,
+        "vram_free_mib": 3250,
+        "vram_kv_mib": 6500,
+        "ram_streamed_kv_mib": 16725,
+        "min_host_ram_gib": 48,
+        "recommended_host_ram_gib": 64,
+        "recommended_host_cache_mib": 16384,
+        "max_host_cache_mib": 32768,
         "recommended_disk_kv_gib": 64,
-        "estimated_peak_rss_mib": 8200,
-        "kv_pool_tokens": 262144,
-        "container_memory_limit_gib": 24
+        "estimated_peak_rss_mib": 37537,
+        "kv_pool_tokens": 2097152,
+        "container_memory_limit_gib": 48
       },
       "atlasfabric": {
         "managed_adapter": "atlasinfer",
@@ -499,121 +690,12 @@
       },
       "verification": {
         "status": "verified_rtx5090d_v0.2.27",
-        "humaneval_pass1": 92.68,
-        "humaneval_plus_pass1": 89.63,
-        "mbpp_pass1": 90.21,
-        "mbpp_plus_pass1": 76.72,
-        "livecodebench_lite_pass1": 48.00,
-        "bfcl_v3_ast": 80.30
-      }
-    },
-    {
-      "preset_id": "qwen4-35b-a3b-nvfp4/desktop-32k-c8-mtp",
-      "model_id": "qwen4-35b-a3b-nvfp4",
-      "name": "desktop-32k-c8-mtp",
-      "display_name": "Qwen4-35B Desktop 32K C8 (MTP-4 + Tool-Gap SpecStitch)",
-      "scenario": "multi_agent_standard",
-      "recommended": false,
-      "summary": "Interactive single-user Coding Agent preset enabling MTP-4 speculative decoding, 8-gram context lookup, and background Tool-Gap SpecStitch.",
-      "conf_file": "qwen4-35b-a3b-nvfp4/desktop-32k-c8-mtp.conf",
-      "tuning": {
-        "profile": "desktop",
-        "max-concurrency": 8,
-        "max-context": 32768,
-        "kv-dtype": "rk8v4",
-        "think-stitch": "tool-gap-spec",
-        "host-cache-mib": 4096,
-        "disk-kv-path": "/cache/spill",
-        "disk-kv-gib": 64,
-        "disk-kv-restore": true,
-        "disk-kv-async": true
-      },
-      "resources": {
-        "min_vram_gib": 32,
-        "estimated_vram_mib": 29500,
-        "vram_kv_mib": 6144,
-        "ram_streamed_kv_mib": 0,
-        "min_host_ram_gib": 32,
-        "recommended_host_ram_gib": 32,
-        "recommended_host_cache_mib": 4096,
-        "max_host_cache_mib": 16384,
-        "recommended_disk_kv_gib": 64,
-        "estimated_peak_rss_mib": 8400,
-        "kv_pool_tokens": 262144,
-        "container_memory_limit_gib": 24
-      },
-      "atlasfabric": {
-        "managed_adapter": "atlasinfer",
-        "gpu_role": "exclusive",
-        "openai_native": true,
-        "anthropic_native": true,
-        "verify_served_model": true,
-        "pull_policy": "never",
-        "health_url": "/readyz",
-        "container_port": 8080,
-        "admin_container_port": 8081,
-        "tuning_mount_target": "/run/atlasinfer/tuning.conf",
-        "cache_mount_target": "/cache",
-        "default_occupancy_policy": {
-          "allow_desktop_gui": true,
-          "max_desktop_process_mib": 2048
-        }
-      },
-      "verification": {
-        "status": "verified_rtx5090d_v0.2.27"
-      }
-    },
-    {
-      "preset_id": "qwen4-35b-a3b-nvfp4/fixed-32k-c8-repro",
-      "model_id": "qwen4-35b-a3b-nvfp4",
-      "name": "fixed-32k-c8-repro",
-      "display_name": "Qwen4-35B Fixed 32K C8 (Deterministic Fixed-Row Reproducibility)",
-      "scenario": "single_agent_short",
-      "recommended": false,
-      "summary": "Deterministic text-only greedy reproducibility preset using fixed prompt/decode rows (--qwen4-fixed-rows), FP32 resting recurrent states, and pure in-memory prefix store.",
-      "conf_file": "qwen4-35b-a3b-nvfp4/fixed-32k-c8-repro.conf",
-      "tuning": {
-        "profile": "fixed",
-        "max-concurrency": 8,
-        "max-context": 32768,
-        "kv-dtype": "rk8v4",
-        "qwen4-fixed-rows": true,
-        "resting-state-codec": "fp32",
-        "host-cache-mib": 4096
-      },
-      "resources": {
-        "min_vram_gib": 32,
-        "estimated_vram_mib": 29400,
-        "vram_kv_mib": 6144,
-        "ram_streamed_kv_mib": 0,
-        "min_host_ram_gib": 32,
-        "recommended_host_ram_gib": 32,
-        "recommended_host_cache_mib": 4096,
-        "max_host_cache_mib": 8192,
-        "recommended_disk_kv_gib": 0,
-        "estimated_peak_rss_mib": 8000,
-        "kv_pool_tokens": 262144,
-        "container_memory_limit_gib": 24
-      },
-      "atlasfabric": {
-        "managed_adapter": "atlasinfer",
-        "gpu_role": "exclusive",
-        "openai_native": true,
-        "anthropic_native": true,
-        "verify_served_model": true,
-        "pull_policy": "never",
-        "health_url": "/readyz",
-        "container_port": 8080,
-        "admin_container_port": 8081,
-        "tuning_mount_target": "/run/atlasinfer/tuning.conf",
-        "cache_mount_target": "/cache",
-        "default_occupancy_policy": {
-          "allow_desktop_gui": true,
-          "max_desktop_process_mib": 2048
-        }
-      },
-      "verification": {
-        "status": "verified_rtx5090d_v0.2.27"
+        "ready_seconds": 25,
+        "stop_seconds": 1,
+        "measured_vram_mib": 28919,
+        "measured_vram_free_mib": 3250,
+        "swap_delta_mib": 0.0,
+        "infer_smoke": "ok"
       }
     }
   ]
