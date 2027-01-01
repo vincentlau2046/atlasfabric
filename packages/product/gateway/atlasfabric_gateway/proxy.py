@@ -7,12 +7,18 @@
 # self.connection 检测（面不在本块改动范围）。
 from __future__ import annotations
 
+import hashlib
 import httpcore
 import httpx
 import socket
+import ssl
 import threading
 import time
 import urllib.parse
+from pathlib import Path
+
+from . import config as config_mod
+from . import network_config
 
 
 class UpstreamUnreachable(Exception):
@@ -29,15 +35,19 @@ class UpstreamUnreachable(Exception):
     """
 
     def __init__(self, detail: str, *, phase: str = "connect",
-                 timed_out: bool = False):
+                 timed_out: bool = False,
+                 proxy_error: bool = False,
+                 error_kind: str | None = None):
         super().__init__(detail)
         self.phase = phase
         self.timed_out = timed_out
+        self.proxy_error = proxy_error
+        self.error_kind = error_kind
 
     @property
     def retryable(self) -> bool:
-        """重试集：connect（确认零发送）唯一；send/read 不可重放（二轮收紧）。"""
-        return self.phase == "connect"
+        """重试集：connect（确认零发送）唯一；代理阶段错误与 send/read 不可重放。"""
+        return self.phase == "connect" and not self.proxy_error
 
 
 # ---------- 进程级上游 client（块7 O1 #92 §2.1.1） ----------
@@ -56,37 +66,78 @@ _READ_PRE_COMMIT_S = 120.0
 _POOL_ACQUIRE_S = 5.0
 
 
+_CURRENT_LEASE_TLS = threading.local()
+_LEASE_SEQ_LOCK = threading.Lock()
+_LEASE_SEQ = 0
+
+
+def _next_lease_id() -> int:
+    global _LEASE_SEQ
+    with _LEASE_SEQ_LOCK:
+        _LEASE_SEQ += 1
+        return _LEASE_SEQ
+
+
+def _current_lease_id() -> int:
+    return getattr(_CURRENT_LEASE_TLS, "lease_id", 0)
+
+
 class _WatchedStream:
-    """NetworkStream 装饰：新建连接（含 TLS 升级）注册 sock 进 per-thread
-    注册表，供 deadline 看门狗从另一线程关连取消（A-B3 七波 1 同机制：
-    SHUT_RDWR 唤醒阻塞 recv）；读/写/TLS/extra_info 全部委托内层流。"""
+    """NetworkStream 装饰：新建或池复用连接（含 TLS 升级）注册 sock 进
+    per-(tid, lease_id) 注册表，供 deadline 看门狗从另一线程关连取消
+    （A-B3 七波 1 同机制：SHUT_RDWR 唤醒阻塞 recv）；AC-28f 跨线程防误杀：
+    keepalive 复用时在 read/write 重新绑定当前 (tid, lease_id, ts)，旧请求
+    迟到定时器无法误杀新流，而新请求期限仍可准确中断复用连接。"""
 
-    __slots__ = ("_inner", "_tid", "_ts")
+    __slots__ = ("_inner", "_tid", "_lease_id", "_ts", "_lock")
 
-    def __init__(self, inner, tid: int, ts: float):
+    def __init__(self, inner, tid: int, ts: float, lease_id: int | None = None):
         self._inner = inner
         self._tid = tid
+        self._lease_id = _current_lease_id() if lease_id is None else lease_id
         self._ts = ts
+        self._lock = threading.Lock()
         sock = inner.get_extra_info("socket")
         if sock is not None:
-            _deadline_sock_register(tid, sock, ts)
+            _deadline_sock_register(tid, sock, ts, self._lease_id)
+
+    def _rebind_current(self) -> None:
+        cur_tid = threading.get_ident()
+        cur_lease = _current_lease_id()
+        with self._lock:
+            if cur_tid == self._tid and cur_lease == self._lease_id:
+                return
+            old_tid, old_lease = self._tid, self._lease_id
+            self._tid = cur_tid
+            self._lease_id = cur_lease
+            self._ts = time.monotonic()
+            ts = self._ts
+        sock = self._inner.get_extra_info("socket")
+        if sock is not None:
+            _deadline_sock_unregister(old_tid, sock, old_lease)
+            _deadline_sock_register(cur_tid, sock, ts, cur_lease)
 
     def read(self, max_bytes: int, timeout=None) -> bytes:
+        self._rebind_current()
         return self._inner.read(max_bytes, timeout)
 
     def write(self, buffer: bytes, timeout=None) -> None:
+        self._rebind_current()
         self._inner.write(buffer, timeout)
 
     def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        self._rebind_current()
         inner = self._inner.start_tls(ssl_context=ssl_context,
                                       server_hostname=server_hostname,
                                       timeout=timeout)
-        return _WatchedStream(inner, self._tid, self._ts)  # TLS 换 sock → 重注册
+        return _WatchedStream(inner, self._tid, self._ts, self._lease_id)  # TLS 换 sock → 重注册
 
     def close(self) -> None:
         try:
             sock = self._inner.get_extra_info("socket")
-            _deadline_sock_unregister(self._tid, sock)
+            with self._lock:
+                tid, lease_id = self._tid, self._lease_id
+            _deadline_sock_unregister(tid, sock, lease_id)
         except Exception:  # noqa: BLE001 — 注册表维护失败不影响收口
             pass
         self._inner.close()
@@ -96,7 +147,7 @@ class _WatchedStream:
 
 
 class _WatchBackend:
-    """httpcore NetworkBackend 装饰（ConnectionPool 公开参数注入）：
+    """httpcore NetworkBackend 装饰（ConnectionPool/HTTPProxy 公开参数注入）：
     connect_tcp/connect_unix_socket 返回注册型流；其余委托 SyncBackend。"""
 
     def __init__(self):
@@ -118,32 +169,32 @@ class _WatchBackend:
         self._inner.sleep(seconds)
 
 
-# per-thread sock 注册表（deadline 看门狗取消通道）：tid → (sock, 注册时刻)。
-# 上游请求恒带 Connection: close（每尝试新建连接——旧实现每响应关连同构）
-# → 注册表必含本次 sock，可精确取消；ts < since 的旧条目不杀（陈旧条目
-# 防误杀——fd 复用错误关连面）。
-_DEADLINE_SOCKS: dict[int, tuple] = {}
+# per-(tid, lease_id) sock 注册表（deadline 看门狗取消通道；AC-28f 跨线程防误杀）。
+_DEADLINE_SOCKS: dict[tuple[int, int], tuple] = {}
 _DEADLINE_SOCKS_LOCK = threading.Lock()
 
 
-def _deadline_sock_register(tid: int, sock, ts: float) -> None:
+def _deadline_sock_register(tid: int, sock, ts: float, lease_id: int = 0) -> None:
     with _DEADLINE_SOCKS_LOCK:
-        _DEADLINE_SOCKS[tid] = (sock, ts)
+        _DEADLINE_SOCKS[(tid, lease_id)] = (sock, ts)
 
 
-def _deadline_sock_unregister(tid: int, sock) -> None:
+def _deadline_sock_unregister(tid: int, sock, lease_id: int = 0) -> None:
     with _DEADLINE_SOCKS_LOCK:
-        entry = _DEADLINE_SOCKS.get(tid)
+        entry = _DEADLINE_SOCKS.get((tid, lease_id))
         if entry is not None and entry[0] is sock:
-            del _DEADLINE_SOCKS[tid]
+            del _DEADLINE_SOCKS[(tid, lease_id)]
 
 
-def _deadline_kill(tid: int, since: float) -> None:
-    """看门狗到点：shutdown+close 本次尝试的 sock——阻塞中的 connect/send/
-    read 一律以传输错误收场（旧 _close_conn_quietly 同机制；仅 close 不能
-    唤醒另一线程阻塞在 recv 的读取，SHUT_RDWR 使其立即以错误返回）。"""
+def _deadline_sock_clear(tid: int, lease_id: int) -> None:
     with _DEADLINE_SOCKS_LOCK:
-        entry = _DEADLINE_SOCKS.get(tid)
+        _DEADLINE_SOCKS.pop((tid, lease_id), None)
+
+
+def _deadline_kill(tid: int, since: float, lease_id: int = 0) -> None:
+    """看门狗到点：shutdown+close 本次尝试的 sock——仅匹配同一 (tid, lease_id) 且 ts >= since。"""
+    with _DEADLINE_SOCKS_LOCK:
+        entry = _DEADLINE_SOCKS.get((tid, lease_id))
     if entry is None:
         return
     sock, ts = entry
@@ -187,18 +238,33 @@ class _UpstreamByteStream(httpx.SyncByteStream):
 
 
 class _UpstreamTransport(httpx.BaseTransport):
-    """httpx 传输 = httpcore 连接池（Limits 传导 + deadline sock 注册后端）。
-    响应以未读流交回（iter_raw 透传，R-O1-2）；httpcore 传输异常原样上抛，
-    由 forward 统一分类（R-O1-3）。"""
+    """httpx 传输工厂（Phase 6 N2 扩展）：直连使用 httpcore.ConnectionPool，
+    代理使用 httpcore.HTTPProxy；均保留 _WatchBackend、retries=0、零重定向。"""
 
-    def __init__(self, limits: httpx.Limits):
-        self._pool = httpcore.ConnectionPool(
-            max_connections=limits.max_connections,
-            max_keepalive_connections=limits.max_keepalive_connections,
-            keepalive_expiry=limits.keepalive_expiry,
-            retries=0,  # 连接级重试不做——A-B3 重试集只在 server 层
-            network_backend=_WatchBackend(),
-        )
+    def __init__(self, limits: httpx.Limits, *,
+                 proxy_url: str | None = None,
+                 proxy_auth: tuple[str, str] | None = None,
+                 ssl_context: ssl.SSLContext | None = None):
+        if proxy_url is not None:
+            self._pool = httpcore.HTTPProxy(
+                proxy_url=proxy_url,
+                proxy_auth=proxy_auth,
+                ssl_context=ssl_context,
+                max_connections=limits.max_connections,
+                max_keepalive_connections=limits.max_keepalive_connections,
+                keepalive_expiry=limits.keepalive_expiry,
+                retries=0,
+                network_backend=_WatchBackend(),
+            )
+        else:
+            self._pool = httpcore.ConnectionPool(
+                ssl_context=ssl_context,
+                max_connections=limits.max_connections,
+                max_keepalive_connections=limits.max_keepalive_connections,
+                keepalive_expiry=limits.keepalive_expiry,
+                retries=0,  # 连接级重试不做——A-B3 重试集只在 server 层
+                network_backend=_WatchBackend(),
+            )
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         httpcore_request = httpcore.Request(
@@ -225,19 +291,27 @@ class _UpstreamTransport(httpx.BaseTransport):
         self._pool.close()
 
 
-def build_upstream_client() -> httpx.Client:
-    """进程级上游 client（server 持有、server_close 释放）。
+def build_upstream_client(*,
+                          proxy_url: str | None = None,
+                          proxy_auth: tuple[str, str] | None = None,
+                          ssl_context: ssl.SSLContext | None = None,
+                          max_connections: int = UPSTREAM_MAX_CONNECTIONS,
+                          max_keepalive_connections: int = UPSTREAM_MAX_KEEPALIVE_CONNECTIONS) -> httpx.Client:
+    """进程级上游 client（server / EgressClientRegistry 持有，server_close 释放）。
 
-    follow_redirects=False（R-O1-2：3xx 语义不变）；trust_env=False（旧
-    http.client 直连同构——不读代理环境/ netrc，无隐式出口改道）；
-    Accept-Encoding: identity（http.client putrequest 同构——压缩协商面
-    不变，桥/记账按未压缩体解析的既定语义不变）。
+    follow_redirects=False（R-O1-2：3xx 语义不变）；trust_env=False（显式隔离，
+    不读进程隐式环境）；Accept-Encoding: identity（压缩协商面不变）。
     """
     return httpx.Client(
-        transport=_UpstreamTransport(httpx.Limits(
-            max_connections=UPSTREAM_MAX_CONNECTIONS,
-            max_keepalive_connections=UPSTREAM_MAX_KEEPALIVE_CONNECTIONS,
-            keepalive_expiry=UPSTREAM_KEEPALIVE_EXPIRY_S)),
+        transport=_UpstreamTransport(
+            httpx.Limits(
+                max_connections=max_connections,
+                max_keepalive_connections=max_keepalive_connections,
+                keepalive_expiry=UPSTREAM_KEEPALIVE_EXPIRY_S),
+            proxy_url=proxy_url,
+            proxy_auth=proxy_auth,
+            ssl_context=ssl_context,
+        ),
         follow_redirects=False,
         trust_env=False,
         headers={"Accept-Encoding": "identity"},
@@ -246,6 +320,261 @@ def build_upstream_client() -> httpx.Client:
                               read=_READ_PRE_COMMIT_S,
                               pool=_POOL_ACQUIRE_S),
     )
+
+
+def _parse_basic_secret(raw: str | None) -> tuple[str, str] | None:
+    """解析 proxies/* 秘密槽位（user:password）；绝不打印/回显原文。"""
+    if not isinstance(raw, str) or ":" not in raw:
+        return None
+    user, _, pw = raw.partition(":")
+    if not user or "\r" in raw or "\n" in raw:
+        return None
+    return user, pw
+
+
+def _strip_hop_by_hop_headers(headers: dict[str, str]) -> dict[str, str]:
+    """N2 认证与逐跳头隔离：剥离客户端伪造的 Proxy-Authorization、Proxy-Connection
+    与 Connection 列出的逐跳头（代理认证仅由 HTTPProxy 传输层注入）。"""
+    conn_tokens: set[str] = set()
+    for k, v in headers.items():
+        if str(k).lower() == "connection" and isinstance(v, str):
+            for tok in v.split(","):
+                t = tok.strip().lower()
+                if t and t not in ("close", "keep-alive"):
+                    conn_tokens.add(t)
+    forbidden = conn_tokens | {"proxy-authorization", "proxy-connection"}
+    return {k: v for k, v in headers.items() if str(k).lower() not in forbidden}
+
+
+class _RegistrySlot:
+    __slots__ = ("key", "client", "refcount", "draining", "last_used")
+
+    def __init__(self, key: tuple, client: httpx.Client):
+        self.key = key
+        self.client = client
+        self.refcount = 0
+        self.draining = False
+        self.last_used = time.monotonic()
+
+
+class ClientLease:
+    """单次请求的传输租约：绑定全局连接预算与池引用计数，release 严格幂等。"""
+
+    def __init__(self, registry: "EgressClientRegistry", slot: _RegistrySlot, lease_id: int):
+        self._registry = registry
+        self._slot = slot
+        self.lease_id = lease_id
+        self._released = False
+        self._lock = threading.Lock()
+
+    @property
+    def client(self) -> httpx.Client:
+        return self._slot.client
+
+    def release(self) -> None:
+        with self._lock:
+            if self._released:
+                return
+            self._released = True
+        self._registry._release_slot(self._slot)
+
+
+class EgressClientRegistry:
+    """Phase 6 N2 进程级出口传输注册表（全局并发上限 + 代际隔离 + 排空关闭）。
+
+    不变量：
+      - 所有代、所有代理/直连池共用同一总并发预算 max_connections（不按代理倍增）；
+      - 池键仅含脱敏哈希摘要，绝不含凭据明文；
+      - 等预算与网络 I/O 绝不持有注册表写锁；
+      - 旧代只标 draining，待在途租约全部归还后自动物理关闭。
+    """
+
+    def __init__(self, root: Path, *,
+                 max_connections: int = UPSTREAM_MAX_CONNECTIONS,
+                 max_keepalive_connections: int = UPSTREAM_MAX_KEEPALIVE_CONNECTIONS,
+                 max_idle_pools: int = 16):
+        self._root = Path(root)
+        self._max_connections = max(1, int(max_connections))
+        self._max_keepalive = max(1, int(max_keepalive_connections))
+        self._max_idle_pools = max(2, int(max_idle_pools))
+        self._lock = threading.Lock()
+        self._budget_cv = threading.Condition(self._lock)
+        self._active_leases = 0
+        self._lease_seq = 0
+        self._slots: dict[tuple, _RegistrySlot] = {}
+        self._draining_slots: list[_RegistrySlot] = []
+        self._closed = False
+
+    @property
+    def active_leases(self) -> int:
+        with self._lock:
+            return self._active_leases
+
+    @property
+    def pool_count(self) -> int:
+        with self._lock:
+            return len(self._slots)
+
+    def _build_ssl_context(self, ca_bundle: str | None) -> tuple[ssl.SSLContext | None, str]:
+        if ca_bundle is None:
+            return None, ""
+        ok, ca_path, err = network_config.resolve_ca_bundle_path(self._root, ca_bundle)
+        if not ok or ca_path is None:
+            raise UpstreamUnreachable(
+                err or "invalid_ca_bundle",
+                phase="connect", proxy_error=True, error_kind=err or "invalid_ca_bundle",
+            )
+        raw_bytes = ca_path.read_bytes()
+        digest = hashlib.sha256(raw_bytes).hexdigest()[:16]
+        ctx = ssl.create_default_context()
+        ctx.load_verify_locations(cafile=str(ca_path))
+        return ctx, digest
+
+    def _resolve_proxy_auth(self, credential_ref: str | None) -> tuple[tuple[str, str] | None, str]:
+        if credential_ref is None:
+            return None, ""
+        raw = config_mod.read_secret(self._root, credential_ref)
+        parsed = _parse_basic_secret(raw)
+        if parsed is None:
+            raise UpstreamUnreachable(
+                "invalid_proxy_credential",
+                phase="connect", proxy_error=True, error_kind="invalid_proxy_credential",
+            )
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+        return parsed, digest
+
+    def acquire_lease(self, decision, *,
+                      timeout: float = _POOL_ACQUIRE_S,
+                      deadline: float | None = None) -> ClientLease:
+        if decision.route == "blocked":
+            raise UpstreamUnreachable(
+                decision.reason,
+                phase="connect", proxy_error=True, error_kind=decision.reason,
+            )
+        # 在拿锁之前先做纯本地凭据/CA 解析，锁内零文件 I/O
+        is_proxy = decision.route == "proxy"
+        proxy_url = decision.proxy_uri if is_proxy else None
+        proxy_auth, cred_digest = (
+            self._resolve_proxy_auth(decision.credential_ref)
+            if is_proxy else (None, "")
+        )
+        ssl_ctx, ca_digest = (
+            self._build_ssl_context(decision.ca_bundle)
+            if is_proxy else (None, "")
+        )
+        slot_key = (
+            decision.route,
+            proxy_url or "",
+            cred_digest,
+            ca_digest,
+            decision.revision,
+        )
+
+        # 等全局连接预算（支持剩余截止时间）
+        wait_limit = float(timeout)
+        if deadline is not None:
+            wait_limit = min(wait_limit, deadline - time.monotonic())
+        if wait_limit <= 0:
+            raise UpstreamUnreachable(
+                "connection budget exhausted",
+                phase="connect", timed_out=True, proxy_error=is_proxy,
+                error_kind="pool_budget_timeout",
+            )
+        end_at = time.monotonic() + wait_limit
+
+        to_close: list[httpx.Client] = []
+        with self._budget_cv:
+            while self._active_leases >= self._max_connections and not self._closed:
+                rem = end_at - time.monotonic()
+                if rem <= 0:
+                    raise UpstreamUnreachable(
+                        "connection budget timeout",
+                        phase="connect", timed_out=True, proxy_error=is_proxy,
+                        error_kind="pool_budget_timeout",
+                    )
+                self._budget_cv.wait(timeout=rem)
+            if self._closed:
+                raise UpstreamUnreachable(
+                    "egress registry closed",
+                    phase="connect", proxy_error=is_proxy, error_kind="registry_closed",
+                )
+            slot = self._slots.get(slot_key)
+            if slot is None:
+                # 新建槽位（同类旧代标记 draining，待在途结束后关闭）
+                for old_k, old_s in list(self._slots.items()):
+                    if old_k[0] == slot_key[0] and old_k[4] < slot_key[4]:
+                        old_s.draining = True
+                        del self._slots[old_k]
+                        if old_s.refcount == 0:
+                            to_close.append(old_s.client)
+                        else:
+                            self._draining_slots.append(old_s)
+                cli = build_upstream_client(
+                    proxy_url=proxy_url,
+                    proxy_auth=proxy_auth,
+                    ssl_context=ssl_ctx,
+                    max_connections=self._max_connections,
+                    max_keepalive_connections=min(self._max_keepalive, self._max_connections),
+                )
+                slot = _RegistrySlot(slot_key, cli)
+                self._slots[slot_key] = slot
+                # 控制空闲池总数
+                if len(self._slots) > self._max_idle_pools:
+                    idle_victims = sorted(
+                        (s for k, s in self._slots.items() if k != slot_key and s.refcount == 0),
+                        key=lambda s: s.last_used,
+                    )
+                    for vic in idle_victims[: len(self._slots) - self._max_idle_pools]:
+                        self._slots.pop(vic.key, None)
+                        to_close.append(vic.client)
+            slot.refcount += 1
+            slot.last_used = time.monotonic()
+            self._active_leases += 1
+            lease = ClientLease(self, slot, _next_lease_id())
+
+        for cli in to_close:
+            try:
+                cli.close()
+            except Exception:
+                pass
+        return lease
+
+    def _release_slot(self, slot: _RegistrySlot) -> None:
+        close_client = None
+        with self._budget_cv:
+            slot.refcount = max(0, slot.refcount - 1)
+            slot.last_used = time.monotonic()
+            self._active_leases = max(0, self._active_leases - 1)
+            if slot.draining and slot.refcount == 0:
+                try:
+                    self._draining_slots.remove(slot)
+                except ValueError:
+                    pass
+                close_client = slot.client
+            self._budget_cv.notify()
+        if close_client is not None:
+            try:
+                close_client.close()
+            except Exception:
+                pass
+
+    def close_all(self) -> None:
+        clients: list[httpx.Client] = []
+        with self._budget_cv:
+            self._closed = True
+            for s in self._slots.values():
+                s.draining = True
+                clients.append(s.client)
+            self._slots.clear()
+            for s in self._draining_slots:
+                clients.append(s.client)
+            self._draining_slots.clear()
+            self._budget_cv.notify_all()
+        for c in clients:
+            try:
+                c.close()
+            except Exception:
+                pass
 
 
 _default_client_lock = threading.Lock()
@@ -331,10 +660,12 @@ def _is_loopback_host(name: str | None) -> bool:
 
 class UpstreamResponse:
     def __init__(self, response: httpx.Response,
-                 request: httpx.Request | None = None):
+                 request: httpx.Request | None = None,
+                 lease: ClientLease | None = None):
         self._resp = response
         self._request = request
         self._conn = response.stream  # 连接侧句柄（httpx 绑定流）
+        self._lease = lease
 
     @property
     def status(self) -> int:
@@ -343,6 +674,15 @@ class UpstreamResponse:
     @property
     def content_type(self) -> str | None:
         return self._resp.headers.get("Content-Type")
+
+    def _release_lease_quietly(self) -> None:
+        lease = self._lease
+        if lease is not None:
+            self._lease = None
+            try:
+                lease.release()
+            except Exception:  # noqa: BLE001 — 租约归还失败不影响收口
+                pass
 
     def _close_stream_quietly(self) -> None:
         """关 httpx 响应（连接归还/关闭）但不清引用——iter_chunks finally
@@ -353,6 +693,8 @@ class UpstreamResponse:
                 self._resp.close()
         except Exception:  # noqa: BLE001 — 收口失败不影响重试决策
             pass
+        finally:
+            self._release_lease_quietly()
 
     def close(self) -> None:
         """显式关闭响应与底层连接并清引用（A-B3 安全评审 M2；二轮：同时关
@@ -405,7 +747,10 @@ def forward(base_url: str, path: str, body: bytes, headers: dict[str, str],
             timeout: float = 610.0,
             post_commit_idle: float | None = None,
             deadline: float | None = None,
-            client: httpx.Client | None = None) -> UpstreamResponse:
+            client: httpx.Client | None = None,
+            *,
+            _lease: ClientLease | None = None,
+            _via_proxy: bool = False) -> UpstreamResponse:
     """POST body → 上游，返回未读流式响应（headers 已到 = committed 界面）。
 
     两段 read 语义（A-B2/R-O1-1）：请求级 read = 池路径 min(remaining,120)
@@ -417,16 +762,12 @@ def forward(base_url: str, path: str, body: bytes, headers: dict[str, str],
     parsed = urllib.parse.urlsplit(base_url)
     if parsed.scheme not in ("http", "https"):
         raise UpstreamUnreachable(f"unsupported scheme: {parsed.scheme!r}")
-    # A-B3 安全评审二轮 M3：pre-response I/O 全程 enforce 同一绝对截止线。
-    # httpx 无跨阻塞点累计约束——per-op 超时逐段钳制预算 + 看门狗关连 +
-    # headers 到手后复查（迟到处期响应头在切 post-commit idle 前拒绝）。
-    # 解析（getaddrinfo）在 connect 超时内——与池路径 A-B2 传导同残差。
     if deadline is not None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise UpstreamUnreachable(
                 "pre-response deadline exhausted before connect",
-                phase="connect", timed_out=True)
+                phase="connect", timed_out=True, proxy_error=_via_proxy)
         timeout = min(timeout, remaining)
     cli = client if client is not None else _default_client()
     connect_cap = (_CONNECT_LOOPBACK_S if _is_loopback_host(parsed.hostname)
@@ -436,28 +777,19 @@ def forward(base_url: str, path: str, body: bytes, headers: dict[str, str],
         write=min(_WRITE_TIMEOUT_S, timeout),
         read=min(_READ_PRE_COMMIT_S, timeout),
         pool=_POOL_ACQUIRE_S)
-    forward_headers = dict(headers)
-    # 连接逐请求关断（0.1.17 http.client 每响应关连同构）：上游存在「未读
-    # 请求体即回错误响应」形态（限流边缘/桩上游 429）——keepalive 复用会把
-    # 本端已视为读尽的连接在服务端脱帧（残留体被当请求行 → 400）。逐请求
-    # 新建使每尝试的传输状态无前置依赖（A-B3 重试面确定性），看门狗注册表
-    # 亦必含本次 sock（精确取消不误杀）。连接池仍约束并发（max_connections），
-    # keepalive 参数保留为配置面。
+    forward_headers = _strip_hop_by_hop_headers(dict(headers))
     forward_headers.setdefault("Connection", "close")
-    # 七波 1：可取消绝对时限 watchdog——渐进式 header 交付（逐秒挤一行、
-    # 永不发完）逐 recv 有数据可读、永不触发 per-op 读超时，钳制不可累计
-    # 约束；到点从另一线程关连（SHUT_RDWR），阻塞中的 connect/send/read
-    # 一律以传输错误收场。响应头到手即刻 cancel（不扰动正常交付）。
+    lease_id = _lease.lease_id if _lease is not None else _next_lease_id()
+    prev_lease_id = getattr(_CURRENT_LEASE_TLS, "lease_id", 0)
+    _CURRENT_LEASE_TLS.lease_id = lease_id
+    cur_tid = threading.get_ident()
     watchdog = None
     if deadline is not None:
-        tid = threading.get_ident()
         since = time.monotonic()
         watchdog = threading.Timer(deadline - since, _deadline_kill,
-                                   args=(tid, since))
+                                   args=(cur_tid, since, lease_id))
         watchdog.daemon = True
         watchdog.start()
-    # T9 收口（安全评审 12 波 #6）：watchdog.cancel 由外层 finally 统一
-    # 保证——build/send 失败路径同样取消，timer 不存活至到点空触发。
     try:
         try:
             request = cli.build_request(
@@ -465,30 +797,74 @@ def forward(base_url: str, path: str, body: bytes, headers: dict[str, str],
                 headers=forward_headers, timeout=request_timeout)
             _prune_default_headers(request, forward_headers)
         except Exception as exc:  # noqa: BLE001 — 目标/头构造失败 = 零发送
-            # 旧实现：畸形 host 在 connect 阶段以 OSError 收场 → phase=connect
             raise UpstreamUnreachable(f"invalid upstream target: {exc}",
-                                      phase="connect") from exc
+                                      phase="connect",
+                                      proxy_error=_via_proxy) from exc
         try:
-            # 发送 = connect+write+headers 等待（httpx 单调用）——异常按
-            # 类型分相（R-O1-3）；返回即 headers 已到（committed 界面）。
             response = cli.send(request, stream=True)
         except _UPSTREAM_ERRORS as exc:
+            if isinstance(exc, (httpcore.ProxyError, httpx.ProxyError)):
+                # 不透传原始代理正文/URL，返回脱敏枚举
+                raise UpstreamUnreachable(
+                    "proxy_handshake_failed",
+                    phase="connect", timed_out=False,
+                    proxy_error=True, error_kind="proxy_handshake",
+                ) from exc
             phase, timed_out = _classify_transport_error(exc)
-            raise UpstreamUnreachable(str(exc), phase=phase,
-                                      timed_out=timed_out) from exc
+            # 通过代理传输时的连接失败标 proxy_error，防止静默降级直连或误记模型冷却
+            is_pxy_err = _via_proxy and phase == "connect"
+            detail = ("proxy_connect_failed" if is_pxy_err else str(exc))
+            raise UpstreamUnreachable(
+                detail, phase=phase, timed_out=timed_out,
+                proxy_error=is_pxy_err,
+                error_kind=("proxy_connect" if is_pxy_err else None),
+            ) from exc
     finally:
+        _CURRENT_LEASE_TLS.lease_id = prev_lease_id
+        _deadline_sock_clear(cur_tid, lease_id)
         if watchdog is not None:
             watchdog.cancel()
     if deadline is not None and time.monotonic() > deadline:
-        # 六波 1：迟到的响应头在切 post-commit idle 前拒绝——pre-response
-        # 截止线贯穿到 headers 解析完成（请求可能已执行，不重放）
         _close_response_quietly(response)
         raise UpstreamUnreachable(
             "pre-response deadline expired at response headers",
-            phase="send", timed_out=True)
+            phase="send", timed_out=True, proxy_error=_via_proxy)
     if post_commit_idle is not None:
         _relax_post_commit_timeout(response, request, post_commit_idle)
-    return UpstreamResponse(response, request)
+    return UpstreamResponse(response, request, lease=_lease)
+
+
+def forward_with_egress(base_url: str, path: str, body: bytes, headers: dict[str, str],
+                        *,
+                        decision,
+                        registry: EgressClientRegistry,
+                        timeout: float = 610.0,
+                        post_commit_idle: float | None = None,
+                        deadline: float | None = None) -> UpstreamResponse:
+    """Phase 6 N2 出口受控转发：按 EgressDecision 取租约、剥离客户端逐跳头并转交 forward。"""
+    if decision.route == "blocked":
+        raise UpstreamUnreachable(
+            decision.reason, phase="connect",
+            proxy_error=True, error_kind=decision.reason,
+        )
+    lease = registry.acquire_lease(
+        decision,
+        timeout=min(_POOL_ACQUIRE_S, timeout),
+        deadline=deadline,
+    )
+    try:
+        return forward(
+            base_url, path, body, headers,
+            timeout=timeout,
+            post_commit_idle=post_commit_idle,
+            deadline=deadline,
+            client=lease.client,
+            _lease=lease,
+            _via_proxy=(decision.route == "proxy"),
+        )
+    except Exception:
+        lease.release()
+        raise
 
 
 def _upstream_url(parsed, path: str) -> str:
