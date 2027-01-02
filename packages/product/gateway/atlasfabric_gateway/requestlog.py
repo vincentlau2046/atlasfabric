@@ -261,6 +261,9 @@ class RequestLog:
         # 加固（0.1.10 ③）：请求元数据账与 data/ 同隐私类——文件本体 0600
         # （sqlite 以 umask 落 0644；幂等，既有库二次打开自愈）。
         os.chmod(db_path, 0o600)
+        if os.name == "nt":
+            from . import win_platform
+            win_platform.restrict_path_acl(db_path)
 
     def _migrate(self) -> None:
         version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])

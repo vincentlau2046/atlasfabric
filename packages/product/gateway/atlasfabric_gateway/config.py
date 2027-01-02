@@ -60,6 +60,13 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _restrict_new_windows_acl(path: Path) -> None:
+    if sys.platform != "win32":
+        return
+    from . import win_platform
+    win_platform.restrict_path_acl(path)
+
+
 def _ensure_layout(root: Path) -> None:
     """目录骨架：config/data/logs 常规位；secrets 0700（凭据域，仅属主可入）。
 
@@ -67,12 +74,12 @@ def _ensure_layout(root: Path) -> None:
     0.1.7 迁移（迁移归网关启动，持锁执行）。
     自动评审（MacF1 修复批次）#1：全骨架 0700 不随 umask 松动——请求日志/
     配置属隐私面，默认仅属主可入；存量目录不回溯收紧（exist_ok 不 chmod，
-    与 0.1.8 语义一致）。"""
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    (root / "config").mkdir(mode=0o700, exist_ok=True)
-    (root / "data").mkdir(mode=0o700, exist_ok=True)
-    (root / "logs").mkdir(mode=0o700, exist_ok=True)
-    (root / "secrets").mkdir(mode=0o700, exist_ok=True)
+    与 0.1.8 语义一致）。Windows 新建敏感子目录自动收紧当前用户 + SYSTEM ACL。"""
+    for d in (root, root / "config", root / "data", root / "logs", root / "secrets"):
+        existed = d.exists()
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if not existed:
+            _restrict_new_windows_acl(d)
 
 
 def load_root(root: Path) -> None:
@@ -110,7 +117,11 @@ def _atomic_write(path: Path, payload: dict[str, Any], mode: int = 0o644) -> Non
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, mode)
+        if mode == 0o600:
+            _restrict_new_windows_acl(tmp)
         os.replace(tmp, path)
+        if mode == 0o600:
+            _restrict_new_windows_acl(path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -524,7 +535,10 @@ def write_secret(root: Path, ref: str, value: str) -> None:
             "secrets 值含 ${ 模板形态（IF 代模板串，AF 不解析）——"
             "请写入明文密值或在 IF 侧展开后再录入")
     path = root / "secrets" / ref
+    parent_existed = path.parent.exists()
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if not parent_existed:
+        _restrict_new_windows_acl(path.parent)
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name, suffix=".tmp")
     tmp = Path(tmp_name)
     try:
@@ -533,7 +547,9 @@ def write_secret(root: Path, ref: str, value: str) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, 0o600)
+        _restrict_new_windows_acl(tmp)
         os.replace(tmp, path)
+        _restrict_new_windows_acl(path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

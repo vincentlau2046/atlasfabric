@@ -32,11 +32,12 @@ function pickRuntime(platform, arch) {
 // tray：网关子进程是否带 --tray。缺省（undefined）=开启——托盘随 start 默认拉起，
 // 显式 false（start --no-tray）才不带。无头环境的跳过归网关侧托盘伴侣自检
 //（R-O6-2），launcher 不做平台判断。
-function buildStartArgs({ root, host, port, console, tray, proxyMode }) {
+function buildStartArgs({ root, host, port, console, tray, proxyMode, generationId }) {
   const args = ['-m', 'atlasfabric_gateway', '--root', String(root), '--host', String(host), '--port', String(port)];
   if (console) args.push('--console', String(console));
   if (tray !== false) args.push('--tray');
   if (proxyMode) args.push('--proxy-mode', String(proxyMode));
+  if (generationId) args.push('--generation-id', String(generationId));
   return args;
 }
 
@@ -578,7 +579,13 @@ function resolvePython({ binDir, env, runtime, root }) {
   if (fromEnv) return { path: fromEnv, source: 'env:ATLASFABRIC_PYTHON' };
   if (runtime && root) {
     const got = ensureRuntime({ binDir, runtime, root });
-    return { path: got.pythonPath, source: got.extracted ? 'runtime:extracted' : 'runtime:cached' };
+    return {
+      path: got.pythonPath,
+      source: got.extracted ? 'runtime:extracted' : 'runtime:cached',
+      ...(got.generationId ? { generationId: got.generationId } : {}),
+      ...(got.gatewayDir ? { gatewayDir: got.gatewayDir } : {}),
+      ...(got.consolePath ? { consolePath: got.consolePath } : {}),
+    };
   }
   return { path: 'python3', source: 'path:python3' };
 }

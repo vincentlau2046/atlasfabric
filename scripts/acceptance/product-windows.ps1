@@ -1,9 +1,9 @@
 ﻿# Phase 7 Windows 10/11 x64 原生验收脚本（release-plan.md 约定参数）
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\acceptance\product-windows.ps1 `
-#     -Tarball C:\path\atlaswork-atlasfabric-0.1.81.tgz `
+#     -Tarball C:\path\atlaswork-atlasfabric-0.1.82.tgz `
 #     -ExpectedSha256 <64hex> `
-#     -Stage WIN1 `
+#     -Stage WIN2 `
 #     [-TempRoot C:\temp\af-win-e2e]
 param(
   [Parameter(Mandatory = $true)][string]$Tarball,
@@ -14,10 +14,48 @@ param(
 
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
 function Assert-ExitZero([string]$Step, [int]$Code, [string]$Detail = "") {
   if ($Code -ne 0) {
     throw "FAIL [$Step]: exit=$Code $Detail"
+  }
+}
+
+function Invoke-NativeCapture([scriptblock]$Block) {
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    $out = (& $Block 2>&1 | Out-String)
+    $rc = $LASTEXITCODE
+    return [pscustomobject]@{ Code = $rc; Output = $out }
+  } finally {
+    $ErrorActionPreference = $prev
+  }
+}
+
+function Get-FreeTcpPort {
+  $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+  $listener.Start()
+  $p = $listener.LocalEndpoint.Port
+  $listener.Stop()
+  return $p
+}
+
+function Test-TcpPortListening([int]$Port) {
+  try {
+    $c = New-Object System.Net.Sockets.TcpClient
+    $ar = $c.BeginConnect("127.0.0.1", $Port, $null, $null)
+    $ok = $ar.AsyncWaitHandle.WaitOne(300, $false)
+    if ($ok -and $c.Connected) {
+      $c.EndConnect($ar)
+      $c.Close()
+      return $true
+    }
+    $c.Close()
+    return $false
+  } catch {
+    return $false
   }
 }
 
@@ -49,6 +87,9 @@ if ([string]::IsNullOrWhiteSpace($TempRoot)) {
 New-Item -ItemType Directory -Path $TempRoot -Force | Out-Null
 
 $results = [ordered]@{}
+$stubProc = $null
+$sentinelProc = $null
+$startedRoots = New-Object System.Collections.ArrayList
 
 try {
   $prefix = Join-Path $TempRoot "prefix"
@@ -83,7 +124,6 @@ try {
   $results["ac31c_doctor_readonly"] = "pass"
 
   # AC-31a：中文 + 空格路径下的离线运行时准备、重复幂等与隔离导入自检
-  # （PowerShell 5.1 非 BOM 脚本在 CP936 下避免源码字面量乱码，用 Unicode 码点构造真实中文+空格路径）
   $cnDirName = ([string][char]0x4E2D + [char]0x6587 + " " + [char]0x8DEF + [char]0x5F84)
   $cnSubName = ("AtlasFabric " + [char]0x6570 + [char]0x636E + [char]0x6839)
   $cnRoot = Join-Path (Join-Path $TempRoot $cnDirName) $cnSubName
@@ -141,22 +181,354 @@ try {
   Write-Output "PASS: 6 AC-31b concurrent runtime prepare single-writer + zero orphan temp dirs"
   $results["ac31b_concurrent_prepare"] = "pass"
 
-  # WIN1 门禁：WIN1 阶段 start 必须显式拒绝（exit 2），等 WIN2 开放
-  # （PS 5.1 在 ErrorActionPreference=Stop 下对 2>&1 的 stderr 会抛 NativeCommandError，此处局部切换 Continue）
   if ($Stage -eq "WIN1") {
-    $prevEap = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-      $startOut = (& $afCmd start --root $cnRoot 2>&1 | Out-String)
-      $startRc = $LASTEXITCODE
-    } finally {
-      $ErrorActionPreference = $prevEap
-    }
-    if ($startRc -ne 2 -or ($startOut -notmatch "windows_lifecycle_not_open_in_win1")) {
-      throw "FAIL [WIN1-gate]: expected start exit=2 + windows_lifecycle_not_open_in_win1, got rc=$startRc out=$startOut"
+    $resGate = Invoke-NativeCapture { & $afCmd start --root $cnRoot }
+    if ($resGate.Code -ne 2 -or ($resGate.Output -notmatch "windows_lifecycle_not_open_in_win1")) {
+      throw "FAIL [WIN1-gate]: expected start exit=2 + windows_lifecycle_not_open_in_win1, got rc=$($resGate.Code) out=$($resGate.Output)"
     }
     Write-Output "PASS: 7 WIN1 capability gate (start returns exit 2 with WIN2 notice)"
     $results["win1_start_gate"] = "pass"
+  }
+
+  # ================= WIN2+ 实机验收（AC-32a–d） =================
+  if ($Stage -in @("WIN2", "WIN3", "WIN4", "WIN5")) {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $port1 = Get-FreeTcpPort
+    $stubPort = Get-FreeTcpPort
+    [void]$startedRoots.Add($cnRoot)
+
+    # 启动本地合成模型桩（纯离线，含快速模型与慢速排空模型）
+    $stubPyScript = Join-Path $TempRoot "stub_upstream.py"
+    $slowEnteredFile = Join-Path $TempRoot "slow_entered.flag"
+    $stubCode = @'
+import json, pathlib, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+port = int(sys.argv[1])
+slow_flag = pathlib.Path(sys.argv[2])
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0") or "0")
+        body = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+        model = body.get("model", "")
+        if model == "slow-drain-model":
+            slow_flag.write_text("in-flight", encoding="utf-8")
+            time.sleep(3.5)
+        resp = json.dumps({
+            "id": "chatcmpl-win2-stub",
+            "object": "chat.completion",
+            "model": model,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "win2-stub-ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4},
+        }).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(resp)))
+        self.end_headers()
+        self.wfile.write(resp)
+
+srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+srv.serve_forever()
+'@
+    [System.IO.File]::WriteAllText($stubPyScript, $stubCode, $utf8NoBom)
+    $stubProc = Start-Process -FilePath $prep1.python_path -ArgumentList @("-I", $stubPyScript, "$stubPort", "$slowEnteredFile") -WindowStyle Hidden -PassThru
+    $stubReady = $false
+    for ($i = 0; $i -lt 30; $i++) {
+      if (Test-TcpPortListening $stubPort) { $stubReady = $true; break }
+      Start-Sleep -Milliseconds 150
+    }
+    if (-not $stubReady) { throw "FAIL [WIN2-setup]: synthetic stub upstream failed to start on $stubPort" }
+
+    # AC-32c ①：start → status → 合成上游推理
+    $st1Res = Invoke-NativeCapture { & $afCmd start --root $cnRoot --port $port1 }
+    Assert-ExitZero "WIN2 start" $st1Res.Code $st1Res.Output
+    $st1 = $st1Res.Output | ConvertFrom-Json
+    if ($st1.pid -le 0 -or [string]::IsNullOrWhiteSpace([string]$st1.creation_time) -or $st1.control_pipe -ne "reachable") {
+      throw "FAIL [AC-32c]: invalid start payload: $($st1Res.Output)"
+    }
+    if ($st1.tray -ne $false -or $st1.supervisor -ne $false) {
+      throw "FAIL [AC-32c]: WIN2 must report tray=false, supervisor=false"
+    }
+    Write-Output ("PASS: 7a AC-32c start (pid={0}, ct={1}, port={2}, ver={3}, pipe=reachable)" -f `
+      $st1.pid, $st1.creation_time, $st1.port, $st1.version)
+
+    $stat1Res = Invoke-NativeCapture { & $afCmd status --root $cnRoot }
+    Assert-ExitZero "WIN2 status" $stat1Res.Code $stat1Res.Output
+    $stat1 = $stat1Res.Output | ConvertFrom-Json
+    if ($stat1.state -ne "running" -or $stat1.pid -ne $st1.pid -or $stat1.creation_time -ne $st1.creation_time) {
+      throw "FAIL [AC-32c]: status mismatch: $($stat1Res.Output)"
+    }
+    if ($stat1.capabilities.engine_domain -ne $false) {
+      throw "FAIL [AC-32c]: local engine capability must be false on Windows"
+    }
+
+    # 配置合成模型上游 + 密钥并完成一次真实推理转发
+    $baseUrl = "http://127.0.0.1:$port1"
+    $profPayload = @{
+      expected_revision = 0
+      profiles = @{
+        "stub-win2" = @{
+          kind = "cloud"
+          models = @("win2-demo-model", "slow-drain-model")
+          credential_ref = $null
+          ingress = @{ openai = $true; anthropic = $false }
+          enabled = $true
+          source = "user"
+          note = "synthetic win2 stub"
+        }
+      }
+    } | ConvertTo-Json -Depth 6
+    Invoke-RestMethod -Uri "$baseUrl/admin/profiles" -Method Put -ContentType "application/json" -Body $profPayload | Out-Null
+    $bindPayload = @{
+      expected_revision = 0
+      bindings = @{
+        "stub-win2" = @{
+          openai_base_url = "http://127.0.0.1:$stubPort/v1"
+          host_scope = "this-host"
+        }
+      }
+    } | ConvertTo-Json -Depth 5
+    Invoke-RestMethod -Uri "$baseUrl/admin/bindings" -Method Put -ContentType "application/json" -Body $bindPayload | Out-Null
+    $keyPayload = @{
+      expected_revision = 0
+      keys = @(
+        @{
+          id = "win2-test-key"
+          name = "win2-test"
+          key = "sk-af-win2-synthetic-test-key-0001"
+          enabled = $true
+        }
+      )
+    } | ConvertTo-Json -Depth 5
+    Invoke-RestMethod -Uri "$baseUrl/admin/keys" -Method Put -ContentType "application/json" -Body $keyPayload | Out-Null
+
+    $chatReq = @{
+      model = "win2-demo-model"
+      messages = @(@{ role = "user"; content = "hello" })
+    } | ConvertTo-Json -Depth 5
+    $chatResp = Invoke-RestMethod -Uri "$baseUrl/v1/chat/completions" -Method Post `
+      -Headers @{ Authorization = "Bearer sk-af-win2-synthetic-test-key-0001" } `
+      -ContentType "application/json" -Body $chatReq
+    if ($chatResp.choices[0].message.content -ne "win2-stub-ok") {
+      throw "FAIL [AC-32c]: stub inference reply mismatch: $($chatResp | ConvertTo-Json -Compress)"
+    }
+    Write-Output "PASS: 7b AC-32c status + synthetic upstream inference roundtrip (reply=win2-stub-ok)"
+    $results["ac32c_start_status_infer"] = "pass"
+
+    # AC-32b ①：ACL 加固核验（doctor + icacls 零 Users/Everyone + 不安全既有根诊断）
+    $docRunRes = Invoke-NativeCapture { & $afCmd doctor --root $cnRoot --port $port1 }
+    Assert-ExitZero "WIN2 doctor running" $docRunRes.Code $docRunRes.Output
+    $docRun = $docRunRes.Output | ConvertFrom-Json
+    if ($docRun.windows_capability -ne "win2_manual_lifecycle" -or (-not $docRun.root_acl.secure)) {
+      throw "FAIL [AC-32b]: doctor ACL or capability check failed: $($docRunRes.Output)"
+    }
+    if (-not $docRun.control_pipe.reachable) {
+      throw "FAIL [AC-32b]: doctor control_pipe not reachable"
+    }
+    foreach ($secPath in @(
+      (Join-Path $cnRoot "secrets"),
+      (Join-Path $cnRoot "control.token"),
+      (Join-Path $cnRoot "gateway.lock"),
+      (Join-Path $cnRoot "launcher.json")
+    )) {
+      $icOut = (& icacls $secPath 2>&1 | Out-String)
+      if ($icOut -match "BUILTIN\\Users|Everyone|\\Users:|Authenticated Users") {
+        throw "FAIL [AC-32b]: broad ACL leaked on $secPath : $icOut"
+      }
+    }
+    # 故意构造含宽权限 Everyone 的既有根目录，确认 doctor 只读报错并输出修复指引
+    $looseRoot = Join-Path $TempRoot "loose-acl-root"
+    New-Item -ItemType Directory -Path (Join-Path $looseRoot "secrets") -Force | Out-Null
+    & icacls (Join-Path $looseRoot "secrets") /grant "*S-1-1-0:(OI)(CI)R" | Out-Null
+    $auditBootstrap = "import sys; gw=sys.argv.pop(1); sys.path.insert(0, gw); from atlasfabric_gateway.win_platform import cmd_win_ctl; sys.exit(cmd_win_ctl(sys.argv[1:]))"
+    $auditLoose = (& $prep1.python_path -I -X utf8 -c $auditBootstrap $prep1.gateway_dir audit-acl $looseRoot | Out-String) | ConvertFrom-Json
+    if ($auditLoose.secure -or $auditLoose.issues.Count -lt 1 -or $auditLoose.remediation.Count -lt 1) {
+      throw "FAIL [AC-32b]: audit_root_acl failed to flag Everyone ACE on $looseRoot"
+    }
+    Write-Output "PASS: 7c AC-32b ACL hardening verified (zero Users/Everyone) + insecure existing root remediation reported"
+    $results["ac32b_acl_hardening"] = "pass"
+
+    # AC-32b ②：受保护命名管道安全测试（超长帧 > 64 KiB、伪造令牌、错误实例、重放/错误挑战）
+    function Invoke-WinCtlPipe([hashtable]$Payload) {
+      $jsonIn = $Payload | ConvertTo-Json -Compress -Depth 5
+      $prevE = $ErrorActionPreference
+      $ErrorActionPreference = "Continue"
+      try {
+        $out = ($jsonIn | & $prep1.python_path -I -X utf8 -c $auditBootstrap $prep1.gateway_dir pipe-call 2>&1 | Out-String)
+        return [pscustomobject]@{ Code = $LASTEXITCODE; Json = ($out | ConvertFrom-Json) }
+      } finally {
+        $ErrorActionPreference = $prevE
+      }
+    }
+    $rOversize = Invoke-WinCtlPipe @{ root = $cnRoot; action = "status"; override_frame_len = 70000 }
+    if ($rOversize.Json.ok -or $rOversize.Json.error -ne "frame_too_large") {
+      throw "FAIL [AC-32b]: oversize frame not rejected: $($rOversize.Json | ConvertTo-Json -Compress)"
+    }
+    $rForgedTok = Invoke-WinCtlPipe @{ root = $cnRoot; action = "shutdown"; control_token = "forged-bad-token" }
+    if ($rForgedTok.Json.ok -or $rForgedTok.Json.error -ne "auth_failed") {
+      throw "FAIL [AC-32b]: forged control token not rejected: $($rForgedTok.Json | ConvertTo-Json -Compress)"
+    }
+    $rWrongInst = Invoke-WinCtlPipe @{ root = $cnRoot; action = "shutdown"; target_instance = "wrong-instance-id" }
+    if ($rWrongInst.Json.ok -or $rWrongInst.Json.error -ne "instance_mismatch") {
+      throw "FAIL [AC-32b]: wrong instance_id not rejected: $($rWrongInst.Json | ConvertTo-Json -Compress)"
+    }
+    $rBadChall = Invoke-WinCtlPipe @{ root = $cnRoot; action = "shutdown"; override_challenge = "00112233445566778899aabbccddeeff" }
+    if ($rBadChall.Json.ok -or ($rBadChall.Json.error -notin @("challenge_mismatch", "replay_detected"))) {
+      throw "FAIL [AC-32b]: replayed/mismatched challenge not rejected: $($rBadChall.Json | ConvertTo-Json -Compress)"
+    }
+    $statAfterAttack = (& $afCmd status --root $cnRoot 2>&1 | Out-String) | ConvertFrom-Json
+    if ($statAfterAttack.state -ne "running" -or $statAfterAttack.pid -ne $st1.pid -or $statAfterAttack.creation_time -ne $st1.creation_time) {
+      throw "FAIL [AC-32b]: gateway state changed after rejected pipe requests"
+    }
+    Write-Output "PASS: 7d AC-32b Named Pipe rejected oversize(>64KiB)/forged-token/wrong-instance/replay with zero state change"
+    $results["ac32b_pipe_security"] = "pass"
+
+    # AC-32a ①：同根双启（exit 4）+ 异根同端口（exit 3，验证 SO_EXCLUSIVEADDRUSE）
+    $dupRes = Invoke-NativeCapture { & $afCmd start --root $cnRoot --port $port1 }
+    if ($dupRes.Code -ne 4) {
+      throw "FAIL [AC-32a]: double-start same root expected exit=4, got $($dupRes.Code) $($dupRes.Output)"
+    }
+    $otherRoot = Join-Path $TempRoot "other-port-conflict-root"
+    [void]$startedRoots.Add($otherRoot)
+    $portConfRes = Invoke-NativeCapture { & $afCmd start --root $otherRoot --port $port1 }
+    if ($portConfRes.Code -ne 3) {
+      throw "FAIL [AC-32a]: other root same port expected exit=3, got $($portConfRes.Code) $($portConfRes.Output)"
+    }
+    $statStillOk = (& $afCmd status --root $cnRoot 2>&1 | Out-String) | ConvertFrom-Json
+    if ($statStillOk.state -ne "running" -or $statStillOk.pid -ne $st1.pid) {
+      throw "FAIL [AC-32a]: original instance degraded after conflict tests"
+    }
+    Write-Output "PASS: 7e AC-32a same-root double-start(exit 4) & other-root port-conflict(exit 3); original healthy"
+    $results["ac32a_exclusivity_port_conflict"] = "pass"
+
+    # AC-32c ②：restart（验证换代新 PID/创建时间、同端口健康）
+    $rstRes = Invoke-NativeCapture { & $afCmd restart --root $cnRoot }
+    Assert-ExitZero "WIN2 restart" $rstRes.Code $rstRes.Output
+    $rst = $rstRes.Output | ConvertFrom-Json
+    if (-not $rst.restarted -or $rst.previous_pid -ne $st1.pid -or $rst.port -ne $port1) {
+      throw "FAIL [AC-32c]: restart payload unexpected: $($rstRes.Output)"
+    }
+    if ($rst.pid -eq $st1.pid -and $rst.creation_time -eq $st1.creation_time) {
+      throw "FAIL [AC-32c]: restart did not spawn a fresh instance"
+    }
+    Write-Output ("PASS: 7f AC-32c restart (prev_pid={0} -> new_pid={1}, new_ct={2}, port={3})" -f `
+      $st1.pid, $rst.pid, $rst.creation_time, $rst.port)
+    $results["ac32c_restart"] = "pass"
+
+    # AC-32d：restart 停止阶段因真实在途请求故意超时 → 启动次数不增加、原进程身份保留
+    if (Test-Path -LiteralPath $slowEnteredFile) { Remove-Item -LiteralPath $slowEnteredFile -Force }
+    $slowClientPy = Join-Path $TempRoot "slow_client.py"
+    $slowClientCode = @'
+import sys, urllib.request
+req = urllib.request.Request(
+    sys.argv[1] + "/v1/chat/completions",
+    data=b'{"model":"slow-drain-model","messages":[{"role":"user","content":"wait"}]}',
+    headers={"Content-Type": "application/json", "Authorization": "Bearer sk-af-win2-synthetic-test-key-0001"},
+    method="POST",
+)
+with urllib.request.urlopen(req, timeout=15) as r:
+    print(r.status)
+'@
+    [System.IO.File]::WriteAllText($slowClientPy, $slowClientCode, $utf8NoBom)
+    $slowProc = Start-Process -FilePath $prep1.python_path -ArgumentList @("-I", $slowClientPy, "$baseUrl") -WindowStyle Hidden -PassThru
+    $entered = $false
+    for ($i = 0; $i -lt 50; $i++) {
+      if (Test-Path -LiteralPath $slowEnteredFile) { $entered = $true; break }
+      Start-Sleep -Milliseconds 100
+    }
+    if (-not $entered) { throw "FAIL [AC-32d]: slow in-flight request never reached stub upstream" }
+    $rstTimeoutRes = Invoke-NativeCapture { & $afCmd restart --root $cnRoot --stop-timeout-ms 700 }
+    if ($rstTimeoutRes.Code -eq 0 -or ($rstTimeoutRes.Output -notmatch "stop_timeout")) {
+      $slowProc.WaitForExit(10000) | Out-Null
+      throw "FAIL [AC-32d]: expected restart stop_timeout, got rc=$($rstTimeoutRes.Code) out=$($rstTimeoutRes.Output)"
+    }
+    $slowProc.WaitForExit(10000) | Out-Null
+    $statPreserved = (& $afCmd status --root $cnRoot 2>&1 | Out-String) | ConvertFrom-Json
+    if ($statPreserved.pid -ne $rst.pid -or $statPreserved.creation_time -ne $rst.creation_time) {
+      throw "FAIL [AC-32d]: original process identity lost after restart timeout"
+    }
+    Write-Output ("PASS: 7g AC-32d restart stop_timeout preserved original identity (pid={0}, ct={1}, slow_exit={2})" -f `
+      $rst.pid, $rst.creation_time, $slowProc.ExitCode)
+    $results["ac32d_restart_timeout_preserves"] = "pass"
+
+    # AC-32c ③：stop + 端口释放 + 锁清理 + 零残留进程
+    $stopRes = Invoke-NativeCapture { & $afCmd stop --root $cnRoot }
+    Assert-ExitZero "WIN2 stop" $stopRes.Code $stopRes.Output
+    $stopJson = $stopRes.Output | ConvertFrom-Json
+    if (-not $stopJson.stopped -or (-not $stopJson.lock_cleared)) {
+      throw "FAIL [AC-32c]: stop did not clear lock: $($stopRes.Output)"
+    }
+    $statStopped = (& $afCmd status --root $cnRoot 2>&1 | Out-String).Trim()
+    if ($statStopped -ne "stopped") {
+      throw "FAIL [AC-32c]: expected stopped after stop, got $statStopped"
+    }
+    if (Test-TcpPortListening $port1) {
+      throw "FAIL [AC-32c]: port $port1 still listening after stop"
+    }
+    if ((Test-Path -LiteralPath (Join-Path $cnRoot "gateway.lock")) -or (Test-Path -LiteralPath (Join-Path $cnRoot "control.token"))) {
+      throw "FAIL [AC-32c]: gateway.lock or control.token remained after stop"
+    }
+    if (Get-Process -Id $rst.pid -ErrorAction SilentlyContinue) {
+      throw "FAIL [AC-32c]: gateway process $($rst.pid) still alive after stop"
+    }
+    Write-Output "PASS: 7h AC-32c stop verified (port released, lock & token cleared, zero leftover process)"
+    $results["ac32c_stop_clean"] = "pass"
+
+    # AC-32a ②：哨兵进程防护（陈旧 PID 指向无害哨兵、创建时间不符、伪造锁 → 哨兵始终存活）
+    $sentinelProc = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-Command", "Start-Sleep -Seconds 60") -WindowStyle Hidden -PassThru
+    $sentRoot = Join-Path $TempRoot "sentinel-root"
+    & $afCmd runtime prepare --root $sentRoot | Out-Null
+    Assert-ExitZero "prepare sentinel root" $LASTEXITCODE
+    $sidInfo = (& $prep1.python_path -I -X utf8 -c $auditBootstrap $prep1.gateway_dir current-sid | Out-String) | ConvertFrom-Json
+    $fakeLockWrongCt = @{
+      pid = $sentinelProc.Id
+      creation_time = "111111111"
+      sid = $sidInfo.sid
+      exe_path = $prep1.python_path
+      instance_id = "fake-inst-1"
+      token = "fake-tok-1"
+      port = (Get-FreeTcpPort)
+    } | ConvertTo-Json
+    [System.IO.File]::WriteAllText((Join-Path $sentRoot "gateway.lock"), $fakeLockWrongCt, $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $sentRoot "launcher.json"), $fakeLockWrongCt, $utf8NoBom)
+
+    $sStop1 = Invoke-NativeCapture { & $afCmd stop --root $sentRoot }
+    if ($sStop1.Code -eq 0 -or ($sStop1.Output -notmatch "identity_mismatch")) {
+      throw "FAIL [AC-32a-sentinel]: wrong creation_time stop must fail identity_mismatch, got rc=$($sStop1.Code) out=$($sStop1.Output)"
+    }
+    if ($sentinelProc.HasExited) { throw "FAIL [AC-32a-sentinel]: sentinel process killed on wrong creation_time!" }
+
+    # 伪造锁（launcher.json token 不符）
+    $fakeLauncherBadTok = @{
+      pid = $sentinelProc.Id; creation_time = "111111111"; sid = $sidInfo.sid;
+      exe_path = $prep1.python_path; token = "different-token"; port = 9999
+    } | ConvertTo-Json
+    [System.IO.File]::WriteAllText((Join-Path $sentRoot "launcher.json"), $fakeLauncherBadTok, $utf8NoBom)
+    $sStop2 = Invoke-NativeCapture { & $afCmd stop --root $sentRoot }
+    if ($sStop2.Code -eq 0 -or ($sStop2.Output -notmatch "ownership_unverified")) {
+      throw "FAIL [AC-32a-sentinel]: forged lock stop must fail ownership_unverified, got rc=$($sStop2.Code) out=$($sStop2.Output)"
+    }
+    if ($sentinelProc.HasExited) { throw "FAIL [AC-32a-sentinel]: sentinel process killed on forged lock!" }
+
+    # 缺身份字段的伪造锁上尝试 start → 拒绝接管（exit 4），哨兵存活
+    [System.IO.File]::WriteAllText((Join-Path $sentRoot "gateway.lock"), (@{ pid = $sentinelProc.Id; token = "forged-no-id"; port = 9999 } | ConvertTo-Json), $utf8NoBom)
+    $sStart = Invoke-NativeCapture { & $afCmd start --root $sentRoot --port (Get-FreeTcpPort) }
+    if ($sStart.Code -ne 4) {
+      throw "FAIL [AC-32a-sentinel]: start on forged lock without identity expected exit=4, got rc=$($sStart.Code) out=$($sStart.Output)"
+    }
+    if ($sentinelProc.HasExited) { throw "FAIL [AC-32a-sentinel]: sentinel process killed on start!" }
+
+    # tray 在 WIN2 报告能力不可用且不炸
+    $trayRes = Invoke-NativeCapture { & $afCmd tray --root $cnRoot }
+    Assert-ExitZero "WIN2 tray degrade" $trayRes.Code $trayRes.Output
+    $trayJson = $trayRes.Output | ConvertFrom-Json
+    if ($trayJson.available -ne $false) {
+      throw "FAIL [WIN2-tray]: expected available=false on WIN2, got $($trayRes.Output)"
+    }
+    Write-Output ("PASS: 7i AC-32a sentinel survival (pid={0} alive through wrong-ct/forged-lock/start) + tray capability notice" -f $sentinelProc.Id)
+    $results["ac32a_sentinel_survival"] = "pass"
   }
 
   # AC-31b 续：损坏 VERSION 摘要时拒绝准备且原激活代不受破坏
@@ -173,16 +545,9 @@ try {
     $badPkg = ($pkgBackup | ConvertFrom-Json)
     $badPkg.version = "0.1.999-corrupt"
     [System.IO.File]::WriteAllText($pkgJsonPath, ($badPkg | ConvertTo-Json), $utf8NoBom)
-    $prevEap2 = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-      $badOut = (& $afCmd runtime prepare --root $cnRoot 2>&1 | Out-String)
-      $badRc = $LASTEXITCODE
-    } finally {
-      $ErrorActionPreference = $prevEap2
-    }
-    if ($badRc -eq 0) {
-      throw "FAIL [AC-31b]: corrupted sha256 prepare unexpectedly succeeded ($badOut)"
+    $badRes = Invoke-NativeCapture { & $afCmd runtime prepare --root $cnRoot }
+    if ($badRes.Code -eq 0) {
+      throw "FAIL [AC-31b]: corrupted sha256 prepare unexpectedly succeeded ($($badRes.Output))"
     }
   } finally {
     [System.IO.File]::WriteAllText($verFile, $verBackup, $utf8NoBom)
@@ -217,7 +582,19 @@ try {
   }
   Write-Output ("SUMMARY_JSON=" + ($summary | ConvertTo-Json -Compress))
 } finally {
+  foreach ($r in $startedRoots) {
+    if ($afCmd -and (Test-Path -LiteralPath $afCmd) -and (Test-Path -LiteralPath $r)) {
+      Invoke-NativeCapture { & $afCmd stop --root $r } | Out-Null
+    }
+  }
+  if ($stubProc -and (-not $stubProc.HasExited)) {
+    Stop-Process -Id $stubProc.Id -Force -ErrorAction SilentlyContinue
+  }
+  if ($sentinelProc -and (-not $sentinelProc.HasExited)) {
+    Stop-Process -Id $sentinelProc.Id -Force -ErrorAction SilentlyContinue
+  }
   if ($createdTemp -and (Test-Path -LiteralPath $TempRoot)) {
+    Start-Sleep -Milliseconds 300
     Remove-Item -LiteralPath $TempRoot -Recurse -Force -ErrorAction SilentlyContinue
   }
 }

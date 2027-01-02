@@ -962,7 +962,8 @@ def write_tuning_conf_atomic(path: Path, content: str) -> Path:
             flags |= os.O_NOFOLLOW
         fd = os.open(str(tmp), flags, 0o600)
         try:
-            os.fchmod(fd, 0o600)
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(content)
                 fh.flush()
@@ -974,14 +975,18 @@ def write_tuning_conf_atomic(path: Path, content: str) -> Path:
                 pass
             raise
         os.replace(str(tmp), str(target))
-        st2 = os.lstat(target)
-        if stat.S_ISLNK(st2.st_mode) or not stat.S_ISREG(st2.st_mode):
-            raise PresetError("symlink_target_rejected", f"写后文件身份异常：{target}", http=400)
-        if stat.S_IMODE(st2.st_mode) != 0o600:
-            os.chmod(target, 0o600)
+        if sys.platform == "win32":
+            from . import win_platform
+            win_platform.restrict_path_acl(target)
+        else:
             st2 = os.lstat(target)
+            if stat.S_ISLNK(st2.st_mode) or not stat.S_ISREG(st2.st_mode):
+                raise PresetError("symlink_target_rejected", f"写后文件身份异常：{target}", http=400)
             if stat.S_IMODE(st2.st_mode) != 0o600:
-                raise PresetError("symlink_target_rejected", f"tuning.conf 权限非 0600：{target}", http=400)
+                os.chmod(target, 0o600)
+                st2 = os.lstat(target)
+                if stat.S_IMODE(st2.st_mode) != 0o600:
+                    raise PresetError("symlink_target_rejected", f"tuning.conf 权限非 0600：{target}", http=400)
     except PresetError:
         raise
     except OSError as exc:

@@ -9,13 +9,14 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { pickRuntime, isWindowsRuntime, buildStartArgs, ensureRuntime, resolvePython, describePython, readActiveGeneration, detectWindowsRootAmbiguity, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion, resolveRoot } = require('./lib.cjs');
+const { buildWinPythonEnv, resolveWinCtlContext, inspectWinProcess, auditWinRootAcl, restrictWinPathAcl, winPipeCall, identityMatchesJs, createDefaultWinCtl, stopWindowsGateway } = require('./win-ctl.cjs');
 const { listJobs, jobSnapshot } = require('./upgrade-registry.cjs');
 
 const NPM_CMD = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
 const HOST = '127.0.0.1';
 const PACKAGE_MANIFEST = path.resolve(__dirname, '../package.json');
-const HEALTHZ_TIMEOUT_MS = 15000;
+const HEALTHZ_TIMEOUT_MS = process.platform === 'win32' ? 30000 : 15000;
 const HEALTHZ_INTERVAL_MS = 250;
 const STOP_GRACE_MS = 10000;
 
@@ -86,15 +87,12 @@ async function fetchOk(url, timeoutMs) {
   }
 }
 
-function guardWindowsWin1Lifecycle(cmdName) {
-  if (process.platform === 'win32') {
-    fail(2, JSON.stringify({
-      error: 'windows_lifecycle_not_open_in_win1',
-      command: cmdName,
-      stage: 'WIN1',
-      message: 'Windows 当前版本（WIN1）仅开放离线运行时准备（atlasfabric runtime prepare）、导入自检（atlasfabric runtime verify）与只读诊断（atlasfabric doctor）；网关安全启停将在 WIN2 完成进程句柄/ACL/命名管道适配后开放。',
-    }));
-  }
+function resolveStopGraceMs(args) {
+  const fromFlag = Number(args['stop-timeout-ms']);
+  if (Number.isFinite(fromFlag) && fromFlag > 0) return Math.min(120000, Math.floor(fromFlag));
+  const fromEnv = Number(process.env.ATLASFABRIC_STOP_GRACE_MS);
+  if (Number.isFinite(fromEnv) && fromEnv > 0) return Math.min(120000, Math.floor(fromEnv));
+  return STOP_GRACE_MS;
 }
 
 function guardWindowsRootAmbiguity(args) {
@@ -204,7 +202,7 @@ async function cmdRuntimeVerify(args) {
     '}))',
   ].join('\n');
 
-  const r = spawnSync(pyPath, ['-I', '-c', probeScript, gwDir, consPath], {
+  const r = spawnSync(pyPath, ['-I', '-X', 'utf8', '-c', probeScript, gwDir, consPath], {
     encoding: 'utf8',
     env: {
       SystemRoot: process.env.SystemRoot || '',
@@ -241,8 +239,8 @@ async function cmdRuntimeVerify(args) {
   }, null, 2)}\n`);
 }
 
-async function cmdStart(args) {
-  guardWindowsWin1Lifecycle('start');
+async function startInternal(args) {
+  guardWindowsRootAmbiguity(args);
   let runtime;
   try {
     runtime = pickRuntime(process.platform, process.arch);
@@ -257,85 +255,240 @@ async function cmdStart(args) {
   } catch (e) {
     fail(2, String(e.message));
   }
-  const gwDir = gatewaySourceDir({ binDir: __dirname, runtime });
-
-  const child = spawn(py.path, buildStartArgs({ root, host: HOST, port, console: consoleIndexPath({ binDir: __dirname }), tray: args.tray, proxyMode: args['proxy-mode'] }), {
-    detached: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PYTHONPATH: gwDir, PYTHONSAFEPATH: '1',
-      ATLASFABRIC_PACKAGE_MANIFEST: PACKAGE_MANIFEST },
+  const isWin = isWindowsRuntime(runtime);
+  const gwDir = py.gatewayDir || gatewaySourceDir({ binDir: __dirname, runtime, root });
+  const consPath = py.consolePath || consoleIndexPath({ binDir: __dirname, runtime, root });
+  const genId = py.generationId || (isWin ? (readActiveGeneration(root).id || '') : '');
+  const spawnArgs = buildStartArgs({
+    root,
+    host: HOST,
+    port,
+    console: consPath,
+    tray: isWin ? false : args.tray,
+    proxyMode: args['proxy-mode'],
+    generationId: genId || undefined,
   });
+  const childEnv = isWin
+    ? buildWinPythonEnv(process.env, gwDir, { ATLASFABRIC_PACKAGE_MANIFEST: PACKAGE_MANIFEST })
+    : { ...process.env, PYTHONPATH: gwDir, PYTHONSAFEPATH: '1', ATLASFABRIC_PACKAGE_MANIFEST: PACKAGE_MANIFEST };
+
+  const winCtx = isWin ? { pyPath: py.path, gwDir, generationId: genId } : null;
+  let logFd = null;
+  let startupLogPath = null;
+  if (isWin) {
+    const rootExisted = fs.existsSync(root);
+    const logsDir = path.join(root, 'logs');
+    const logsExisted = fs.existsSync(logsDir);
+    fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
+    if (!rootExisted) restrictWinPathAcl(winCtx, root);
+    if (!logsExisted) restrictWinPathAcl(winCtx, logsDir);
+    startupLogPath = path.join(logsDir, 'gateway.log');
+    logFd = fs.openSync(startupLogPath, 'w', 0o600);
+    restrictWinPathAcl(winCtx, startupLogPath);
+  }
+
+  const child = spawn(py.path, spawnArgs, {
+    detached: true,
+    windowsHide: true,
+    stdio: isWin ? ['ignore', logFd, logFd] : ['ignore', 'pipe', 'pipe'],
+    env: childEnv,
+  });
+  if (logFd !== null) {
+    try { fs.closeSync(logFd); } catch { /* ignore */ }
+  }
   let out = '';
   let errOut = '';
-  child.stdout.on('data', (d) => { out += d; });
-  child.stderr.on('data', (d) => { errOut += d; });
+  if (!isWin) {
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { errOut += d; });
+  }
+  const readChildOutput = () => {
+    if (isWin && startupLogPath) {
+      try { return fs.readFileSync(startupLogPath, 'utf8'); } catch { return ''; }
+    }
+    return `${out}${errOut}`;
+  };
   child.on('error', (e) => fail(1, `无法启动网关进程（${py.path}）：${e.message}`));
   child.unref();
 
+  const expectedVersion = readJson(PACKAGE_MANIFEST)?.version ?? null;
   const deadline = Date.now() + HEALTHZ_TIMEOUT_MS;
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null) {
-      fail(child.exitCode || 1, `网关启动失败（exit=${child.exitCode ?? child.signalCode}）：\n${out}${errOut}`.trimEnd());
+      fail(child.exitCode || 1, `网关启动失败（exit=${child.exitCode ?? child.signalCode}）：\n${readChildOutput()}`.trimEnd());
     }
     const r = await fetchOk(`http://${HOST}:${port}/healthz`, 1000);
     if (r) {
-      // healthz 通 ≠ 本子进程成功：同口可能有别的实例在应答（同 root 重入）。
-      // 必须核实 gateway.lock 由本子进程持有，否则继续轮询，
-      // 让子进程自己的结局（lock busy exit 4 / bind fail exit 3）浮出来。
       let lock = null;
       for (let i = 0; i < 10 && !lock; i++) {
         lock = readJson(path.join(root, 'gateway.lock'));
         if (!lock) await sleep(100);
       }
       if (lock && lock.pid === child.pid) {
-        // 归属二次核验（0.1.4）：子进程先拿锁后绑口——bind 失败的子进程会在
-        // 拿锁后毫秒级释放并退出 3，首轮 lock 读取可能撞上释放前的窗口。
-        // settle 后重读锁（pid+token 须一致），并核 /api/status 的 root 归属
-        // （异 root 同口时 healthz 由外部实例应答，其 root 必不同）。
         await sleep(300);
         const lock2 = readJson(path.join(root, 'gateway.lock'));
         const st = await fetchOk(`http://${HOST}:${port}/api/status`, 1000);
-        const stRoot = st ? await st.json().then((j) => j?.root).catch(() => null) : null;
-        // root 比对带 realpath 兜底（macOS /var→/private/var 类软链差异）
+        const stJson = st ? await st.json().catch(() => null) : null;
+        const stRoot = stJson?.root ?? null;
         const sameRoot = stRoot != null && (stRoot === root || (() => {
-          try { return fs.realpathSync(stRoot) === fs.realpathSync(root); } catch { return false; }
+          try {
+            const a = fs.realpathSync(stRoot);
+            const b = fs.realpathSync(root);
+            return isWin ? a.toLowerCase() === b.toLowerCase() : a === b;
+          } catch { return false; }
         })());
         if (lock2 && lock2.pid === child.pid && lock2.token === lock.token && sameRoot) {
-          const state = { pid: child.pid, token: lock.token, port, root, started_at: new Date().toISOString() };
+          let pipeVerified = null;
+          if (isWin) {
+            pipeVerified = winPipeCall(winCtx, {
+              root,
+              action: 'status',
+              target_instance: lock2.instance_id || '',
+              target_generation: genId || '',
+              timeout_ms: 4000,
+            });
+            if (!pipeVerified || !pipeVerified.ok || pipeVerified.pid !== child.pid
+                || String(pipeVerified.creation_time) !== String(lock2.creation_time)) {
+              continue;
+            }
+          }
+          const state = {
+            pid: child.pid,
+            token: lock.token,
+            port,
+            root,
+            started_at: new Date().toISOString(),
+            ...(isWin ? {
+              creation_time: lock2.creation_time,
+              sid: lock2.sid,
+              exe_path: lock2.exe_path,
+              instance_id: lock2.instance_id,
+              generation_id: genId || lock2.generation_id || '',
+              version: stJson?.version ?? expectedVersion,
+            } : {}),
+          };
+          const launcherPath = path.join(root, 'launcher.json');
           try {
-            fs.writeFileSync(path.join(root, 'launcher.json'), JSON.stringify(state, null, 2), { mode: 0o600 });
+            fs.writeFileSync(launcherPath, JSON.stringify(state, null, 2), { mode: 0o600 });
+            if (isWin) restrictWinPathAcl(winCtx, launcherPath);
           } catch (e) {
             fail(1, `无法写入 launcher 状态：${e.message}`);
           }
-          // 后台化收尾：销毁管道引用，让本进程事件循环清空、自然退出
-          child.stdout.destroy();
-          child.stderr.destroy();
+          if (child.stdout) child.stdout.destroy();
+          if (child.stderr) child.stderr.destroy();
           child.removeAllListeners();
-          // Q05（0.1.42 T1）：tray 状态键（additive 兼容既有键）——缺省
-          // 随启托盘（tray=true）；--no-tray 显式退出方式（tray=false）。
-          // 无头环境网关侧托盘伴侣自检自跳过，此处回显的是启动意图。
-          process.stdout.write(`${JSON.stringify({
+          return {
             console_url: `http://${HOST}:${port}/`,
             api_url: `http://${HOST}:${port}/v1`,
             pid: child.pid,
             root,
             port,
-            tray: args.tray !== false,
-          })}\n`);
-          return;
+            tray: isWin ? false : (args.tray !== false),
+            ...(isWin ? {
+              creation_time: lock2.creation_time,
+              instance_id: lock2.instance_id,
+              generation_id: genId || lock2.generation_id || '',
+              version: stJson?.version ?? expectedVersion,
+              tray_available: false,
+              supervisor: false,
+              control_pipe: 'reachable',
+              note: 'WIN2 手动启停模式（无崩溃自动拉起，将在 WIN3 由 Go Supervisor 提供）',
+            } : {}),
+          };
         }
       }
     }
     await sleep(HEALTHZ_INTERVAL_MS);
   }
-  try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
-  fail(1, `网关启动超时（${HEALTHZ_TIMEOUT_MS / 1000}s 未通过 /healthz）：\n${out}${errOut}`.trimEnd());
+  if (isWin && child.pid) {
+    const obs = inspectWinProcess(winCtx, child.pid);
+    if (obs.state === 'alive') {
+      const { terminateVerifiedWinProcess } = require('./win-ctl.cjs');
+      terminateVerifiedWinProcess(winCtx, { pid: child.pid, expected: obs, waitMs: 3000 });
+    }
+  } else {
+    try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
+  }
+  fail(1, `网关启动超时（${HEALTHZ_TIMEOUT_MS / 1000}s 未通过 /healthz）：\n${readChildOutput()}`.trimEnd());
+}
+
+async function cmdStart(args) {
+  const out = await startInternal(args);
+  process.stdout.write(`${JSON.stringify(out)}\n`);
 }
 
 async function cmdStatus(args) {
-  guardWindowsWin1Lifecycle('status');
+  guardWindowsRootAmbiguity(args);
   const root = resolveRoot(args, process.env);
   const lock = readJson(path.join(root, 'gateway.lock'));
+  if (process.platform === 'win32') {
+    if (!lock) {
+      process.stdout.write('stopped\n');
+      return;
+    }
+    const runtime = pickRuntime(process.platform, process.arch);
+    const winCtx = resolveWinCtlContext({ binDir: __dirname, env: process.env, runtime, root });
+    if (!winCtx) {
+      process.stdout.write(`${JSON.stringify({ state: 'unknown', reason: 'runtime_not_prepared', pid: lock.pid, root })}\n`);
+      return;
+    }
+    const obs = inspectWinProcess(winCtx, lock.pid);
+    if (obs.state === 'dead') {
+      process.stdout.write('stopped\n');
+      return;
+    }
+    if (obs.state !== 'alive') {
+      process.stdout.write(`${JSON.stringify({ state: 'unknown', reason: obs.reason || 'access_denied', pid: lock.pid, root })}\n`);
+      return;
+    }
+    const idCheck = identityMatchesJs(obs, lock, true);
+    if (!idCheck.ok) {
+      process.stdout.write(`${JSON.stringify({ state: 'stopped', stale_lock: true, reason: idCheck.reason, root })}\n`);
+      return;
+    }
+    const pStatus = winPipeCall(winCtx, {
+      root,
+      action: 'status',
+      target_instance: lock.instance_id || '',
+      target_generation: lock.generation_id || '',
+      timeout_ms: 4000,
+    });
+    const port = Number.isInteger(args.port) ? args.port : lock.port;
+    const r = await fetchOk(`http://${HOST}:${port}/api/status`, 2000);
+    if (!r && (!pStatus || !pStatus.ok)) {
+      process.stdout.write('stopped\n');
+      return;
+    }
+    const payload = r ? await r.json().catch(() => ({})) : {};
+    let engines = null;
+    try {
+      const er = await fetchOk(`http://${HOST}:${port}/api/engines`, 2000);
+      if (er) {
+        const ev = await er.json();
+        engines = Object.entries(ev.engines || {}).map(([id, e]) => ({
+          id,
+          ownership: e.ownership,
+          health: e.health,
+          spec_match: e.spec_match ?? 'unknown',
+        }));
+      }
+    } catch { engines = null; }
+    process.stdout.write(`${JSON.stringify({
+      state: (pStatus && pStatus.ok && pStatus.state) ? pStatus.state : 'running',
+      ...payload,
+      engines,
+      port,
+      pid: lock.pid,
+      creation_time: obs.creation_time,
+      instance_id: (pStatus && pStatus.ok ? pStatus.instance_id : lock.instance_id) || null,
+      generation_id: (pStatus && pStatus.ok ? pStatus.generation_id : lock.generation_id) || null,
+      control_pipe: (pStatus && pStatus.ok) ? 'reachable' : 'unreachable',
+      supervisor: false,
+      root,
+    })}\n`);
+    return;
+  }
+
   if (!lock || !pidAlive(lock.pid)) {
     process.stdout.write('stopped\n');
     return;
@@ -365,30 +518,118 @@ async function cmdStatus(args) {
   process.stdout.write(`${JSON.stringify({ state: 'running', ...payload, engines, port, pid: lock.pid, root })}\n`);
 }
 
-async function cmdStop(args) {
-  guardWindowsWin1Lifecycle('stop');
+async function stopInternal(args, { allowForce = true, graceMs = STOP_GRACE_MS } = {}) {
+  guardWindowsRootAmbiguity(args);
   const root = resolveRoot(args, process.env);
+  if (process.platform === 'win32') {
+    let runtime;
+    try {
+      runtime = pickRuntime(process.platform, process.arch);
+    } catch (e) {
+      return { ok: false, code: 'unsupported_platform', detail: String(e.message) };
+    }
+    const lock = readJson(path.join(root, 'gateway.lock'));
+    if (!lock) {
+      fs.rmSync(path.join(root, 'launcher.json'), { force: true });
+      return { ok: true, alreadyStopped: true, stopped: true };
+    }
+    const winCtx = resolveWinCtlContext({ binDir: __dirname, env: process.env, runtime, root });
+    if (!winCtx) {
+      return {
+        ok: false,
+        code: 'runtime_not_prepared',
+        detail: 'Windows 活动运行时代未就绪，无法核验进程身份与执行安全停机；请先检查 doctor',
+      };
+    }
+    return stopWindowsGateway({
+      root,
+      graceMs,
+      allowForce,
+      winCtl: createDefaultWinCtl(winCtx),
+      portInUseFn: portInUse,
+      isWin: true,
+    });
+  }
+
   const lockPath = path.join(root, 'gateway.lock');
   const statePath = path.join(root, 'launcher.json');
   const lock = readJson(lockPath);
   if (!lock || !pidAlive(lock.pid)) {
     fs.rmSync(statePath, { force: true });
-    process.stdout.write('stopped\n');
-    return;
+    return { ok: true, alreadyStopped: true, stopped: true };
   }
   const state = readJson(statePath);
   if (!state || !state.token || state.token !== lock.token) {
-    fail(1, `无法核验实例归属（launcher.json 缺失或 token 不匹配，pid ${lock.pid}）；拒绝停止，请用 doctor 检查`);
+    return {
+      ok: false,
+      code: 'ownership_unverified',
+      detail: `无法核验实例归属（launcher.json 缺失或 token 不匹配，pid ${lock.pid}）；拒绝停止，请用 doctor 检查`,
+      pid: lock.pid,
+    };
   }
   try { process.kill(lock.pid, 'SIGTERM'); } catch { /* 已退出 */ }
-  const deadline = Date.now() + STOP_GRACE_MS;
+  const deadline = Date.now() + Math.max(200, graceMs);
   while (Date.now() < deadline && pidAlive(lock.pid)) await sleep(200);
+  let forced = false;
   if (pidAlive(lock.pid)) {
+    if (!allowForce) {
+      return {
+        ok: false,
+        code: 'stop_timeout',
+        detail: `优雅停机超时（${graceMs}ms 内未退出，pid ${lock.pid}）；保留原进程现场`,
+        pid: lock.pid,
+      };
+    }
     try { process.kill(lock.pid, 'SIGKILL'); } catch { /* 已退出 */ }
+    forced = true;
     await sleep(300);
   }
   fs.rmSync(statePath, { force: true });
-  process.stdout.write(`${JSON.stringify({ ok: true, stopped: true, pid: lock.pid })}\n`);
+  return { ok: true, stopped: true, forced, pid: lock.pid, port: lock.port };
+}
+
+async function cmdStop(args) {
+  const graceMs = resolveStopGraceMs(args);
+  const allowForce = !args['no-force'];
+  const res = await stopInternal(args, { allowForce, graceMs });
+  if (!res.ok) {
+    fail(1, JSON.stringify({ ok: false, error: res.code, detail: res.detail, ...(res.pid ? { pid: res.pid } : {}) }));
+  }
+  if (res.alreadyStopped) {
+    process.stdout.write('stopped\n');
+    return;
+  }
+  process.stdout.write(`${JSON.stringify(res)}\n`);
+}
+
+async function cmdRestart(args) {
+  guardWindowsRootAmbiguity(args);
+  const root = resolveRoot(args, process.env);
+  const prevLock = readJson(path.join(root, 'gateway.lock'));
+  const prevState = readJson(path.join(root, 'launcher.json'));
+  const port = Number.isInteger(args.port) ? args.port : (prevLock?.port ?? prevState?.port ?? 9200);
+  const graceMs = resolveStopGraceMs(args);
+
+  // restart 严格先验归属、优雅排空停净旧代，任一阶段失败立即报告原状态并禁止另起第二实例（AC-32d）
+  const stopRes = await stopInternal(args, { allowForce: false, graceMs });
+  if (!stopRes.ok) {
+    fail(1, JSON.stringify({
+      ok: false,
+      restarted: false,
+      error: stopRes.code,
+      detail: stopRes.detail,
+      previous_pid: prevLock?.pid ?? null,
+      previous_creation_time: prevLock?.creation_time ?? null,
+    }));
+  }
+
+  const startRes = await startInternal({ ...args, port });
+  process.stdout.write(`${JSON.stringify({
+    ...startRes,
+    restarted: true,
+    previous_pid: stopRes.pid ?? prevLock?.pid ?? null,
+    previous_creation_time: stopRes.creation_time ?? prevLock?.creation_time ?? null,
+  })}\n`);
 }
 
 function redactProxyEnvUri(raw) {
@@ -441,6 +682,47 @@ async function cmdDoctor(args) {
   const port = Number.isInteger(args.port) ? args.port : 9200;
   const winActive = isWindowsRuntime(runtime) ? readActiveGeneration(root) : null;
   const winAmb = detectWindowsRootAmbiguity(args, process.env);
+  const winCtx = (process.platform === 'win32' && fs.existsSync(root))
+    ? resolveWinCtlContext({ binDir: __dirname, env: process.env, runtime, root })
+    : null;
+  let lockInfo = { present: false };
+  let winControlPipe = null;
+  if (lock) {
+    if (process.platform === 'win32') {
+      const obs = winCtx ? inspectWinProcess(winCtx, lock.pid) : { state: 'unknown', reason: 'runtime_not_prepared' };
+      const idMatch = obs.state === 'alive' ? identityMatchesJs(obs, lock, true) : { ok: false, reason: obs.state };
+      lockInfo = {
+        present: true,
+        pid: lock.pid,
+        port: lock.port,
+        creation_time: lock.creation_time ?? null,
+        holder_state: obs.state,
+        holder_alive: obs.state === 'alive' && idMatch.ok,
+        identity_match: idMatch.ok,
+        identity_reason: idMatch.reason,
+      };
+      if (winCtx && obs.state === 'alive' && idMatch.ok) {
+        const ps = winPipeCall(winCtx, {
+          root,
+          action: 'status',
+          target_instance: lock.instance_id || '',
+          target_generation: lock.generation_id || '',
+          timeout_ms: 3000,
+        });
+        winControlPipe = ps && ps.ok
+          ? { reachable: true, state: ps.state, instance_id: ps.instance_id, generation_id: ps.generation_id }
+          : { reachable: false, error: ps?.error || 'unreachable' };
+      }
+    } else {
+      lockInfo = { present: true, pid: lock.pid, port: lock.port, holder_alive: pidAlive(lock.pid) };
+    }
+  }
+  const winRootAcl = process.platform === 'win32'
+    ? (!fs.existsSync(root)
+        ? { state: 'not_created', secure: true, issues: [], remediation: [] }
+        : (winCtx ? auditWinRootAcl(winCtx, root) : { state: 'unchecked_runtime_not_prepared', secure: null, issues: [], remediation: [] }))
+    : null;
+
   const out = {
     installed_version: readJson(PACKAGE_MANIFEST)?.version ?? null,
     platform: process.platform,
@@ -450,15 +732,23 @@ async function cmdDoctor(args) {
     python: { path: py.path, source: py.source, ...(py.generation_id ? { generation_id: py.generation_id } : {}) },
     gateway_source: gatewaySourceDir({ binDir: __dirname, runtime, root }),
     root: { path: root, present: fs.existsSync(root), ...(winAmb.ambiguous ? { ambiguous_candidates: winAmb.candidates } : {}) },
-    lock: lock ? { present: true, pid: lock.pid, port: lock.port, holder_alive: pidAlive(lock.pid) } : { present: false },
+    lock: lockInfo,
     default_port: port,
     default_port_in_use: await portInUse(port),
     runtime_marker_version: runtimeMarkerVersion({ root, runtime }), // Q13 T3（C2）：显式版本戳
     ...(process.platform === 'win32' ? {
-      windows_capability: 'win1_runtime_only',
+      windows_capability: 'win2_manual_lifecycle',
+      capabilities: {
+        local_engine: false,
+        tray: false,
+        supervisor: false,
+        control_pipe: true,
+      },
       active_generation: winActive && winActive.valid
         ? { id: winActive.id, version: winActive.version, digest: winActive.digest }
         : { valid: false, reason: winActive ? winActive.reason : 'unsupported' },
+      root_acl: winRootAcl,
+      ...(winControlPipe ? { control_pipe: winControlPipe } : {}),
     } : {}),
   };
   // Q07（0.1.42 T3b）：网关运行时（lock 持有者存活）→ 只读合并
@@ -537,10 +827,13 @@ function cmdPythonPassthrough(pythonArgs, rest) {
   } catch (e) {
     fail(2, String(e.message));
   }
-  const gwDir = gatewaySourceDir({ binDir: __dirname, runtime });
+  const gwDir = py.gatewayDir || gatewaySourceDir({ binDir: __dirname, runtime, root });
+  const env = isWindowsRuntime(runtime)
+    ? buildWinPythonEnv(process.env, gwDir)
+    : { ...process.env, PYTHONPATH: gwDir, PYTHONSAFEPATH: '1' };
   const r = spawnSync(py.path, pythonArgs, {
     stdio: 'inherit',
-    env: { ...process.env, PYTHONPATH: gwDir, PYTHONSAFEPATH: '1' },
+    env,
   });
   process.exit(r.status ?? 1);
 }
@@ -902,6 +1195,7 @@ async function main() {
   if (cmd === 'start') return cmdStart(args);
   if (cmd === 'status') return cmdStatus(args);
   if (cmd === 'stop') return cmdStop(args);
+  if (cmd === 'restart') return cmdRestart(args);
   if (cmd === 'doctor') return cmdDoctor(args);
   if (cmd === 'runtime' && args._.length === 1 && args._[0] === 'prepare') return cmdRuntimePrepare(args);
   if (cmd === 'runtime' && args._.length === 1 && args._[0] === 'verify') return cmdRuntimeVerify(args);
@@ -918,8 +1212,8 @@ async function main() {
   if (cmd === 'open') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'open', ...raw], raw);
   if (cmd === 'preset') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'preset', ...raw], raw);
   if (cmd === 'scene') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'scene', ...raw], raw);
-  fail(2, '用法：atlasfabric <start|status|stop|doctor|init|config|preset|scene|tray|open|upgrade check|upgrade status> [--port N] [--root R] [--no-tray]'
-    + '\n（start 缺省随启托盘伴侣；不需要时用 --no-tray 退出）'
+  fail(2, '用法：atlasfabric <start|status|stop|restart|doctor|runtime prepare|runtime verify|init|config|preset|scene|tray|open|upgrade check|upgrade status> [--port N] [--root R] [--no-tray]'
+    + '\n（start 缺省随启托盘伴侣；不需要时用 --no-tray 退出；restart 核验归属并排空停净旧代后重启）'
     + '\n（upgrade status [--job <id>|--latest]：离线读取升级任务目录，断线续查同源）');
 }
 

@@ -32,6 +32,10 @@ def _redact(text: str) -> str:
 
 
 def _pid_alive(pid: int) -> bool:
+    import sys
+    if sys.platform == "win32":
+        from . import win_platform
+        return win_platform.inspect_process(pid).get("state") != "dead"
     try:
         os.kill(pid, 0)
         return True
@@ -112,14 +116,22 @@ def record_outcome(root, body: dict) -> tuple[int, dict]:
     # 读/判/写全程串行（安全复审：TOCTOU 会让并发结果互相覆盖）——每任务
     # 持久锁文件 + fcntl.flock 排它锁：内核代持、进程死亡自动释放、永不开锁
     # 文件本身（unlink 型接管有 compare-then-delete 竞态，弃用）。
-    import fcntl
+    try:
+        import fcntl
+    except ImportError:
+        fcntl = None  # type: ignore[assignment]
     lock_path = os.path.join(root, "upgrade-jobs", f"verify-{job_id}.lock")
     os.makedirs(os.path.dirname(lock_path), exist_ok=True)
     lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     deadline = _time.time() + 10.0
     while True:
         try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if fcntl is not None:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                import msvcrt
+                os.lseek(lock_fd, 0, os.SEEK_SET)
+                msvcrt.locking(lock_fd, msvcrt.LK_NBLCK, 1)
             break
         except OSError:
             if _time.time() >= deadline:
@@ -146,7 +158,12 @@ def record_outcome(root, body: dict) -> tuple[int, dict]:
     finally:
         # 只释 flock、绝不开锁文件（unlink 会让后续等待者 flock 到新 inode，
         # 序列化失效——安全复审要求的持久锁文件语义）
-        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        if fcntl is not None:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        else:
+            import msvcrt
+            os.lseek(lock_fd, 0, os.SEEK_SET)
+            msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
         os.close(lock_fd)
 
 
