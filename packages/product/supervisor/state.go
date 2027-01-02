@@ -89,6 +89,7 @@ type PersistedState struct {
 	LastErrorDetail    string  `json:"last_error_detail,omitempty"`
 	MaintenanceJobID   string  `json:"maintenance_job_id,omitempty"`
 	SessionStopped     bool    `json:"session_stopped"`
+	StoppedSessionID   string  `json:"stopped_session_id,omitempty"`
 	UpdatedAt          string  `json:"updated_at"`
 }
 
@@ -231,6 +232,7 @@ func (sm *StateMachine) RequestStart(port int, activeGenID string) (int, error) 
 	}
 	sm.s.Desired = DesiredRunning
 	sm.s.SessionStopped = false
+	sm.s.StoppedSessionID = ""
 	sm.s.State = StateStarting
 	sm.s.ActiveGenerationID = activeGenID
 	sm.s.LaunchGeneration++
@@ -296,13 +298,16 @@ func (sm *StateMachine) OnHealthProbeFailure(reason string) (enteredDegraded boo
 }
 
 // RequestStop persists desired=stopped FIRST, cancels any retry/backoff, and respects maintenance.
-func (sm *StateMachine) RequestStop(markSessionStopped bool) (inMaintenance bool, err error) {
+// markSessionStopped records the exact logon session LUID so retrying the logon task within
+// the SAME logon session never overrides user stop, while a fresh logon session does start (AC-34d).
+func (sm *StateMachine) RequestStop(markSessionStopped bool, sessionID string) (inMaintenance bool, err error) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
 	sm.s.Desired = DesiredStopped
 	if markSessionStopped {
 		sm.s.SessionStopped = true
+		sm.s.StoppedSessionID = sessionID
 	}
 	sm.s.NextRetryUnix = 0
 	sm.nextRetryAt = time.Time{}
@@ -315,6 +320,31 @@ func (sm *StateMachine) RequestStop(markSessionStopped bool) (inMaintenance bool
 		sm.s.State = StateStopped
 	}
 	return false, sm.saveLocked()
+}
+
+// ShouldLogonStart evaluates whether a Task Scheduler LogonTrigger firing in currentSessionID
+// is allowed to start the gateway (AC-34d):
+//   - maintenance / failed / recovery_required take absolute priority and block autostart;
+//   - a user stop in the SAME logon session suppresses retries in that same session;
+//   - a genuinely NEW logon session (different LUID) is allowed to start when autostart is enabled.
+func (sm *StateMachine) ShouldLogonStart(currentSessionID string) (bool, string) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+
+	switch sm.s.State {
+	case StateMaintenance:
+		return false, "blocked_by_maintenance"
+	case StateFailed:
+		return false, "blocked_by_failed"
+	case StateRecoveryRequired:
+		return false, "blocked_by_recovery_required"
+	}
+	if sm.s.SessionStopped {
+		if sm.s.StoppedSessionID == "" || currentSessionID == "" || sm.s.StoppedSessionID == currentSessionID {
+			return false, "suppressed_by_same_session_stop"
+		}
+	}
+	return true, "ok"
 }
 
 // MarkStopped finalizes transition to stopped after verifying child exit & port/lock release.
@@ -509,6 +539,8 @@ func (sm *StateMachine) Reset() error {
 	}
 	sm.s.State = StateStopped
 	sm.s.Desired = DesiredStopped
+	sm.s.SessionStopped = false
+	sm.s.StoppedSessionID = ""
 	sm.s.BackoffLevel = 0
 	sm.s.FailureTimesUnix = nil
 	sm.s.NextRetryUnix = 0

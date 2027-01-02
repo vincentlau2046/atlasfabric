@@ -1,6 +1,6 @@
 {
   "artifact": "contrib/windows/af-supervisor.exe",
-  "sha256": "8f578825a7b5a805a11cfd37deb96afb8e5da1be0d4454ac5c27098424ea3819",
+  "sha256": "46e86979af8e7b2e62ea27ab083ef03303129acd7fcccc70f25c7dab31555f14",
   "source_dir": "packages/product/supervisor",
   "compiler": "go version go1.26.11 darwin/arm64",
   "command": "GOPROXY=off CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags=\"-s -w -buildid=\" -o contrib/windows/af-supervisor.exe .",
@@ -8,6 +8,6 @@
   "platform": "win32-x64",
   "format": "pe",
   "protocol_version": 1,
-  "supervisor_version": "0.1.83",
+  "supervisor_version": "0.1.84",
   "date": "2027-01-02"
 }

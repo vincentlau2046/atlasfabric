@@ -132,7 +132,7 @@ func TestDegradedDoesNotChangeGenerationAndStopDuringBackoffPreventsRestart(t *t
 	if st != StateBackoff || delay != 1*time.Second {
 		t.Fatalf("expected 1s backoff, got %s %s", st, delay)
 	}
-	if _, err := sm.RequestStop(true); err != nil {
+	if _, err := sm.RequestStop(true, "sess-1"); err != nil {
 		t.Fatalf("RequestStop: %v", err)
 	}
 	clk.Advance(10 * time.Minute)
@@ -190,7 +190,7 @@ func TestMaintenanceBlocksAutoRestartAndResetAndHonorsStop(t *testing.T) {
 		t.Fatalf("maintenance child exit must not schedule restart: %s/%s", st, delay)
 	}
 	// User stop during maintenance records desired=stopped without breaking maintenance
-	inMaint, err := sm.RequestStop(true)
+	inMaint, err := sm.RequestStop(true, "sess-1")
 	if err != nil || !inMaint {
 		t.Fatalf("RequestStop in maintenance: inMaint=%v err=%v", inMaint, err)
 	}
@@ -293,5 +293,70 @@ func TestRollingLoggerRedactsSecretsAndRotates(t *testing.T) {
 	}
 	if _, err := os.Stat(logPath + ".3"); !os.IsNotExist(err) {
 		t.Fatalf("maxFiles=3 exceeded: .3 file exists")
+	}
+}
+
+func TestAutostartSessionStopVsNewLogonAndBlockingStatesAC34d(t *testing.T) {
+	dir := t.TempDir()
+	clk := &fakeClock{now: time.Unix(1700000000, 0)}
+	sm, _ := NewStateMachine(filepath.Join(dir, "s.json"), "", DefaultTimingConfig(), clk)
+	_, _ = sm.RequestStart(9200, "0.1.84-aaa")
+	_ = sm.OnChildHealthy(100, "134433390000000001", "inst-1", "0.1.84", "0.1.84-aaa")
+
+	// User stop in session A ("00000000-00010001")
+	if _, err := sm.RequestStop(true, "00000000-00010001"); err != nil {
+		t.Fatalf("RequestStop: %v", err)
+	}
+	_ = sm.MarkStopped()
+
+	// ① Retry logon task in SAME session A => MUST stay stopped (AC-34d)
+	allow, reason := sm.ShouldLogonStart("00000000-00010001")
+	if allow || reason != "suppressed_by_same_session_stop" {
+		t.Fatalf("same-session retry must be suppressed, got allow=%v reason=%s", allow, reason)
+	}
+
+	// ② New logon session B ("00000000-00020002") => MUST be allowed to start (AC-34d)
+	allow2, reason2 := sm.ShouldLogonStart("00000000-00020002")
+	if !allow2 || reason2 != "ok" {
+		t.Fatalf("new logon session must be allowed, got allow=%v reason=%s", allow2, reason2)
+	}
+
+	// ③ Failed / maintenance / recovery_required MUST override autostart even on a brand-new logon session
+	_, _, _ = sm.OnChildExit(3, "port_conflict", "in use")
+	if sm.Snapshot().State != StateFailed {
+		// Force failed from desired=running
+		_, _ = sm.RequestStart(9200, "0.1.84-aaa")
+		_, _, _ = sm.OnChildExit(3, "port_conflict", "in use")
+	}
+	allowF, reasonF := sm.ShouldLogonStart("00000000-00030003")
+	if allowF || reasonF != "blocked_by_failed" {
+		t.Fatalf("failed state must block logon autostart: allow=%v reason=%s", allowF, reasonF)
+	}
+
+	_ = sm.Reset()
+	_ = sm.EnterMaintenance("job-abc")
+	allowM, reasonM := sm.ShouldLogonStart("00000000-00040004")
+	if allowM || reasonM != "blocked_by_maintenance" {
+		t.Fatalf("maintenance must block logon autostart: allow=%v reason=%s", allowM, reasonM)
+	}
+}
+
+func TestBuildLogonTaskXMLHasZeroCredentialsAndNoTimeLimit(t *testing.T) {
+	xmlStr := BuildLogonTaskXML("S-1-5-21-1001", `C:\Users\vince\中文 路径\supervisor\af-supervisor.exe`, `C:\Users\vince\中文 路径`, 9200)
+	for _, must := range []string{
+		"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+		"<RunLevel>LeastPrivilege</RunLevel>",
+		"<LogonTrigger>",
+		"<UserId>S-1-5-21-1001</UserId>",
+		"logon-start --root",
+	} {
+		if !strings.Contains(xmlStr, must) {
+			t.Fatalf("XML missing %q", must)
+		}
+	}
+	for _, banned := range []string{"HTTP_PROXY", "HTTPS_PROXY", "sk-", "Bearer", "HighestAvailable"} {
+		if strings.Contains(xmlStr, banned) {
+			t.Fatalf("XML must not contain %q", banned)
+		}
 	}
 }

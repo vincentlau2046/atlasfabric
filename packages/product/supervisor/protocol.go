@@ -22,7 +22,7 @@ const (
 )
 
 // SupervisorVersion is pinned per release and reported in handshake/status.
-var SupervisorVersion = "0.1.83"
+var SupervisorVersion = "0.1.84"
 
 var SupportedActions = []string{
 	"handshake",
@@ -62,6 +62,8 @@ type Capabilities struct {
 	Maintenance      bool     `json:"maintenance"`
 	GenerationSwitch bool     `json:"generation_switch"`
 	Shutdown         bool     `json:"shutdown"`
+	Autostart        bool     `json:"autostart"`
+	Tray             bool     `json:"tray"`
 }
 
 func CurrentCapabilities() Capabilities {
@@ -71,6 +73,8 @@ func CurrentCapabilities() Capabilities {
 		Maintenance:      true,
 		GenerationSwitch: false, // WIN5 才开放切代能力（phase-7.md 升级实证分层）
 		Shutdown:         true,
+		Autostart:        true,
+		Tray:             true,
 	}
 }
 

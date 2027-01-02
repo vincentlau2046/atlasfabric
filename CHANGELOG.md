@@ -4,6 +4,14 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.84] - 2027-01-02
+
+- Phase 7 WIN4 Windows 登录计划任务自启动、原生系统托盘与 N4 企业代理对齐落地（FR-34 / T-34 / AC-34a–d）：
+  - **当前用户登录触发计划任务（`atlasfabric autostart enable|status|disable` + `supervisor/autostart.go`）**：按当前用户 SID + 规范 root 唯一命名 `AtlasFabric-Logon-<sid_hash>-<root_hash>`，以 `LeastPrivilege`（免管理员权限）、`ExecutionTimeLimit=PT0S`（禁用超时强杀）、固定绝对路径 `<root>\supervisor\af-supervisor.exe` 与独立参数 `logon-start --root "..." --port N` 幂等注册单任务；XML 与注册表零代理值、零凭据；组织策略拒绝时返回 `autostart_policy_denied` 与手动启动指引，`disable` 仅撤销本产品匹配任务；
+  - **会话内停服与登录自启分离（Win32 `TokenStatistics` 登录会话 LUID / AC-34d）**：`RequestStop` 持久化当前登录会话 LUID，`logon-start` 在同会话重试时保持停止（`suppressed_by_same_session_stop`），在新登录会话且非 `maintenance`/`failed`/`recovery_required` 时按授权拉起（同会话幂等最多一代），`disable` 后下一次登录零拉起；
+  - **Windows 原生系统托盘（`supervisor/tray_windows.go` + `atlasfabric tray [quit]`）**：基于纯 Win32 `Shell_NotifyIconW` / `user32.dll` 零外部依赖实现，经受保护宿主管道实时展示版本/状态/最近故障/代理来源，菜单动作（打开 WebUI、复制 API 基址、启停重启、退出托盘不杀网关）全走受保护管道，无交互桌面（SSH/服务会话）自动检测并优雅降级（`no_interactive_desktop`）；
+  - **N1–N4 企业代理 Windows 对齐**：手动启动继承终端环境快照、登录任务继承登录会话环境、本机健康与管道直连零代理，验证 `environment` 缺变量 `blocked`、`manual` 受限 ACL 凭据落盘以及 `doctor`/日志/计划任务 XML/S1 `config export` 零敏感泄露；扩展 `scripts/acceptance/product-windows.ps1 -Stage WIN4` 覆盖 AC-34a–d 实机验收。
+
 ## [0.1.83] - 2027-01-02
 
 - Phase 7 WIN3 Windows Go Native Supervisor 守护进程、Job Object 子进程托管与受保护管理管道落地（FR-33 / T-33 / AC-33a–d）：

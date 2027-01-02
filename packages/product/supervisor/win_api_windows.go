@@ -70,9 +70,10 @@ const (
 	winSynchronize      = 0x00100000
 	winStillActive      = 259
 
-	winTokenQuery = 0x0008
-	winTokenUser  = 1
-	winSDDLRev1   = 1
+	winTokenQuery      = 0x0008
+	winTokenUser       = 1
+	winTokenStatistics = 10
+	winSDDLRev1        = 1
 
 	winSeFileObject        = 1
 	winDaclSecInfo         = 0x00000004
@@ -213,6 +214,47 @@ func sddlToSD(sddl string) (uintptr, error) {
 		return 0, fmt.Errorf("ConvertStringSecurityDescriptorToSecurityDescriptorW failed: %w", e)
 	}
 	return sd, nil
+}
+
+type winLUID struct {
+	LowPart  uint32
+	HighPart int32
+}
+
+type winTokenStatisticsStruct struct {
+	TokenId            winLUID
+	AuthenticationId   winLUID
+	ExpirationTime     int64
+	TokenType          uint32
+	ImpersonationLevel uint32
+	DynamicCharged     uint32
+	DynamicAvailable   uint32
+	GroupCount         uint32
+	PrivilegeCount     uint32
+	ModifiedId         winLUID
+}
+
+func GetLogonSessionID() (string, error) {
+	hProc, _, _ := procGetCurrentProcess.Call()
+	var hTok uintptr
+	r1, _, err := procOpenProcessToken.Call(hProc, winTokenQuery, uintptr(unsafe.Pointer(&hTok)))
+	if r1 == 0 {
+		return "", fmt.Errorf("OpenProcessToken failed: %w", err)
+	}
+	defer procCloseHandle.Call(hTok)
+	var stats winTokenStatisticsStruct
+	var needed uint32
+	r2, _, e2 := procGetTokenInfo.Call(
+		hTok,
+		winTokenStatistics,
+		uintptr(unsafe.Pointer(&stats)),
+		unsafe.Sizeof(stats),
+		uintptr(unsafe.Pointer(&needed)),
+	)
+	if r2 == 0 {
+		return "", fmt.Errorf("GetTokenInformation(TokenStatistics) failed: %w", e2)
+	}
+	return fmt.Sprintf("%08x-%08x", uint32(stats.AuthenticationId.HighPart), stats.AuthenticationId.LowPart), nil
 }
 
 func GetCurrentUserSID() (string, error) {

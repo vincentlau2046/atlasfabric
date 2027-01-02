@@ -2,6 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.84（2027-01-02）（Phase 7 WIN4：Windows 登录计划任务自启、原生系统托盘与 N4 企业代理对齐）
+
+- 新增 `atlasfabric autostart enable|status|disable` 与 `af-supervisor.exe logon-start`：按 SID+root 幂等注册当前用户最低权限（`LeastPrivilege`）且禁超时（`PT0S`）的登录触发计划任务，基于 Win32 登录会话 LUID 分离「本会话主动停服」与「自启动开启」，同会话重试不覆盖 `stop`、新登录按授权拉起、`maintenance`/`failed`/`recovery_required` 优先阻断。
+- 新增纯 Win32 `Shell_NotifyIconW` 原生系统托盘（`atlasfabric tray` / `atlasfabric tray quit`），经受保护宿主管道显示版本/状态/故障/代理来源，退出托盘不影响网关，无交互桌面自动优雅降级。
+- 实测对齐 Phase 6 N4 企业代理（`environment` 缺变量 `blocked`、临时壳环境变量快照、`manual` 凭据 ACL 隔离、本机零代理、S1 导出与任务 XML 零凭据/SID/路径泄露）；扩展 `product-windows.ps1 -Stage WIN4` 覆盖 AC-34a–d 实机验收。
+
 ## 0.1.83（2027-01-02）（Phase 7 WIN3：Windows Go Native Supervisor、Job Object 守护与崩溃退避状态机）
 
 - 新增零外部依赖 Go 1.26.11 Windows x64 原生宿主 `packages/product/supervisor/`（确定性交叉编译 `contrib/windows/af-supervisor.exe` 并锁定 `native-allowlist.json`），独立部署至 `<root>/supervisor/`，持有用户+根独占互斥体、`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object 与协议 v1 受保护命名管道（64 KiB 帧上限、SID/HMAC 校验、`request_id` 幂等与禁止任意路径）。

@@ -125,4 +125,7 @@ test('test_supervisor_subcommand_reports_windows_only_on_posix', () => {
   const r = spawnSync(process.execPath, [CLI, 'supervisor', 'status'], { encoding: 'utf8' });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /windows_only/);
+  const ra = spawnSync(process.execPath, [CLI, 'autostart', 'status'], { encoding: 'utf8' });
+  assert.equal(ra.status, 2);
+  assert.match(ra.stderr, /windows_only/);
 });

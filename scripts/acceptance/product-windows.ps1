@@ -90,6 +90,7 @@ $results = [ordered]@{}
 $stubProc = $null
 $sentinelProc = $null
 $startedRoots = New-Object System.Collections.ArrayList
+$registeredAutostartRoots = New-Object System.Collections.ArrayList
 
 try {
   $prefix = Join-Path $TempRoot "prefix"
@@ -327,7 +328,7 @@ srv.serve_forever()
     $docRunRes = Invoke-NativeCapture { & $afCmd doctor --root $cnRoot --port $port1 }
     Assert-ExitZero "WIN2 doctor running" $docRunRes.Code $docRunRes.Output
     $docRun = $docRunRes.Output | ConvertFrom-Json
-    $expectedCap = if ($Stage -eq "WIN2") { "win2_manual_lifecycle" } elseif ($Stage -eq "WIN3") { "win3_go_supervisor" } else { "win" }
+    $expectedCap = if ($Stage -eq "WIN2") { "win2_manual_lifecycle" } elseif ($Stage -eq "WIN3") { "win3_go_supervisor" } elseif ($Stage -eq "WIN4") { "win4_autostart_tray_proxy" } else { "win" }
     if (($docRun.windows_capability -notlike "$expectedCap*") -or (-not $docRun.root_acl.secure)) {
       throw "FAIL [AC-32b]: doctor ACL or capability check failed: $($docRunRes.Output)"
     }
@@ -754,6 +755,201 @@ with urllib.request.urlopen(req, timeout=15) as r:
     $results["ac33d_handoff_and_concurrent"] = "pass"
   }
 
+  # ================= WIN4+ 实机验收（AC-34a–d 登录计划任务、原生托盘与 N4 代理对齐） =================
+  if ($Stage -in @("WIN4", "WIN5")) {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $supExeCn = Join-Path $cnRoot "supervisor\af-supervisor.exe"
+    $win4Port = Get-FreeTcpPort
+    [void]$registeredAutostartRoots.Add($cnRoot)
+
+    # AC-34a：autostart enable 两次幂等注册单一当前用户任务（中文+空格路径、PT0S 禁超时、LeastPrivilege、零代理凭据）
+    $ae1 = (& $afCmd autostart enable --root $cnRoot --port $win4Port 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "WIN4 autostart enable #1" $LASTEXITCODE
+    $ae2 = (& $afCmd autostart enable --root $cnRoot --port $win4Port 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "WIN4 autostart enable #2 (idempotent)" $LASTEXITCODE
+    if (-not $ae1.enabled -or (-not $ae2.task_registered) -or ($ae1.task_name -ne $ae2.task_name)) {
+      throw "FAIL [AC-34a]: autostart enable not idempotent: $($ae2 | ConvertTo-Json -Compress)"
+    }
+    $as1 = (& $afCmd autostart status --root $cnRoot 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "WIN4 autostart status" $LASTEXITCODE
+    if (-not $as1.enabled -or (-not $as1.task_registered) -or (-not $as1.execution_time_limit_disabled) -or (-not $as1.least_privilege)) {
+      throw "FAIL [AC-34a]: autostart status verification failed: $($as1 | ConvertTo-Json -Compress)"
+    }
+    $taskXml = (& schtasks.exe /Query /TN $ae1.task_name /XML 2>&1 | Out-String)
+    Assert-ExitZero "schtasks query XML" $LASTEXITCODE
+    if (($taskXml -notmatch "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>") -or ($taskXml -match "HTTP_PROXY|HTTPS_PROXY|WIN4-SYNTHETIC")) {
+      throw "FAIL [AC-34a/b]: task XML missing PT0S or leaked proxy"
+    }
+    Write-Output ("PASS: 11a AC-34a Task Scheduler idempotent enable (task={0}, LeastPrivilege, PT0S, cn+space path)" -f $ae1.task_name)
+    $results["ac34a_autostart_task"] = "pass"
+
+    # AC-34d：stop 后重试同会话登录任务（仍停）→ 模拟新登录会话（启动）→ disable 后新登录（仍停）
+    & $afCmd start --root $cnRoot --port $win4Port | Out-Null
+    Assert-ExitZero "WIN4 start before AC-34d" $LASTEXITCODE
+    & $afCmd stop --root $cnRoot | Out-Null
+    Assert-ExitZero "WIN4 stop for AC-34d" $LASTEXITCODE
+
+    # ① 同会话重试 logon-start → 必须保持停止
+    $lsSame = (& $supExeCn logon-start --root $cnRoot --port $win4Port 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "AC-34d same-session logon-start" $LASTEXITCODE
+    if ($lsSame.action -ne "skipped" -or $lsSame.reason -ne "suppressed_by_same_session_stop") {
+      throw "FAIL [AC-34d #1]: same-session retry must stay stopped: $($lsSame | ConvertTo-Json -Compress)"
+    }
+    if (((& $afCmd status --root $cnRoot 2>&1 | Out-String).Trim()) -ne "stopped") {
+      throw "FAIL [AC-34d #1]: gateway unexpectedly started on same-session retry"
+    }
+
+    # ② 新登录会话（新 LUID）→ 必须启动成功；同新会话重复触发不产二代
+    $lsNew1 = (& $supExeCn logon-start --root $cnRoot --port $win4Port --session-id "00000000-00ac34d1" 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "AC-34d new-session logon-start #1" $LASTEXITCODE
+    if ($lsNew1.action -ne "started") {
+      throw "FAIL [AC-34d #2]: new logon session did not start: $($lsNew1 | ConvertTo-Json -Compress)"
+    }
+    $stAfterNewLogon = (& $afCmd status --root $cnRoot 2>&1 | Out-String) | ConvertFrom-Json
+    if ($stAfterNewLogon.state -ne "running") {
+      throw "FAIL [AC-34d #2]: gateway not running after new logon"
+    }
+    $lsNew2 = (& $supExeCn logon-start --root $cnRoot --port $win4Port --session-id "00000000-00ac34d1" 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "AC-34d new-session repeat idempotent" $LASTEXITCODE
+    if ($lsNew2.supervisor.launch_generation -ne $stAfterNewLogon.launch_generation) {
+      throw "FAIL [AC-34d #2]: repeated trigger changed launch_generation"
+    }
+
+    # ③ stop + autostart disable 后新登录会话 → 必须保持停止且计划任务已撤销
+    & $afCmd stop --root $cnRoot | Out-Null
+    $ad = (& $afCmd autostart disable --root $cnRoot 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "AC-34d autostart disable" $LASTEXITCODE
+    $asDis = (& $afCmd autostart status --root $cnRoot 2>&1 | Out-String) | ConvertFrom-Json
+    if ($asDis.enabled -or $asDis.task_registered) {
+      throw "FAIL [AC-34d #3]: task still registered after disable: $($asDis | ConvertTo-Json -Compress)"
+    }
+    $lsAfterDis = (& $supExeCn logon-start --root $cnRoot --port $win4Port --session-id "00000000-00ac34d2" 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "AC-34d logon-start after disable" $LASTEXITCODE
+    if ($lsAfterDis.action -ne "skipped" -or $lsAfterDis.reason -ne "autostart_disabled") {
+      throw "FAIL [AC-34d #3]: logon-start after disable did not skip: $($lsAfterDis | ConvertTo-Json -Compress)"
+    }
+    Write-Output "PASS: 11b AC-34d session-stop(stopped) -> new-logon(running, idempotent) -> disable+new-logon(stopped)"
+    $results["ac34d_session_vs_logon"] = "pass"
+
+    # AC-34a/c：Windows 原生托盘（有桌面则短暂挂盘退出、无交互桌面优雅降级；退出托盘不影响网关）
+    & $afCmd start --root $cnRoot --port $win4Port | Out-Null
+    Assert-ExitZero "WIN4 start for tray check" $LASTEXITCODE
+    $gwBeforeTray = (& $afCmd status --root $cnRoot 2>&1 | Out-String) | ConvertFrom-Json
+    $traySmoke = (& $afCmd tray --root $cnRoot --port $win4Port --smoke-exit-ms 400 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "WIN4 tray smoke" $LASTEXITCODE
+    if (-not $traySmoke.ok) { throw "FAIL [AC-34a/c]: tray smoke failed" }
+    $prevHl = $env:ATLASFABRIC_TRAY_HEADLESS
+    try {
+      $env:ATLASFABRIC_TRAY_HEADLESS = "1"
+      $trayHl = (& $afCmd tray --root $cnRoot --port $win4Port 2>&1 | Out-String) | ConvertFrom-Json
+      Assert-ExitZero "WIN4 tray headless degrade" $LASTEXITCODE
+      if (-not $trayHl.ok -or $trayHl.available -ne $false -or $trayHl.reason -ne "no_interactive_desktop") {
+        throw "FAIL [AC-34c]: headless tray degrade unexpected: $($trayHl | ConvertTo-Json -Compress)"
+      }
+    } finally {
+      $env:ATLASFABRIC_TRAY_HEADLESS = $prevHl
+    }
+    & $afCmd tray quit --root $cnRoot | Out-Null
+    $gwAfterTray = (& $afCmd status --root $cnRoot 2>&1 | Out-String) | ConvertFrom-Json
+    if ($gwAfterTray.state -ne "running" -or $gwAfterTray.pid -ne $gwBeforeTray.pid -or $gwAfterTray.creation_time -ne $gwBeforeTray.creation_time) {
+      throw "FAIL [AC-34a]: closing tray affected running gateway!"
+    }
+    Write-Output "PASS: 11c AC-34a/c native tray smoke + headless degrade + tray quit leaves gateway healthy"
+    $results["ac34ac_tray_and_degrade"] = "pass"
+
+    # AC-34b：N4 企业代理在 Windows 对齐（environment 缺变量 blocked、临时环境代理、manual 凭据隔离、本机零代理、S1 导出零敏感泄露）
+    $win4Base = "http://127.0.0.1:$win4Port"
+    # 重建宿主以注入临时 shell 代理环境（验证凭据不进 doctor/logs/task/S1 export，本机健康零代理）
+    & $afCmd stop --root $cnRoot | Out-Null
+    & $supExeCn ctl --root $cnRoot --action shutdown --request-id "shut-win4-env" | Out-Null
+    Start-Sleep -Milliseconds 400
+
+    $proxySecret = "WIN4-SYNTHETIC-PROXY-SECRET-987654"
+    # 登记合成外部 provider_id 到 config/cloud.json 供 /admin/network/preview 使用（N4 禁自由 URL）
+    $cloudPath = Join-Path $cnRoot "config\cloud.json"
+    New-Item -ItemType Directory -Force -Path (Split-Path $cloudPath) | Out-Null
+    $cloudObj = @{
+      schema_version = 1
+      revision = 1
+      cloud = @{
+        providers = @{
+          "win4-ext" = @{
+            openai_base = "https://api.example.test/v1"
+          }
+        }
+      }
+    }
+    [System.IO.File]::WriteAllText($cloudPath, ($cloudObj | ConvertTo-Json -Depth 6), $utf8NoBom)
+
+    $prevPm = $env:ATLASFABRIC_PROXY_MODE
+    $prevHp = $env:HTTPS_PROXY
+    try {
+      # ① environment 缺变量 → preview 报告 blocked
+      $env:ATLASFABRIC_PROXY_MODE = "environment"
+      Remove-Item Env:HTTPS_PROXY -ErrorAction SilentlyContinue
+      Remove-Item Env:HTTP_PROXY -ErrorAction SilentlyContinue
+      Remove-Item Env:ALL_PROXY -ErrorAction SilentlyContinue
+      & $afCmd start --root $cnRoot --port $win4Port | Out-Null
+      Assert-ExitZero "WIN4 start env-missing" $LASTEXITCODE
+      $prevMiss = Invoke-RestMethod -Uri "$win4Base/admin/network/preview" -Method Post -ContentType "application/json" -Body '{"provider_id":"win4-ext"}'
+      if ($prevMiss.route -ne "blocked") {
+        throw "FAIL [AC-34b]: environment mode with missing vars must block, got $($prevMiss | ConvertTo-Json -Compress)"
+      }
+
+      # ② 临时壳代理 HTTPS_PROXY=P（N1 规范：http://host:port 零 userinfo）→ 重建宿主继承、本机直连零代理
+      & $afCmd stop --root $cnRoot | Out-Null
+      & $supExeCn ctl --root $cnRoot --action shutdown --request-id "shut-win4-env2" | Out-Null
+      Start-Sleep -Milliseconds 400
+      $env:HTTPS_PROXY = "http://env-proxy.example.test:8080"
+      & $afCmd start --root $cnRoot --port $win4Port | Out-Null
+      Assert-ExitZero "WIN4 start env-proxy" $LASTEXITCODE
+      $netState = Invoke-RestMethod -Uri "$win4Base/admin/network" -Method Get
+      if ($netState.runtime.effective_mode -ne "environment" -or $netState.runtime.mode_source -ne "env") {
+        throw "FAIL [AC-34b]: expected effective_mode=environment from env, got $($netState.runtime | ConvertTo-Json -Compress)"
+      }
+      $prevHit = Invoke-RestMethod -Uri "$win4Base/admin/network/preview" -Method Post -ContentType "application/json" -Body '{"provider_id":"win4-ext"}'
+      if ($prevHit.route -ne "proxy" -or $prevHit.proxy_endpoint -ne "http://env-proxy.example.test:8080") {
+        throw "FAIL [AC-34b]: expected proxy preview to env-proxy.example.test:8080, got $($prevHit | ConvertTo-Json -Compress)"
+      }
+      $docWin4Raw = (& $afCmd doctor --root $cnRoot --port $win4Port 2>&1 | Out-String)
+      $supLogsWin4 = (& $afCmd supervisor logs --root $cnRoot --lines 50 2>&1 | Out-String)
+      # ③ manual 模式 + 凭据落盘 secrets/ + S1 config export 零敏感泄露（不含 SID/任务名/Windows 路径/代理密钥）
+      $curRev = $netState.revision
+      $putManual = @{
+        expected_revision = $curRev
+        proxy = @{
+          mode = "manual"
+          http = "http://corp-proxy.example.test:8080"
+          https = "http://corp-proxy.example.test:8080"
+          no_proxy = @("localhost", "127.0.0.1")
+        }
+        credential_action = "replace"
+        credential_username = "bob"
+        credential_password = $proxySecret
+        providers = @{}
+      } | ConvertTo-Json -Depth 6
+      Invoke-RestMethod -Uri "$win4Base/admin/network" -Method Put -ContentType "application/json" -Body $putManual | Out-Null
+      $expRaw = (& $afCmd config export --root $cnRoot 2>&1 | Out-String)
+      Assert-ExitZero "WIN4 S1 config export" $LASTEXITCODE
+      foreach ($corpus in @($docWin4Raw, $supLogsWin4, $expRaw)) {
+        if ($corpus.Contains($proxySecret)) {
+          throw "FAIL [AC-34b]: proxy secret leaked into diagnostics/logs/export!"
+        }
+      }
+      if (($expRaw -match "S-1-5-21-") -or ($expRaw -match "AtlasFabric-Logon-") -or ($expRaw -match "C:\\\\Users\\\\")) {
+        throw "FAIL [AC-34b]: S1 redacted_export leaked Windows SID, task name, or host path!"
+      }
+    } finally {
+      if ($null -eq $prevPm) { Remove-Item Env:ATLASFABRIC_PROXY_MODE -ErrorAction SilentlyContinue } else { $env:ATLASFABRIC_PROXY_MODE = $prevPm }
+      if ($null -eq $prevHp) { Remove-Item Env:HTTPS_PROXY -ErrorAction SilentlyContinue } else { $env:HTTPS_PROXY = $prevHp }
+      & $afCmd stop --root $cnRoot | Out-Null
+      & $supExeCn ctl --root $cnRoot --action shutdown --request-id "shut-win4-end" | Out-Null
+      Start-Sleep -Milliseconds 300
+    }
+    Write-Output "PASS: 11d AC-34b N4 proxy parity (env blocked/env snapshot/manual secrets/zero leakage in doctor+logs+S1 export)"
+    $results["ac34b_proxy_parity_zero_leak"] = "pass"
+  }
+
   # AC-31b 续：损坏 VERSION 摘要时拒绝准备且原激活代不受破坏
   $pkgDir = Join-Path $prefix "node_modules\@atlaswork\atlasfabric"
   $verFile = Join-Path $pkgDir "vendor\atlasfabric-runtime-win32-x64\VERSION"
@@ -805,6 +1001,11 @@ with urllib.request.urlopen(req, timeout=15) as r:
   }
   Write-Output ("SUMMARY_JSON=" + ($summary | ConvertTo-Json -Compress))
 } finally {
+  foreach ($ar in $registeredAutostartRoots) {
+    if ($afCmd -and (Test-Path -LiteralPath $afCmd) -and (Test-Path -LiteralPath $ar)) {
+      Invoke-NativeCapture { & $afCmd autostart disable --root $ar } | Out-Null
+    }
+  }
   foreach ($r in $startedRoots) {
     if ($afCmd -and (Test-Path -LiteralPath $afCmd) -and (Test-Path -LiteralPath $r)) {
       Invoke-NativeCapture { & $afCmd stop --root $r } | Out-Null
