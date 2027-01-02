@@ -92,6 +92,18 @@ func SupervisorLogPath(root string) string {
 	return filepath.Join(root, "logs", "supervisor.log")
 }
 
+func AutostartTaskName(sid, root string) string {
+	return fmt.Sprintf("AtlasFabric-Logon-%s-%s", SIDHash(sid), RootHash(root))
+}
+
+func AutostartStatePath(root string) string {
+	return filepath.Join(root, "state", "autostart.json")
+}
+
+func TrayQuitEventName(sid, root string) string {
+	return fmt.Sprintf(`Local\AtlasFabric-tray-quit-%s-%s`, SIDHash(sid), RootHash(root))
+}
+
 type ActiveGeneration struct {
 	ID          string
 	Version     string

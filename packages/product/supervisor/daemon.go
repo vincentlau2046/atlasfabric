@@ -229,6 +229,7 @@ func (d *SupervisorDaemon) buildStatusPayload() map[string]any {
 		"last_error_detail":    snap.LastErrorDetail,
 		"maintenance_job_id":   snap.MaintenanceJobID,
 		"session_stopped":      snap.SessionStopped,
+		"stopped_session_id":   snap.StoppedSessionID,
 		"root":                 d.root,
 	}
 	return out
@@ -659,7 +660,8 @@ func (d *SupervisorDaemon) doStop(markSession bool, drainBudget time.Duration, a
 		}
 	}
 
-	inMaint, err := d.sm.RequestStop(markSession)
+	sessID, _ := GetLogonSessionID()
+	inMaint, err := d.sm.RequestStop(markSession, sessID)
 	if err != nil {
 		return d.buildStatusPayload(), "stop_state_error", err.Error()
 	}

@@ -10,7 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pickRuntime, isWindowsRuntime, buildStartArgs, ensureRuntime, resolvePython, describePython, readActiveGeneration, detectWindowsRootAmbiguity, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion, resolveRoot } = require('./lib.cjs');
 const { buildWinPythonEnv, resolveWinCtlContext, inspectWinProcess, auditWinRootAcl, restrictWinPathAcl, winPipeCall, identityMatchesJs, createDefaultWinCtl, stopWindowsGateway } = require('./win-ctl.cjs');
-const { resolveAvailableSupervisorBin, callSupervisorCtl, checkAndPerformWin2Handoff, ensureSupervisorRunning, newRequestId } = require('./win-supervisor.cjs');
+const { resolveAvailableSupervisorBin, ensureSupervisorBinary, callSupervisorCtl, checkAndPerformWin2Handoff, ensureSupervisorRunning, newRequestId } = require('./win-supervisor.cjs');
 const { listJobs, jobSnapshot } = require('./upgrade-registry.cjs');
 
 const NPM_CMD = process.platform === 'win32' ? 'npm.cmd' : 'npm';
@@ -962,6 +962,91 @@ function cmdSupervisor(sub, args) {
   fail(2, '用法：atlasfabric supervisor <status|logs|reset> [--root R] [--lines N]');
 }
 
+function cmdAutostart(sub, args) {
+  if (process.platform !== 'win32') {
+    fail(2, JSON.stringify({
+      ok: false,
+      error: 'windows_only',
+      detail: 'atlasfabric autostart 子命令用于 Windows 当前用户登录触发计划任务管理',
+    }));
+  }
+  guardWindowsRootAmbiguity(args);
+  const root = resolveRoot(args, process.env);
+  const port = Number.isInteger(args.port) ? args.port : 9200;
+
+  if (sub === 'enable') {
+    const runtime = pickRuntime(process.platform, process.arch);
+    let py;
+    try {
+      py = resolvePython({ binDir: __dirname, env: process.env, runtime, root });
+    } catch (e) {
+      fail(1, JSON.stringify({ ok: false, error: 'runtime_prepare_failed', detail: String(e.message || e) }));
+    }
+    const gwDir = py.gatewayDir || gatewaySourceDir({ binDir: __dirname, runtime, root });
+    const winCtx = { pyPath: py.path, gwDir, generationId: py.generationId || '' };
+    const staged = ensureSupervisorBinary({ binDir: __dirname, root, winCtx });
+    const r = spawnSync(staged.binPath, ['autostart', 'enable', '--root', root, '--port', String(port), '--exe', staged.binPath], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 20000,
+    });
+    if (r.stdout && r.stdout.trim()) process.stdout.write(`${r.stdout.trim()}\n`);
+    else if (r.stderr && r.stderr.trim()) process.stderr.write(`${r.stderr.trim()}\n`);
+    process.exit(r.status ?? 1);
+  }
+
+  if (sub === 'disable' || sub === 'status') {
+    const binPath = resolveAvailableSupervisorBin({ binDir: __dirname, root });
+    if (!binPath) {
+      if (sub === 'status') {
+        process.stdout.write(`${JSON.stringify({ ok: true, enabled: false, task_registered: false, root }, null, 2)}\n`);
+        return;
+      }
+      fail(1, JSON.stringify({ ok: false, error: 'supervisor_binary_missing', root }));
+    }
+    const r = spawnSync(binPath, ['autostart', sub, '--root', root], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15000,
+    });
+    if (r.stdout && r.stdout.trim()) process.stdout.write(`${r.stdout.trim()}\n`);
+    else if (r.stderr && r.stderr.trim()) process.stderr.write(`${r.stderr.trim()}\n`);
+    process.exit(r.status ?? 1);
+  }
+
+  fail(2, '用法：atlasfabric autostart <enable|status|disable> [--root R] [--port N]');
+}
+
+function cmdWindowsTray(args) {
+  guardWindowsRootAmbiguity(args);
+  const root = resolveRoot(args, process.env);
+  const binPath = resolveAvailableSupervisorBin({ binDir: __dirname, root });
+  if (!binPath) {
+    process.stdout.write(`${JSON.stringify({ ok: true, available: false, reason: 'supervisor_binary_missing' })}\n`);
+    return;
+  }
+  if (args.quit || args._[0] === 'quit') {
+    const r = spawnSync(binPath, ['tray-quit', '--root', root], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 8000,
+    });
+    if (r.stdout && r.stdout.trim()) process.stdout.write(`${r.stdout.trim()}\n`);
+    process.exit(r.status ?? 0);
+  }
+  const port = Number.isInteger(args.port) ? args.port : (readJson(path.join(root, 'gateway.lock'))?.port ?? 9200);
+  const trayArgs = ['tray', '--root', root, '--port', String(port)];
+  if (args['smoke-exit-ms']) trayArgs.push('--smoke-exit-ms', String(args['smoke-exit-ms']));
+  const r = spawnSync(binPath, trayArgs, {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 60000,
+  });
+  if (r.stdout && r.stdout.trim()) process.stdout.write(`${r.stdout.trim()}\n`);
+  else if (r.stderr && r.stderr.trim()) process.stderr.write(`${r.stderr.trim()}\n`);
+  process.exit(r.status ?? 0);
+}
+
 function redactProxyEnvUri(raw) {
   if (!raw || typeof raw !== 'string') return null;
   const s = raw.trim();
@@ -1070,6 +1155,22 @@ async function cmdDoctor(args) {
     };
   })();
 
+  const winAutostartDiag = (() => {
+    if (process.platform !== 'win32') return null;
+    if (!fs.existsSync(root)) return { enabled: false, task_registered: false };
+    const supBin = resolveAvailableSupervisorBin({ binDir: __dirname, root });
+    if (!supBin) return { enabled: false, task_registered: false };
+    const r = spawnSync(supBin, ['autostart', 'status', '--root', root], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 8000,
+    });
+    try {
+      if (r.status === 0 && r.stdout && r.stdout.trim()) return JSON.parse(r.stdout.trim());
+    } catch { /* fallback */ }
+    return { enabled: false, task_registered: false };
+  })();
+
   const out = {
     installed_version: readJson(PACKAGE_MANIFEST)?.version ?? null,
     platform: process.platform,
@@ -1084,10 +1185,11 @@ async function cmdDoctor(args) {
     default_port_in_use: await portInUse(port),
     runtime_marker_version: runtimeMarkerVersion({ root, runtime }), // Q13 T3（C2）：显式版本戳
     ...(process.platform === 'win32' ? {
-      windows_capability: 'win3_go_supervisor',
+      windows_capability: 'win4_autostart_tray_proxy',
       capabilities: {
         local_engine: false,
-        tray: false,
+        tray: true,
+        autostart: true,
         supervisor: true,
         control_pipe: true,
       },
@@ -1096,6 +1198,7 @@ async function cmdDoctor(args) {
         : { valid: false, reason: winActive ? winActive.reason : 'unsupported' },
       root_acl: winRootAcl,
       supervisor: winSupDiag,
+      autostart: winAutostartDiag,
       ...(winControlPipe ? { control_pipe: winControlPipe } : {}),
     } : {}),
   };
@@ -1548,6 +1651,7 @@ async function main() {
   if (cmd === 'runtime' && args._.length === 1 && args._[0] === 'prepare') return cmdRuntimePrepare(args);
   if (cmd === 'runtime' && args._.length === 1 && args._[0] === 'verify') return cmdRuntimeVerify(args);
   if (cmd === 'supervisor' && args._.length === 1) return cmdSupervisor(args._[0], args);
+  if (cmd === 'autostart' && args._.length === 1) return cmdAutostart(args._[0], args);
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'check') return cmdUpgradeCheck(args);
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'status') return cmdUpgradeStatus(args);
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'plan') return cmdUpgradePlan(args);
@@ -1557,11 +1661,14 @@ async function main() {
   if (cmd === 'config') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'config', ...raw], raw);
   // 块12 O6 S3：托盘伴侣 CLI（tray=独立托盘/open=打开控制台）——python 侧
   // 同名子命令直通（stdio 继承、退出码透传，与 init/config 同形）。
-  if (cmd === 'tray') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'tray', ...raw], raw);
+  if (cmd === 'tray') {
+    if (process.platform === 'win32') return cmdWindowsTray(args);
+    return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'tray', ...raw], raw);
+  }
   if (cmd === 'open') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'open', ...raw], raw);
   if (cmd === 'preset') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'preset', ...raw], raw);
   if (cmd === 'scene') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'scene', ...raw], raw);
-  fail(2, '用法：atlasfabric <start|status|stop|restart|doctor|runtime prepare|runtime verify|supervisor status|supervisor logs|supervisor reset|init|config|preset|scene|tray|open|upgrade check|upgrade status> [--port N] [--root R] [--no-tray]'
+  fail(2, '用法：atlasfabric <start|status|stop|restart|doctor|runtime prepare|runtime verify|supervisor status|supervisor logs|supervisor reset|autostart enable|autostart status|autostart disable|init|config|preset|scene|tray|open|upgrade check|upgrade status> [--port N] [--root R] [--no-tray]'
     + '\n（start 缺省随启托盘伴侣；不需要时用 --no-tray 退出；restart 核验归属并排空停净旧代后重启）'
     + '\n（upgrade status [--job <id>|--latest]：离线读取升级任务目录，断线续查同源）');
 }

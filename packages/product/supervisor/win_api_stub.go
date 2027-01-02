@@ -13,6 +13,10 @@ func GetCurrentUserSID() (string, error) {
 	return fmt.Sprintf("UID-%d", os.Getuid()), nil
 }
 
+func GetLogonSessionID() (string, error) {
+	return "nonwin-session-0", nil
+}
+
 func RestrictPathACL(path, sid string) error {
 	return nil
 }

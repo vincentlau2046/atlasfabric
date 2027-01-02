@@ -10,7 +10,7 @@
     "format": "elf"
   },
   "vendor/atlasfabric-runtime-win32-x64/supervisor/af-supervisor.exe": {
-    "sha256": "8f578825a7b5a805a11cfd37deb96afb8e5da1be0d4454ac5c27098424ea3819",
+    "sha256": "46e86979af8e7b2e62ea27ab083ef03303129acd7fcccc70f25c7dab31555f14",
     "platform": "win32-x64",
     "format": "pe"
   }
