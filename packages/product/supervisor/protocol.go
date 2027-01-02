@@ -22,7 +22,7 @@ const (
 )
 
 // SupervisorVersion is pinned per release and reported in handshake/status.
-var SupervisorVersion = "0.1.84"
+var SupervisorVersion = "0.1.85"
 
 var SupportedActions = []string{
 	"handshake",
@@ -33,6 +33,7 @@ var SupportedActions = []string{
 	"reset",
 	"logs",
 	"enter_maintenance",
+	"switch_generation",
 	"exit_maintenance",
 	"shutdown",
 }
@@ -43,6 +44,7 @@ var mutatingActions = map[string]bool{
 	"restart":           true,
 	"reset":             true,
 	"enter_maintenance": true,
+	"switch_generation": true,
 	"exit_maintenance":  true,
 	"shutdown":          true,
 }
@@ -71,7 +73,7 @@ func CurrentCapabilities() Capabilities {
 		ProtocolRange:    []int{SupervisorProtocolVersion, SupervisorProtocolVersion},
 		Actions:          append([]string(nil), SupportedActions...),
 		Maintenance:      true,
-		GenerationSwitch: false, // WIN5 才开放切代能力（phase-7.md 升级实证分层）
+		GenerationSwitch: true, // WIN5 开放切代能力（phase-7.md 升级实证分层）
 		Shutdown:         true,
 		Autostart:        true,
 		Tray:             true,

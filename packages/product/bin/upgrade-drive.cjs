@@ -66,6 +66,9 @@ function drive(jobsDir, jobId, handlers, now = Date.now()) {
       if (s === 'prepared') {
         transition(jobsDir, jobId, 'failed_precheck', `precheck 失败：${e.message}`, now);
       } else if (s === 'rehearsed' || s === 'draining') {
+        if (typeof handlers.cancel === 'function') {
+          try { handlers.cancel(); } catch { /* 尽力退出维护 */ }
+        }
         transition(jobsDir, jobId, 'cancelled', `排空/备份失败：${e.message}`, now);
       } else if (s === 'backed_up' || s === 'switching' || s === 'verifying') {
         transition(jobsDir, jobId, 'rolling_back', `切换/验证失败：${e.message}`, now);

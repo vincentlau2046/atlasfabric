@@ -132,19 +132,9 @@ type manifestJSON struct {
 	ConsoleSHA256 string `json:"console_sha256"`
 }
 
-// ResolveActiveGeneration strictly resolves the verified active runtime generation under root.
+// ResolveGenerationByID strictly resolves and verifies a specific generation directory under <root>/runtime/versions/<id>.
 // Never accepts arbitrary executable paths from external callers.
-func ResolveActiveGeneration(root string) (*ActiveGeneration, error) {
-	activePath := filepath.Join(root, "runtime", "active.json")
-	raw, err := os.ReadFile(activePath)
-	if err != nil {
-		return nil, fmt.Errorf("active_missing: %w", err)
-	}
-	var act activeJSON
-	if err := json.Unmarshal(raw, &act); err != nil || act.Current == nil {
-		return nil, errors.New("active_invalid")
-	}
-	id := act.Current.ID
+func ResolveGenerationByID(root, id string) (*ActiveGeneration, error) {
 	if !genIDRegexp.MatchString(id) {
 		return nil, fmt.Errorf("invalid_generation_id: %q", id)
 	}
@@ -188,6 +178,21 @@ func ResolveActiveGeneration(root string) (*ActiveGeneration, error) {
 		GatewayDir:  gwDir,
 		ConsolePath: consPath,
 	}, nil
+}
+
+// ResolveActiveGeneration strictly resolves the verified active runtime generation under root.
+// Never accepts arbitrary executable paths from external callers.
+func ResolveActiveGeneration(root string) (*ActiveGeneration, error) {
+	activePath := filepath.Join(root, "runtime", "active.json")
+	raw, err := os.ReadFile(activePath)
+	if err != nil {
+		return nil, fmt.Errorf("active_missing: %w", err)
+	}
+	var act activeJSON
+	if err := json.Unmarshal(raw, &act); err != nil || act.Current == nil {
+		return nil, errors.New("active_invalid")
+	}
+	return ResolveGenerationByID(root, act.Current.ID)
 }
 
 type ProcessInfo struct {

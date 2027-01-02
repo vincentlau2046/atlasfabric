@@ -46,6 +46,9 @@ MANAGED_STORES = (
 
 def _fsync_path(path: Path) -> None:
     """单文件/目录 fsync（终审 I9：迁移前备份须落盘持久）。"""
+    import sys
+    if sys.platform == "win32" and path.is_dir():
+        return  # Windows 不支持 POSIX open(dir) + fsync
     flags = os.O_RDONLY
     if path.is_dir():
         flags |= getattr(os, "O_DIRECTORY", 0)

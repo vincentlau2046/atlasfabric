@@ -34,14 +34,26 @@ function dirSize(dir, depth = 0) {
 }
 
 // AC-03 前置条件实时取证（fail-closed：取证不到=unknown 阻断，绝不默认放行）。
-function gatherPrecheckCtx({ job, jobsDir }) {
+function gatherPrecheckCtx({ job, jobsDir, ctlFn = null }) {
   const ctx = {};
+  if (job && job.platform === 'win32-x64') {
+    // Phase 7 WIN5：Windows 平台通过 Go Supervisor 握手核验维护与切代能力，禁止调用 systemctl
+    const { probeWindowsSupervisorCapability } = require('./upgrade-win.cjs');
+    const cap = probeWindowsSupervisorCapability({ root: job.root, binDir: __dirname, ctlFn });
+    ctx.managerAlive = cap.ok === true;
+    if (!cap.ok) ctx.supervisorIncompatible = cap.detail || cap.reason;
+  } else {
+    try {
+      const r = spawnSync('systemctl', ['--user', 'is-system-running'], { encoding: 'utf8' });
+      ctx.managerAlive = r.status === 0 && !(r.stdout || '').trim().startsWith('offline');
+    } catch { ctx.managerAlive = null; } // unknown → 阻断
+  }
   try {
-    const r = spawnSync('systemctl', ['--user', 'is-system-running'], { encoding: 'utf8' });
-    ctx.managerAlive = r.status === 0 && !(r.stdout || '').trim().startsWith('offline');
-  } catch { ctx.managerAlive = null; } // unknown → 阻断
-  try {
-    const statfs = (d) => { const s = fs.statfsSync(d); return s.bavail * s.bsize; }; // Node StatFs 无 f_ 前缀
+    const statfs = (d) => {
+      const target = fs.existsSync(d) ? d : path.dirname(d);
+      const s = fs.statfsSync(target);
+      return s.bavail * s.bsize;
+    }; // Node StatFs 无 f_ 前缀
     const free = Math.min(statfs(job.prefix), statfs(job.root));
     const managed = dirSize(path.join(job.root, 'data')) + dirSize(path.join(job.root, 'config'));
     ctx.diskFreeBytes = free;
@@ -70,40 +82,53 @@ function gatherPrecheckCtx({ job, jobsDir }) {
 
 // 真实 runner：npm 单一外部写口（与 handlers 契约一致——返回退出码）。
 // stdout/stderr 追加进 worker 日志，供救援面排查（不含凭据）。
-function makeWorkerHandlers({ jobsDir, job, npmRunner, markerReader, cacheDir }) {
+function makeWorkerHandlers({ jobsDir, job, npmRunner, markerReader, cacheDir, ctlFn, stageFn, verifyLiveFn, hooks }) {
   const logFile = path.join(jobsDir, `worker-${job.jobId}.log`);
   const log = (line) => {
     try { fs.appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`); } catch { /* 尽力 */ }
   };
+  const { spawnNpmSync } = require('./upgrade-win.cjs');
   const run = npmRunner ?? ((cmd, args) => {
     log(`$ ${cmd} ${args.join(' ')}`);
-    const r = spawnSync(cmd, args, { encoding: 'utf8' });
+    const r = cmd === 'npm'
+      ? spawnNpmSync(args, { encoding: 'utf8' })
+      : spawnSync(cmd, args, { encoding: 'utf8', windowsHide: true });
     if (r.stdout) log(r.stdout.trim());
     if (r.stderr) log(r.stderr.trim());
     return r.status ?? 1;
   });
+  const runtimeForJob = job && job.platform === 'win32-x64'
+    ? 'atlasfabric-runtime-win32-x64'
+    : pickRuntime(process.platform, process.arch);
   const readMarker = markerReader ?? (() => runtimeMarkerVersion({
-    root: job.root, runtime: pickRuntime(process.platform, process.arch),
+    root: job.root, runtime: runtimeForJob,
   }));
   return {
     rehearse: undefined, // 基础 handlers 已含 rehearse（摘要核验），makeHandlers 提供
-    ...require('./upgrade-handlers.cjs').makeHandlers({ jobsDir, job, runner: run, markerReader: readMarker, cacheDir }),
+    ...require('./upgrade-handlers.cjs').makeHandlers({
+      jobsDir, job, runner: run, markerReader: readMarker, cacheDir,
+      ctlFn, stageFn, verifyLiveFn, hooks,
+    }),
   };
 }
 
 // 单任务执行入口：worker/交接/前台 apply 共用。
 // 锁 → precheck 实时取证（阻断即 failed_precheck 终态）→ drive 至终态。
-function runJob({ jobsDir, jobId, npmRunner, markerReader, cacheDir }) {
+function runJob({ jobsDir, jobId, npmRunner, markerReader, cacheDir, ctlFn, stageFn, verifyLiveFn, hooks, precheckCtx }) {
   const job = loadJob(jobsDir, jobId);
   if (!job) throw new Error(`任务未知或不在册：${jobId}`);
   const locks = acquireLocks(job.prefix, job.root, jobId, { stealDead: true });
   try {
-    const blockers = precheck(job, gatherPrecheckCtx({ job, jobsDir }));
-    if (blockers.length > 0) {
-      transition(jobsDir, jobId, 'failed_precheck', `precheck:${blockers.join(',')}`);
-      return { job: loadJob(jobsDir, jobId), exit: 3 };
+    // 仅从 prepared / rehearsed 首次进入时执行 precheck；断电恢复（如 switching / committed）直接从持久边界续办
+    if (job.state === 'prepared' || job.state === 'rehearsed') {
+      const ctx = precheckCtx ?? gatherPrecheckCtx({ job, jobsDir, ctlFn });
+      const blockers = precheck(job, ctx);
+      if (blockers.length > 0) {
+        transition(jobsDir, jobId, 'failed_precheck', `precheck:${blockers.join(',')}`);
+        return { job: loadJob(jobsDir, jobId), exit: 3 };
+      }
     }
-    const h = makeWorkerHandlers({ jobsDir, job, npmRunner, markerReader, cacheDir });
+    const h = makeWorkerHandlers({ jobsDir, job, npmRunner, markerReader, cacheDir, ctlFn, stageFn, verifyLiveFn, hooks });
     const done = drive(jobsDir, jobId, h);
     const terminalExit = { succeeded: 0, rolled_back: 3, failed_precheck: 3, cancelled: 3, recovery_required: 4 };
     return { job: done, exit: terminalExit[done.state] ?? 1 };

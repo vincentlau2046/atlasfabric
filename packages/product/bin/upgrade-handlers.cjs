@@ -22,6 +22,7 @@ function atomicWrite(file, data) {
 }
 
 function fsyncPath(p, isDir = false) {
+  if (isDir && process.platform === 'win32') return; // Windows 不支持 POSIX open(dir)+fsync
   const fd = fs.openSync(p, isDir ? 'r' : 'r+');
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
@@ -86,7 +87,7 @@ function backupManagedStores(job) {
   return final;
 }
 
-function makeHandlers({ jobsDir, job, runner, markerReader, cacheDir }) {
+function makeHandlers({ jobsDir, job, runner, markerReader, cacheDir, ctlFn, stageFn, verifyLiveFn, hooks }) {
   const run = runner ?? ((cmd, args) => {
     throw new Error(`未注入 runner：${cmd} ${args.join(' ')}`);
   });
@@ -94,6 +95,31 @@ function makeHandlers({ jobsDir, job, runner, markerReader, cacheDir }) {
   const maintFile = () => path.join(job.root, '.upgrade-maintenance');
   const tgzFor = (version, sha256) => path.join(
     cacheDir ?? path.join(jobsDir, 'cache'), `atlaswork-atlasfabric-${version}-${sha256.slice(0, 12)}.tgz`);
+  const backupFn = () => {
+    const dir = backupManagedStores(job);
+    const ref = { jobId: job.jobId, dir, createdAt: Date.now() };
+    fs.mkdirSync(jobsDir, { recursive: true });
+    atomicWrite(path.join(jobsDir, `backup-${job.jobId}.ref.json`), JSON.stringify(ref, null, 2));
+    return ref; // 引用对象返回（dir/createdAt）——驱动器记为 handler 结果
+  };
+
+  // Phase 7 WIN5：win32-x64 升级任务分派至 Windows 双代隔离与 Go Supervisor 适配层
+  if (job && job.platform === 'win32-x64') {
+    const { makeWindowsUpgradeHandlers } = require('./upgrade-win.cjs');
+    return makeWindowsUpgradeHandlers({
+      jobsDir,
+      job,
+      binDir: __dirname,
+      runner: run,
+      markerReader: readMarker,
+      cacheDir,
+      backupFn,
+      ctlFn,
+      stageFn,
+      verifyLiveFn,
+      hooks,
+    });
+  }
 
   return {
     // 离线试跑（rehearse）：新旧包在缓存中存在且 sha256 与计划摘要逐一相符——
@@ -115,13 +141,7 @@ function makeHandlers({ jobsDir, job, runner, markerReader, cacheDir }) {
       atomicWrite(maintFile(), JSON.stringify({ jobId: job.jobId, at: Date.now() }));
       return 'maintenance-on';
     },
-    backup() {
-      const dir = backupManagedStores(job);
-      const ref = { jobId: job.jobId, dir, createdAt: Date.now() };
-      fs.mkdirSync(jobsDir, { recursive: true });
-      atomicWrite(path.join(jobsDir, `backup-${job.jobId}.ref.json`), JSON.stringify(ref, null, 2));
-      return ref; // 引用对象返回（dir/createdAt）——驱动器记为 handler 结果
-    },
+    backup: backupFn,
     switch() {
       const tgz = tgzFor(job.target.version, job.target.sha256);
       if (!fs.existsSync(tgz)) throw new Error(`目标包缺失（离线材料不全）：${tgz}`);

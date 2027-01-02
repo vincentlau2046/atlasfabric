@@ -70,7 +70,9 @@ function resumeJob(jobsDir, jobId) {
 // ctx 注入真实观测（管理器探活/磁盘/缓存/兼容证据），纯逻辑可测。
 function precheck(job, ctx) {
   const blockers = [];
-  if (!ctx || ctx.managerAlive !== true) {
+  if (ctx && ctx.supervisorIncompatible) {
+    blockers.push(`Windows 宿主协议不兼容（停机前拒绝）：${ctx.supervisorIncompatible}`);
+  } else if (!ctx || ctx.managerAlive !== true) {
     blockers.push('管理器不可达或归属不明：旧实例必须继续服务，先核对手工归属');
   }
   if (!ctx || !Number.isFinite(ctx.diskFreeBytes) || !Number.isFinite(ctx.requiredBytes)

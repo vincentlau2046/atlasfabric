@@ -22,6 +22,8 @@ TTL = 86400
 RUNTIMES = {
     ("Darwin", "arm64"): "atlasfabric-runtime-darwin-arm64",
     ("Linux", "x86_64"): "atlasfabric-runtime-linux-x64",
+    ("Windows", "AMD64"): "atlasfabric-runtime-win32-x64",
+    ("Windows", "x86_64"): "atlasfabric-runtime-win32-x64",
 }
 
 
@@ -244,7 +246,7 @@ def local_report(root, running, release, *, instance_token=None):
         blockers.append("install_ownership_unknown")
     if not platform_runtime:
         blockers.append("unsupported_platform")
-    if not shutil.which("node") or not shutil.which("npm"):
+    if not shutil.which("node") or not (shutil.which("npm") or shutil.which("npm.cmd")):
         blockers.append("node_or_npm_unavailable")
     try:
         launcher = json.loads((root / "launcher.json").read_text(encoding="utf-8"))

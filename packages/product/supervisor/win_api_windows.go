@@ -47,7 +47,7 @@ var (
 	procReadFile              = modKernel32.NewProc("ReadFile")
 	procWriteFile             = modKernel32.NewProc("WriteFile")
 	procGetOverlappedResult   = modKernel32.NewProc("GetOverlappedResult")
-	procCancelIo              = modKernel32.NewProc("CancelIo")
+	procCancelIoEx            = modKernel32.NewProc("CancelIoEx")
 	procLocalFree             = modKernel32.NewProc("LocalFree")
 	procCloseHandle           = modKernel32.NewProc("CloseHandle")
 
@@ -90,6 +90,7 @@ const (
 	winWaitObject0   = 0x00000000
 	winWaitAbandoned = 0x00000080
 	winWaitTimeout   = 0x00000102
+	winWaitInfinite  = 0xFFFFFFFF
 
 	winCreateSuspended   = 0x00000004
 	winCreateNoWindow    = 0x08000000
@@ -655,7 +656,9 @@ func overlappedReadExact(hPipe uintptr, count int, timeout time.Duration, stopEv
 						return nil, fmt.Errorf("pipe_read_err: %w", e2)
 					}
 				} else {
-					procCancelIo.Call(hPipe)
+					procCancelIoEx.Call(hPipe, uintptr(unsafe.Pointer(&ov)))
+					var cancelled uint32
+					procGetOverlappedResult.Call(hPipe, uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&cancelled)), 1)
 					if stopEv != 0 && w == winWaitObject0+1 {
 						return nil, errors.New("server_stopping")
 					}
@@ -720,7 +723,9 @@ func overlappedWriteAll(hPipe uintptr, data []byte, timeout time.Duration, stopE
 						return fmt.Errorf("pipe_write_err: %w", e2)
 					}
 				} else {
-					procCancelIo.Call(hPipe)
+					procCancelIoEx.Call(hPipe, uintptr(unsafe.Pointer(&ov)))
+					var cancelled uint32
+					procGetOverlappedResult.Call(hPipe, uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&cancelled)), 1)
 					return errors.New("pipe_timeout")
 				}
 			} else {
@@ -848,17 +853,16 @@ func (s *WinPipeServer) serveLoop() {
 				connected = true
 			} else if errno == winErrIOPending {
 				handles := [2]uintptr{connEv, s.stopEv}
-				w, _, _ := procWaitForMultipleObjs.Call(2, uintptr(unsafe.Pointer(&handles[0])), 0, 500)
+				w, _, _ := procWaitForMultipleObjs.Call(2, uintptr(unsafe.Pointer(&handles[0])), 0, winWaitInfinite)
 				if w == winWaitObject0 {
 					var dummy uint32
-					r2, _, _ := procGetOverlappedResult.Call(s.hPipe, uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&dummy)), 0)
+					r2, _, _ := procGetOverlappedResult.Call(s.hPipe, uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&dummy)), 1)
 					connected = r2 != 0
-				} else if w == winWaitObject0+1 {
-					procCancelIo.Call(s.hPipe)
-					return
 				} else {
-					procCancelIo.Call(s.hPipe)
-					continue
+					procCancelIoEx.Call(s.hPipe, uintptr(unsafe.Pointer(&ov)))
+					var dummy uint32
+					procGetOverlappedResult.Call(s.hPipe, uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&dummy)), 1)
+					return
 				}
 			} else {
 				time.Sleep(50 * time.Millisecond)
@@ -956,16 +960,31 @@ func DialWinPipe(pipeName string, timeout time.Duration) (uintptr, error) {
 }
 
 func PipeRoundTripRaw(pipeName string, timeout time.Duration, buildReq func(greeting []byte) ([]byte, uint32, error)) ([]byte, error) {
-	h, err := DialWinPipe(pipeName, timeout)
-	if err != nil {
-		return nil, err
+	deadline := time.Now().Add(timeout)
+	var h uintptr
+	var hdr []byte
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return nil, errors.New("pipe_timeout")
+		}
+		h, err = DialWinPipe(pipeName, rem)
+		if err != nil {
+			return nil, err
+		}
+		hdr, err = overlappedReadExact(h, 4, time.Until(deadline), 0)
+		if err == nil {
+			break
+		}
+		procCloseHandle.Call(h)
+		if !errors.Is(err, io.EOF) || attempt == 2 {
+			return nil, err
+		}
+		time.Sleep(30 * time.Millisecond)
 	}
 	defer procCloseHandle.Call(h)
 
-	hdr, err := overlappedReadExact(h, 4, timeout, 0)
-	if err != nil {
-		return nil, err
-	}
 	gLen := binary.BigEndian.Uint32(hdr)
 	if gLen == 0 || gLen > MaxPipeFrameBytes {
 		return nil, fmt.Errorf("bad_greeting_len:%d", gLen)

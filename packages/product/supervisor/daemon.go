@@ -298,10 +298,61 @@ func (d *SupervisorDaemon) handleAction(req PipeRequest) (map[string]any, string
 
 	case "enter_maintenance":
 		jobID, _ := req.Params["job_id"].(string)
+		drainChild, _ := req.Params["drain_child"].(bool)
 		if err := d.sm.EnterMaintenance(jobID); err != nil {
 			return d.buildStatusPayload(), "maintenance_rejected", err.Error()
 		}
-		d.logger.Log("info", "enter_maintenance", jobID, StateMaintenance, d.sm.Snapshot().LaunchGeneration, 0, "")
+		if drainChild {
+			drainBudget := d.cfg.StopDrain
+			if v, ok := req.Params["drain_timeout_ms"].(float64); ok && v >= 500 {
+				drainBudget = time.Duration(v) * time.Millisecond
+			}
+			if err := d.stopChildPreservingState(drainBudget); err != nil {
+				return d.buildStatusPayload(), "maintenance_drain_failed", err.Error()
+			}
+		}
+		d.logger.Log("info", "enter_maintenance", jobID, StateMaintenance, d.sm.Snapshot().LaunchGeneration, 0, fmt.Sprintf("drain_child=%v", drainChild))
+		return d.buildStatusPayload(), "", ""
+
+	case "switch_generation":
+		jobID, _ := req.Params["job_id"].(string)
+		genID, _ := req.Params["generation_id"].(string)
+		var targetAct *ActiveGeneration
+		var err error
+		if genID != "" {
+			targetAct, err = ResolveGenerationByID(d.root, genID)
+		} else {
+			targetAct, err = ResolveActiveGeneration(d.root)
+		}
+		if err != nil {
+			return d.buildStatusPayload(), "generation_invalid", err.Error()
+		}
+		snap := d.sm.Snapshot()
+		if snap.State != StateMaintenance || snap.MaintenanceJobID != jobID {
+			return d.buildStatusPayload(), "maintenance_required", fmt.Sprintf("switch_generation 仅允许已授权维护任务（state=%s）", snap.State)
+		}
+		// 若已有同代健康子进程在跑，幂等复用，不重复拉起（AC-35c）
+		d.mu.Lock()
+		curChild := d.child
+		d.mu.Unlock()
+		if curChild != nil && snap.ActiveGenerationID == targetAct.ID && ProbeLocalHealthz(snap.Port, 2*time.Second) == nil {
+			return d.buildStatusPayload(), "", ""
+		}
+		if err := d.stopChildPreservingState(d.cfg.StopDrain); err != nil {
+			return d.buildStatusPayload(), "switch_stop_old_failed", err.Error()
+		}
+		gen, err := d.sm.SwitchGeneration(jobID, targetAct.ID)
+		if err != nil {
+			return d.buildStatusPayload(), "switch_state_rejected", err.Error()
+		}
+		port := d.sm.Snapshot().Port
+		if v, ok := req.Params["port"].(float64); ok && int(v) > 0 {
+			port = int(v)
+		}
+		if err := d.launchChildForGeneration(gen, port, targetAct); err != nil {
+			return d.buildStatusPayload(), "switch_launch_failed", err.Error()
+		}
+		d.logger.Log("info", "switch_generation", jobID, StateMaintenance, gen, d.sm.Snapshot().ChildPID, "gen_id="+targetAct.ID)
 		return d.buildStatusPayload(), "", ""
 
 	case "exit_maintenance":
@@ -311,11 +362,20 @@ func (d *SupervisorDaemon) handleAction(req PipeRequest) (map[string]any, string
 		if act, err := ResolveActiveGeneration(d.root); err == nil {
 			genID = act.ID
 		}
-		shouldStart, gen, err := d.sm.ExitMaintenance(jobID, genID, enterRecovery)
+		d.mu.Lock()
+		hasChild := d.child != nil
+		d.mu.Unlock()
+		snapBefore := d.sm.Snapshot()
+		childAliveOnGen := hasChild && (genID == "" || snapBefore.ActiveGenerationID == genID)
+		shouldStart, shouldStopChild, gen, err := d.sm.ExitMaintenanceWithChild(jobID, genID, enterRecovery, childAliveOnGen)
 		if err != nil {
 			return d.buildStatusPayload(), "maintenance_exit_rejected", err.Error()
 		}
-		d.logger.Log("info", "exit_maintenance", jobID, d.sm.Snapshot().State, gen, 0, "")
+		if shouldStopChild || (enterRecovery && hasChild) {
+			_ = d.stopChildPreservingState(d.cfg.StopDrain)
+			_ = d.sm.MarkStopped()
+		}
+		d.logger.Log("info", "exit_maintenance", jobID, d.sm.Snapshot().State, gen, 0, fmt.Sprintf("start=%v stop=%v recovery=%v", shouldStart, shouldStopChild, enterRecovery))
 		if shouldStart {
 			if err := d.launchChildAndWait(gen, d.sm.Snapshot().Port); err != nil {
 				return d.buildStatusPayload(), "start_after_maintenance_failed", err.Error()
@@ -423,6 +483,10 @@ func (d *SupervisorDaemon) launchChildAndWait(gen int, port int) error {
 		_, _, _ = d.sm.OnChildExit(2, "runtime_not_ready", err.Error())
 		return err
 	}
+	return d.launchChildForGeneration(gen, port, act)
+}
+
+func (d *SupervisorDaemon) launchChildForGeneration(gen int, port int, act *ActiveGeneration) error {
 	args := []string{
 		"-m", "atlasfabric_gateway",
 		"--root", d.root,
@@ -452,7 +516,7 @@ func (d *SupervisorDaemon) launchChildAndWait(gen int, port int) error {
 	d.childDone = doneCh
 	d.childGen = gen
 	d.mu.Unlock()
-	d.logger.Log("info", "child_spawned", "starting", StateStarting, gen, child.PID, "gen_id="+act.ID)
+	d.logger.Log("info", "child_spawned", "starting", d.sm.Snapshot().State, gen, child.PID, "gen_id="+act.ID)
 
 	// 单一属主 goroutine 等待子进程退出并关闭句柄（杜绝并发 CloseHandle 竞态）
 	go func(c *ManagedChild, done chan struct{}, launchGen int) {
@@ -480,7 +544,7 @@ func (d *SupervisorDaemon) launchChildAndWait(gen int, port int) error {
 				if int(pPID) == child.PID && pCT == child.CreationTime {
 					_ = d.sm.OnChildHealthy(child.PID, child.CreationTime, pInst, pVer, act.ID)
 					d.writeManagedLauncherJSON(child, port, pInst, act.ID, pVer)
-					d.logger.Log("info", "child_healthy", "running", StateRunning, gen, child.PID, "ver="+pVer)
+					d.logger.Log("info", "child_healthy", d.sm.Snapshot().State, d.sm.Snapshot().State, gen, child.PID, "ver="+pVer)
 					return nil
 				}
 			}
@@ -500,6 +564,45 @@ func (d *SupervisorDaemon) launchChildAndWait(gen int, port int) error {
 	case <-time.After(5 * time.Second):
 	}
 	return fmt.Errorf("gateway_start_timeout_%ds", int(d.cfg.StartGrace.Seconds()))
+}
+
+// stopChildPreservingState cleanly drains and stops the current gateway child WITHOUT altering Desired or leaving StateMaintenance.
+func (d *SupervisorDaemon) stopChildPreservingState(drainBudget time.Duration) error {
+	if drainBudget <= 0 {
+		drainBudget = d.cfg.StopDrain
+	}
+	d.mu.Lock()
+	c := d.child
+	doneCh := d.childDone
+	d.mu.Unlock()
+	if c == nil || doneCh == nil {
+		return nil
+	}
+	_, _ = CallGatewayPipe(d.root, "drain", map[string]any{"wait_ms": 2000}, 4*time.Second)
+	_, _ = CallGatewayPipe(d.root, "shutdown", map[string]any{"drain_timeout_s": drainBudget.Seconds()}, 5*time.Second)
+	select {
+	case <-doneCh:
+	case <-time.After(drainBudget):
+		if err := TerminateVerified(c.PID, ProcessInfo{
+			PID:          c.PID,
+			CreationTime: c.CreationTime,
+			SID:          c.SID,
+			ExePath:      c.ExePath,
+		}); err != nil {
+			return err
+		}
+		select {
+		case <-doneCh:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	port := d.sm.Snapshot().Port
+	portDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(portDeadline) && PortListening(port) {
+		time.Sleep(150 * time.Millisecond)
+	}
+	_ = os.Remove(filepath.Join(d.root, "launcher.json"))
+	return nil
 }
 
 func (d *SupervisorDaemon) writeManagedLauncherJSON(c *ManagedChild, port int, instID, genID, ver string) {

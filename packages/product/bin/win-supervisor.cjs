@@ -50,7 +50,12 @@ function resolveAvailableSupervisorBin({ binDir, root }) {
   return null;
 }
 
-/** 将包内 af-supervisor.exe 部署到独立于 npm prefix 的 <root>/supervisor/；运行中绝不强行覆盖。 */
+function parsePatchVer(v) {
+  const m = typeof v === 'string' && /^0\.1\.(\d+)$/.exec(v.trim());
+  return m ? Number(m[1]) : -1;
+}
+
+/** 将包内 af-supervisor.exe 部署到独立于 npm prefix 的 <root>/supervisor/；运行中绝不强行覆盖，且绝不用旧版降级新版宿主。 */
 function ensureSupervisorBinary({ binDir, root, winCtx = null }) {
   const srcBin = packagedSupervisorBin(binDir);
   const srcMan = packagedSupervisorManifest(binDir);
@@ -74,6 +79,12 @@ function ensureSupervisorBinary({ binDir, root, winCtx = null }) {
     const probe = callSupervisorCtl({ binPath: dstBin, root, action: 'handshake', timeoutMs: 1500 });
     if (probe.ok) {
       return { binPath: dstBin, staged: false, sha256: dstSha, keptRunningShell: true };
+    }
+    // 即使停机态，也绝不用旧版包降级已离线升级的新版宿主
+    const dstPatch = parsePatchVer(readJson(dstMan)?.supervisor_version);
+    const srcPatch = parsePatchVer(readJson(srcMan)?.supervisor_version);
+    if (dstPatch > srcPatch && srcPatch >= 0) {
+      return { binPath: dstBin, staged: false, sha256: dstSha, keptNewerShell: true };
     }
   }
 

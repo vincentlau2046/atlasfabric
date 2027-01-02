@@ -28,15 +28,23 @@ function loadJob(jobsDir, jobId) {
   return JSON.parse(fs.readFileSync(jobPath(jobsDir, jobId), 'utf8'));
 }
 
+function lockHolderAlive(stale) {
+  if (!stale || !Number.isInteger(stale.pid) || stale.pid <= 0) return false;
+  if (process.platform === 'win32') {
+    if (stale.pid === process.pid) return true;
+    // Windows 禁止用 process.kill(pid, 0) 探活；以受限老化窗防死主锁卡死
+    if (Number.isFinite(stale.at) && (Date.now() - stale.at) > 120000) return false;
+    return true;
+  }
+  try { process.kill(stale.pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
 // 注册表互斥锁（安全复审：check-then-act 竞态收口）——同计划不同键的
 // 并发申请必须恰产出一份在册任务。O_EXCL 独占 + 死主锁接管（与任务锁
 // 同语义：持锁进程死亡后续办不被陈旧锁卡死）。
 function acquireRegistryLock(jobsDir, ttlMs = 60000) {
   fs.mkdirSync(jobsDir, { recursive: true });
   const file = path.join(jobsDir, '.upgrade-registry.lock');
-  const pidAlive = (pid) => {
-    try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
-  };
   const deadline = Date.now() + ttlMs;
   for (;;) {
     let fd;
@@ -47,7 +55,7 @@ function acquireRegistryLock(jobsDir, ttlMs = 60000) {
       let stole = false;
       try {
         const stale = JSON.parse(fs.readFileSync(file, 'utf8'));
-        if (!pidAlive(stale.pid)) {
+        if (!lockHolderAlive(stale)) {
           // rename 原子接管：并发接管者恰一成功（rename 对源文件原子独占），
           // 不存在按陈旧读 unlink 掉新一代活主锁的窗口
           try {
@@ -111,9 +119,6 @@ function createJob(jobsDir, plan, confirmation, idempotencyKey, observed, now = 
 
 function acquireLocks(prefix, root, owner, opts = {}) {
   const locks = [];
-  const pidAlive = (pid) => {
-    try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
-  };
   const make = (dir, name) => {
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, `.${name}.lock`);
@@ -126,7 +131,7 @@ function acquireLocks(prefix, root, owner, opts = {}) {
         // （并发接管者恰一成功）；活主锁一律拒绝（互斥面不变）。
         try {
           const stale = JSON.parse(fs.readFileSync(file, 'utf8'));
-          if (!pidAlive(stale.pid)) {
+          if (!lockHolderAlive(stale)) {
             try {
               fs.renameSync(file, `${file}.taken-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
               fd = fs.openSync(file, 'wx');

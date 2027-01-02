@@ -4,7 +4,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const path = require('node:path');
 
 const PLAN_TTL_MS = 15 * 60 * 1000;
-const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'linux-x64']);
+const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'linux-x64', 'win32-x64']);
 
 function patch(version) {
   const match = typeof version === 'string' && /^0\.1\.(0|[1-9]\d{0,8})$/.exec(version);
