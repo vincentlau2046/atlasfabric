@@ -1207,6 +1207,11 @@ def _validate_engines(engines) -> list[str]:
         task_v = spec.get("task")
         if task_v is not None and task_v not in packs_mod.CAPABILITIES:
             issues.append(f"{eid}: task must be one of {packs_mod.CAPABILITIES}")
+        pool_m = spec.get("pool_managed")
+        if pool_m is not None and not isinstance(pool_m, bool):
+            issues.append(f"{eid}: pool_managed must be a boolean")
+        elif pool_m is True and (task_v or "llm") != "llm":
+            issues.append(f"{eid}: pool_managed 仅支持 task=llm 的本地引擎（当前 task={task_v}）")
         ap = spec.get("admin_port")
         if ap is not None and (isinstance(ap, bool) or not isinstance(ap, int)
                                or not (1 <= ap <= 65535)):
@@ -1253,3 +1258,18 @@ def _validate_engines(engines) -> list[str]:
                 " with '/'（探活端点覆盖；绝对/协议相对 URL、原始空格/控制"
                 "字符、未编码非 ASCII 拒绝——探针只打引擎本机端口）")
     return issues
+
+
+def engine_pool_catalog_eligible(eid: str, spec: dict) -> bool:
+    """0.1.86：本地引擎进入模型池目录（/admin/pools/catalog）的纯配置面准入判定。
+
+    配置与可用态分离：不要求引擎已启动上线，只要显式开启 pool_managed=True、
+    task 为 llm（缺省按 llm）且单引擎配置通过 _validate_engines（具备完整可启停配置），
+    即可编排进模型池。"""
+    if not isinstance(eid, str) or not eid or not isinstance(spec, dict):
+        return False
+    if spec.get("pool_managed") is not True:
+        return False
+    if (spec.get("task") or "llm") != "llm":
+        return False
+    return len(_validate_engines({eid: spec})) == 0

@@ -24,7 +24,7 @@
 |---|---|---|---|---|
 | `/admin/pools` | GET+PUT | 读=回环绑定；写=_guard_local | GET 池域管理读（全保真 + revision + 版本代，与三域 GET 同形）；PUT 池域 CAS 全量替换（唯一池写者 R2；同一校验器，错误形状与 validate 一致） | `_handle_put_pools`（server.py） |
 | `/admin/pools/status` | GET | 回环绑定 | 全池双协议决策表（同一选择函数 R2，零副作用） | `_handle_pools_status` |
-| `/admin/pools/catalog` | GET | 回环绑定 | 候选选择源：engines 声明 + cloud 启用模型 + profiles 声明（结构面，无 base/凭据字段；S5 D4） | do_GET 内联（server.py） |
+| `/admin/pools/catalog` | GET | 回环绑定 | 候选选择源：已配置可启停且显式开启 `pool_managed=true` 的 `task=llm` 本地引擎（`engines`/`local` 双键同值，停机态同样可选入编排；0.1.86）+ cloud 启用模型 + profiles 声明（结构面，无 base/凭据字段；S5 D4） | do_GET 内联（server.py） |
 | `/admin/pools/validate` | POST | _guard_local | 只验不写（与 PUT 同一校验器、同一错误形状） | `_handle_validate_pools` |
 | `/admin/pools/dry-run` | POST | _guard_local | 真实选择函数的零副差别名（R2）；响应 `decisions[]` 可携带可选 `hint`（0.1.69 Hint 首期，见下节登记） | `_handle_pools_dry_run` |
 | `/admin/pools/servable-models` | POST | _guard_local | 管理面池可服务清单投影（与数据面发现同视图；0.1.29 F05） | `_handle_pools_servable_models` |

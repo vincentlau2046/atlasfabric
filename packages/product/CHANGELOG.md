@@ -2,6 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.86（2027-01-02）（本地推理 LLM 显式纳入模型池管理与配置/可用分离）
+
+- 本地引擎新增可选布尔字段 `pool_managed`（默认 `false`，仅 `task=llm` 可开启）；控制台「本地推理」页新增独立「纳入模型池管理」勾选与列表徽标，仅变更该开关立即生效且无需重启引擎。
+- 修复 `GET /admin/pools/catalog`（`engines`）与控制台 `PoolsCatalog`（`local`）键名失配导致本地模型无法被模型池选入的缺陷；配置与可用态严格分离，已配置可启停且 `pool_managed=true` 的本地 LLM 引擎在停机态即可选入模型池编排（未启动时路由判 `local_not_ready` 并按策略回退，启动就绪后自动接流）。
+- 显式设 `pool_managed=false` 时运行时以 `local_not_pool_managed` 排除而不破坏既有池配置；选择器空态与池编辑混排提示同步补齐。
+
 ## 0.1.85（2027-01-02）（Phase 7 WIN5：Windows 原子自升级、断电恢复、单次回退与干净卸载）
 
 - Go Supervisor 开放 `generation_switch=true` 与维护态受控 `switch_generation` 动作，支持 `enter_maintenance(drain_child)`、维护期 `stop` 在提交收尾后生效及失败锁定 `recovery_required`；CLI 新增 `atlasfabric supervisor shutdown`（只读 `status` 不唤醒宿主）。

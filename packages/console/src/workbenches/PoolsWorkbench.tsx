@@ -848,6 +848,8 @@ const ROUTE_REASON_LABELS: Record<string, string> = {
   ok: "就绪",
   cooldown: "冷却中",
   local_not_ready: "本地未就绪",
+  local_not_pool_managed: "未纳入模型池管理",
+  task_mismatch: "任务类型不匹配",
   cloud_model_missing: "云模型缺失",
   profile_model_missing: "档案模型缺失",
   location_not_allowed: "位置不允许",

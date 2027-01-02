@@ -89,7 +89,7 @@ export function LocalWorkbench() {
   const [draft, setDraft] = useState<{
     engineId: string; revision: number;
     port: string; ctx: string; batch: string; idle: string;
-    gpuRole: string; anthropicNative: boolean; argvJson: string; envJson: string;
+    gpuRole: string; anthropicNative: boolean; poolManaged: boolean; argvJson: string; envJson: string;
   } | null>(null);
   const [saveNote, setSaveNote] = useState<string | null>(null);
   const [restartNote, setRestartNote] = useState<string | null>(null);
@@ -143,7 +143,7 @@ export function LocalWorkbench() {
 
   const loadDraft = () => {
     if (!spec || !activeId || !configQ.data) return;
-    setDraft({
+    const nextDraft = {
       engineId: activeId,
       revision: configQ.data.revision,   // S7h-2：草稿创建时锚定基版本
       port: String(spec.port ?? ""),
@@ -152,22 +152,14 @@ export function LocalWorkbench() {
       idle: spec.idle_timeout_s != null ? String(spec.idle_timeout_s) : "",
       gpuRole: spec.gpu_role ?? "none",
       anthropicNative: spec.anthropic_native === true,
+      poolManaged: spec.pool_managed === true,
       // S7h-3：argv/env 结构化真值 JSON 形态（join/split 往返破坏含空白/
       // 换行的元素）；保存时 parse 校验，非法 JSON 阻断保存。
       argvJson: JSON.stringify(spec.launch?.argv ?? [], null, 2),
       envJson: JSON.stringify(spec.launch?.env ?? {}, null, 2),
-    });
-    draftSnapshotRef.current = JSON.stringify({
-      engineId: activeId, revision: configQ.data.revision,
-      port: String(spec.port ?? ""),
-      ctx: spec.params?.ctx_size != null ? String(spec.params.ctx_size) : "",
-      batch: spec.params?.batch_size != null ? String(spec.params.batch_size) : "",
-      idle: spec.idle_timeout_s != null ? String(spec.idle_timeout_s) : "",
-      gpuRole: spec.gpu_role ?? "none",
-      anthropicNative: spec.anthropic_native === true,
-      argvJson: JSON.stringify(spec.launch?.argv ?? [], null, 2),
-      envJson: JSON.stringify(spec.launch?.env ?? {}, null, 2),
-    });
+    };
+    setDraft(nextDraft);
+    draftSnapshotRef.current = JSON.stringify(nextDraft);
     setConflict(null);
     setShowConflictDiff(false);
   };
@@ -234,9 +226,26 @@ export function LocalWorkbench() {
     if (draft.idle.trim()) target.idle_timeout_s = Number(draft.idle);
     else delete target.idle_timeout_s;
     target.anthropic_native = draft.anthropicNative;
+    const isLlmTask = !target.task || target.task === "llm";
+    if (isLlmTask) {
+      if (draft.poolManaged) target.pool_managed = true;
+      else if ("pool_managed" in target) target.pool_managed = false;
+    } else {
+      delete target.pool_managed;
+    }
     if (target.type !== "docker") target.launch = { ...target.launch, argv };
     if (Object.keys(env).length) target.launch = { ...target.launch, env };
     else if (target.launch) delete target.launch.env;
+    const prevDraft = draftSnapshotRef.current
+      ? JSON.parse(draftSnapshotRef.current) as typeof draft
+      : null;
+    const stripPoolManaged = (d: typeof draft) => {
+      const { poolManaged: _pm, ...rest } = d;
+      return JSON.stringify(rest);
+    };
+    const onlyPoolManagedChanged = prevDraft != null
+      && stripPoolManaged(prevDraft) === stripPoolManaged(draft)
+      && prevDraft.poolManaged !== draft.poolManaged;
     // W3（P3+A2 修订）：同步注册表锁在**全部校验通过后**才获取，acquire 后
     // 所有路径进单一 try/finally（校验失败提前 return 不再绕开 release 死锁）。
     if (!guard.acquire(saveKey)) return;   // acquire 后所有路径经下方 finally 释放
@@ -283,14 +292,20 @@ export function LocalWorkbench() {
       setConflict(null);
       setShowConflictDiff(false);
       draftSnapshotRef.current = JSON.stringify(draft);   // 保存成功清脏
-      setSaveNote("已保存（声明≠运行值——运行中实例需重启生效）。");
-      const flags = { ...readRestartFlags() };
-      if (running) flags[activeId] = true;
-      else delete flags[activeId];
-      writeRestartFlags(flags);
-      setRestartFlags(flags);
+      if (onlyPoolManagedChanged) {
+        setSaveNote("已保存（模型池纳入状态立即生效，无需重启引擎）。");
+      } else {
+        setSaveNote("已保存（声明≠运行值——运行中实例需重启生效）。");
+        const flags = { ...readRestartFlags() };
+        if (running) flags[activeId] = true;
+        else delete flags[activeId];
+        writeRestartFlags(flags);
+        setRestartFlags(flags);
+      }
       await qc.invalidateQueries({ queryKey: ["af-engines-config"] });
       await qc.invalidateQueries({ queryKey: ["af-engines-runtime"] });
+      await qc.invalidateQueries({ queryKey: ["af-pools-catalog"] });
+      await qc.invalidateQueries({ queryKey: ["af-pools-status"] });
     } finally {
       guard.release(saveKey);
     }
@@ -450,6 +465,7 @@ export function LocalWorkbench() {
                       </span>
                       <span className="wb-badges" data-testid={`engine-health-${id}`}>
                         <HealthBadge runtime={runtimeQ.isError ? undefined : r} />
+                        {s.pool_managed === true && <Badge tone="info">已入模型池</Badge>}
                         {r?.ownership === "foreign" && !runtimeQ.isError && <Badge tone="info">外部托管</Badge>}
                         {r?.ownership === "owned" && !runtimeQ.isError && <Badge tone="info">AtlasFabric 管理</Badge>}
                       </span>
@@ -569,6 +585,18 @@ export function LocalWorkbench() {
                         onChange={(e) => setDraft((d) => d ? { ...d, anthropicNative: e.target.checked } : d)} />
                       anthropic_native（/v1/messages verbatim 直通）
                     </label>
+                    <label className="af-conn__check af-conn__row">
+                      <input type="checkbox" data-testid="param-pool-managed"
+                        disabled={spec.task != null && spec.task !== "llm"}
+                        checked={spec.task != null && spec.task !== "llm" ? false : (draft?.poolManaged ?? false)}
+                        onChange={(e) => setDraft((d) => d ? { ...d, poolManaged: e.target.checked } : d)} />
+                      纳入模型池管理（供多 Coding Agent 编排；配置完成即可选入，无需预先启动）
+                    </label>
+                    {spec.task != null && spec.task !== "llm" && (
+                      <p className="af-sb__hint af-product__muted" data-testid="param-pool-managed-note">
+                        仅 task=llm 引擎可纳入模型池管理（当前任务类型：{spec.task}）。
+                      </p>
+                    )}
                     <p className="af-sb__hint af-product__muted">
                       模型库（只读）：{(spec.models ?? []).join("、") || "—"}
                       {spec.type === "docker" && spec.image ? ` · 镜像 ${spec.image}` : ""}

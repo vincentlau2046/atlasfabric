@@ -3,9 +3,11 @@
 // revision_conflict{current_revision} / 400 invalid_config{issues} / 其他。
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  catalogKeysOf,
   dryRunPool,
   fetchPoolsCatalog,
   fetchPoolsView,
+  localCatalogEntries,
   updatePools,
   HINT_CLICKABLE_ACTIONS,
   parseDryRunHint,
@@ -78,13 +80,17 @@ describe("pools api client", () => {
     expect(data.chosen).toEqual({ id: "c1" });
   });
 
-  it("fetchPoolsCatalog 透传 /admin/pools/catalog", async () => {
+  it("fetchPoolsCatalog 透传 /admin/pools/catalog 并兼容 engines / local 双键", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({
-      local: [{ id: "e1", models: ["m1"] }],
+      engines: [{ id: "atlasinfer-muse", models: ["muse-glimmer-1.5-30b-nvfp4"], pool_managed: true, task: "llm" }],
       cloud: [{ name: "prov", enabled: true, models: ["c1"], model_spec_ids: [] }],
     })));
     const cat = await fetchPoolsCatalog();
-    expect(cat?.local[0].id).toBe("e1");
+    expect(localCatalogEntries(cat)[0].id).toBe("atlasinfer-muse");
+    expect(catalogKeysOf(cat)).toEqual([
+      "local:atlasinfer-muse/muse-glimmer-1.5-30b-nvfp4",
+      "cloud:prov/c1",
+    ]);
     expect(cat?.cloud[0].name).toBe("prov");
   });
 });

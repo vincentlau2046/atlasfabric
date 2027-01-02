@@ -246,6 +246,13 @@ export function PoolEditorPanel(props: {
           {pickerOpen ? "收起选择器" : "添加模型"}
         </button>
       </div>
+      {!def.allow_cross_location
+        && def.candidates.some((c) => c.enabled !== false && c.kind === "local")
+        && def.candidates.some((c) => c.enabled !== false && c.kind !== "local") && (
+        <p className="af-sb__hint af-product__muted" data-testid={`${prefix}-cross-hint`}>
+          提示：当前池同时包含本地与远端候选但未开启「跨来源回退」；本地模型停机时不会自动回退到云端，如需停机自动兜底请勾选上方「跨来源回退」或改用「本地优先」预设。
+        </p>
+      )}
       {pickerOpen && (
         <CandidatePicker
           catalog={props.catalog}

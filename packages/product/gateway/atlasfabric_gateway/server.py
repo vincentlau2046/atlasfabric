@@ -56,6 +56,7 @@ from .engine_handlers import (  # Q12 T1 第 3 步：引擎/能力包域搬移
     EngineHandlersMixin,
     _packs_status_record,
     _validate_engines,
+    engine_pool_catalog_eligible,
 )
 from .security_handlers import (  # Q12 T1 第 2 步：鉴权/密钥/导入域搬移
     SecurityHandlersMixin,
@@ -1147,15 +1148,20 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                 self._json(200, {**meta, "revision": view["revision"],
                                  "pools": view["pools"]},
                            headers={"Cache-Control": "no-store"})
-            elif path == "/admin/pools/catalog":                # 块4 R8 候选选择源：engines 声明 + cloud 启用模型（结构面，
-                # 无 base/凭据字段；就绪标注随 T3 runtime_view 收口）；
+            elif path == "/admin/pools/catalog":
+                # 块4 R8 候选选择源 + 0.1.86 本地引擎显式纳入模型池管理（pool_managed=True
+                # 且 task=llm 且可启停配置有效；配置与运行态分离，停机态同样可选入编排；
+                # engines 与 local 双键同值兼容既有接口与控制台）；
                 # S5 D4（#92 §2.2.2）：profiles 声明进候选源（结构面同则）
                 engines = config.read_engines(root)["engines"]
                 eng = sorted(
                     ({"id": eid,
                       "models": sorted(m for m in (spec.get("models") or [])
-                                       if isinstance(m, str))}
-                     for eid, spec in engines.items() if isinstance(spec, dict)),
+                                       if isinstance(m, str)),
+                      "pool_managed": True,
+                      "task": spec.get("task") or "llm"}
+                     for eid, spec in engines.items()
+                     if engine_pool_catalog_eligible(eid, spec)),
                     key=lambda e: e["id"])
                 providers = cloud_mod.read_cloud(root)["providers"]
                 cld = sorted(
@@ -1175,7 +1181,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                                        if isinstance(m, str) and m)}
                      for pid, spec in profiles.items() if isinstance(spec, dict)),
                     key=lambda p: p["id"])
-                self._json(200, {"engines": eng, "cloud": cld, "profiles": prf})
+                self._json(200, {"engines": eng, "local": eng, "cloud": cld, "profiles": prf})
             elif path == "/admin/deploy/options":
                 # P4 向导（W2）：available 由 engines.json 声明派生；探测有界
                 self._json(200, deploy_wizard_mod.deploy_options(
