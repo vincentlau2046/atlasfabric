@@ -2,6 +2,11 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.87（2027-01-02）（Ubuntu/Linux 原生托盘助手 GLib/DBus 崩溃修复与 GNOME 实机对齐）
+
+- 修复 Linux `af-tray-helper` 在 Ubuntu GNOME（`ubuntu-appindicators`）下因 `GVariantBuilder` 误传 `g_variant_builder_end` 导致 `GetLayout`/`GetGroupProperties` 触发 `GLib-ERROR` 立即崩溃的问题，同步修正 `GetLayout` 返回签名 `(u@(ia{sv}av))`、菜单子项 `label` 填充、`Event` 四参 `(i&svu)` 解包、`EventGroup` 与 `menu_vtable` 属性 getter。
+- 内嵌 22×22 ARGB32 三态 `IconPixmap` 与 `ToolTip`/`Activate`，新增 `StatusNotifierWatcher` 重启自动重注册；于 `vince-pc` 确定性重编（SHA-256 `7e8a860a…aaf2`）并更新白名单，GNOME 桌面实机验证零 GLib 警告、零崩溃、菜单展示与点击事件全通；Linux 剪贴板动作增加 `wl-copy`/`xclip`/`xsel` 回退。
+
 ## 0.1.86（2027-01-02）（本地推理 LLM 显式纳入模型池管理与配置/可用分离）
 
 - 本地引擎新增可选布尔字段 `pool_managed`（默认 `false`，仅 `task=llm` 可开启）；控制台「本地推理」页新增独立「纳入模型池管理」勾选与列表徽标，仅变更该开关立即生效且无需重启引擎。

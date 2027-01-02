@@ -92,14 +92,16 @@ static char *parse_string(const char **pp) {
             case 't': g_string_append_c(gs, '\t'); break;
             case 'r': g_string_append_c(gs, '\r'); break;
             case 'b': case 'f': break;
-            case 'u': { /* \uXXXX：仅 ASCII 透传（菜单文案为 CJK UTF-8 直排） */
+            case 'u': { /* \uXXXX：完整 BMP UTF-8 解码 */
                 if (g_ascii_isxdigit(p[1]) && g_ascii_isxdigit(p[2]) &&
                     g_ascii_isxdigit(p[3]) && g_ascii_isxdigit(p[4])) {
-                    int cp = (g_ascii_xdigit_value(p[1]) << 12) |
+                    gunichar cp = (gunichar)(
+                             (g_ascii_xdigit_value(p[1]) << 12) |
                              (g_ascii_xdigit_value(p[2]) << 8) |
                              (g_ascii_xdigit_value(p[3]) << 4) |
-                              g_ascii_xdigit_value(p[4]);
-                    if (cp < 0x80 && cp > 0) g_string_append_c(gs, (char)cp);
+                              g_ascii_xdigit_value(p[4]));
+                    if (cp > 0 && g_unichar_validate(cp))
+                        g_string_append_unichar(gs, cp);
                     p += 4;
                 } else { g_string_free(gs, TRUE); return NULL; }
                 break;
@@ -213,17 +215,60 @@ static struct {
     char state[16];        /* running/degraded/stopped */
     MenuItem *items;
     guint n_items;
-    guint revision;        /* dbusmenu 布局版本（每次菜单重建 +1） */
-} tray = { "stopped", NULL, 0, 0 };
+    guint revision;        /* dbusmenu 布局版本（>=1，每次菜单重建 +1） */
+} tray = { "stopped", NULL, 0, 1 };
 
 static GDBusConnection *bus = NULL;
 static GMainLoop *loop = NULL;
+static gboolean bus_name_owned = FALSE;
 
-static const char *icon_for_state(const char *state) {
-    /* v1 用主题标准件（免图标打包即可见）；产品图标包=打包位后续项 */
-    if (!strcmp(state, "running"))  return "emblem-default";
-    if (!strcmp(state, "degraded")) return "dialog-warning";
-    return "dialog-error";
+static const char *tooltip_for_state(const char *state) {
+    if (!strcmp(state, "running"))  return "AtlasFabric · 运行正常";
+    if (!strcmp(state, "degraded")) return "AtlasFabric · 部分降级";
+    return "AtlasFabric · 未运行";
+}
+
+/* 22x22 ARGB32（网络字节序：A,R,G,B）状态圆标，深浅色顶栏均清晰可辨、零外部主题依赖 */
+static GVariant *build_icon_pixmap(const char *state) {
+    const gint32 W = 22, H = 22;
+    guchar fill_r = 0xEF, fill_g = 0x44, fill_b = 0x44; /* stopped: red */
+    if (!strcmp(state, "running")) {
+        fill_r = 0x22; fill_g = 0xC5; fill_b = 0x5E;    /* running: green */
+    } else if (!strcmp(state, "degraded")) {
+        fill_r = 0xF5; fill_g = 0x9E; fill_b = 0x0B;    /* degraded: amber */
+    }
+    guchar pixels[22 * 22 * 4];
+    memset(pixels, 0, sizeof(pixels));
+    const double cx = 10.5, cy = 10.5;
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            double dx = (double)x - cx;
+            double dy = (double)y - cy;
+            double d2 = dx * dx + dy * dy;
+            guchar a = 0, r = 0, g = 0, b = 0;
+            if (d2 <= 64.0) {           /* r <= 8.0: 实心状态色 */
+                a = 0xFF; r = fill_r; g = fill_g; b = fill_b;
+            } else if (d2 <= 90.25) {   /* 8.0 < r <= 9.5: 白色外环 */
+                a = 0xF0; r = 0xFF; g = 0xFF; b = 0xFF;
+            }
+            /* 内嵌简洁菱形白点（Atlas 标识） */
+            double md = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+            if (md <= 3.2) {
+                a = 0xFF; r = 0xFF; g = 0xFF; b = 0xFF;
+            }
+            int idx = (y * W + x) * 4;
+            pixels[idx + 0] = a;
+            pixels[idx + 1] = r;
+            pixels[idx + 2] = g;
+            pixels[idx + 3] = b;
+        }
+    }
+    GVariant *bytes = g_variant_new_fixed_array(
+        G_VARIANT_TYPE_BYTE, pixels, sizeof(pixels), 1);
+    GVariantBuilder arr;
+    g_variant_builder_init(&arr, G_VARIANT_TYPE("a(iiay)"));
+    g_variant_builder_add(&arr, "(ii@ay)", W, H, bytes);
+    return g_variant_builder_end(&arr);
 }
 
 /* ---------------- 事件输出（helper → Python stdout） ---------------- */
@@ -231,7 +276,7 @@ static const char *icon_for_state(const char *state) {
 static void emit_event(const char *action) {
     /* 动作闭合集由 Python 侧 decode_event_line 把关；此处仅回传 */
     gchar *line = g_strdup_printf(
-        "{\"v\":1,\"type\":\"event\",\"action\": \"%s\"}\n", action);
+        "{\"v\":1,\"type\":\"event\",\"action\":\"%s\"}\n", action);
     fputs(line, stdout);
     fflush(stdout);  /* 行即时性：菜单动作不积压 */
     g_free(line);
@@ -239,16 +284,29 @@ static void emit_event(const char *action) {
 
 /* ---------------- dbusmenu（/MenuBar, com.canonical.dbusmenu） ---------------- */
 
-static GVariant *item_props_variant(const MenuItem *it) {
-    GVariantBuilder b;
-    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
-    g_variant_builder_add(&b, "{sv}", "type",
+static const MenuItem *find_menu_item(gint64 id) {
+    for (guint i = 0; i < tray.n_items; i++) {
+        if (tray.items[i].id == id) return &tray.items[i];
+    }
+    return NULL;
+}
+
+static void fill_item_props(GVariantBuilder *props, gint64 id) {
+    if (id == 0) {
+        g_variant_builder_add(props, "{sv}", "children-display",
+                              g_variant_new_string("submenu"));
+        return;
+    }
+    const MenuItem *it = find_menu_item(id);
+    if (!it) return;
+    g_variant_builder_add(props, "{sv}", "type",
                           g_variant_new_string("standard"));
-    g_variant_builder_add(&b, "{sv}", "label",
-                          g_variant_new_take_string(g_strdup(it->label)));
-    g_variant_builder_add(&b, "{sv}", "enabled", g_variant_new_boolean(TRUE));
-    g_variant_builder_add(&b, "{sv}", "visible", g_variant_new_boolean(TRUE));
-    return g_variant_builder_end(&b);
+    g_variant_builder_add(props, "{sv}", "label",
+                          g_variant_new_string(it->label));
+    g_variant_builder_add(props, "{sv}", "enabled",
+                          g_variant_new_boolean(TRUE));
+    g_variant_builder_add(props, "{sv}", "visible",
+                          g_variant_new_boolean(TRUE));
 }
 
 /* 节点构造（递归经 av 变体箱——签名自 libdbusmenu 运行时内嵌 XML 实证：
@@ -256,9 +314,7 @@ static GVariant *item_props_variant(const MenuItem *it) {
 static GVariant *layout_node(gint64 id) {
     GVariantBuilder props, children;
     g_variant_builder_init(&props, G_VARIANT_TYPE("a{sv}"));
-    if (id == 0)
-        g_variant_builder_add(&props, "{sv}", "children-display",
-                              g_variant_new_string("submenu"));
+    fill_item_props(&props, id);
     g_variant_builder_init(&children, G_VARIANT_TYPE("av"));
     if (id == 0) {
         for (guint i = 0; i < tray.n_items; i++) {
@@ -266,16 +322,14 @@ static GVariant *layout_node(gint64 id) {
             g_variant_builder_add(&children, "v", node);
         }
     }
-    return g_variant_new("(ia{sv}av)", (gint32)id,
-                         g_variant_builder_end(&props),
-                         g_variant_builder_end(&children));
+    return g_variant_new("(ia{sv}av)", (gint32)id, &props, &children);
 }
 
 static void emit_layout_updated(void) {
     if (!bus) return;
     g_dbus_connection_emit_signal(
         bus, NULL, "/MenuBar", "com.canonical.dbusmenu", "LayoutUpdated",
-        g_variant_new("(ui)", tray.revision, 0), NULL);
+        g_variant_new("(ui)", tray.revision, (gint32)0), NULL);
 }
 
 static void handle_dbusmenu_method(GDBusConnection *conn, const gchar *sender,
@@ -289,41 +343,31 @@ static void handle_dbusmenu_method(GDBusConnection *conn, const gchar *sender,
     (void)user_data;
     if (!strcmp(method_name, "GetLayout")) {
         /* parentId 取首参；recursionDepth/propertyNames 忽略（扁平菜单）。
-         * 返回 (u revision, v layout)；layout 节点=(ia{sv}av)——children
-         * 经 av 变体箱递归（GVariant 无递归类型的标准解法）。 */
+         * 返回 (u revision, (ia{sv}av) layout)——与 menu_xml 签名逐字节一致。 */
         GVariant *pv = g_variant_get_child_value(parameters, 0);
         gint32 parent = g_variant_get_int32(pv);
         g_variant_unref(pv);
         GVariant *layout = layout_node(parent);
         g_dbus_method_invocation_return_value(
-            invocation, g_variant_new("(uv)", tray.revision, layout));
+            invocation, g_variant_new("(u@(ia{sv}av))", tray.revision, layout));
     } else if (!strcmp(method_name, "GetGroupProperties")) {
         GVariantBuilder rows;
         g_variant_builder_init(&rows, G_VARIANT_TYPE("a(ia{sv})"));
+        GVariant *ids_var = g_variant_get_child_value(parameters, 0);
         GVariantIter ids;
         GVariant *idv;
-        g_variant_iter_init(&ids, g_variant_get_child_value(parameters, 0));
+        g_variant_iter_init(&ids, ids_var);
         while ((idv = g_variant_iter_next_value(&ids))) {
             gint64 id = g_variant_get_int32(idv);
-            for (guint i = 0; i < tray.n_items; i++) {
-                if (tray.items[i].id == id) {
-                    GVariantBuilder pb;
-                    g_variant_builder_init(&pb, G_VARIANT_TYPE("a{sv}"));
-                    g_variant_builder_add_value(&pb, g_variant_new_dict_entry(
-                        g_variant_new_string("label"),
-                        g_variant_new_take_string(g_strdup(tray.items[i].label))));
-                    g_variant_builder_add_value(&pb, g_variant_new_dict_entry(
-                        g_variant_new_string("enabled"),
-                        g_variant_new_boolean(TRUE)));
-                    g_variant_builder_add_value(&pb, g_variant_new_dict_entry(
-                        g_variant_new_string("visible"),
-                        g_variant_new_boolean(TRUE)));
-                    g_variant_builder_add(&rows, "(ia{sv})", (gint32)id,
-                                          g_variant_builder_end(&pb));
-                }
+            if (id == 0 || find_menu_item(id) != NULL) {
+                GVariantBuilder pb;
+                g_variant_builder_init(&pb, G_VARIANT_TYPE("a{sv}"));
+                fill_item_props(&pb, id);
+                g_variant_builder_add(&rows, "(ia{sv})", (gint32)id, &pb);
             }
             g_variant_unref(idv);
         }
+        g_variant_unref(ids_var);
         g_dbus_method_invocation_return_value(
             invocation, g_variant_new("(a(ia{sv}))", &rows));
     } else if (!strcmp(method_name, "GetProperty")) {
@@ -331,10 +375,13 @@ static void handle_dbusmenu_method(GDBusConnection *conn, const gchar *sender,
         const gchar *name;
         g_variant_get(parameters, "(i&s)", &id, &name);
         GVariant *val = NULL;
-        for (guint i = 0; i < tray.n_items; i++) {
-            if (tray.items[i].id == id) {
+        if (id == 0 && !strcmp(name, "children-display")) {
+            val = g_variant_new_string("submenu");
+        } else {
+            const MenuItem *it = find_menu_item(id);
+            if (it) {
                 if (!strcmp(name, "label"))
-                    val = g_variant_new_take_string(g_strdup(tray.items[i].label));
+                    val = g_variant_new_string(it->label);
                 else if (!strcmp(name, "enabled") || !strcmp(name, "visible"))
                     val = g_variant_new_boolean(TRUE);
                 else if (!strcmp(name, "type"))
@@ -348,23 +395,55 @@ static void handle_dbusmenu_method(GDBusConnection *conn, const gchar *sender,
         g_dbus_method_invocation_return_value(
             invocation, g_variant_new("(b)", FALSE));
     } else if (!strcmp(method_name, "Event")) {
-        gint32 id;
-        const gchar *event_id;
-        g_variant_get(parameters, "(i&s)", &id, &event_id);
-        if (!strcmp(event_id, "clicked")) {
-            for (guint i = 0; i < tray.n_items; i++) {
-                if (tray.items[i].id == id) {
-                    emit_event(tray.items[i].action);
-                    break;
-                }
-            }
+        gint32 id = 0;
+        const gchar *event_id = NULL;
+        GVariant *ev_data = NULL;
+        guint32 timestamp = 0;
+        g_variant_get(parameters, "(i&svu)", &id, &event_id, &ev_data, &timestamp);
+        if (ev_data) g_variant_unref(ev_data);
+        if (event_id && !strcmp(event_id, "clicked")) {
+            const MenuItem *it = find_menu_item(id);
+            if (it) emit_event(it->action);
         }
         g_dbus_method_invocation_return_value(invocation, NULL);
+    } else if (!strcmp(method_name, "EventGroup")) {
+        GVariant *ev_arr = g_variant_get_child_value(parameters, 0);
+        GVariantIter iter;
+        g_variant_iter_init(&iter, ev_arr);
+        gint32 id = 0;
+        const gchar *event_id = NULL;
+        GVariant *ev_data = NULL;
+        guint32 timestamp = 0;
+        while (g_variant_iter_loop(&iter, "(i&svu)", &id, &event_id, &ev_data, &timestamp)) {
+            if (event_id && !strcmp(event_id, "clicked")) {
+                const MenuItem *it = find_menu_item(id);
+                if (it) emit_event(it->action);
+            }
+        }
+        g_variant_unref(ev_arr);
+        GVariantBuilder errs;
+        g_variant_builder_init(&errs, G_VARIANT_TYPE("ai"));
+        g_dbus_method_invocation_return_value(
+            invocation, g_variant_new("(ai)", &errs));
     } else {
         g_dbus_method_invocation_return_dbus_error(
             invocation, "org.freedesktop.DBus.Error.UnknownMethod",
             "dbusmenu: unknown method");
     }
+}
+
+static GVariant *menu_get_property(GDBusConnection *conn, const gchar *sender,
+                                   const gchar *object_path,
+                                   const gchar *interface_name,
+                                   const gchar *property_name,
+                                   GError **error, gpointer user_data) {
+    (void)conn; (void)sender; (void)object_path; (void)interface_name;
+    (void)error; (void)user_data;
+    if (!strcmp(property_name, "Version"))       return g_variant_new_uint32(3);
+    if (!strcmp(property_name, "TextDirection")) return g_variant_new_string("ltr");
+    if (!strcmp(property_name, "Status"))        return g_variant_new_string("normal");
+    if (!strcmp(property_name, "IconThemePath")) return g_variant_new_strv(NULL, 0);
+    return NULL;
 }
 
 /* ---------------- SNI item（/StatusNotifierItem） ---------------- */
@@ -378,7 +457,9 @@ static void handle_item_method(GDBusConnection *conn, const gchar *sender,
                                gpointer user_data) {
     (void)conn; (void)sender; (void)object_path; (void)interface_name;
     (void)parameters; (void)user_data;
-    /* Scroll/SecondaryActivate：v1 无映射动作（滚轮/中键不接事件面） */
+    if (!strcmp(method_name, "Activate")) {
+        emit_event("open_webui");
+    }
     g_dbus_method_invocation_return_value(invocation, NULL);
 }
 
@@ -389,13 +470,24 @@ static GVariant *item_get_property(GDBusConnection *conn, const gchar *sender,
                                    GError **error, gpointer user_data) {
     (void)conn; (void)sender; (void)object_path; (void)interface_name;
     (void)error; (void)user_data;
-    if (!strcmp(property_name, "Id"))          return g_variant_new_string("atlasfabric");
-    if (!strcmp(property_name, "Category"))    return g_variant_new_string("ApplicationStatus");
-    if (!strcmp(property_name, "Status"))      return g_variant_new_string("Active");
-    if (!strcmp(property_name, "Title"))       return g_variant_new_string("AtlasFabric");
-    if (!strcmp(property_name, "IconName"))    return g_variant_new_string(icon_for_state(tray.state));
-    if (!strcmp(property_name, "ItemIsMenu"))  return g_variant_new_boolean(TRUE);
-    if (!strcmp(property_name, "Menu"))        return g_variant_new_object_path("/MenuBar");
+    if (!strcmp(property_name, "Id"))                return g_variant_new_string("atlasfabric");
+    if (!strcmp(property_name, "Category"))          return g_variant_new_string("ApplicationStatus");
+    if (!strcmp(property_name, "Status"))            return g_variant_new_string("Active");
+    if (!strcmp(property_name, "Title"))             return g_variant_new_string("AtlasFabric");
+    if (!strcmp(property_name, "IconName"))          return g_variant_new_string("");
+    if (!strcmp(property_name, "IconPixmap"))        return build_icon_pixmap(tray.state);
+    if (!strcmp(property_name, "IconThemePath"))     return g_variant_new_string("");
+    if (!strcmp(property_name, "AttentionIconName")) return g_variant_new_string("");
+    if (!strcmp(property_name, "OverlayIconName"))   return g_variant_new_string("");
+    if (!strcmp(property_name, "WindowId"))          return g_variant_new_uint32(0);
+    if (!strcmp(property_name, "ItemIsMenu"))        return g_variant_new_boolean(TRUE);
+    if (!strcmp(property_name, "Menu"))              return g_variant_new_object_path("/MenuBar");
+    if (!strcmp(property_name, "ToolTip")) {
+        GVariantBuilder empty_pix;
+        g_variant_builder_init(&empty_pix, G_VARIANT_TYPE("a(iiay)"));
+        return g_variant_new("(sa(iiay)ss)", "", &empty_pix, "AtlasFabric",
+                             tooltip_for_state(tray.state));
+    }
     return NULL;  /* 未知属性 → GDBus 以错误应答 */
 }
 
@@ -409,8 +501,18 @@ static const gchar item_xml[] =
     "    <property name='Status' type='s' access='read'/>"
     "    <property name='Title' type='s' access='read'/>"
     "    <property name='IconName' type='s' access='read'/>"
+    "    <property name='IconPixmap' type='a(iiay)' access='read'/>"
+    "    <property name='IconThemePath' type='s' access='read'/>"
+    "    <property name='AttentionIconName' type='s' access='read'/>"
+    "    <property name='OverlayIconName' type='s' access='read'/>"
+    "    <property name='WindowId' type='u' access='read'/>"
     "    <property name='ItemIsMenu' type='b' access='read'/>"
     "    <property name='Menu' type='o' access='read'/>"
+    "    <property name='ToolTip' type='(sa(iiay)ss)' access='read'/>"
+    "    <method name='Activate'>"
+    "      <arg type='i' name='x' direction='in'/>"
+    "      <arg type='i' name='y' direction='in'/>"
+    "    </method>"
     "    <method name='Scroll'>"
     "      <arg type='i' name='delta' direction='in'/>"
     "      <arg type='s' name='orientation' direction='in'/>"
@@ -422,6 +524,7 @@ static const gchar item_xml[] =
     "    <signal name='NewIcon'/>"
     "    <signal name='NewStatus'><arg type='s' name='status' direction='out'/></signal>"
     "    <signal name='NewTitle'/>"
+    "    <signal name='NewToolTip'/>"
     "  </interface>"
     "</node>";
 
@@ -455,6 +558,10 @@ static const gchar menu_xml[] =
     "      <arg type='v' name='data' direction='in'/>"
     "      <arg type='u' name='timestamp' direction='in'/>"
     "    </method>"
+    "    <method name='EventGroup'>"
+    "      <arg type='a(isvu)' name='events' direction='in'/>"
+    "      <arg type='ai' name='idErrors' direction='out'/>"
+    "    </method>"
     "    <method name='AboutToShow'>"
     "      <arg type='i' name='id' direction='in'/>"
     "      <arg type='b' name='needUpdate' direction='out'/>"
@@ -475,19 +582,23 @@ static const gchar menu_xml[] =
     "</node>";
 
 static const GDBusInterfaceVTable item_vtable = {
-    handle_item_method, item_get_property, NULL,
+    handle_item_method, item_get_property, NULL, { 0 }
 };
 
 static const GDBusInterfaceVTable menu_vtable = {
-    handle_dbusmenu_method, NULL, NULL,
+    handle_dbusmenu_method, menu_get_property, NULL, { 0 }
 };
 
 /* ---------------- stdin 状态行应用 ---------------- */
 
 static void push_state_to_dbus(const char *state) {
-    /* 图标变更：IconName 属性（Properties.Get 重读）+ NewIcon 信号 */
+    /* 图标与提示变更：IconPixmap/ToolTip 属性 + NewIcon/NewToolTip 信号 */
+    if (!bus) return;
     g_dbus_connection_emit_signal(bus, NULL, "/StatusNotifierItem",
                                   "org.kde.StatusNotifierItem", "NewIcon",
+                                  NULL, NULL);
+    g_dbus_connection_emit_signal(bus, NULL, "/StatusNotifierItem",
+                                  "org.kde.StatusNotifierItem", "NewToolTip",
                                   NULL, NULL);
     (void)state;
 }
@@ -606,20 +717,33 @@ static void on_bus_acquired(GDBusConnection *conn, const gchar *name,
     g_dbus_node_info_unref(menu_info);
 }
 
-static void on_name_acquired(GDBusConnection *conn, const gchar *name,
-                             gpointer user_data) {
-    (void)user_data;
+static void register_with_watcher(GDBusConnection *conn) {
+    if (!conn || !bus_name_owned) return;
     /* 向 watcher 注册（bus 名形态——appindicator 惯用） */
     g_dbus_connection_call(
         conn, "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
         "org.kde.StatusNotifierWatcher", "RegisterStatusNotifierItem",
-        g_variant_new("(s)", name), NULL, G_DBUS_CALL_FLAGS_NONE, -1,
-        NULL, NULL, NULL);
+        g_variant_new("(s)", "org.atlasfabric.Tray"), NULL,
+        G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+}
+
+static void on_name_acquired(GDBusConnection *conn, const gchar *name,
+                             gpointer user_data) {
+    (void)name; (void)user_data;
+    bus_name_owned = TRUE;
+    register_with_watcher(conn);
+}
+
+static void on_watcher_appeared(GDBusConnection *conn, const gchar *name,
+                                const gchar *name_owner, gpointer user_data) {
+    (void)name; (void)name_owner; (void)user_data;
+    register_with_watcher(conn);
 }
 
 static void on_name_lost(GDBusConnection *conn, const gchar *name,
                          gpointer user_data) {
     (void)conn; (void)name; (void)user_data;
+    bus_name_owned = FALSE;
     g_warning("bus name lost — exiting");
     if (loop) g_main_loop_quit(loop);
 }
@@ -636,8 +760,13 @@ int main(int argc, char **argv) {
                                  G_BUS_NAME_OWNER_FLAGS_NONE,
                                  on_bus_acquired, on_name_acquired,
                                  on_name_lost, NULL, NULL);
+    guint watcher = g_bus_watch_name(G_BUS_TYPE_SESSION,
+                                     "org.kde.StatusNotifierWatcher",
+                                     G_BUS_NAME_WATCHER_FLAGS_NONE,
+                                     on_watcher_appeared, NULL, NULL, NULL);
     g_main_loop_run(loop);
 
+    g_bus_unwatch_name(watcher);
     g_bus_unown_name(owner);
     free_items();
     return 0;
