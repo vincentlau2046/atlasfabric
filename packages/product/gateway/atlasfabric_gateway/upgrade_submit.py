@@ -28,6 +28,11 @@ _APPLY_TIMEOUT_S = 90
 
 
 def _pkg_root() -> Path:
+    manifest = os.environ.get("ATLASFABRIC_PACKAGE_MANIFEST")
+    if manifest:
+        p = Path(manifest).resolve().parent
+        if (p / "bin" / "atlasfabric.cjs").is_file():
+            return p
     return Path(__file__).resolve().parents[2]
 
 

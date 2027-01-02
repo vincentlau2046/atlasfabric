@@ -959,7 +959,42 @@ function cmdSupervisor(sub, args) {
     return;
   }
 
-  fail(2, '用法：atlasfabric supervisor <status|logs|reset> [--root R] [--lines N]');
+  if (sub === 'shutdown') {
+    const res = binPath
+      ? callSupervisorCtl({ binPath, root, action: 'shutdown', requestId: newRequestId('shutdown'), timeoutMs: 8000 })
+      : { ok: false, error: 'supervisor_binary_missing' };
+    if (!res.ok && (res.error === 'supervisor_not_running' || res.error === 'supervisor_binary_missing')) {
+      // 只读/幂等：宿主本未运行时绝不唤醒
+      process.stdout.write(`${JSON.stringify({ ok: true, running: false, already_stopped: true, root }, null, 2)}\n`);
+      return;
+    }
+    if (!res.ok) {
+      fail(1, JSON.stringify({
+        ok: false,
+        error: res.error || 'supervisor_shutdown_failed',
+        detail: res.detail || '',
+        ...(res.data ? { state: res.data.state, child_pid: res.data.child_pid || null } : {}),
+      }));
+    }
+    // 等待宿主管道关闭与退出收敛（最多 5s）
+    const deadline = Date.now() + 5000;
+    let stillRunning = true;
+    while (Date.now() < deadline) {
+      const probe = callSupervisorCtl({ binPath, root, action: 'handshake', timeoutMs: 500 });
+      if (!probe.ok) {
+        stillRunning = false;
+        break;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120);
+    }
+    if (stillRunning) {
+      fail(1, JSON.stringify({ ok: false, error: 'supervisor_shutdown_timeout', detail: '宿主 5s 内未释放控制管道' }));
+    }
+    process.stdout.write(`${JSON.stringify({ ok: true, shutdown: true, running: false, root }, null, 2)}\n`);
+    return;
+  }
+
+  fail(2, '用法：atlasfabric supervisor <status|logs|reset|shutdown> [--root R] [--lines N]');
 }
 
 function cmdAutostart(sub, args) {
@@ -1185,13 +1220,14 @@ async function cmdDoctor(args) {
     default_port_in_use: await portInUse(port),
     runtime_marker_version: runtimeMarkerVersion({ root, runtime }), // Q13 T3（C2）：显式版本戳
     ...(process.platform === 'win32' ? {
-      windows_capability: 'win4_autostart_tray_proxy',
+      windows_capability: 'win5_full_native_upgrade',
       capabilities: {
         local_engine: false,
         tray: true,
         autostart: true,
         supervisor: true,
         control_pipe: true,
+        upgrade: true,
       },
       active_generation: winActive && winActive.valid
         ? { id: winActive.id, version: winActive.version, digest: winActive.digest }
@@ -1289,11 +1325,31 @@ function cmdPythonPassthrough(pythonArgs, rest) {
   process.exit(r.status ?? 1);
 }
 
+function isManagedInstanceAlive(root, lock, launcher = null) {
+  if (!lock || !Number.isInteger(lock.pid) || lock.pid <= 0) return false;
+  if (process.platform === 'win32') {
+    const runtime = pickRuntime(process.platform, process.arch);
+    const winCtx = resolveWinCtlContext({ binDir: __dirname, env: process.env, runtime, root });
+    if (!winCtx) return false;
+    const obs = inspectWinProcess(winCtx, lock.pid);
+    if (obs.state !== 'alive') return false;
+    const expected = {
+      pid: lock.pid,
+      creation_time: (launcher && launcher.creation_time) ?? lock.creation_time,
+      sid: (launcher && launcher.sid) ?? lock.sid,
+      exe_path: (launcher && launcher.exe_path) ?? lock.exe_path,
+    };
+    return identityMatchesJs(obs, expected, true).ok;
+  }
+  return pidAlive(lock.pid);
+}
+
 async function cmdUpgradeCheck(args) {
   const root = resolveRoot(args, process.env);
   const lock = readJson(path.join(root, 'gateway.lock'));
+  const launcher = readJson(path.join(root, 'launcher.json'));
   const port = args.port ?? lock?.port;
-  if (!Number.isInteger(port) || !pidAlive(lock?.pid) || port !== lock.port || port < 1 || port > 65535) {
+  if (!Number.isInteger(port) || !isManagedInstanceAlive(root, lock, launcher) || port !== lock.port || port < 1 || port > 65535) {
     fail(1, '升级检查需要本数据根的网关运行中；请先用 doctor 核对');
   }
   const origin = `http://${HOST}:${port}`;
@@ -1364,16 +1420,16 @@ function observedFacts(args, plan = null) {
   const lock = readJson(path.join(root, 'gateway.lock'));
   // 实例归属双源核验（安全复审）：launcher.json 与 gateway.lock 必须同源
   // （pid/port/token 逐一相符）且记录进程仍在——单文件伪造不足以冒充实例。
-  const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
   if (!launcher || !Number.isInteger(launcher.pid) || !Number.isInteger(launcher.port) || !launcher.token
       || !lock || launcher.pid !== lock.pid || launcher.port !== lock.port
-      || launcher.token !== lock.token || !pidAlive(launcher.pid)) {
+      || launcher.token !== lock.token || !isManagedInstanceAlive(root, lock, launcher)) {
     fail(4, `缺少可验证的运行实例归属：${root}/launcher.json 与 gateway.lock 不一致或进程不在（网关须在运行）`);
   }
   const prefix = args.prefix ?? (() => {
     // --workspaces=false：monorepo 检出内运行时 npm 拒答 workspace 语境的
-    // prefix 查询；cwd 带回主目录双保险。
-    const r = spawnSync(NPM_CMD, ['config', 'get', 'prefix', '--workspaces=false'],
+    // prefix 查询；cwd 带回主目录双保险；Windows 走 spawnNpmSync（零 shell）。
+    const { spawnNpmSync } = require('./upgrade-win.cjs');
+    const r = spawnNpmSync(['config', 'get', 'prefix', '--workspaces=false'],
       { encoding: 'utf8', cwd: os.homedir() });
     if (r.status !== 0 || !r.stdout || !r.stdout.trim()) fail(4, '无法取得 npm 全局前缀（npm config get prefix）');
     return r.stdout.trim();
@@ -1450,7 +1506,7 @@ function cmdUpgradeApply(args) {
     process.stdout.write(`${JSON.stringify({ job_id: job.jobId })}\n`);
     const child = spawn(process.execPath,
       [path.join(__dirname, 'upgrade-worker.cjs'), '--job', job.jobId, '--jobs-dir', jobsDir],
-      { detached: true, stdio: 'ignore' });
+      { detached: true, windowsHide: true, stdio: 'ignore' });
     child.unref();
     return;
   }
@@ -1478,9 +1534,8 @@ function redactSecrets(text) {
 // 归属所选数据根。任何一项不符即拒（陈旧锁/端口复用冒充面）。
 function assertVerifyTargetIdentity(root, lock) {
   const launcher = readJson(path.join(root, 'launcher.json'));
-  const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
   if (!launcher || launcher.pid !== lock.pid || launcher.port !== lock.port
-      || launcher.token !== lock.token || !pidAlive(lock.pid)) {
+      || launcher.token !== lock.token || !isManagedInstanceAlive(root, lock, launcher)) {
     fail(1, '实例归属核验失败：launcher.json 与 gateway.lock 不一致或进程不在——拒绝发送凭据');
   }
   return true;
@@ -1668,7 +1723,7 @@ async function main() {
   if (cmd === 'open') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'open', ...raw], raw);
   if (cmd === 'preset') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'preset', ...raw], raw);
   if (cmd === 'scene') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'scene', ...raw], raw);
-  fail(2, '用法：atlasfabric <start|status|stop|restart|doctor|runtime prepare|runtime verify|supervisor status|supervisor logs|supervisor reset|autostart enable|autostart status|autostart disable|init|config|preset|scene|tray|open|upgrade check|upgrade status> [--port N] [--root R] [--no-tray]'
+  fail(2, '用法：atlasfabric <start|status|stop|restart|doctor|runtime prepare|runtime verify|supervisor status|supervisor logs|supervisor reset|supervisor shutdown|autostart enable|autostart status|autostart disable|init|config|preset|scene|tray|open|upgrade check|upgrade status> [--port N] [--root R] [--no-tray]'
     + '\n（start 缺省随启托盘伴侣；不需要时用 --no-tray 退出；restart 核验归属并排空停净旧代后重启）'
     + '\n（upgrade status [--job <id>|--latest]：离线读取升级任务目录，断线续查同源）');
 }

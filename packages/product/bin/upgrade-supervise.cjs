@@ -11,12 +11,19 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-function defaultJobsDir(env = process.env) {
-  const home = env.HOME || os.homedir();
-  return path.join(home, '.atlasfabric', 'upgrade-jobs');
+function defaultJobsDir(env = process.env, platform = process.platform) {
+  if (env && env.HOME) return path.join(env.HOME, '.atlasfabric', 'upgrade-jobs');
+  if (platform === 'win32') {
+    const localAppData = (env && env.LOCALAPPDATA) || path.join(os.homedir(), 'AppData', 'Local');
+    return path.join(localAppData, 'AtlasFabric', 'upgrade-jobs');
+  }
+  return path.join(os.homedir(), '.atlasfabric', 'upgrade-jobs');
 }
 
-function unitFile({ pkgBin, jobsDir }) {
+function unitFile({ pkgBin, jobsDir, platform = process.platform }) {
+  if (platform === 'win32') {
+    throw new Error('Windows 升级由 Go Supervisor 托管，禁止生成 systemd unit（Phase 7 WIN5）');
+  }
   // 用户级 unit：Restart=on-failure 使崩溃可自愈；任务目录包外=升级自身包不死。
   return `[Unit]
 Description=AtlasFabric 升级执行器监督服务（U2；任务目录包外，升级自身包不死）

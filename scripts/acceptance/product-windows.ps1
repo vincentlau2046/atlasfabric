@@ -9,7 +9,9 @@ param(
   [Parameter(Mandatory = $true)][string]$Tarball,
   [Parameter(Mandatory = $true)][string]$ExpectedSha256,
   [ValidateSet("WIN1", "WIN2", "WIN3", "WIN4", "WIN5")][string]$Stage = "WIN1",
-  [string]$TempRoot = ""
+  [string]$TempRoot = "",
+  [string]$PrevTarball = "",
+  [string]$PrevExpectedSha256 = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -27,6 +29,18 @@ function Invoke-NativeCapture([scriptblock]$Block) {
   $ErrorActionPreference = "Continue"
   try {
     $out = (& $Block 2>&1 | Out-String)
+    $rc = $LASTEXITCODE
+    return [pscustomobject]@{ Code = $rc; Output = $out }
+  } finally {
+    $ErrorActionPreference = $prev
+  }
+}
+
+function Invoke-NativeStdout([scriptblock]$Block) {
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    $out = (& $Block 2>$null | Out-String)
     $rc = $LASTEXITCODE
     return [pscustomobject]@{ Code = $rc; Output = $out }
   } finally {
@@ -948,6 +962,440 @@ with urllib.request.urlopen(req, timeout=15) as r:
     }
     Write-Output "PASS: 11d AC-34b N4 proxy parity (env blocked/env snapshot/manual secrets/zero leakage in doctor+logs+S1 export)"
     $results["ac34b_proxy_parity_zero_leak"] = "pass"
+  }
+
+  # ================= WIN5 实机验收（AC-35 / AC-35b / AC-35c 原子升级、故障恢复与卸载重装） =================
+  if ($Stage -eq "WIN5") {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $pkgDirMain = Join-Path $prefix "node_modules\@atlaswork\atlasfabric"
+    $win5SupSrc = Join-Path $pkgDirMain "vendor\atlasfabric-runtime-win32-x64\supervisor\af-supervisor.exe"
+    $win5WorkerDir = Join-Path $pkgDirMain "bin"
+
+    # 12a–12d：隔离双版实机升级、锁定 DLL、AC-35b 旧宿主拒切、AC-35c 双断点与单次回退/recovery_required
+    if (-not [string]::IsNullOrWhiteSpace($PrevTarball)) {
+      if (-not (Test-Path -LiteralPath $PrevTarball)) {
+        throw "FAIL [WIN5]: PrevTarball not found: $PrevTarball"
+      }
+      $prevSha = (Get-FileHash -LiteralPath $PrevTarball -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ((-not [string]::IsNullOrWhiteSpace($PrevExpectedSha256)) -and ($prevSha -ne $PrevExpectedSha256.ToLowerInvariant())) {
+        throw "FAIL [WIN5]: PrevTarball sha256 mismatch: expected=$PrevExpectedSha256 actual=$prevSha"
+      }
+
+      $upgPrefix = Join-Path $TempRoot "win5-upg-prefix"
+      $upgCache = Join-Path $TempRoot "win5-upg-npmcache"
+      $upgRoot = Join-Path $TempRoot "win5-upg-root"
+      $upgPort = Get-FreeTcpPort
+      New-Item -ItemType Directory -Path $upgPrefix, $upgCache -Force | Out-Null
+      [void]$startedRoots.Add($upgRoot)
+
+      # 安装真实前一代制品（如 0.1.84）并启动
+      & npm.cmd install -g --prefix $upgPrefix --cache $upgCache --offline --no-audit --no-fund $PrevTarball | Out-Null
+      Assert-ExitZero "WIN5 install prev tarball" $LASTEXITCODE
+      $upgAfCmd = Join-Path $upgPrefix "atlasfabric.cmd"
+      $prevVer = ([System.IO.File]::ReadAllText((Join-Path $upgPrefix "node_modules\@atlaswork\atlasfabric\package.json"), $utf8NoBom) | ConvertFrom-Json).version
+      $candVer = ([System.IO.File]::ReadAllText((Join-Path $pkgDirMain "package.json"), $utf8NoBom) | ConvertFrom-Json).version
+      if ($prevVer -eq $candVer) {
+        throw "FAIL [WIN5]: PrevTarball and Tarball must be distinct versions (both $candVer)"
+      }
+
+      & $upgAfCmd start --root $upgRoot --port $upgPort | Out-Null
+      Assert-ExitZero "WIN5 start prev version" $LASTEXITCODE
+      $stBefore = (& $upgAfCmd status --root $upgRoot 2>&1 | Out-String) | ConvertFrom-Json
+      if ($stBefore.state -ne "running" -or $stBefore.version -ne $prevVer) {
+        throw "FAIL [WIN5]: prev gateway not running cleanly: $($stBefore | ConvertTo-Json -Compress)"
+      }
+
+      # 写入隔离测试驱动脚本（仅测试夹具，覆盖 AC-35b / 12b 锁 DLL / AC-35c 双断点 / 12d 回退与 recovery_required）
+      $driverJs = Join-Path $TempRoot "win5-upgrade-driver.cjs"
+      $driverCode = @'
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const mode = process.argv[2];
+const cfg = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const binDir = cfg.win5BinDir;
+const { createPlan } = require(path.join(binDir, 'upgrade-plan.cjs'));
+const { createJob, loadJob } = require(path.join(binDir, 'upgrade-jobs.cjs'));
+const { runJob } = require(path.join(binDir, 'upgrade-worker.cjs'));
+const { readActiveGeneration } = require(path.join(binDir, 'lib.cjs'));
+const { callSupervisorCtl } = require(path.join(binDir, 'win-supervisor.cjs'));
+
+function preparePlanAndJob(root, prefix, key, sourceVer, targetVer, srcTgz, dstTgz, srcSha, dstSha) {
+  const jobsDir = path.join(root, 'upgrade-jobs');
+  const cacheDir = path.join(jobsDir, 'cache');
+  const compatDir = path.join(jobsDir, 'compat');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.mkdirSync(compatDir, { recursive: true });
+  fs.copyFileSync(srcTgz, path.join(cacheDir, `atlaswork-atlasfabric-${sourceVer}-${srcSha.slice(0, 12)}.tgz`));
+  fs.copyFileSync(dstTgz, path.join(cacheDir, `atlaswork-atlasfabric-${targetVer}-${dstSha.slice(0, 12)}.tgz`));
+  fs.writeFileSync(path.join(compatDir, `${sourceVer}-${targetVer}.json`), JSON.stringify({
+    sourceSha256: srcSha, targetSha256: dstSha, platform: 'win32-x64',
+  }));
+  const lock = JSON.parse(fs.readFileSync(path.join(root, 'gateway.lock'), 'utf8'));
+  const observed = {
+    sourceVersion: sourceVer,
+    targetVersion: targetVer,
+    sourceSha256: srcSha,
+    targetSha256: dstSha,
+    platform: 'win32-x64',
+    prefix: path.resolve(prefix),
+    root: fs.realpathSync(root),
+    instance: { pid: lock.pid, port: lock.port, token: lock.token },
+  };
+  const plan = createPlan(observed);
+  const job = createJob(jobsDir, plan, plan.id, key, observed);
+  return { jobsDir, plan, job };
+}
+
+if (mode === 'ac35b_old_sup') {
+  const { jobsDir, job } = preparePlanAndJob(
+    cfg.root, cfg.prefix, 'ac35b-oldsup', cfg.prevVer, cfg.candVer,
+    cfg.prevTgz, cfg.candTgz, cfg.prevSha, cfg.candSha);
+  const out = runJob({ jobsDir, jobId: job.jobId });
+  assert.equal(out.exit, 3, `expected exit 3, got ${out.exit}`);
+  assert.equal(out.job.state, 'failed_precheck');
+  const detail = out.job.steps.map((s) => s.detail).join(';');
+  assert.match(detail, /generation_switch|宿主协议不兼容/u);
+  console.log(JSON.stringify({ ok: true, jobId: job.jobId, state: out.job.state }));
+} else if (mode === 'ac35_happy') {
+  const { jobsDir, job } = preparePlanAndJob(
+    cfg.root, cfg.prefix, 'ac35-happy', cfg.prevVer, cfg.candVer,
+    cfg.prevTgz, cfg.candTgz, cfg.prevSha, cfg.candSha);
+  const out = runJob({ jobsDir, jobId: job.jobId });
+  assert.equal(out.exit, 0, `happy upgrade exit=${out.exit} state=${out.job.state} steps=${JSON.stringify(out.job.steps)}`);
+  assert.equal(out.job.state, 'succeeded');
+  assert.equal(out.job.rollbackCount, 0);
+  const act = readActiveGeneration(cfg.root);
+  assert.equal(act.valid, true);
+  assert.equal(act.version, cfg.candVer);
+  console.log(JSON.stringify({ ok: true, jobId: job.jobId, state: out.job.state, activeGen: act.id }));
+} else if (mode === 'ac35c_bp1') {
+  const { jobsDir, job } = preparePlanAndJob(
+    cfg.root, cfg.prefix, 'ac35c-bp1', cfg.prevVer, cfg.candVer,
+    cfg.prevTgz, cfg.candTgz, cfg.prevSha, cfg.candSha);
+  let pointerWrites = 0;
+  let crashOnce = true;
+  const hooks = {
+    onAfterPointerWrite: () => { pointerWrites += 1; },
+    afterPointerSwitch: () => {
+      if (crashOnce) {
+        crashOnce = false;
+        throw Object.assign(new Error('AC-35c breakpoint1 after pointer switch'), { fatal: true });
+      }
+    },
+  };
+  let threw = false;
+  try {
+    runJob({ jobsDir, jobId: job.jobId, hooks });
+  } catch (e) {
+    threw = /breakpoint1/.test(String(e.message));
+  }
+  assert.equal(threw, true, 'expected fatal breakpoint1');
+  assert.equal(loadJob(jobsDir, job.jobId).state, 'switching');
+  assert.equal(pointerWrites, 1);
+
+  const resumed = runJob({ jobsDir, jobId: job.jobId, hooks });
+  assert.equal(resumed.exit, 0);
+  assert.equal(resumed.job.state, 'succeeded');
+  assert.equal(pointerWrites, 1, 'AC-35c: pointer must not be written twice');
+  console.log(JSON.stringify({ ok: true, jobId: job.jobId, pointerWrites, state: resumed.job.state }));
+} else if (mode === 'ac35c_bp2') {
+  const { jobsDir, job } = preparePlanAndJob(
+    cfg.root, cfg.prefix, 'ac35c-bp2', cfg.prevVer, cfg.candVer,
+    cfg.prevTgz, cfg.candTgz, cfg.prevSha, cfg.candSha);
+  let failOnce = true;
+  const supBin = path.join(cfg.root, 'supervisor', 'af-supervisor.exe');
+  const hooks = {
+    beforeFinalize: () => {
+      // 真实向运行中 Go Supervisor 发起维护期 stop（登记 desired=stopped）
+      const stRes = callSupervisorCtl({ binPath: supBin, root: cfg.root, action: 'stop', requestId: 'ac35c-maint-stop' });
+      assert.equal(stRes.ok, true, `maintenance stop failed: ${JSON.stringify(stRes)}`);
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('AC-35c breakpoint2 finalize transient failure');
+      }
+    },
+  };
+  let threw = false;
+  try {
+    runJob({ jobsDir, jobId: job.jobId, hooks });
+  } catch (e) {
+    threw = /breakpoint2/.test(String(e.message));
+  }
+  assert.equal(threw, true, 'expected finalize failure');
+  const mid = loadJob(jobsDir, job.jobId);
+  assert.equal(mid.state, 'committed');
+  assert.equal(mid.rollbackCount, 0);
+  assert.equal(readActiveGeneration(cfg.root).version, cfg.candVer);
+
+  const resumed = runJob({ jobsDir, jobId: job.jobId, hooks });
+  assert.equal(resumed.exit, 0);
+  assert.equal(resumed.job.state, 'succeeded');
+  assert.equal(resumed.job.rollbackCount, 0);
+  assert.equal(fs.existsSync(path.join(cfg.root, '.upgrade-maintenance')), false);
+  const supAfter = callSupervisorCtl({ binPath: supBin, root: cfg.root, action: 'status' });
+  assert.equal(supAfter.ok, true, `supAfter status failed: ${JSON.stringify(supAfter)}`);
+  assert.equal(supAfter.data.state, 'stopped', `expected stopped after maintenance stop, got ${supAfter.data.state}`);
+  console.log(JSON.stringify({ ok: true, jobId: job.jobId, finalState: resumed.job.state, supState: supAfter.data.state }));
+} else if (mode === 'ac35_rollback') {
+  const { jobsDir, job } = preparePlanAndJob(
+    cfg.root, cfg.prefix, 'ac35-rollback', cfg.prevVer, cfg.candVer,
+    cfg.prevTgz, cfg.candTgz, cfg.prevSha, cfg.candSha);
+  const out = runJob({
+    jobsDir,
+    jobId: job.jobId,
+    verifyLiveFn: () => { throw new Error('injected verify failure for rollback drill'); },
+  });
+  assert.equal(out.exit, 3, `expected exit 3, got ${out.exit} state=${out.job.state}`);
+  assert.equal(out.job.state, 'rolled_back');
+  assert.equal(out.job.rollbackCount, 1);
+  assert.equal(readActiveGeneration(cfg.root).version, cfg.prevVer);
+  console.log(JSON.stringify({ ok: true, jobId: job.jobId, state: out.job.state, rollbackCount: out.job.rollbackCount }));
+} else if (mode === 'ac35_recovery') {
+  const { jobsDir, job } = preparePlanAndJob(
+    cfg.root, cfg.prefix, 'ac35-recovery', cfg.prevVer, cfg.candVer,
+    cfg.prevTgz, cfg.candTgz, cfg.prevSha, cfg.candSha);
+  const out = runJob({
+    jobsDir,
+    jobId: job.jobId,
+    verifyLiveFn: () => {
+      fs.writeFileSync(path.join(cfg.root, 'runtime', 'active.json'), '{corrupted-win5-drill');
+      throw new Error('injected verify failure + corrupted active.json');
+    },
+  });
+  assert.equal(out.exit, 4, `expected exit 4, got ${out.exit} state=${out.job.state}`);
+  assert.equal(out.job.state, 'recovery_required');
+  assert.equal(out.job.rollbackCount, 1);
+  const gens = fs.readdirSync(path.join(cfg.root, 'runtime', 'versions')).filter((n) => !n.startsWith('.'));
+  assert.ok(gens.length >= 2, `must preserve both generations, found ${gens.join(',')}`);
+  const supBin = path.join(cfg.root, 'supervisor', 'af-supervisor.exe');
+  const supSt = callSupervisorCtl({ binPath: supBin, root: cfg.root, action: 'status' });
+  assert.equal(supSt.ok, true);
+  assert.equal(supSt.data.state, 'recovery_required');
+  const resetTry = callSupervisorCtl({ binPath: supBin, root: cfg.root, action: 'reset', requestId: 'reset-in-rec' });
+  assert.equal(resetTry.ok, false, 'reset must be blocked in recovery_required');
+  console.log(JSON.stringify({ ok: true, jobId: job.jobId, state: out.job.state, preservedGens: gens.length, supState: supSt.data.state }));
+} else {
+  throw new Error(`unknown mode: ${mode}`);
+}
+'@
+      [System.IO.File]::WriteAllText($driverJs, $driverCode, $utf8NoBom)
+
+      function Invoke-Win5Driver([string]$ModeName, [string]$TargetRoot, [string]$TargetPrefix) {
+        $cfgFile = Join-Path $TempRoot ("win5-cfg-" + $ModeName + ".json")
+        $cfgObj = @{
+          win5BinDir = $win5WorkerDir
+          root = $TargetRoot
+          prefix = $TargetPrefix
+          prevVer = $prevVer
+          candVer = $candVer
+          prevTgz = $PrevTarball
+          candTgz = $Tarball
+          prevSha = $prevSha
+          candSha = $actualSha
+        }
+        [System.IO.File]::WriteAllText($cfgFile, ($cfgObj | ConvertTo-Json -Depth 4), $utf8NoBom)
+        $res = Invoke-NativeCapture { & node $driverJs $ModeName $cfgFile }
+        Assert-ExitZero "WIN5 driver $ModeName" $res.Code $res.Output
+        return ($res.Output.Trim() | ConvertFrom-Json)
+      }
+
+      function Start-Win5SupervisorShell([string]$TargetRoot, [int]$TargetPort) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $TargetRoot "supervisor") | Out-Null
+        $supDst = Join-Path $TargetRoot "supervisor\af-supervisor.exe"
+        Copy-Item -LiteralPath $win5SupSrc -Destination $supDst -Force
+        $win5ManSrc = Join-Path (Split-Path $win5SupSrc) "manifest.json"
+        if (Test-Path -LiteralPath $win5ManSrc) {
+          Copy-Item -LiteralPath $win5ManSrc -Destination (Join-Path $TargetRoot "supervisor\manifest.json") -Force
+        }
+        Start-Process -FilePath $supDst -ArgumentList @("run", "--root", $TargetRoot, "--port", "$TargetPort") -WindowStyle Hidden | Out-Null
+        $hsOk = $false
+        for ($w = 0; $w -lt 40; $w++) {
+          $hs = Invoke-NativeCapture { & $supDst ctl --root $TargetRoot --action handshake --timeout-ms 1000 }
+          if ($hs.Code -eq 0) { $hsOk = $true; break }
+          Start-Sleep -Milliseconds 150
+        }
+        if (-not $hsOk) { throw "FAIL [WIN5]: failed to start WIN5 supervisor shell on $TargetRoot" }
+      }
+
+      # 12a AC-35b：旧宿主（0.1.84，generation_switch=false）维护前拒切、零停机
+      $rOldSup = Invoke-Win5Driver "ac35b_old_sup" $upgRoot $upgPrefix
+      $stAfterOld = (& $upgAfCmd status --root $upgRoot 2>&1 | Out-String) | ConvertFrom-Json
+      if ($stAfterOld.pid -ne $stBefore.pid -or $stAfterOld.creation_time -ne $stBefore.creation_time) {
+        throw "FAIL [AC-35b]: old supervisor precheck rejection caused downtime or PID change!"
+      }
+      Write-Output ("PASS: 12a AC-35b old supervisor (gen_switch=false) rejected before maintenance with zero downtime (pid={0})" -f $stAfterOld.pid)
+      $results["ac35b_old_supervisor_rejected"] = "pass"
+
+      # 离线替换宿主为 WIN5 af-supervisor.exe 并先拉起新壳（防止 0.1.84 CLI start 将停机态壳覆回 0.1.84），保持 0.1.84 运行时代与 0.1.84 CLI 包不变
+      & $upgAfCmd stop --root $upgRoot | Out-Null
+      & (Join-Path $upgRoot "supervisor\af-supervisor.exe") ctl --root $upgRoot --action shutdown --request-id "shut-upg-old" | Out-Null
+      Start-Sleep -Milliseconds 500
+      Start-Win5SupervisorShell $upgRoot $upgPort
+      & $upgAfCmd start --root $upgRoot --port $upgPort | Out-Null
+      Assert-ExitZero "WIN5 restart prev under WIN5 supervisor" $LASTEXITCODE
+
+      # 12b AC-35：在持有旧代 python311.dll 文件锁的情况下执行真实 0.1.84 -> 0.1.85 原子升级 + 合成验证
+      $oldAct = ([System.IO.File]::ReadAllText((Join-Path $upgRoot "runtime\active.json"), $utf8NoBom)) | ConvertFrom-Json
+      $oldDll = Join-Path $upgRoot ("runtime\versions\" + $oldAct.current.id + "\python\python311.dll")
+      $dllLockStream = [System.IO.File]::Open($oldDll, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+      try {
+        $rHappy = Invoke-Win5Driver "ac35_happy" $upgRoot $upgPrefix
+      } finally {
+        $dllLockStream.Close()
+        $dllLockStream.Dispose()
+      }
+      $stAfterHappy = (& $upgAfCmd status --root $upgRoot 2>&1 | Out-String) | ConvertFrom-Json
+      if ($stAfterHappy.state -ne "running" -or $stAfterHappy.version -ne $candVer) {
+        throw "FAIL [AC-35 happy]: expected live version $candVer, got $($stAfterHappy | ConvertTo-Json -Compress)"
+      }
+      $verSynRes = Invoke-NativeStdout { & $upgAfCmd upgrade verify --job $rHappy.jobId --root $upgRoot }
+      Assert-ExitZero "WIN5 upgrade verify synthetic" $verSynRes.Code $verSynRes.Output
+      $verSynOut = $verSynRes.Output | ConvertFrom-Json
+      if ($verSynOut.outcome -ne "ok" -or $verSynOut.checks.external_calls -ne 0 -or $verSynOut.checks.status_version -ne $candVer) {
+        throw "FAIL [AC-35 happy]: synthetic verify failed: $($verSynOut | ConvertTo-Json -Compress)"
+      }
+      Write-Output ("PASS: 12b AC-35 real two-version upgrade ({0} -> {1}) with locked old python311.dll untouched + synthetic verify ok (0 ext calls)" -f $prevVer, $candVer)
+      $results["ac35_happy_upgrade_locked_dll"] = "pass"
+      & $upgAfCmd stop --root $upgRoot | Out-Null
+      & $upgAfCmd supervisor shutdown --root $upgRoot | Out-Null
+
+      # 12c AC-35c：双断点注入（断点① 指针切换后零重复写 + 断点② committed 后 finalize 失败仅向前恢复并尊重维护期 stop）
+      foreach ($bpMode in @("ac35c_bp1", "ac35c_bp2")) {
+        $bpPrefix = Join-Path $TempRoot ("win5-" + $bpMode + "-prefix")
+        $bpRoot = Join-Path $TempRoot ("win5-" + $bpMode + "-root")
+        $bpPort = Get-FreeTcpPort
+        New-Item -ItemType Directory -Path $bpPrefix -Force | Out-Null
+        [void]$startedRoots.Add($bpRoot)
+        & npm.cmd install -g --prefix $bpPrefix --cache $upgCache --offline --no-audit --no-fund $PrevTarball | Out-Null
+        Assert-ExitZero "WIN5 install prev for $bpMode" $LASTEXITCODE
+        $bpAf = Join-Path $bpPrefix "atlasfabric.cmd"
+        & $bpAf runtime prepare --root $bpRoot | Out-Null
+        Start-Win5SupervisorShell $bpRoot $bpPort
+        & $bpAf start --root $bpRoot --port $bpPort | Out-Null
+        Assert-ExitZero "WIN5 start for $bpMode" $LASTEXITCODE
+        $bpRes = Invoke-Win5Driver $bpMode $bpRoot $bpPrefix
+        & $bpAf stop --root $bpRoot | Out-Null
+        & $bpAf supervisor shutdown --root $bpRoot | Out-Null
+      }
+      Write-Output "PASS: 12c AC-35c breakpoint1 (pointerWrites=1) + breakpoint2 (committed forward-only, rollbackCount=0, maintenance stop honored)"
+      $results["ac35c_breakpoints_and_stop"] = "pass"
+
+      # 12d AC-35：验证失败单次回退（rolled_back -> 旧版健康）+ 指针损坏双重失败（recovery_required 保留两代 + 禁 reset）
+      $rbPrefix = Join-Path $TempRoot "win5-rb-prefix"
+      $rbRoot = Join-Path $TempRoot "win5-rb-root"
+      $rbPort = Get-FreeTcpPort
+      New-Item -ItemType Directory -Path $rbPrefix -Force | Out-Null
+      [void]$startedRoots.Add($rbRoot)
+      & npm.cmd install -g --prefix $rbPrefix --cache $upgCache --offline --no-audit --no-fund $PrevTarball | Out-Null
+      Assert-ExitZero "WIN5 install prev for rollback" $LASTEXITCODE
+      $rbAf = Join-Path $rbPrefix "atlasfabric.cmd"
+      & $rbAf runtime prepare --root $rbRoot | Out-Null
+      Start-Win5SupervisorShell $rbRoot $rbPort
+      & $rbAf start --root $rbRoot --port $rbPort | Out-Null
+      Assert-ExitZero "WIN5 start for rollback" $LASTEXITCODE
+      $rRb = Invoke-Win5Driver "ac35_rollback" $rbRoot $rbPrefix
+      $stAfterRb = (& $rbAf status --root $rbRoot 2>&1 | Out-String) | ConvertFrom-Json
+      if ($stAfterRb.state -ne "running" -or $stAfterRb.version -ne $prevVer) {
+        throw "FAIL [AC-35 rollback]: expected restored $prevVer running, got $($stAfterRb | ConvertTo-Json -Compress)"
+      }
+      $rRec = Invoke-Win5Driver "ac35_recovery" $rbRoot $rbPrefix
+      Invoke-NativeCapture { & $rbAf stop --root $rbRoot } | Out-Null
+      Invoke-NativeCapture { & (Join-Path $rbRoot "supervisor\af-supervisor.exe") ctl --root $rbRoot --action shutdown --request-id "shut-rb-end" } | Out-Null
+      Write-Output ("PASS: 12d AC-35 single rollback ({0} restored healthy) + corrupt pointer recovery_required (preserved {1} gens, reset blocked)" -f $prevVer, $rRec.preservedGens)
+      $results["ac35_rollback_and_recovery_required"] = "pass"
+    }
+
+    # 12e AC-35：干净卸载与重装保数据演练（autostart disable -> tray quit -> stop -> supervisor shutdown -> status -> npm uninstall -> reinstall）
+    $unPrefix = Join-Path $TempRoot "win5-uninst-prefix"
+    $unCache = Join-Path $TempRoot "win5-uninst-npmcache"
+    $unRoot = Join-Path $TempRoot "win5-uninst-root"
+    $unPort = Get-FreeTcpPort
+    New-Item -ItemType Directory -Path $unPrefix, $unCache -Force | Out-Null
+    [void]$startedRoots.Add($unRoot)
+    [void]$registeredAutostartRoots.Add($unRoot)
+
+    & npm.cmd install -g --prefix $unPrefix --cache $unCache --offline --no-audit --no-fund $Tarball | Out-Null
+    Assert-ExitZero "WIN5 uninstall drill install" $LASTEXITCODE
+    $unAf = Join-Path $unPrefix "atlasfabric.cmd"
+
+    # 写入用户数据哨兵（config/profiles.json）
+    New-Item -ItemType Directory -Force -Path (Join-Path $unRoot "config") | Out-Null
+    $sentinelMarker = "win5-preserve-profile-sentinel"
+    [System.IO.File]::WriteAllText(
+      (Join-Path $unRoot "config\profiles.json"),
+      ("{`"schema_version`":1,`"revision`":1,`"profiles`":{`"$sentinelMarker`":{`"enabled`":false}}}"),
+      $utf8NoBom
+    )
+    $aeUn = (& $unAf autostart enable --root $unRoot --port $unPort 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "WIN5 uninstall drill autostart enable" $LASTEXITCODE
+    & $unAf start --root $unRoot --port $unPort | Out-Null
+    Assert-ExitZero "WIN5 uninstall drill start" $LASTEXITCODE
+
+    # 活跃子进程存在时 supervisor shutdown 必须拒绝
+    $shutBusy = Invoke-NativeCapture { & $unAf supervisor shutdown --root $unRoot }
+    if ($shutBusy.Code -eq 0 -or ($shutBusy.Output -notmatch "shutdown_blocked_child_active")) {
+      throw "FAIL [AC-35 uninstall]: supervisor shutdown unexpectedly succeeded while child active: $($shutBusy.Output)"
+    }
+
+    # 按 phase-7.md 规范卸载顺序逐项执行与验证
+    & $unAf autostart disable --root $unRoot | Out-Null
+    Assert-ExitZero "WIN5 uninstall autostart disable" $LASTEXITCODE
+    & $unAf tray quit --root $unRoot | Out-Null
+    & $unAf stop --root $unRoot | Out-Null
+    Assert-ExitZero "WIN5 uninstall stop" $LASTEXITCODE
+    $shutOk = (& $unAf supervisor shutdown --root $unRoot 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "WIN5 uninstall supervisor shutdown" $LASTEXITCODE
+    if (-not $shutOk.ok -or $shutOk.running -ne $false) {
+      throw "FAIL [AC-35 uninstall]: supervisor shutdown unexpected: $($shutOk | ConvertTo-Json -Compress)"
+    }
+    # 查询状态不得唤醒宿主
+    $supAfterShut = (& $unAf supervisor status --root $unRoot 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "WIN5 uninstall supervisor status" $LASTEXITCODE
+    if ($supAfterShut.running -ne $false) {
+      throw "FAIL [AC-35 uninstall]: supervisor status woke supervisor!"
+    }
+    $asAfterShut = (& $unAf autostart status --root $unRoot 2>&1 | Out-String) | ConvertFrom-Json
+    if ($asAfterShut.enabled -or $asAfterShut.task_registered) {
+      throw "FAIL [AC-35 uninstall]: autostart task still registered!"
+    }
+    if (Test-TcpPortListening $unPort) {
+      throw "FAIL [AC-35 uninstall]: port $unPort still listening after stop!"
+    }
+    if ((Test-Path -LiteralPath (Join-Path $unRoot "gateway.lock")) -or (Test-Path -LiteralPath (Join-Path $unRoot "state\supervisor.token"))) {
+      throw "FAIL [AC-35 uninstall]: lock or supervisor token still present!"
+    }
+
+    # 卸载 npm 包并核对默认保留数据根
+    & npm.cmd uninstall -g --prefix $unPrefix @atlaswork/atlasfabric | Out-Null
+    Assert-ExitZero "WIN5 npm uninstall -g" $LASTEXITCODE
+    if (Test-Path -LiteralPath $unAf) {
+      throw "FAIL [AC-35 uninstall]: CLI still exists after npm uninstall"
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $unRoot "config\profiles.json"))) {
+      throw "FAIL [AC-35 uninstall]: user data root was unexpectedly deleted!"
+    }
+
+    # 重装并验证原数据完整可读
+    & npm.cmd install -g --prefix $unPrefix --cache $unCache --offline --no-audit --no-fund $Tarball | Out-Null
+    Assert-ExitZero "WIN5 reinstall after uninstall" $LASTEXITCODE
+    & $unAf start --root $unRoot --port $unPort | Out-Null
+    Assert-ExitZero "WIN5 start after reinstall" $LASTEXITCODE
+    $reRaw = [System.IO.File]::ReadAllText((Join-Path $unRoot "config\profiles.json"), $utf8NoBom)
+    if (-not $reRaw.Contains($sentinelMarker)) {
+      throw "FAIL [AC-35 reinstall]: preserved user profile data lost!"
+    }
+    $reSt = (& $unAf status --root $unRoot 2>&1 | Out-String) | ConvertFrom-Json
+    if ($reSt.state -ne "running") {
+      throw "FAIL [AC-35 reinstall]: gateway failed to run after reinstall"
+    }
+    & $unAf stop --root $unRoot | Out-Null
+    & $unAf supervisor shutdown --root $unRoot | Out-Null
+    Write-Output "PASS: 12e AC-35 clean uninstall (0 tasks/pipes/ports/locks, shutdown guard, status non-waking) + reinstall preserved user data"
+    $results["ac35_clean_uninstall_reinstall"] = "pass"
   }
 
   # AC-31b 续：损坏 VERSION 摘要时拒绝准备且原激活代不受破坏

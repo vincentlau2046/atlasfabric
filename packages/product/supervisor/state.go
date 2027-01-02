@@ -253,6 +253,18 @@ func (sm *StateMachine) OnChildHealthy(pid int, creationTime, instanceID, versio
 	defer sm.mu.Unlock()
 
 	now := sm.clock.Now()
+	if sm.s.State == StateMaintenance {
+		// 维护期（WIN5 switch_generation 验证期）：登记子进程身份但保持 StateMaintenance，不提前交还普通自动重启权
+		sm.s.ChildPID = pid
+		sm.s.ChildCreationTime = creationTime
+		sm.s.ChildInstanceID = instanceID
+		sm.s.RunningVersion = version
+		if genID != "" {
+			sm.s.ActiveGenerationID = genID
+		}
+		sm.s.HealthFailCount = 0
+		return sm.saveLocked()
+	}
 	if sm.s.State == StateStarting || sm.s.State == StateDegraded || sm.s.State == StateRunning {
 		wasNotRunning := sm.s.State != StateRunning
 		sm.s.State = StateRunning
@@ -379,9 +391,11 @@ func (sm *StateMachine) OnChildExit(exitCode int, reasonCode, detail string) (st
 	sm.healthySince = time.Time{}
 	sm.s.HealthySinceUnix = 0
 
-	// 维护期中断网关：普通恢复次数必须为 0（AC-33c）
-	if sm.s.State == StateMaintenance {
-		return StateMaintenance, 0, sm.saveLocked()
+	// 维护期 / 人工恢复期 / 已锁定失败态中断网关：绝不改写状态且普通恢复次数为 0（AC-33c / AC-35）
+	if sm.s.State == StateMaintenance || sm.s.State == StateRecoveryRequired || sm.s.State == StateFailed {
+		sm.s.NextRetryUnix = 0
+		sm.nextRetryAt = time.Time{}
+		return sm.s.State, 0, sm.saveLocked()
 	}
 	// 用户显式停止与异常退出竞态以已持久化的 desired=stopped 为准
 	if sm.s.Desired == DesiredStopped {
@@ -494,16 +508,51 @@ func (sm *StateMachine) EnterMaintenance(jobID string) error {
 	return sm.saveLocked()
 }
 
-// ExitMaintenance leaves maintenance mode for the matching job ID and reconciles desired state.
-func (sm *StateMachine) ExitMaintenance(jobID, activeGenID string, enterRecovery bool) (shouldStart bool, gen int, err error) {
+// SwitchGeneration advances launch generation inside an authorized maintenance transaction (WIN5).
+func (sm *StateMachine) SwitchGeneration(jobID, activeGenID string) (int, error) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
 	if sm.s.State != StateMaintenance {
-		return false, 0, errors.New("not_in_maintenance")
+		return 0, errors.New("not_in_maintenance")
+	}
+	if jobID == "" || sm.s.MaintenanceJobID != jobID {
+		return 0, fmt.Errorf("maintenance_job_mismatch: expected %s", sm.s.MaintenanceJobID)
+	}
+	if activeGenID == "" {
+		return 0, errors.New("missing_generation_id")
+	}
+	sm.s.ActiveGenerationID = activeGenID
+	sm.s.LaunchGeneration++
+	sm.s.HealthFailCount = 0
+	sm.s.NextRetryUnix = 0
+	sm.nextRetryAt = time.Time{}
+	if err := sm.saveLocked(); err != nil {
+		return 0, err
+	}
+	return sm.s.LaunchGeneration, nil
+}
+
+// ExitMaintenance leaves maintenance mode for the matching job ID and reconciles desired state.
+func (sm *StateMachine) ExitMaintenance(jobID, activeGenID string, enterRecovery bool) (shouldStart bool, gen int, err error) {
+	shouldStart, _, gen, err = sm.ExitMaintenanceWithChild(jobID, activeGenID, enterRecovery, false)
+	return shouldStart, gen, err
+}
+
+// ExitMaintenanceWithChild reconciles desired state on maintenance exit when a verified child may already be running.
+//   - enterRecovery=true -> StateRecoveryRequired (blocks auto-restart and reset);
+//   - Desired=stopped (e.g. user ran stop during maintenance, AC-35b/c) -> StateStopped + shouldStopChild=childAlive;
+//   - Desired=running && childAlive -> StateRunning directly (preserves verified PID);
+//   - Desired=running && !childAlive -> StateStarting + shouldStart=true.
+func (sm *StateMachine) ExitMaintenanceWithChild(jobID, activeGenID string, enterRecovery bool, childAliveOnGen bool) (shouldStart bool, shouldStopChild bool, gen int, err error) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+
+	if sm.s.State != StateMaintenance {
+		return false, false, 0, errors.New("not_in_maintenance")
 	}
 	if sm.s.MaintenanceJobID != jobID {
-		return false, 0, fmt.Errorf("maintenance_job_mismatch: expected %s", sm.s.MaintenanceJobID)
+		return false, false, 0, fmt.Errorf("maintenance_job_mismatch: expected %s", sm.s.MaintenanceJobID)
 	}
 	sm.s.MaintenanceJobID = ""
 	if activeGenID != "" {
@@ -511,16 +560,23 @@ func (sm *StateMachine) ExitMaintenance(jobID, activeGenID string, enterRecovery
 	}
 	if enterRecovery {
 		sm.s.State = StateRecoveryRequired
-		return false, 0, sm.saveLocked()
+		return false, childAliveOnGen, 0, sm.saveLocked()
 	}
 	if sm.s.Desired == DesiredRunning {
+		if childAliveOnGen {
+			sm.s.State = StateRunning
+			sm.s.HealthFailCount = 0
+			sm.healthySince = sm.clock.Now()
+			sm.s.HealthySinceUnix = sm.healthySince.Unix()
+			return false, false, sm.s.LaunchGeneration, sm.saveLocked()
+		}
 		sm.s.State = StateStarting
 		sm.s.LaunchGeneration++
 		sm.s.HealthFailCount = 0
-		return true, sm.s.LaunchGeneration, sm.saveLocked()
+		return true, false, sm.s.LaunchGeneration, sm.saveLocked()
 	}
 	sm.s.State = StateStopped
-	return false, 0, sm.saveLocked()
+	return false, childAliveOnGen, 0, sm.saveLocked()
 }
 
 // Reset clears failure window from failed state only (cannot clear maintenance or recovery_required).

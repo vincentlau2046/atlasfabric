@@ -2,6 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.85（2027-01-02）（Phase 7 WIN5：Windows 原子自升级、断电恢复、单次回退与干净卸载）
+
+- Go Supervisor 开放 `generation_switch=true` 与维护态受控 `switch_generation` 动作，支持 `enter_maintenance(drain_child)`、维护期 `stop` 在提交收尾后生效及失败锁定 `recovery_required`；CLI 新增 `atlasfabric supervisor shutdown`（只读 `status` 不唤醒宿主）。
+- 接入 U2/U3 升级执行器 Windows 适配层（`upgrade-win.cjs`）：放行 `win32-x64`、禁生 systemd unit、旧宿主能力不足维护前零停机拒切（AC-35b）、双代不可变目录零覆写占用 DLL、携 `transaction_id` 原子指针单次切换（AC-35c 断点①）、`committed` 后仅向前恢复且尊重维护期 `stop`（AC-35c 断点②）、提交前单次回退与损坏指针 `recovery_required` 保留两代。
+- 修复 Windows 目录 `fsync`、无 shell `npm-cli.js` 调用、`upgrade_discovery.py` Windows 运行时映射与 `upgrade_submit.py` 包根解析；扩展 `product-windows.ps1 -Stage WIN5` 覆盖隔离双版升级、故障注入与干净卸载重装全流程。
+
 ## 0.1.84（2027-01-02）（Phase 7 WIN4：Windows 登录计划任务自启、原生系统托盘与 N4 企业代理对齐）
 
 - 新增 `atlasfabric autostart enable|status|disable` 与 `af-supervisor.exe logon-start`：按 SID+root 幂等注册当前用户最低权限（`LeastPrivilege`）且禁超时（`PT0S`）的登录触发计划任务，基于 Win32 登录会话 LUID 分离「本会话主动停服」与「自启动开启」，同会话重试不覆盖 `stop`、新登录按授权拉起、`maintenance`/`failed`/`recovery_required` 优先阻断。

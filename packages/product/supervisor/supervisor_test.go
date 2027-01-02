@@ -360,3 +360,72 @@ func TestBuildLogonTaskXMLHasZeroCredentialsAndNoTimeLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestWIN5SwitchGenerationMaintenanceStopAndRecovery(t *testing.T) {
+	dir := t.TempDir()
+	clk := &fakeClock{now: time.Unix(1700000000, 0)}
+	sm, _ := NewStateMachine(filepath.Join(dir, "s.json"), "", DefaultTimingConfig(), clk)
+	caps := CurrentCapabilities()
+	if !caps.GenerationSwitch || !caps.Maintenance || !caps.Shutdown {
+		t.Fatalf("WIN5 capabilities must enable generation_switch/maintenance/shutdown: %+v", caps)
+	}
+
+	_, _ = sm.RequestStart(9200, "0.1.84-old")
+	_ = sm.OnChildHealthy(100, "134433390000000001", "inst-old", "0.1.84", "0.1.84-old")
+	if err := sm.EnterMaintenance("job-win5-1"); err != nil {
+		t.Fatalf("EnterMaintenance: %v", err)
+	}
+
+	// SwitchGeneration inside maintenance advances generation without leaving maintenance
+	if _, err := sm.SwitchGeneration("wrong-job", "0.1.85-new"); err == nil {
+		t.Fatalf("SwitchGeneration with wrong job must fail")
+	}
+	gen2, err := sm.SwitchGeneration("job-win5-1", "0.1.85-new")
+	if err != nil || gen2 <= 1 {
+		t.Fatalf("SwitchGeneration failed: gen=%d err=%v", gen2, err)
+	}
+	_ = sm.OnChildHealthy(200, "134433390000000002", "inst-new", "0.1.85", "0.1.85-new")
+	if sm.Snapshot().State != StateMaintenance || sm.Snapshot().RunningVersion != "0.1.85" {
+		t.Fatalf("expected maintenance state with verified 0.1.85 child, got %+v", sm.Snapshot())
+	}
+
+	// Case 1: User stops during maintenance -> ExitMaintenanceWithChild honors desired=stopped and requests child stop (AC-35b/c)
+	inMaint, err := sm.RequestStop(true, "sess-1")
+	if err != nil || !inMaint {
+		t.Fatalf("RequestStop in maintenance failed: inMaint=%v err=%v", inMaint, err)
+	}
+	shouldStart, shouldStop, _, err := sm.ExitMaintenanceWithChild("job-win5-1", "0.1.85-new", false, true)
+	if err != nil || shouldStart || !shouldStop || sm.Snapshot().State != StateStopped {
+		t.Fatalf("ExitMaintenanceWithChild must honor desired=stopped: start=%v stop=%v state=%s err=%v", shouldStart, shouldStop, sm.Snapshot().State, err)
+	}
+
+	// Case 2: Happy path with child already healthy on target gen -> transitions straight to running (no duplicate restart)
+	_, _ = sm.RequestStart(9200, "0.1.84-old")
+	_ = sm.EnterMaintenance("job-win5-2")
+	_, _ = sm.SwitchGeneration("job-win5-2", "0.1.85-new")
+	_ = sm.OnChildHealthy(300, "134433390000000003", "inst-new2", "0.1.85", "0.1.85-new")
+	shouldStart2, shouldStop2, _, err := sm.ExitMaintenanceWithChild("job-win5-2", "0.1.85-new", false, true)
+	if err != nil || shouldStart2 || shouldStop2 || sm.Snapshot().State != StateRunning {
+		t.Fatalf("ExitMaintenanceWithChild happy path failed: start=%v stop=%v state=%s err=%v", shouldStart2, shouldStop2, sm.Snapshot().State, err)
+	}
+
+	// Case 3: Double failure -> recovery_required blocks reset and logon autostart, and survives child exit + MarkStopped
+	_ = sm.EnterMaintenance("job-win5-3")
+	_, shouldStopRec, _, err := sm.ExitMaintenanceWithChild("job-win5-3", "0.1.84-old", true, true)
+	if err != nil || !shouldStopRec || sm.Snapshot().State != StateRecoveryRequired {
+		t.Fatalf("expected recovery_required+stopChild: state=%s stop=%v err=%v", sm.Snapshot().State, shouldStopRec, err)
+	}
+	if stAfterExit, delay, _ := sm.OnChildExit(0, "exit_0", "drained_for_recovery"); stAfterExit != StateRecoveryRequired || delay != 0 {
+		t.Fatalf("OnChildExit must preserve recovery_required with zero retry: state=%s delay=%v", stAfterExit, delay)
+	}
+	_ = sm.MarkStopped()
+	if sm.Snapshot().State != StateRecoveryRequired {
+		t.Fatalf("MarkStopped must preserve recovery_required: state=%s", sm.Snapshot().State)
+	}
+	if err := sm.Reset(); err == nil {
+		t.Fatalf("reset must be forbidden in recovery_required")
+	}
+	if allow, reason := sm.ShouldLogonStart("new-session"); allow || reason != "blocked_by_recovery_required" {
+		t.Fatalf("autostart must be blocked in recovery_required: allow=%v reason=%s", allow, reason)
+	}
+}

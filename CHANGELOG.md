@@ -4,6 +4,17 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.85] - 2027-01-02
+
+- Phase 7 WIN5 Windows 原子自升级、断电恢复、单次回退与干净卸载演练落地（FR-35 / T-35 / AC-35 / AC-35b / AC-35c）：
+  - **Go Supervisor 切代协议完备（`packages/product/supervisor/` → `contrib/windows/af-supervisor.exe`）**：升级至 `0.1.85`，开放 `capabilities.generation_switch=true` 与受控 `switch_generation` 动作（仅已授权维护事务 `job_id` 可调用，严格校验 `<root>/runtime/versions/<id>` 清单与 `.complete`，绝不接受任意路径）；`enter_maintenance` 支持 `drain_child` 排空旧网关而不改写 `desired`；`exit_maintenance` 区分已健康新代直接收敛 `running`、维护期用户 `stop`（`desired=stopped` 收尾停服）与 `recovery_required`（锁定禁自启与禁 `reset`）。
+  - **U2/U3 Windows 升级执行器接线（`packages/product/bin/upgrade-win.cjs`、`upgrade-plan.cjs`、`upgrade-handlers.cjs`、`upgrade-worker.cjs`、`upgrade-drive.cjs`、`upgrade-supervise.cjs`、`upgrade-jobs.cjs`、`atlasfabric.cjs`）**：
+    - `upgrade-plan.cjs` 放行 `win32-x64`；`upgrade-supervise.cjs` 禁止在 Windows 生成 systemd unit；`upgrade-worker.cjs` 预检接入 Windows 宿主能力握手，旧宿主（缺 `maintenance` 或 `generation_switch`）在进入维护前拒绝并保持零停机（AC-35b）；
+    - 同卷隔离准备不可变新代目录 `<root>/runtime/versions/<ver>-<digest>/`，绝不就地覆写或删除旧代锁定中的 Python/DLL/EXE/控制台或运行中宿主；`runtime/active.json` 携 `transaction_id` 经 `fsync + rename` 原子切换，同事务崩溃恢复零重复写指针与零二次安装（AC-35c 断点①）；
+    - `committed` 落盘后严格不可逆，`finalize` 失败保持 `committed` 与 `rollbackCount=0`，修复续办仅执行 `finalize`、清维护标记并尊重维护期 `stop`（AC-35c 断点②）；提交前验证失败执行单次回退恢复旧包/旧指针并复验，指针损坏或双重失败转 `recovery_required` 保留两代；
+    - 新增 `atlasfabric supervisor shutdown`（仅无维护且子进程已退时释放宿主，只读 `status` 绝不唤醒宿主）；修复 Windows `fsyncPath(dir)`、`spawnNpmSync`（零 shell 直调 `npm-cli.js`）与 `upgrade_discovery.py`/`upgrade_submit.py` Windows 平台识别。
+  - **Windows 11 实机验收与诚实台账（`scripts/acceptance/product-windows.ps1 -Stage WIN5`）**：补齐隔离双版实机升级（锁定旧代 `python311.dll`）、AC-35b 旧宿主拒切、AC-35c 双断点与停服尊重、单次回退与损坏指针 `recovery_required` 以及完整卸载重装保数据演练；按 `release-plan.md` 分列实现隔离验收与正式渠道跨版待验项。
+
 ## [0.1.84] - 2027-01-02
 
 - Phase 7 WIN4 Windows 登录计划任务自启动、原生系统托盘与 N4 企业代理对齐落地（FR-34 / T-34 / AC-34a–d）：

@@ -37,7 +37,7 @@ cat > "$OUT_BIN.build-info.json" <<EOF
   "platform": "win32-x64",
   "format": "pe",
   "protocol_version": 1,
-  "supervisor_version": "0.1.84",
+  "supervisor_version": "0.1.85",
   "date": "2027-01-02"
 }
 EOF
