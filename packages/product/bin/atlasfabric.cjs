@@ -8,8 +8,10 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { pickRuntime, buildStartArgs, resolvePython, describePython, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion, resolveRoot } = require('./lib.cjs');
+const { pickRuntime, isWindowsRuntime, buildStartArgs, ensureRuntime, resolvePython, describePython, readActiveGeneration, detectWindowsRootAmbiguity, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion, resolveRoot } = require('./lib.cjs');
 const { listJobs, jobSnapshot } = require('./upgrade-registry.cjs');
+
+const NPM_CMD = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
 const HOST = '127.0.0.1';
 const PACKAGE_MANIFEST = path.resolve(__dirname, '../package.json');
@@ -84,7 +86,163 @@ async function fetchOk(url, timeoutMs) {
   }
 }
 
+function guardWindowsWin1Lifecycle(cmdName) {
+  if (process.platform === 'win32') {
+    fail(2, JSON.stringify({
+      error: 'windows_lifecycle_not_open_in_win1',
+      command: cmdName,
+      stage: 'WIN1',
+      message: 'Windows 当前版本（WIN1）仅开放离线运行时准备（atlasfabric runtime prepare）、导入自检（atlasfabric runtime verify）与只读诊断（atlasfabric doctor）；网关安全启停将在 WIN2 完成进程句柄/ACL/命名管道适配后开放。',
+    }));
+  }
+}
+
+function guardWindowsRootAmbiguity(args) {
+  const amb = detectWindowsRootAmbiguity(args, process.env);
+  if (amb.ambiguous) {
+    fail(2, JSON.stringify({
+      error: 'ambiguous_windows_root',
+      candidates: amb.candidates,
+      message: '检测到多个候选数据根，请通过 --root 或 ATLASFABRIC_HOME 显式指定（禁止静默迁移）',
+    }));
+  }
+}
+
+async function cmdRuntimePrepare(args) {
+  guardWindowsRootAmbiguity(args);
+  let runtime;
+  try {
+    runtime = pickRuntime(process.platform, process.arch);
+  } catch (e) {
+    fail(2, String(e.message));
+  }
+  const root = resolveRoot(args, process.env);
+  let res;
+  try {
+    res = ensureRuntime({ binDir: __dirname, runtime, root });
+  } catch (e) {
+    fail(1, `运行时准备失败：${e.message}`);
+  }
+  const out = {
+    ok: true,
+    platform: process.platform,
+    arch: process.arch,
+    runtime,
+    root,
+    version: res.version ?? readJson(PACKAGE_MANIFEST)?.version ?? null,
+    generation_id: res.generationId ?? null,
+    python_path: res.pythonPath,
+    gateway_dir: res.gatewayDir ?? gatewaySourceDir({ binDir: __dirname, runtime, root }),
+    console_path: res.consolePath ?? consoleIndexPath({ binDir: __dirname, runtime, root }),
+    extracted: Boolean(res.extracted),
+  };
+  process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+}
+
+async function cmdRuntimeVerify(args) {
+  guardWindowsRootAmbiguity(args);
+  let runtime;
+  try {
+    runtime = pickRuntime(process.platform, process.arch);
+  } catch (e) {
+    fail(2, String(e.message));
+  }
+  const root = resolveRoot(args, process.env);
+  let pyPath;
+  let gwDir;
+  let consPath;
+  let genId = null;
+
+  if (isWindowsRuntime(runtime)) {
+    const active = readActiveGeneration(root);
+    if (!active.valid) {
+      fail(1, JSON.stringify({
+        ok: false,
+        error: 'runtime_not_ready',
+        reason: active.reason,
+        root,
+        message: `Windows 活动运行时代未就绪（${active.reason}）；请先执行 atlasfabric runtime prepare`,
+      }));
+    }
+    pyPath = active.pythonPath;
+    gwDir = active.gatewayDir;
+    consPath = active.consolePath;
+    genId = active.id;
+  } else {
+    const desc = describePython({ binDir: __dirname, env: process.env, runtime, root });
+    if (desc.source !== 'runtime:cached' && desc.source !== 'env:ATLASFABRIC_PYTHON') {
+      fail(1, JSON.stringify({ ok: false, error: 'runtime_not_ready', source: desc.source, root }));
+    }
+    pyPath = desc.path;
+    gwDir = gatewaySourceDir({ binDir: __dirname, runtime, root });
+    consPath = consoleIndexPath({ binDir: __dirname, runtime, root });
+  }
+
+  // 严格离线隔离自检（-I 禁用户 site/环境变量污染，显式 sys.path 仅注入本代 gateway + _vendor）
+  const probeScript = [
+    'import json, pathlib, sqlite3, ssl, sys',
+    'gw = pathlib.Path(sys.argv[1])',
+    'cons = pathlib.Path(sys.argv[2])',
+    'sys.path.insert(0, str(gw))',
+    'vendor = gw / "atlasfabric_gateway" / "_vendor"',
+    'if vendor.is_dir(): sys.path.insert(0, str(vendor))',
+    'import httpx, atlasfabric_gateway',
+    'tpl_dir = gw / "atlasfabric_gateway" / "config_templates"',
+    'tpls = sorted(p.name for p in tpl_dir.glob("*.json")) if tpl_dir.is_dir() else []',
+    'for name in tpls: json.loads((tpl_dir / name).read_text(encoding="utf-8"))',
+    'cons_bytes = cons.read_bytes()',
+    'print(json.dumps({',
+    '  "ok": True,',
+    '  "executable": sys.executable,',
+    '  "python_version": sys.version.split()[0],',
+    '  "sqlite_version": sqlite3.sqlite_version,',
+    '  "openssl_version": ssl.OPENSSL_VERSION,',
+    '  "httpx_version": getattr(httpx, "__version__", None),',
+    '  "gateway_version": atlasfabric_gateway.__version__,',
+    '  "templates": tpls,',
+    '  "console_bytes": len(cons_bytes),',
+    '}))',
+  ].join('\n');
+
+  const r = spawnSync(pyPath, ['-I', '-c', probeScript, gwDir, consPath], {
+    encoding: 'utf8',
+    env: {
+      SystemRoot: process.env.SystemRoot || '',
+      WINDIR: process.env.WINDIR || '',
+      TEMP: process.env.TEMP || os.tmpdir(),
+      TMP: process.env.TMP || os.tmpdir(),
+      PYTHONIOENCODING: 'utf-8',
+      PYTHONUTF8: '1',
+    },
+  });
+  if (r.status !== 0) {
+    fail(1, JSON.stringify({
+      ok: false,
+      error: 'runtime_verify_failed',
+      exit_code: r.status,
+      stderr: (r.stderr || '').trim().slice(0, 1000),
+      stdout: (r.stdout || '').trim().slice(0, 500),
+    }));
+  }
+  let detail;
+  try {
+    detail = JSON.parse(r.stdout.trim());
+  } catch {
+    fail(1, JSON.stringify({ ok: false, error: 'runtime_verify_bad_output', stdout: r.stdout.slice(0, 500) }));
+  }
+  process.stdout.write(`${JSON.stringify({
+    ok: true,
+    platform: process.platform,
+    arch: process.arch,
+    runtime,
+    root,
+    generation_id: genId,
+    ...detail,
+  }, null, 2)}\n`);
+}
+
 async function cmdStart(args) {
+  guardWindowsWin1Lifecycle('start');
   let runtime;
   try {
     runtime = pickRuntime(process.platform, process.arch);
@@ -175,6 +333,7 @@ async function cmdStart(args) {
 }
 
 async function cmdStatus(args) {
+  guardWindowsWin1Lifecycle('status');
   const root = resolveRoot(args, process.env);
   const lock = readJson(path.join(root, 'gateway.lock'));
   if (!lock || !pidAlive(lock.pid)) {
@@ -207,6 +366,7 @@ async function cmdStatus(args) {
 }
 
 async function cmdStop(args) {
+  guardWindowsWin1Lifecycle('stop');
   const root = resolveRoot(args, process.env);
   const lockPath = path.join(root, 'gateway.lock');
   const statePath = path.join(root, 'launcher.json');
@@ -279,19 +439,27 @@ async function cmdDoctor(args) {
   const py = describePython({ binDir: __dirname, env: process.env, runtime, root });
   const lock = readJson(path.join(root, 'gateway.lock'));
   const port = Number.isInteger(args.port) ? args.port : 9200;
+  const winActive = isWindowsRuntime(runtime) ? readActiveGeneration(root) : null;
+  const winAmb = detectWindowsRootAmbiguity(args, process.env);
   const out = {
     installed_version: readJson(PACKAGE_MANIFEST)?.version ?? null,
     platform: process.platform,
     arch: process.arch,
     runtime,
     runtime_error: runtimeError,
-    python: { path: py.path, source: py.source },
-    gateway_source: gatewaySourceDir({ binDir: __dirname, runtime }),
-    root: { path: root, present: fs.existsSync(root) },
+    python: { path: py.path, source: py.source, ...(py.generation_id ? { generation_id: py.generation_id } : {}) },
+    gateway_source: gatewaySourceDir({ binDir: __dirname, runtime, root }),
+    root: { path: root, present: fs.existsSync(root), ...(winAmb.ambiguous ? { ambiguous_candidates: winAmb.candidates } : {}) },
     lock: lock ? { present: true, pid: lock.pid, port: lock.port, holder_alive: pidAlive(lock.pid) } : { present: false },
     default_port: port,
     default_port_in_use: await portInUse(port),
     runtime_marker_version: runtimeMarkerVersion({ root, runtime }), // Q13 T3（C2）：显式版本戳
+    ...(process.platform === 'win32' ? {
+      windows_capability: 'win1_runtime_only',
+      active_generation: winActive && winActive.valid
+        ? { id: winActive.id, version: winActive.version, digest: winActive.digest }
+        : { valid: false, reason: winActive ? winActive.reason : 'unsupported' },
+    } : {}),
   };
   // Q07（0.1.42 T3b）：网关运行时（lock 持有者存活）→ 只读合并
   // /admin/diagnostics（7 域口径单源）；未运行 → next_step 提示保持
@@ -461,7 +629,7 @@ function observedFacts(args, plan = null) {
   const prefix = args.prefix ?? (() => {
     // --workspaces=false：monorepo 检出内运行时 npm 拒答 workspace 语境的
     // prefix 查询；cwd 带回主目录双保险。
-    const r = spawnSync('npm', ['config', 'get', 'prefix', '--workspaces=false'],
+    const r = spawnSync(NPM_CMD, ['config', 'get', 'prefix', '--workspaces=false'],
       { encoding: 'utf8', cwd: os.homedir() });
     if (r.status !== 0 || !r.stdout || !r.stdout.trim()) fail(4, '无法取得 npm 全局前缀（npm config get prefix）');
     return r.stdout.trim();
@@ -735,6 +903,8 @@ async function main() {
   if (cmd === 'status') return cmdStatus(args);
   if (cmd === 'stop') return cmdStop(args);
   if (cmd === 'doctor') return cmdDoctor(args);
+  if (cmd === 'runtime' && args._.length === 1 && args._[0] === 'prepare') return cmdRuntimePrepare(args);
+  if (cmd === 'runtime' && args._.length === 1 && args._[0] === 'verify') return cmdRuntimeVerify(args);
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'check') return cmdUpgradeCheck(args);
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'status') return cmdUpgradeStatus(args);
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'plan') return cmdUpgradePlan(args);

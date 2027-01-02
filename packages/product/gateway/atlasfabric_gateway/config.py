@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -38,7 +39,7 @@ def resolve_root(
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
 ) -> Path:
-    """数据根解析：--root > ATLASFABRIC_HOME > ~/.atlasfabric。
+    """数据根解析：--root > ATLASFABRIC_HOME > (Windows: %LOCALAPPDATA%\\AtlasFabric | Unix: ~/.atlasfabric)。
     旧 InferFabric 环境变量（IFF_*/MACFABRIC_*/IFF_DATA_DIR）一律不参与解析。"""
     if explicit:
         return Path(explicit)
@@ -46,6 +47,11 @@ def resolve_root(
     af_home = env.get("ATLASFABRIC_HOME")
     if af_home:
         return Path(af_home)
+    if home is None and sys.platform == "win32":
+        local_app = (env.get("LOCALAPPDATA") or "").strip()
+        if local_app:
+            return Path(local_app) / "AtlasFabric"
+        return Path.home() / "AppData" / "Local" / "AtlasFabric"
     home = home if home is not None else Path(env.get("HOME", str(Path.home())))
     return home / ".atlasfabric"
 

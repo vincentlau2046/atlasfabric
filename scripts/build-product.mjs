@@ -11,8 +11,12 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { ustarSplit } from "./ustar-split.mjs";
+
+const require = createRequire(import.meta.url);
+const { auditTarballEntries } = require("../packages/product/bin/lib.cjs");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CACHE = path.join(ROOT, ".product-cache");
@@ -33,6 +37,11 @@ const RUNTIMES = [
     name: "linux-x64",
     url: `https://github.com/astral-sh/python-build-standalone/releases/download/${PY_TAG}/cpython-${PY_VER}+${PY_TAG}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz`,
     sha256: "17c4978a36c496dc53c08899ef8dad1ad2734f6325f08d6033a1e66419e0af26",
+  },
+  {
+    name: "win32-x64",
+    url: `https://github.com/astral-sh/python-build-standalone/releases/download/${PY_TAG}/cpython-${PY_VER}+${PY_TAG}-x86_64-pc-windows-msvc-install_only_stripped.tar.gz`,
+    sha256: "67215a7bf1643e33d01b17ee3f1e91a8b0b39163746855ee02594bf0608f68b4",
   },
 ];
 
@@ -74,6 +83,14 @@ for (const rt of RUNTIMES) {
   }
   const sha = createHash("sha256").update(fs.readFileSync(tgz)).digest("hex");
   if (sha !== rt.sha256) fail(`${rt.name} SHA256 不匹配：${sha}`);
+  if (rt.name === "win32-x64") {
+    // Phase 7 WIN1：构建时同步审计 Windows Python 运行时归档（零软链/穿越/保留名/大小写冲突 + 必含 python/python.exe）
+    auditTarballEntries(tgz, {
+      expectedSha256: rt.sha256,
+      requireEntries: ["python/python.exe"],
+      forbidLinks: true,
+    });
+  }
   const dest = path.join(PRODUCT, "vendor", `${RUNTIME_PREFIX}-${rt.name}`);
   fs.rmSync(dest, { recursive: true, force: true });
   fs.mkdirSync(dest, { recursive: true });
@@ -283,16 +300,19 @@ const mustHave = [
   "package/console/index.html",
   `package/vendor/${RUNTIME_PREFIX}-darwin-arm64/python.tar.gz`,
   `package/vendor/${RUNTIME_PREFIX}-linux-x64/python.tar.gz`,
+  `package/vendor/${RUNTIME_PREFIX}-win32-x64/python.tar.gz`,
   "package/vendor/atlasfabric-runtime-darwin-arm64/gateway/atlasfabric_gateway/server.py",
   "package/vendor/atlasfabric-runtime-linux-x64/gateway/atlasfabric_gateway/server.py",
+  "package/vendor/atlasfabric-runtime-win32-x64/gateway/atlasfabric_gateway/server.py",
   "package/vendor/atlasfabric-runtime-darwin-arm64/gateway/atlasfabric_gateway/__init__.py",
   "package/vendor/atlasfabric-runtime-linux-x64/gateway/atlasfabric_gateway/__init__.py",
+  "package/vendor/atlasfabric-runtime-win32-x64/gateway/atlasfabric_gateway/__init__.py",
 ];
 for (const m of mustHave) {
   if (!entries.includes(m)) fail(`tar 缺必需条目 ${m}`);
 }
 // 版本戳审计：vendored __init__.py 必须与 package.json 版本一致
-for (const rt of ["darwin-arm64", "linux-x64"]) {
+for (const rt of ["darwin-arm64", "linux-x64", "win32-x64"]) {
   const initTxt = sh("tar", ["-xzOf", tgzPath, `package/vendor/atlasfabric-runtime-${rt}/gateway/atlasfabric_gateway/__init__.py`], { capture: true });
   if (!initTxt.includes(`__version__ = ${JSON.stringify(pkgVersion)}`)) {
     fail(`vendored __version__ 未同步为 ${pkgVersion}（${rt}）`);
@@ -352,14 +372,14 @@ for (const f of walkAll(PRODUCT)) {
   } finally {
     fs.closeSync(fd);
   }
-  if (!NATIVE_MAGIC.has(head.toString("hex"))) continue;
+  const hex4 = head.toString("hex");
+  const hex2 = head.subarray(0, 2).toString("hex");
+  if (!NATIVE_MAGIC.has(hex4) && hex2 !== "4d5a") continue;
   const rel = path.relative(PRODUCT, f);
   const entry = nativeAllowlist[rel];
   if (!entry) fail(`staging 含非白名单原生二进制（magic-byte，N-O6-1 封门）: ${rel}`);
-  // 块13 #11-schema（评审定见：白名单条目自描述+交叉断言——Mac 工件 PR
-  // 开线前置）：条目={sha256, platform, format}；platform ↔ staging 运行
-  // 时树路径交叉断言；format ↔ 文件头 magic 交叉断言（darwin=macho/
-  // linux=elf）；sha256 锁 + exec 位断言（封静默丢 mode）。
+  // 块13 #11-schema + Phase 7 WIN1：条目={sha256, platform, format}；platform ↔ staging 运行
+  // 时树路径交叉断言；format ↔ 文件头 magic 交叉断言（macho|elf|pe）；sha256 锁。
   if (typeof entry !== "object" || entry === null ||
       typeof entry.sha256 !== "string" || typeof entry.platform !== "string" ||
       typeof entry.format !== "string")
@@ -367,17 +387,19 @@ for (const f of walkAll(PRODUCT)) {
   const rtDir = `vendor/${RUNTIME_PREFIX}-${entry.platform}`;
   if (!rel.split(path.sep).join("/").includes(rtDir))
     fail(`白名单条目 platform 与 staging 路径不符: ${rel}（platform=${entry.platform}，期望含 ${rtDir}）`);
-  const hex = head.toString("hex");
   if (entry.format === "macho" &&
-      !["feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca"].includes(hex))
+      !["feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca"].includes(hex4))
     fail(`白名单条目 format=macho 与文件头不符: ${rel}`);
-  if (entry.format === "elf" && hex !== "7f454c46")
+  if (entry.format === "elf" && hex4 !== "7f454c46")
     fail(`白名单条目 format=elf 与文件头不符: ${rel}`);
-  if (entry.format !== "macho" && entry.format !== "elf")
-    fail(`白名单条目 format 须 macho|elf: ${rel}`);
+  if (entry.format === "pe" && hex2 !== "4d5a")
+    fail(`白名单条目 format=pe 与文件头不符: ${rel}`);
+  if (!["macho", "elf", "pe"].includes(entry.format))
+    fail(`白名单条目 format 须 macho|elf|pe: ${rel}`);
   const actualNative = createHash("sha256").update(fs.readFileSync(f)).digest("hex");
   if (actualNative !== entry.sha256) fail(`原生二进制 sha256 与白名单不符: ${rel}`);
-  if (!(fs.statSync(f).mode & 0o111)) fail(`白名单原生二进制缺 exec 位（静默丢 mode 封门）: ${rel}`);
+  if (entry.format !== "pe" && !(fs.statSync(f).mode & 0o111))
+    fail(`白名单原生二进制缺 exec 位（静默丢 mode 封门）: ${rel}`);
 }
 // 密钥形态扫描（自有源：bin/gateway/console/README/CHANGELOG——不含 vendored python）
 const scanDirs = ["bin", "gateway", "console"].map((d) => path.join(PRODUCT, d));
