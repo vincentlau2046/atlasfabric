@@ -259,6 +259,9 @@ def _now() -> str:
 def pid_alive(pid: int) -> bool:
     if pid is None or pid <= 0:
         return False
+    if sys.platform == "win32":
+        from . import win_platform
+        return win_platform.inspect_process(pid).get("state") != "dead"
     try:
         os.kill(pid, 0)
         return True
@@ -3163,6 +3166,10 @@ class EngineManager:
         return {"status": "stopped"}
 
     def _kill_process_group(self, pid: int, grace: float) -> None:
+        if sys.platform == "win32":
+            # Windows 不支持 POSIX killpg/SIGTERM；本地引擎在 Windows 上已不可用，
+            # 严禁按裸 PID 强杀进程。
+            return
         for sig, wait_s in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
             try:
                 pgid = os.getpgid(pid)
@@ -3194,6 +3201,9 @@ class EngineManager:
 
     @staticmethod
     def _dead(pid: int) -> bool:
+        if sys.platform == "win32":
+            from . import win_platform
+            return win_platform.inspect_process(pid).get("state") == "dead"
         try:
             waited, _ = os.waitpid(pid, os.WNOHANG)
             return waited == pid  # 成功 reap = 已死

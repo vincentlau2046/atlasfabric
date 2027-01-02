@@ -2,6 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.82（2027-01-02）（Phase 7 WIN2：Windows 安全进程句柄、ACL、受保护命名管道与手动启停/重启）
+
+- 新增纯标准库 `ctypes` Windows 平台原语层（`win_platform.py`）：受限进程句柄身份探测（`pid`/`creation_time`/`sid`/`exe_path`，`ERROR_ACCESS_DENIED` 恒判 `unknown` 绝不误杀）、句柄复核受控清理、SID+root 操作系统命名互斥体、`D:P` 禁继承 ACL 加固与只读审计修复指引；全面清除 Windows 路径下的 `os.kill(pid, 0)` / `fcntl` / Unix 托盘伴侣，并启用 `SO_EXCLUSIVEADDRUSE` 保证端口冲突明确 `exit 3`。
+- Gateway 新增同用户受保护本机命名管道控制面（`PIPE_REJECT_REMOTE_CLIENTS` + 用户 DACL + `ImpersonateNamedPipeClient` SID 校验 + 64 KiB 分配前截断 + 单次挑战 HMAC 防重放），支持 `status` / `drain` / `shutdown` 与网关优雅排空。
+- 启动器开放 Windows `start`/`status`/`stop`/`restart`/`doctor`（显式回报 WIN2 手动模式，无崩溃自动拉起与托盘能力）并补齐全平台 `atlasfabric restart`（排空超时或归属不符保留原现场、禁止另起第二实例）；扩展 `product-windows.ps1 -Stage WIN2` 覆盖 AC-32a–d 实机验收。
+
 ## 0.1.81（2027-01-02）（Phase 7 WIN1：Windows x64 离线运行时打包、安全归档审计与隔离自检）
 
 - 同一 npm `.tgz` 纳入 `win32-x64` 锁定版 CPython `3.11.18+20261026`（SHA-256 校验 + 构建期归档审计 + PE magic-byte 白名单门禁修正）；`lib.cjs` 与 `config.py` 开放 `win32+x64` 映射与默认数据根 `%LOCALAPPDATA%\AtlasFabric`。

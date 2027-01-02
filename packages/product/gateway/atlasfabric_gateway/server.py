@@ -298,15 +298,57 @@ def _retry_after_canonical(raw):
 
 
 class GatewayServer(ThreadingHTTPServer):
-    # SO_REUSEADDR：允许停启后立即重绑同口（前轮连接的 TIME_WAIT 不阻塞监听）；
-    # 对「活监听」的占用仍报错（exit 3 语义不变，posix 不因 REUSEADDR 抢占监听）。
-    allow_reuse_address = True
+    # SO_REUSEADDR：POSIX 允许停启后立即重绑 TIME_WAIT 同口，活监听仍报错（exit 3）；
+    # Windows 上 SO_REUSEADDR 允许双进程抢绑同一活监听口，必须禁用并设 SO_EXCLUSIVEADDRUSE（AC-32a）。
+    allow_reuse_address = (sys.platform != "win32")
     daemon_threads = True
     health = None  # UpstreamHealthMonitor（make_server 注入并启动）
     idle_reaper = None  # EngineIdleReaper（S9：make_server 注入并启动）
     engine_health_monitor = None  # EngineHealthMonitor（S7：make_server 注入并启动）
     http_client = None  # 进程级上游 httpx.Client（make_server 注入，块7 O1 S2）
     egress_registry = None  # Phase 6 N2：进程级出口传输注册表（代理+直连租约池）
+
+    def __init__(self, *args, **kwargs):
+        self._drain_lock = threading.Lock()
+        self._draining = False
+        self._in_flight = 0
+        self._drained_ev = threading.Event()
+        self._drained_ev.set()
+        super().__init__(*args, **kwargs)
+
+    def server_bind(self):
+        if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+    def begin_drain(self) -> None:
+        with self._drain_lock:
+            self._draining = True
+
+    def is_draining(self) -> bool:
+        with self._drain_lock:
+            return self._draining
+
+    def in_flight_count(self) -> int:
+        with self._drain_lock:
+            return self._in_flight
+
+    def enter_request(self) -> bool:
+        with self._drain_lock:
+            if self._draining:
+                return False
+            self._in_flight += 1
+            self._drained_ev.clear()
+            return True
+
+    def leave_request(self) -> None:
+        with self._drain_lock:
+            self._in_flight = max(0, self._in_flight - 1)
+            if self._in_flight == 0:
+                self._drained_ev.set()
+
+    def wait_drained(self, timeout: float = 5.0) -> bool:
+        return self._drained_ev.wait(timeout=max(0.0, float(timeout)))
 
     def server_close(self):
         if self.health is not None:
@@ -344,6 +386,21 @@ def _json_pairs_no_dupes(pairs):
     return out
 
 
+
+
+def _drain_guard(fn):
+    """写/推理入口排空守卫：先验回环，再占在途配额；draining 时拒收 503。"""
+    def _wrapped(self):
+        if not self._guard_local():
+            return
+        if not self.server.enter_request():
+            self._json(503, {"error": "server_draining", "detail": "网关正在排空停机"})
+            return
+        try:
+            return fn(self)
+        finally:
+            self.server.leave_request()
+    return _wrapped
 
 
 def _engine_host_capable() -> bool:
@@ -739,7 +796,10 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             path = urlsplit(self.path).path
             m_pool_entry = _POOL_ENTRY_RE.match(path)
             if path == "/healthz":
-                self._json(200, {"ok": True})
+                if self.server.is_draining():
+                    self._json(503, {"ok": False, "draining": True})
+                else:
+                    self._json(200, {"ok": True})
             elif path == "/":
                 self._serve_console()
             elif path == "/admin/upgrade/status":
@@ -801,6 +861,7 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
                     "version": __version__,
                     "started_at": started_at,
                     "root": str(root),
+                    "draining": self.server.is_draining(),
                     "upstreams": len(view["upstreams"]),
                     "requests_total": log.total(),
                     # C 能力门控：UI 按声明渲染，不做平台硬编码判断。
@@ -1324,9 +1385,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
+        @_drain_guard
         def do_PUT(self):
-            if not self._guard_local():
-                return
             path = urlsplit(self.path).path
             body = self._read_body()
             if path == "/admin/profiles":
@@ -1364,9 +1424,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
+        @_drain_guard
         def do_POST(self):
-            if not self._guard_local():
-                return
             path = urlsplit(self.path).path
             m_pool_entry = _POOL_ENTRY_RE.match(path)
             if path == "/admin/upgrade/check":
@@ -1659,9 +1718,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
+        @_drain_guard
         def do_DELETE(self):
-            if not self._guard_local():
-                return
             path = urlsplit(self.path).path
             if path == "/admin/cloud/providers":
                 self._handle_cloud_delete(self._read_body())

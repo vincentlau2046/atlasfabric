@@ -4,6 +4,14 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.82] - 2027-01-02
+
+- Phase 7 WIN2 Windows 安全进程身份、操作系统互斥、ACL 加固、受保护命名管道控制面与手动生命周期落地（FR-32 / T-32 / AC-32a–d）：
+  - **Windows 平台原语层（`packages/product/gateway/atlasfabric_gateway/win_platform.py`）**：基于标准库 `ctypes` 封装 Win32 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`、`GetExitCodeProcess`、`GetProcessTimes`、`QueryFullProcessImageNameW` 与 `TokenUser` SID 身份探测（`ERROR_ACCESS_DENIED` 恒为 `unknown`，严禁当死进程或误杀）、持同一句柄复核四元组身份（`pid`/`creation_time`/`sid`/`exe_path`）后的受控终止、按 SID+规范 root 隔离的操作系统命名互斥体（`Local\AtlasFabric-gw-...`）、基于 `SetNamedSecurityInfoW` 的 `D:P` 禁继承 ACL 收紧（仅当前用户 SID + `SYSTEM`）与既有根只读审计修复指引；
+  - **受保护本机命名管道管理端（`WinControlPipeServer` + `ControlProtocolEngine`）**：`\\.\pipe\atlasfabric-gw-...` 启用 `FILE_FLAG_FIRST_PIPE_INSTANCE`、`PIPE_REJECT_REMOTE_CLIENTS`、用户专属 DACL、`ImpersonateNamedPipeClient` 校验调用者 SID、64 KiB 帧上限分配前拦截、单次随机挑战 + HMAC-SHA256 防重放（控制令牌落盘受限 ACL `<root>/control.token`，不进命令行/日志/HTTP 状态），提供 `status`、`drain`、`shutdown` 三动作；
+  - **POSIX 假设全面收口（`locking.py`、`server.py`、`__main__.py`、`config.py`、`requestlog.py`、`host_leases.py`、`upgrade_verify.py`、`engines.py`、`device_contract.py`、`engine_presets.py`）**：Windows 路径全面杜绝 `os.kill(pid, 0)` / `fcntl` / `killpg` / Unix 托盘伴侣；`GatewayServer` 在 Windows 禁用 `SO_REUSEADDR` 并启用 `SO_EXCLUSIVEADDRUSE` 确保异根同口明确 `exit 3` 冲突，新增优雅排空（`draining`）与在途请求计数；
+  - **CLI 手动生命周期与 `restart`（`packages/product/bin/win-ctl.cjs`、`atlasfabric.cjs`）**：开放 Windows `start`/`status`/`stop`/`restart`/`doctor`（显式声明 `tray=false`、`supervisor=false` 无崩溃自愈，WIN3/WIN4 补齐）；新增全平台 `atlasfabric restart`（先核验归属并优雅排空停净旧代，超时或归属不符立即保留原现场且绝不另起第二实例）；扩展 `scripts/acceptance/product-windows.ps1 -Stage WIN2` 覆盖 AC-32a–d 全量实机验收。
+
 ## [0.1.81] - 2027-01-02
 
 - Phase 7 WIN1 Windows x64 离线运行时打包、安全归档审计、版本代原子解包与原生验收落地（FR-31 / T-31 / AC-31a–c）：

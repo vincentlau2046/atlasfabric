@@ -25,7 +25,7 @@ def _bootstrap_vendor() -> None:
 
 _bootstrap_vendor()
 
-from . import __version__, config, connect, engine_presets, locking, scene_ops, server, upgrade_discovery  # noqa: E402
+from . import __version__, config, connect, engine_presets, locking, scene_ops, server, upgrade_discovery, win_platform  # noqa: E402
 from . import tray_helper, tray_linux  # noqa: E402
 
 
@@ -88,6 +88,14 @@ def _cmd_tray(argv: list[str], root: Path) -> int:
                         help="`start --tray` 传入的父网关 pid"
                              "（父进程消失即退出，随网关生灭）")
     a = parser.parse_args(argv)
+    if sys.platform == "win32":
+        # Phase 7 WIN2：Windows 托盘适配归 WIN4，禁止拉起未适配的 Unix 辅助程序
+        print(json.dumps({
+            "ok": True,
+            "available": False,
+            "detail": "Windows 当前版本（WIN2）系统托盘能力暂不可用（将在 WIN4 交付原生托盘）；不影响网关运行",
+        }, ensure_ascii=False), flush=True)
+        return 0
     if tray_linux.is_headless(os.environ):
         return 0  # R-O6-2：无头环境静默跳过（exit 0、零输出、不炸）
     port = _resolve_gateway_port(root, a.port)
@@ -157,7 +165,14 @@ def _spawn_tray_companion(root: Path, port: int) -> None:
     """`start --tray`（块12 O6 S1）：网关起后 spawn 托盘子进程，随网关生灭
     （子进程携 --parent-pid，父进程消失即退出）。spawn 失败仅记日志不炸网关
     （R-O6-2）；无头环境由托盘子进程自检静默跳过。子进程 stdout 隔离
-    （托盘零 stdout 输出），stderr 继承（fail-visible 提示可达启动终端）。"""
+    （托盘零 stdout 输出），stderr 继承（fail-visible 提示可达启动终端）。
+    Windows WIN2：托盘适配归 WIN4，明确报告不可用且绝不拉起 Unix 辅助程序。"""
+    if sys.platform == "win32":
+        print(json.dumps({
+            "warn": "tray_unavailable_on_windows",
+            "detail": "Windows 当前版本（WIN2）系统托盘暂不可用（将在 WIN4 提供原生托盘）；跳过托盘伴侣启动",
+        }, ensure_ascii=False), flush=True)
+        return
     argv = [sys.executable, "-m", "atlasfabric_gateway", "tray",
             "--root", str(root), "--port", str(port),
             "--parent-pid", str(os.getpid())]
@@ -323,15 +338,18 @@ def _cmd_config(argv: list[str], root: Path) -> int:
             # 自动评审 #8：O_NOFOLLOW 拒绝符号链接（写穿目标 = 破坏无关文件）；
             # fchmod 恒定 0600（O_CREAT 权限位只作用新建，已存在文件不收敛）。
             try:
-                fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-                             | os.O_NOFOLLOW, 0o600)
-                os.fchmod(fd, 0o600)
+                flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(a.out, flags, 0o600)
+                if hasattr(os, "fchmod"):
+                    os.fchmod(fd, 0o600)
             except OSError as exc:
                 print(json.dumps({"error": "out_unwritable", "detail": str(exc)}),
                       flush=True)
                 return 2
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(text + "\n")
+            if sys.platform == "win32":
+                win_platform.restrict_path_acl(a.out)
             print(json.dumps({"ok": True, "out": str(a.out)}), flush=True)
         else:
             print(text, flush=True)
@@ -358,6 +376,8 @@ def _cmd_config(argv: list[str], root: Path) -> int:
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:]) if argv is None else list(argv)
+    if argv and argv[0] == "_win_ctl":
+        return win_platform.cmd_win_ctl(argv[1:])
     if argv and argv[0] == "config":
         # 终审 I16：config 子命令组在通用解析前分派（自带子解析器与 --root）
         root_arg, rest = _extract_root(argv[1:])
@@ -399,6 +419,8 @@ def main(argv=None) -> int:
                         help="控制台 index.html 路径（launcher 按包根显式传入；缺省从网关包位置派生）")
     parser.add_argument("--proxy-mode", default=None,
                         help="Phase 6 N1：覆盖全局代理模式（direct|environment|manual）")
+    parser.add_argument("--generation-id", default="",
+                        help="Phase 7：当前激活运行时代标识（由 launcher 注入）")
     args = parser.parse_args(argv)
 
     if args.command == "init":
@@ -419,7 +441,7 @@ def main(argv=None) -> int:
     # 理由不变，锁外只建空骨架不触碰 config 域文件）。
     config._ensure_layout(root)
     try:
-        lock = locking.acquire(root, args.port)
+        lock = locking.acquire(root, args.port, generation_id=args.generation_id)
     except locking.LockBusy as exc:
         print(json.dumps({"error": "lock_busy", "detail": str(exc)}), flush=True)
         return 4
@@ -446,16 +468,108 @@ def main(argv=None) -> int:
         print(json.dumps({"error": "port_unavailable", "detail": str(exc)}), flush=True)
         return 3
 
+    # Phase 7 WIN2：Windows 启用同用户受保护本机命名管道控制面（status/drain/shutdown）
+    win_pipe_srv = None
+    if sys.platform == "win32":
+        import secrets as _secrets
+        control_token = _secrets.token_hex(32)
+        inst_id = lock.instance_id or _secrets.token_hex(12)
+        gen_id = args.generation_id or ""
+        started_at_iso = config.now_iso()
+
+        def _win_control_handler(action: str, req: dict) -> dict:
+            if action == "status":
+                return {
+                    "state": "draining" if srv.is_draining() else "running",
+                    "draining": srv.is_draining(),
+                    "in_flight": srv.in_flight_count(),
+                    "pid": lock.pid,
+                    "creation_time": lock.identity.get("creation_time", 0),
+                    "sid": lock.identity.get("sid", ""),
+                    "exe_path": lock.identity.get("exe_path", ""),
+                    "root": lock.identity.get("root", win_platform.normalize_root_identity(root)),
+                    "version": __version__,
+                    "generation_id": gen_id,
+                    "instance_id": inst_id,
+                    "port": args.port,
+                    "started_at": started_at_iso,
+                }
+            if action == "drain":
+                srv.begin_drain()
+                wait_ms = max(0, min(5000, int(req.get("wait_ms", 0) or 0)))
+                drained = srv.wait_drained(wait_ms / 1000.0) if wait_ms > 0 else (srv.in_flight_count() == 0)
+                return {
+                    "draining": True,
+                    "in_flight": srv.in_flight_count(),
+                    "drained": drained,
+                    "instance_id": inst_id,
+                    "pid": lock.pid,
+                }
+            if action == "shutdown":
+                srv.begin_drain()
+                drain_s = max(0.0, min(30.0, float(req.get("drain_timeout_s", 5.0))))
+
+                def _do_shutdown():
+                    srv.wait_drained(drain_s)
+                    srv.shutdown()
+
+                threading.Thread(target=_do_shutdown, name="win-graceful-shutdown", daemon=True).start()
+                return {
+                    "shutting_down": True,
+                    "draining": True,
+                    "in_flight": srv.in_flight_count(),
+                    "instance_id": inst_id,
+                    "pid": lock.pid,
+                }
+            raise ValueError(f"unsupported action: {action}")
+
+        try:
+            win_pipe_srv = win_platform.WinControlPipeServer(
+                root=root,
+                control_token=control_token,
+                instance_id=inst_id,
+                generation_id=gen_id,
+                handler=_win_control_handler,
+            )
+            win_pipe_srv.start()
+            win_platform.write_control_token_file(root, {
+                "protocol_version": win_platform.PROTOCOL_VERSION,
+                "control_token": control_token,
+                "pipe_name": win_pipe_srv.pipe_path,
+                "instance_id": inst_id,
+                "generation_id": gen_id,
+                "pid": lock.pid,
+                "creation_time": lock.identity.get("creation_time", 0),
+                "sid": lock.identity.get("sid", ""),
+                "exe_path": lock.identity.get("exe_path", ""),
+                "root": lock.identity.get("root", win_platform.normalize_root_identity(root)),
+                "port": args.port,
+                "version": __version__,
+                "started_at": started_at_iso,
+            })
+        except Exception as exc:  # noqa: BLE001
+            if win_pipe_srv is not None:
+                win_pipe_srv.stop()
+            srv.server_close()
+            locking.release(lock)
+            print(json.dumps({"error": "control_pipe_failed", "detail": str(exc)}), flush=True)
+            return 1
+
     # 块12 O6 S1：--tray 旗标——网关端口绑定成功后 spawn 托盘伴侣
     # （子进程自检无头静默跳过；spawn 失败仅记日志不炸网关，R-O6-2）。
     if args.tray:
         _spawn_tray_companion(root, args.port)
 
     def _shutdown(signum, frame):
+        srv.begin_drain()
         threading.Thread(target=srv.shutdown, daemon=True).start()
 
-    signal.signal(signal.SIGTERM, _shutdown)
-    signal.signal(signal.SIGINT, _shutdown)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _shutdown)
+    if hasattr(signal, "SIGINT"):
+        signal.signal(signal.SIGINT, _shutdown)
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, _shutdown)
 
     print(json.dumps({"ok": True, "version": __version__, "root": str(root),
                       "host": args.host, "port": args.port}), flush=True)
@@ -472,6 +586,9 @@ def main(argv=None) -> int:
         srv.serve_forever()
     finally:
         stop_release_checks.set()
+        if win_pipe_srv is not None:
+            win_pipe_srv.stop()
+            win_platform.remove_control_token_file(root, lock.instance_id)
         srv.server_close()
         locking.release(lock)
     return 0

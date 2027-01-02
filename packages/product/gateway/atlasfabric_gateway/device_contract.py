@@ -365,6 +365,14 @@ def external_occupancy_verdict(evidence) -> str:
 
 
 def _default_exists(pid) -> bool | None:
+    if sys.platform == "win32":
+        from . import win_platform
+        st = win_platform.inspect_process(pid).get("state")
+        if st == "alive":
+            return True
+        if st == "dead":
+            return False
+        return None
     try:
         os.kill(pid, 0)
         return True

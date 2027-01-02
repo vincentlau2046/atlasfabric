@@ -22,10 +22,14 @@ tmp 隔离）。零凭据入账本（行内只有身份/端口/代次/持有者�
 from __future__ import annotations
 
 import errno
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows 无 fcntl，采用 msvcrt.locking 兜底
+    fcntl = None  # type: ignore[assignment]
 import json
 import math
 import os
+import sys
 import time
 import uuid
 
@@ -90,10 +94,15 @@ def acquire_decision_lock(state_dir: str,
                 f"ownership.lock 忙（退避上限 {timeout_s:g}s）"
                 "——重试须重新读取现场")
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             return fd
         except OSError as e:
-            if e.errno not in (errno.EACCES, errno.EAGAIN):
+            if fcntl is not None and e.errno not in (errno.EACCES, errno.EAGAIN):
                 os.close(fd)
                 raise
             remaining = deadline - clock()
@@ -108,7 +117,12 @@ def acquire_decision_lock(state_dir: str,
 def release_decision_lock(fd: int) -> None:
     """只释 flock、绝不开锁文件（unlink 型接管有 compare-then-delete 竞态）。"""
     try:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        else:
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
     finally:
         os.close(fd)
 
@@ -572,6 +586,14 @@ def _default_liveness(holder: dict) -> str:
     pid = holder.get("pid") if isinstance(holder, dict) else None
     if (not isinstance(pid, int) or isinstance(pid, bool)
             or not 1 <= pid <= _PID_MAX):
+        return "unknown"
+    if sys.platform == "win32":
+        from . import win_platform
+        st = win_platform.inspect_process(pid).get("state")
+        if st == "alive":
+            return "alive"
+        if st == "dead":
+            return "exited"
         return "unknown"
     try:
         os.kill(pid, 0)
