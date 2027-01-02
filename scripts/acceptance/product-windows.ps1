@@ -248,8 +248,14 @@ srv.serve_forever()
     if ($st1.pid -le 0 -or [string]::IsNullOrWhiteSpace([string]$st1.creation_time) -or $st1.control_pipe -ne "reachable") {
       throw "FAIL [AC-32c]: invalid start payload: $($st1Res.Output)"
     }
-    if ($st1.tray -ne $false -or $st1.supervisor -ne $false) {
-      throw "FAIL [AC-32c]: WIN2 must report tray=false, supervisor=false"
+    if ($st1.tray -ne $false) {
+      throw "FAIL [AC-32c]: WIN2/WIN3 must report tray=false"
+    }
+    if ($Stage -eq "WIN2" -and $st1.supervisor -ne $false) {
+      throw "FAIL [AC-32c]: WIN2 must report supervisor=false"
+    }
+    if ($Stage -in @("WIN3", "WIN4", "WIN5") -and $st1.supervisor -ne $true) {
+      throw "FAIL [AC-33]: WIN3+ must report supervisor=true"
     }
     Write-Output ("PASS: 7a AC-32c start (pid={0}, ct={1}, port={2}, ver={3}, pipe=reachable)" -f `
       $st1.pid, $st1.creation_time, $st1.port, $st1.version)
@@ -321,7 +327,8 @@ srv.serve_forever()
     $docRunRes = Invoke-NativeCapture { & $afCmd doctor --root $cnRoot --port $port1 }
     Assert-ExitZero "WIN2 doctor running" $docRunRes.Code $docRunRes.Output
     $docRun = $docRunRes.Output | ConvertFrom-Json
-    if ($docRun.windows_capability -ne "win2_manual_lifecycle" -or (-not $docRun.root_acl.secure)) {
+    $expectedCap = if ($Stage -eq "WIN2") { "win2_manual_lifecycle" } elseif ($Stage -eq "WIN3") { "win3_go_supervisor" } else { "win" }
+    if (($docRun.windows_capability -notlike "$expectedCap*") -or (-not $docRun.root_acl.secure)) {
       throw "FAIL [AC-32b]: doctor ACL or capability check failed: $($docRunRes.Output)"
     }
     if (-not $docRun.control_pipe.reachable) {
@@ -500,7 +507,7 @@ with urllib.request.urlopen(req, timeout=15) as r:
     }
     if ($sentinelProc.HasExited) { throw "FAIL [AC-32a-sentinel]: sentinel process killed on wrong creation_time!" }
 
-    # 伪造锁（launcher.json token 不符）
+    # 伪造锁（launcher.json token 不符）——WIN3+ 下先清理 supervisor 状态后直测 WIN2 路径
     $fakeLauncherBadTok = @{
       pid = $sentinelProc.Id; creation_time = "111111111"; sid = $sidInfo.sid;
       exe_path = $prep1.python_path; token = "different-token"; port = 9999
@@ -520,15 +527,231 @@ with urllib.request.urlopen(req, timeout=15) as r:
     }
     if ($sentinelProc.HasExited) { throw "FAIL [AC-32a-sentinel]: sentinel process killed on start!" }
 
-    # tray 在 WIN2 报告能力不可用且不炸
-    $trayRes = Invoke-NativeCapture { & $afCmd tray --root $cnRoot }
-    Assert-ExitZero "WIN2 tray degrade" $trayRes.Code $trayRes.Output
-    $trayJson = $trayRes.Output | ConvertFrom-Json
-    if ($trayJson.available -ne $false) {
-      throw "FAIL [WIN2-tray]: expected available=false on WIN2, got $($trayRes.Output)"
+    # tray 在 WIN2/WIN3 报告能力不可用且不炸
+    if ($Stage -in @("WIN2", "WIN3")) {
+      $trayRes = Invoke-NativeCapture { & $afCmd tray --root $cnRoot }
+      Assert-ExitZero "WIN2/3 tray degrade" $trayRes.Code $trayRes.Output
+      $trayJson = $trayRes.Output | ConvertFrom-Json
+      if ($trayJson.available -ne $false) {
+        throw "FAIL [WIN2/3-tray]: expected available=false, got $($trayRes.Output)"
+      }
     }
     Write-Output ("PASS: 7i AC-32a sentinel survival (pid={0} alive through wrong-ct/forged-lock/start) + tray capability notice" -f $sentinelProc.Id)
     $results["ac32a_sentinel_survival"] = "pass"
+  }
+
+  # ================= WIN3+ 实机验收（AC-33a–d Go Native Supervisor） =================
+  if ($Stage -in @("WIN3", "WIN4", "WIN5")) {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $supExeCn = Join-Path $cnRoot "supervisor\af-supervisor.exe"
+
+    # AC-33a ①：关闭发起终端后网关仍存活 + supervisor status/logs 脱敏
+    $termPort = Get-FreeTcpPort
+    $termCmdText = "& `"$afCmd`" start --root `"$cnRoot`" --port $termPort | Out-Null; exit `$LASTEXITCODE"
+    $termEnc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($termCmdText))
+    $termProc = Start-Process -FilePath "powershell.exe" `
+      -ArgumentList @("-NoProfile", "-EncodedCommand", $termEnc) `
+      -WindowStyle Hidden -PassThru
+    $termProc.WaitForExit(35000) | Out-Null
+    Assert-ExitZero "WIN3 terminal-child start" $termProc.ExitCode
+    Start-Sleep -Milliseconds 600
+    $hz = Invoke-RestMethod -Uri "http://127.0.0.1:$termPort/healthz" -TimeoutSec 5
+    if (-not $hz.ok) { throw "FAIL [AC-33a]: gateway did not survive terminal exit" }
+    $supSt = (& $afCmd supervisor status --root $cnRoot 2>&1 | Out-String) | ConvertFrom-Json
+    if (-not $supSt.running -or $supSt.state -ne "running" -or $supSt.protocol_version -ne 1 -or (-not $supSt.capabilities.maintenance)) {
+      throw "FAIL [AC-33a]: unexpected supervisor status: $($supSt | ConvertTo-Json -Compress)"
+    }
+    $supLogsRaw = (& $afCmd supervisor logs --root $cnRoot --lines 50 2>&1 | Out-String)
+    $supTokJson = ([System.IO.File]::ReadAllText((Join-Path $cnRoot "state\supervisor.token"), $utf8NoBom)) | ConvertFrom-Json
+    if ($supLogsRaw.Contains($supTokJson.control_token)) {
+      throw "FAIL [AC-33c]: supervisor control_token leaked into logs!"
+    }
+    Write-Output ("PASS: 10a AC-33a terminal-close survival + supervisor status/logs zero-secret (sup_pid={0}, gw_pid={1})" -f $supSt.supervisor_pid, $supSt.child_pid)
+    $results["ac33a_terminal_survival"] = "pass"
+
+    # AC-33c ①：超长帧 > 64 KiB 拦截 + request_id 幂等 + 维护期断服 0 普通恢复 + reset 禁清维护
+    $overRes = Invoke-NativeCapture { & $supExeCn ctl --root $cnRoot --action status --override-frame-len 70000 }
+    if ($overRes.Code -eq 0 -or ($overRes.Output -notmatch "frame_too_large")) {
+      throw "FAIL [AC-33c]: supervisor oversize frame not rejected: $($overRes.Output)"
+    }
+    $maintParams = '{\"job_id\":\"0123456789abcdef\"}'
+    $m1 = (& $supExeCn ctl --root $cnRoot --action enter_maintenance --request-id "idem-maint-01" --params $maintParams 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "enter_maintenance #1" $LASTEXITCODE
+    $m2 = (& $supExeCn ctl --root $cnRoot --action enter_maintenance --request-id "idem-maint-01" --params $maintParams 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "enter_maintenance #2 (idempotent)" $LASTEXITCODE
+    if (-not $m2.replayed) { throw "FAIL [AC-33c]: duplicate request_id did not return replayed=true" }
+
+    $genBeforeMaintCrash = $supSt.launch_generation
+    $gwPidBeforeMaint = $supSt.child_pid
+    Stop-Process -Id $gwPidBeforeMaint -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+    $supDuringMaint = (& $afCmd supervisor status --root $cnRoot 2>&1 | Out-String) | ConvertFrom-Json
+    if ($supDuringMaint.state -ne "maintenance" -or $supDuringMaint.launch_generation -ne $genBeforeMaintCrash) {
+      throw "FAIL [AC-33c]: maintenance allowed unexpected auto-restart: $($supDuringMaint | ConvertTo-Json -Compress)"
+    }
+    $rstInMaint = Invoke-NativeCapture { & $afCmd supervisor reset --root $cnRoot }
+    if ($rstInMaint.Code -eq 0) { throw "FAIL [AC-33c]: reset must be forbidden during maintenance" }
+    $exitM = (& $supExeCn ctl --root $cnRoot --action exit_maintenance --request-id "exit-maint-01" --params $maintParams --timeout-ms 35000 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "exit_maintenance" $LASTEXITCODE
+    if (-not $exitM.ok -or $exitM.data.state -ne "running" -or $exitM.data.launch_generation -le $genBeforeMaintCrash) {
+      throw "FAIL [AC-33c]: exit_maintenance failed to reconcile desired=running: $($exitM | ConvertTo-Json -Compress)"
+    }
+    Write-Output "PASS: 10b AC-33c oversize(>64KiB) + request_id idempotency + maintenance zero-auto-restart + reset guard"
+    $results["ac33c_idempotency_maintenance"] = "pass"
+
+    # 停净 cnRoot 网关并关闭 cnRoot 宿主，继续隔离测试退避与 Job 清理
+    & $afCmd stop --root $cnRoot | Out-Null
+    Assert-ExitZero "WIN3 stop cnRoot" $LASTEXITCODE
+    & $supExeCn ctl --root $cnRoot --action shutdown --request-id "shut-cn-01" | Out-Null
+    Start-Sleep -Milliseconds 400
+
+    # AC-33a ② + AC-33b：连续崩溃 6 次进入 failed + 重启宿主不丢 failed + reset 后显式 start + 退避期 stop 零重启
+    $crashRoot = Join-Path $TempRoot "win3-crash-root"
+    [void]$startedRoots.Add($crashRoot)
+    & $afCmd runtime prepare --root $crashRoot | Out-Null
+    Assert-ExitZero "prepare crashRoot" $LASTEXITCODE
+    New-Item -ItemType Directory -Path (Join-Path $crashRoot "supervisor") -Force | Out-Null
+    $crashSupExe = Join-Path $crashRoot "supervisor\af-supervisor.exe"
+    Copy-Item -LiteralPath $supExeCn -Destination $crashSupExe -Force
+    $crashPort = Get-FreeTcpPort
+    $crashSupProc = Start-Process -FilePath $crashSupExe `
+      -ArgumentList @("run", "--root", $crashRoot, "--port", "$crashPort", "--backoff-unit-ms", "200", "--health-interval-ms", "500") `
+      -WindowStyle Hidden -PassThru
+    $hsOk = $false
+    for ($i = 0; $i -lt 30; $i++) {
+      $h = Invoke-NativeCapture { & $crashSupExe ctl --root $crashRoot --action handshake --timeout-ms 1500 }
+      if ($h.Code -eq 0) { $hsOk = $true; break }
+      Start-Sleep -Milliseconds 150
+    }
+    if (-not $hsOk) { throw "FAIL [AC-33a]: crash test supervisor failed handshake" }
+    & $crashSupExe ctl --root $crashRoot --action start --request-id "crash-start-0" --params ("{\`"port\`":$crashPort}") --timeout-ms 35000 | Out-Null
+    Assert-ExitZero "crashRoot initial start" $LASTEXITCODE
+
+    for ($c = 1; $c -le 6; $c++) {
+      $curPid = 0
+      for ($w = 0; $w -lt 80; $w++) {
+        $stObj = (& $crashSupExe ctl --root $crashRoot --action status 2>&1 | Out-String) | ConvertFrom-Json
+        if ($stObj.ok -and $stObj.data.child_pid -gt 0 -and $stObj.data.state -in @("running", "starting")) {
+          $curPid = $stObj.data.child_pid
+          break
+        }
+        Start-Sleep -Milliseconds 200
+      }
+      if ($curPid -le 0) { throw "FAIL [AC-33a]: child did not come back before crash #$c" }
+      Stop-Process -Id $curPid -Force -ErrorAction SilentlyContinue
+      Start-Sleep -Milliseconds 300
+    }
+    $failedState = $null
+    for ($w = 0; $w -lt 30; $w++) {
+      $stObj = (& $crashSupExe ctl --root $crashRoot --action status 2>&1 | Out-String) | ConvertFrom-Json
+      if ($stObj.ok -and $stObj.data.state -eq "failed") { $failedState = $stObj.data; break }
+      Start-Sleep -Milliseconds 200
+    }
+    if (-not $failedState) { throw "FAIL [AC-33a]: 6th crash did not enter failed state" }
+
+    # 重启宿主进程不得清除 failed 窗口（AC-33a）
+    & $crashSupExe ctl --root $crashRoot --action shutdown --request-id "shut-crash-1" | Out-Null
+    $crashSupProc.WaitForExit(5000) | Out-Null
+    $crashSupProc2 = Start-Process -FilePath $crashSupExe `
+      -ArgumentList @("run", "--root", $crashRoot, "--port", "$crashPort", "--backoff-unit-ms", "1500") `
+      -WindowStyle Hidden -PassThru
+    for ($i = 0; $i -lt 30; $i++) {
+      $h = Invoke-NativeCapture { & $crashSupExe ctl --root $crashRoot --action handshake --timeout-ms 1500 }
+      if ($h.Code -eq 0) { break }
+      Start-Sleep -Milliseconds 150
+    }
+    $stAfterSupRestart = (& $afCmd supervisor status --root $crashRoot 2>&1 | Out-String) | ConvertFrom-Json
+    if ($stAfterSupRestart.state -ne "failed") {
+      throw "FAIL [AC-33a]: restarting supervisor cleared failed state: $($stAfterSupRestart | ConvertTo-Json -Compress)"
+    }
+    $blockedStart = Invoke-NativeCapture { & $afCmd start --root $crashRoot --port $crashPort }
+    if ($blockedStart.Code -eq 0) { throw "FAIL [AC-33a]: start must be rejected while in failed state" }
+
+    # reset 后显式 start 成功，随后崩溃进入退避并在退避期内 stop → 推进时间后拉起次数为 0（AC-33b）
+    & $afCmd supervisor reset --root $crashRoot | Out-Null
+    Assert-ExitZero "supervisor reset" $LASTEXITCODE
+    $restartedAfterReset = (& $afCmd start --root $crashRoot --port $crashPort 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "start after reset" $LASTEXITCODE
+    $genBeforeBackoffStop = $restartedAfterReset.launch_generation
+    Stop-Process -Id $restartedAfterReset.pid -Force -ErrorAction SilentlyContinue
+    for ($w = 0; $w -lt 25; $w++) {
+      $stB = (& $afCmd supervisor status --root $crashRoot 2>&1 | Out-String) | ConvertFrom-Json
+      if ($stB.state -eq "backoff") { break }
+      Start-Sleep -Milliseconds 100
+    }
+    & $afCmd stop --root $crashRoot | Out-Null
+    Assert-ExitZero "stop during backoff" $LASTEXITCODE
+    Start-Sleep -Seconds 3
+    $stAfterBackoffStop = (& $afCmd supervisor status --root $crashRoot 2>&1 | Out-String) | ConvertFrom-Json
+    if ($stAfterBackoffStop.state -ne "stopped" -or $stAfterBackoffStop.launch_generation -ne $genBeforeBackoffStop -or $stAfterBackoffStop.child_pid -gt 0) {
+      throw "FAIL [AC-33b]: gateway restarted after stop during backoff: $($stAfterBackoffStop | ConvertTo-Json -Compress)"
+    }
+    & $crashSupExe ctl --root $crashRoot --action shutdown --request-id "shut-crash-2" | Out-Null
+    $crashSupProc2.WaitForExit(5000) | Out-Null
+    Write-Output "PASS: 10c AC-33a/b 6-crash backoff->failed + survives supervisor restart + reset->start + stop-during-backoff zero restarts"
+    $results["ac33ab_backoff_failed_reset_stop"] = "pass"
+
+    # AC-33c ②：强杀宿主进程后 Win32 Job Object 自动回收子网关进程 + 重启对账恢复
+    $jobRoot = Join-Path $TempRoot "win3-job-root"
+    [void]$startedRoots.Add($jobRoot)
+    & $afCmd runtime prepare --root $jobRoot | Out-Null
+    $jobPort = Get-FreeTcpPort
+    $jSt = (& $afCmd start --root $jobRoot --port $jobPort 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "jobRoot start" $LASTEXITCODE
+    Stop-Process -Id $jSt.supervisor_pid -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+    if (Get-Process -Id $jSt.pid -ErrorAction SilentlyContinue) {
+      throw "FAIL [AC-33c]: child gateway pid=$($jSt.pid) survived supervisor kill (Job Object KILL_ON_JOB_CLOSE failed)!"
+    }
+    if (Test-TcpPortListening $jobPort) {
+      throw "FAIL [AC-33c]: port $jobPort still listening after supervisor kill"
+    }
+    $jSt2 = (& $afCmd start --root $jobRoot --port $jobPort 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "jobRoot reconcile restart" $LASTEXITCODE
+    & $afCmd stop --root $jobRoot | Out-Null
+    & (Join-Path $jobRoot "supervisor\af-supervisor.exe") ctl --root $jobRoot --action shutdown --request-id "shut-job-1" | Out-Null
+    Write-Output ("PASS: 10d AC-33c Job Object KILL_ON_JOB_CLOSE cleaned child (pid={0}) + clean reconcile restart (pid={1})" -f $jSt.pid, $jSt2.pid)
+    $results["ac33c_job_object_cleanup"] = "pass"
+
+    # AC-33d：WIN2 手动实例在场交接（先拒、带 --handoff 排空停净再交接）+ 双会话并发 start 最多一代
+    $hoRoot = Join-Path $TempRoot "win3-handoff-root"
+    [void]$startedRoots.Add($hoRoot)
+    & $afCmd runtime prepare --root $hoRoot | Out-Null
+    $hoPort = Get-FreeTcpPort
+    $win2St = (& $afCmd start --root $hoRoot --port $hoPort --direct-win2 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "AC-33d direct WIN2 start" $LASTEXITCODE
+    if ($win2St.supervisor -ne $false) { throw "FAIL [AC-33d]: expected WIN2 manual instance supervisor=false" }
+
+    $noHo = Invoke-NativeCapture { & $afCmd start --root $hoRoot --port $hoPort }
+    if ($noHo.Code -ne 4 -or ($noHo.Output -notmatch "win2_handoff_required")) {
+      throw "FAIL [AC-33d]: expected exit 4 + win2_handoff_required, got rc=$($noHo.Code) out=$($noHo.Output)"
+    }
+    $withHo = (& $afCmd start --root $hoRoot --port $hoPort --handoff 2>&1 | Out-String) | ConvertFrom-Json
+    Assert-ExitZero "AC-33d start --handoff" $LASTEXITCODE
+    if ($withHo.supervisor -ne $true -or $withHo.handed_off_from_win2_pid -ne $win2St.pid) {
+      throw "FAIL [AC-33d]: handoff payload unexpected: $($withHo | ConvertTo-Json -Compress)"
+    }
+    if (Get-Process -Id $win2St.pid -ErrorAction SilentlyContinue) {
+      throw "FAIL [AC-33d]: old WIN2 pid $($win2St.pid) still alive after handoff"
+    }
+    # 停净后模拟两个会话同时 start → 最多产出 1 代受管实例
+    & $afCmd stop --root $hoRoot | Out-Null
+    & (Join-Path $hoRoot "supervisor\af-supervisor.exe") ctl --root $hoRoot --action shutdown --request-id "shut-ho-1" | Out-Null
+    Start-Sleep -Milliseconds 500
+    $cj1 = Start-Job -ScriptBlock { param($c, $r, $p) & $c start --root $r --port $p 2>&1; exit $LASTEXITCODE } -ArgumentList $afCmd, $hoRoot, $hoPort
+    $cj2 = Start-Job -ScriptBlock { param($c, $r, $p) & $c start --root $r --port $p 2>&1; exit $LASTEXITCODE } -ArgumentList $afCmd, $hoRoot, $hoPort
+    Wait-Job $cj1, $cj2 -Timeout 45 | Out-Null
+    Receive-Job $cj1 | Out-Null
+    Receive-Job $cj2 | Out-Null
+    Remove-Job $cj1, $cj2 -Force
+    $hoFinal = (& $afCmd supervisor status --root $hoRoot 2>&1 | Out-String) | ConvertFrom-Json
+    if (-not $hoFinal.running -or $hoFinal.state -ne "running" -or $hoFinal.child_pid -le 0) {
+      throw "FAIL [AC-33d]: concurrent start failed to yield healthy instance: $($hoFinal | ConvertTo-Json -Compress)"
+    }
+    & $afCmd stop --root $hoRoot | Out-Null
+    & (Join-Path $hoRoot "supervisor\af-supervisor.exe") ctl --root $hoRoot --action shutdown --request-id "shut-ho-2" | Out-Null
+    Write-Output ("PASS: 10e AC-33d WIN2 handoff (old={0} -> sup_gw={1}) + concurrent 2-session start single-instance" -f $win2St.pid, $withHo.pid)
+    $results["ac33d_handoff_and_concurrent"] = "pass"
   }
 
   # AC-31b 续：损坏 VERSION 摘要时拒绝准备且原激活代不受破坏
@@ -585,6 +808,10 @@ with urllib.request.urlopen(req, timeout=15) as r:
   foreach ($r in $startedRoots) {
     if ($afCmd -and (Test-Path -LiteralPath $afCmd) -and (Test-Path -LiteralPath $r)) {
       Invoke-NativeCapture { & $afCmd stop --root $r } | Out-Null
+      $supCleanup = Join-Path $r "supervisor\af-supervisor.exe"
+      if (Test-Path -LiteralPath $supCleanup) {
+        Invoke-NativeCapture { & $supCleanup ctl --root $r --action shutdown --timeout-ms 2000 } | Out-Null
+      }
     }
   }
   if ($stubProc -and (-not $stubProc.HasExited)) {

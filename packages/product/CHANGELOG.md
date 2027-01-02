@@ -2,6 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.83（2027-01-02）（Phase 7 WIN3：Windows Go Native Supervisor、Job Object 守护与崩溃退避状态机）
+
+- 新增零外部依赖 Go 1.26.11 Windows x64 原生宿主 `packages/product/supervisor/`（确定性交叉编译 `contrib/windows/af-supervisor.exe` 并锁定 `native-allowlist.json`），独立部署至 `<root>/supervisor/`，持有用户+根独占互斥体、`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object 与协议 v1 受保护命名管道（64 KiB 帧上限、SID/HMAC 校验、`request_id` 幂等与禁止任意路径）。
+- 完整实现监督状态机（`1/2/4/8/16s` 崩溃退避、6 次入 `failed` 跨宿主重启持久化、连续 3 次健康异常进 `degraded` 不误杀、退避期 `stop` 零拉起、维护期零普通恢复、`reset` 禁清维护/救援态）与 5 MiB × 3 脱敏轮转日志。
+- CLI 新增 `atlasfabric supervisor status|logs|reset`，Windows `start`/`status`/`stop`/`restart`/`doctor` 接入宿主管道并实现 WIN2 手动实例显式 `--handoff` 排空交接；扩展 `product-windows.ps1 -Stage WIN3` 覆盖 AC-33a–d 实机验收。
+
 ## 0.1.82（2027-01-02）（Phase 7 WIN2：Windows 安全进程句柄、ACL、受保护命名管道与手动启停/重启）
 
 - 新增纯标准库 `ctypes` Windows 平台原语层（`win_platform.py`）：受限进程句柄身份探测（`pid`/`creation_time`/`sid`/`exe_path`，`ERROR_ACCESS_DENIED` 恒判 `unknown` 绝不误杀）、句柄复核受控清理、SID+root 操作系统命名互斥体、`D:P` 禁继承 ACL 加固与只读审计修复指引；全面清除 Windows 路径下的 `os.kill(pid, 0)` / `fcntl` / Unix 托盘伴侣，并启用 `SO_EXCLUSIVEADDRUSE` 保证端口冲突明确 `exit 3`。
