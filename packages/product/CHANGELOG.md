@@ -2,6 +2,12 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 semver，`0.1.x` 期间只升 patch 位。
 
+## 0.1.81（2027-01-02）（Phase 7 WIN1：Windows x64 离线运行时打包、安全归档审计与隔离自检）
+
+- 同一 npm `.tgz` 纳入 `win32-x64` 锁定版 CPython `3.11.18+20261026`（SHA-256 校验 + 构建期归档审计 + PE magic-byte 白名单门禁修正）；`lib.cjs` 与 `config.py` 开放 `win32+x64` 映射与默认数据根 `%LOCALAPPDATA%\AtlasFabric`。
+- 实现纯 Node tar.gz 预审计（拒路径穿越/盘符/重解析点/保留设备名/大小写冲突）与单写者版本代原子提交（`runtime/versions/<version>-<digest>/` + `active.json`，含独立 Python/网关/控制台资产，移走 prefix 非 CLI 资产后仍独立完整）。
+- 新增 `atlasfabric runtime prepare` / `atlasfabric runtime verify` 与原生验收脚本 `scripts/acceptance/product-windows.ps1`（WIN1 阶段对 Windows `start`/`stop`/`status` 明确门禁提示，待 WIN2 安全锁与命名管道适配后开放）。
+
 ## 0.1.80（2027-01-02）（修复场景切换/停止 P1 声明指纹漂移缺陷）
 
 - `scene_ops.py` 将 `last_verified_preset_id` 迁至独立 `0600` `O_NOFOLLOW` 账本 `<root>/presets/verified.json`（不再于 `mgr.start()` 后回写 `engines.json`），`engine_presets.switch_engine_preset` 对已在跑引擎改为先以旧 `cur_spec` 停机释租再写盘拉起；彻底消除实机 `scene stop` / 跨模型 `scene switch` 触发 `409 pending_reclaim` 声明指纹不一致问题，并在单测中接入真实 `launch_txn.canonical_fingerprint` 强核验回归钉。

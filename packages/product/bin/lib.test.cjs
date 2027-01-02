@@ -8,14 +8,16 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { pickRuntime, buildStartArgs, ensureRuntime, resolvePython, consoleIndexPath, runtimeMarkerVersion, resolveRoot } = require('./lib.cjs');
+const lib = require('./lib.cjs');
 
 test('test_pick_runtime_known_platforms', () => {
   assert.equal(pickRuntime('darwin', 'arm64'), 'atlasfabric-runtime-darwin-arm64');
   assert.equal(pickRuntime('linux', 'x64'), 'atlasfabric-runtime-linux-x64');
+  assert.equal(pickRuntime('win32', 'x64'), 'atlasfabric-runtime-win32-x64');
 });
 
 test('test_pick_runtime_unknown_errors', () => {
-  assert.throws(() => pickRuntime('win32', 'x64'), /win32\/x64/);
+  assert.throws(() => pickRuntime('win32', 'arm64'), /win32\/arm64/);
   assert.throws(() => pickRuntime('darwin', 'x64'), /darwin\/x64/);
   assert.throws(() => pickRuntime('linux', 'arm64'), /linux\/arm64/);
 });
@@ -222,4 +224,138 @@ test('test_resolve_root_defaults_to_homedir', () => {
   assert.equal(resolveRoot({}, {}), fallback);
   assert.equal(resolveRoot({}, { ATLASFABRIC_HOME: '' }), fallback); // 空环境变量视同未设
   assert.equal(resolveRoot({}, { ATLASFABRIC_HOME: '   ' }), fallback);
+});
+
+// ---------- Phase 7 WIN1（T-31 / AC-31a–c）：Windows x64 运行时与归档安全契约 ----------
+
+function makeSyntheticTarGz(entries) {
+  // 最小纯 Node ustar + gzip 构造器（测试路径穿越、保留名、大小写碰撞、软链等负例）
+  const zlib = require('node:zlib');
+  const chunks = [];
+  for (const e of entries) {
+    const buf = Buffer.alloc(512);
+    const content = Buffer.from(e.content ?? '', 'utf8');
+    const typeflag = e.typeflag ?? '0';
+    buf.write(e.name, 0, 100, 'utf8');
+    buf.write((typeflag === '5' ? '000755 ' : '000644 '), 100, 8, 'utf8');
+    buf.write('0000000 ', 108, 8, 'utf8');
+    buf.write('0000000 ', 116, 8, 'utf8');
+    buf.write((typeflag === '0' ? content.length : 0).toString(8).padStart(11, '0') + ' ', 124, 12, 'utf8');
+    buf.write('00000000000 ', 136, 12, 'utf8');
+    buf.write('        ', 148, 8, 'utf8');
+    buf.write(typeflag, 156, 1, 'utf8');
+    if (e.linkname) buf.write(e.linkname, 157, 100, 'utf8');
+    buf.write('ustar', 257, 6, 'utf8');
+    buf.write('00', 263, 2, 'utf8');
+    let sum = 0;
+    for (const b of buf) sum += b;
+    buf.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'utf8');
+    chunks.push(buf);
+    if (typeflag === '0' && content.length > 0) {
+      chunks.push(content);
+      const pad = (512 - (content.length % 512)) % 512;
+      if (pad) chunks.push(Buffer.alloc(pad));
+    }
+  }
+  chunks.push(Buffer.alloc(1024));
+  return zlib.gzipSync(Buffer.concat(chunks));
+}
+
+test('test_win1_resolve_root_defaults_to_localappdata', () => {
+  const got = resolveRoot({}, { LOCALAPPDATA: '/tmp/win-local' }, { platform: 'win32', homedir: '/tmp/win-user' });
+  assert.equal(got, path.resolve('/tmp/win-local', 'AtlasFabric'));
+  const explicit = resolveRoot({ root: '/tmp/custom-win' }, { LOCALAPPDATA: '/tmp/win-local' }, { platform: 'win32' });
+  assert.equal(explicit, path.resolve('/tmp/custom-win'));
+});
+
+test('test_win1_audit_tarball_rejects_traversal_reserved_symlink_case_collision', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-win1-audit-'));
+  try {
+    const cases = [
+      ['traversal', [{ name: 'python/../evil.txt', content: 'x' }], /穿越|traversal/i],
+      ['absolute', [{ name: '/etc/evil.txt', content: 'x' }], /绝对路径|absolute/i],
+      ['drive', [{ name: 'C:/evil.txt', content: 'x' }], /绝对路径|drive/i],
+      ['symlink', [{ name: 'python/link.exe', typeflag: '2', linkname: 'python.exe' }], /符号链接|重解析点|link/i],
+      ['reserved', [{ name: 'python/CON.txt', content: 'x' }], /保留设备名|保留名|reserved/i],
+      ['case-collision', [{ name: 'python/Lib/Foo.py', content: 'a' }, { name: 'python/Lib/foo.py', content: 'b' }], /大小写冲突|collision/i],
+    ];
+    for (const [label, entries, re] of cases) {
+      const f = path.join(tmp, `${label}.tar.gz`);
+      fs.writeFileSync(f, makeSyntheticTarGz(entries));
+      assert.throws(() => lib.auditTarballEntries(f, { requireEntries: ['python/python.exe'] }), re, `case ${label}`);
+    }
+    const okFile = path.join(tmp, 'ok.tar.gz');
+    fs.writeFileSync(okFile, makeSyntheticTarGz([{ name: 'python/python.exe', content: 'ok' }]));
+    const res = lib.auditTarballEntries(okFile, { requireEntries: ['python/python.exe'] });
+    assert.equal(res.entryCount, 1);
+    assert.equal(res.sha256.length, 64);
+    assert.throws(
+      () => lib.auditTarballEntries(okFile, { expectedSha256: '0'.repeat(64), requireEntries: ['python/python.exe'] }),
+      /摘要不符|sha256/i,
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('test_win1_ensure_windows_runtime_versioned_atomic_and_self_contained', () => {
+  const { createHash } = require('node:crypto');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-win1-gen-'));
+  try {
+    const pkgDir = path.join(tmp, 'pkg');
+    const binDir = path.join(pkgDir, 'bin');
+    const runtime = 'atlasfabric-runtime-win32-x64';
+    const vendorRt = path.join(pkgDir, 'vendor', runtime);
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(path.join(vendorRt, 'gateway', 'atlasfabric_gateway'), { recursive: true });
+    fs.mkdirSync(path.join(pkgDir, 'console'), { recursive: true });
+    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ version: '0.1.81' }));
+    fs.writeFileSync(path.join(pkgDir, 'console', 'index.html'), '<html>ok</html>');
+    fs.writeFileSync(path.join(vendorRt, 'gateway', 'atlasfabric_gateway', '__init__.py'), '__version__ = "0.1.81"\n');
+    fs.writeFileSync(path.join(vendorRt, 'gateway', 'atlasfabric_gateway', 'server.py'), '# stub\n');
+
+    const tgzBuf = makeSyntheticTarGz([{ name: 'python/python.exe', content: 'stub-py-exe' }]);
+    const tgzPath = path.join(vendorRt, 'python.tar.gz');
+    fs.writeFileSync(tgzPath, tgzBuf);
+    const tgzSha = createHash('sha256').update(tgzBuf).digest('hex');
+    fs.writeFileSync(path.join(vendorRt, 'VERSION'), JSON.stringify({ python: '3.11.18', tag: '20261026', sha256: tgzSha }));
+
+    const root = path.join(tmp, '数据 根'); // 含中文与空格路径（AC-31a）
+    // AC-31c：空根先读 describePython / runtimeMarkerVersion 零写盘
+    const descEmpty = lib.describePython({ binDir, env: {}, runtime, root });
+    assert.equal(descEmpty.source, 'runtime:pending-extract');
+    assert.equal(fs.existsSync(root), false, '只读诊断不得创建空根');
+
+    // 首次准备
+    const first = ensureRuntime({ binDir, runtime, root });
+    assert.equal(first.extracted, true);
+    assert.ok(first.pythonPath.endsWith(path.join('python', 'python.exe')));
+    assert.ok(fs.existsSync(first.pythonPath));
+    assert.equal(runtimeMarkerVersion({ root, runtime }), '0.1.81');
+
+    // 重复准备命中同一完整代
+    const second = ensureRuntime({ binDir, runtime, root });
+    assert.equal(second.extracted, false);
+    assert.equal(second.pythonPath, first.pythonPath);
+
+    // AC-31b：损坏摘要拒绝覆盖既有活动代
+    fs.writeFileSync(path.join(vendorRt, 'VERSION'), JSON.stringify({ python: '3.11.18', tag: '20261026', sha256: 'f'.repeat(64) }));
+    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ version: '0.1.82' }));
+    assert.throws(() => ensureRuntime({ binDir, runtime, root }), /摘要不符|sha256/i);
+    // 原活动代仍然完好
+    const active = lib.readActiveGeneration(root);
+    assert.equal(active.valid, true);
+    assert.equal(active.version, '0.1.81');
+
+    // AC-31c：移走 prefix 非 CLI 资产（vendor/、console/）后，已激活代仍独立完整可读
+    fs.rmSync(path.join(pkgDir, 'vendor'), { recursive: true, force: true });
+    fs.rmSync(path.join(pkgDir, 'console'), { recursive: true, force: true });
+    const activeAfter = lib.readActiveGeneration(root);
+    assert.equal(activeAfter.valid, true);
+    assert.ok(fs.existsSync(activeAfter.pythonPath));
+    assert.ok(fs.existsSync(activeAfter.consolePath));
+    assert.ok(fs.existsSync(path.join(activeAfter.gatewayDir, 'atlasfabric_gateway', 'server.py')));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

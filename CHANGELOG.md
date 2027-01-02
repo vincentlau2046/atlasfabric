@@ -4,6 +4,14 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.81] - 2027-01-02
+
+- Phase 7 WIN1 Windows x64 离线运行时打包、安全归档审计、版本代原子解包与原生验收落地（FR-31 / T-31 / AC-31a–c）：
+  - **三平台单包确定性构建（`scripts/build-product.mjs`）**：锁定 `python-build-standalone` `20261026` CPython `3.11.18` Windows x64 MSVC 精简版（SHA-256 `67215a7bf164…8f68b4`）并随同一 npm `.tgz` 打包（`vendor/atlasfabric-runtime-win32-x64/`），构建期执行安全归档审计与 2 字节 PE magic-byte（`4d5a`）白名单门禁修正；
+  - **Windows 运行时代与归档安全层（`packages/product/bin/lib.cjs`、`config.py`）**：开放 `win32+x64` 映射（明确拒 `win32/arm64`）、默认数据根 `%LOCALAPPDATA%\AtlasFabric`（保留 `--root`/`ATLASFABRIC_HOME` 优先并检测遗留根并存歧义）、纯 Node ustar/PAX 归档预审计（防路径穿越、绝对路径/盘符、符号链接/硬链接重解析点、Windows 保留设备名与大小写冲突）、单写者并发锁与同卷不可变版本代（`runtime/versions/<version>-<digest>/` 含独立 `python/` + `gateway/` + `console/index.html` + `manifest.json` 与 `runtime/active.json` 原子切换）；
+  - **CLI 与只读诊断（`packages/product/bin/atlasfabric.cjs`）**：新增 `atlasfabric runtime prepare` 与 `atlasfabric runtime verify`（`-I` 隔离校验 `python.exe`、`sqlite3`、`ssl`、`_vendor/httpx`、`atlasfabric_gateway`、模板与控制台完整性），`doctor` 保持严格零写盘并回报 `windows_capability=win1_runtime_only`；WIN1 阶段对 Windows `start`/`stop`/`status` 显式门禁提示（WIN2 开放安全进程与锁适配）；
+  - **Windows 原生验收脚本（`scripts/acceptance/product-windows.ps1`）**：提供标准 `-Tarball`/`-ExpectedSha256`/`-Stage`/`-TempRoot` 入口，覆盖离线安装、空根只读 `doctor`、中文+空格路径、并发解包、剥离 prefix 非 CLI 资产后的独立自检。
+
 ## [0.1.80] - 2027-01-02
 
 - 修复场景启停 / 原子切换在 RTX 5090 D 实机 P1 `managed_reclaim` 强指纹校验下的 `409 pending_reclaim` 缺陷：
