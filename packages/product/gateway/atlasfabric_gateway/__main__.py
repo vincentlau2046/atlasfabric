@@ -134,12 +134,21 @@ def _make_tray_handlers(root: Path, port: int,
     def copy_api_base() -> None:
         url = f"http://127.0.0.1:{port}/v1"
         if sys.platform == "darwin":
-            argv = ["pbcopy"]
+            candidates = [["pbcopy"]]
         elif os.environ.get("WAYLAND_DISPLAY"):
-            argv = ["wl-copy"]
+            candidates = [["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]]
         else:
-            argv = ["xclip", "-selection", "clipboard"]
-        subprocess.run(argv, input=url.encode("utf-8"), check=True, timeout=5)
+            candidates = [["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"], ["wl-copy"]]
+        last_err: Exception | None = None
+        for argv in candidates:
+            try:
+                subprocess.run(argv, input=url.encode("utf-8"), check=True, timeout=5)
+                return
+            except FileNotFoundError as exc:
+                last_err = exc
+                continue
+        if last_err is not None:
+            raise last_err
 
     def stop_gateway() -> None:
         if parent_pid is None:

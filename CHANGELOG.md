@@ -4,6 +4,15 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.87] - 2027-01-02
+
+- 修复 Ubuntu/Linux 原生托盘助手（`contrib/linux/af-tray-helper.c` → `contrib/linux/af-tray-helper`）在 GNOME AppIndicator（`ubuntu-appindicators`）下启动即崩溃与菜单项空白缺陷：
+  - 修复 `layout_node` 与 `GetGroupProperties` 将 `g_variant_builder_end()` 返回值误传给期望 `GVariantBuilder*` 的 `g_variant_new`/`g_variant_builder_add` 导致的 `GLib-ERROR` 崩溃；
+  - 修复 `GetLayout` 返回签名（`(uv)` → `(u@(ia{sv}av))`）、补齐非根菜单项属性（`type`/`label`/`enabled`/`visible`）、修复 `Event` 4 参解包（`(i&s)` → `(i&svu)`）并新增 `EventGroup` 与 `menu_vtable` 属性 getter（`Version`/`TextDirection`/`Status`/`IconThemePath`）；
+  - 为 `StatusNotifierItem` 内嵌 22×22 ARGB32 三态状态圆标（`IconPixmap`：运行绿/降级琥珀/停机红，深浅色顶栏零外部主题依赖）、补齐 `ToolTip`/`Activate` 并经 `g_bus_watch_name` 监听 `org.kde.StatusNotifierWatcher` 实现 GNOME Shell 重启自动重注册；修复 `push_state_to_dbus` 空总线判空与 JSON `\uXXXX` BMP UTF-8 解码；
+  - 于 `vince-pc`（gcc 15.2.0）双独立编译验证 SHA-256 逐字节一致（`7e8a860a…aaf2`），同步更新 `contrib/linux/af-tray-helper.sha256`、`build-info.json` 与 `scripts/native-allowlist.json`；实机通过 GNOME D-Bus 全链路验证（零 GLib 警告/零崩溃）。
+  - Linux `copy_api_base` 托盘动作补齐 `wl-copy` / `xclip` / `xsel` 自动回退。
+
 ## [0.1.86] - 2027-01-02
 
 - 本地推理 LLM 模型显式纳入模型池管理（`pool_managed`，默认 `false`，配置与运行可用态分离）：
