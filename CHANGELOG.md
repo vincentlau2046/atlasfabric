@@ -4,6 +4,14 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.83] - 2027-01-02
+
+- Phase 7 WIN3 Windows Go Native Supervisor 守护进程、Job Object 子进程托管与受保护管理管道落地（FR-33 / T-33 / AC-33a–d）：
+  - **零外部依赖 Go Native Supervisor（`packages/product/supervisor/` → `contrib/windows/af-supervisor.exe`）**：采用 Go 1.26.11 纯标准库确定性交叉编译为 `windows/amd64` 静态 PE（SHA-256 锁入 `scripts/native-allowlist.json`，仅随 `win32-x64` 运行时树打包并独立部署至 `<root>/supervisor/`，解耦 npm prefix 且升级期不覆盖活跃宿主）；
+  - **独占根锁、Job Object 与受保护命名管道**：按当前用户 SID + 规范 root 持有独占 Win32 命名互斥体，以 `CREATE_SUSPENDED | CREATE_NO_WINDOW` 启动网关并先绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object 再恢复执行（分配失败立即清理零无主子进程）；冻结协议 v1 管理管道（`\\.\pipe\atlasfabric-sup-...`，`PIPE_REJECT_REMOTE_CLIENTS` + 用户 DACL + `ImpersonateNamedPipeClient` SID 校验 + 64 KiB 分配前截断 + 单次挑战 HMAC + `request_id` 幂等与冲突拒收 + 禁止任意程序路径）；
+  - **监督状态机与脱敏轮转日志**：覆盖 `stopped/starting/running/degraded/backoff/maintenance/failed/recovery_required` 全态；10s 健康探活（强制直连回环不走代理，连续 3 次失败进 `degraded` 不误杀）；5 分钟内最多 5 次崩溃自动拉起（`1/2/4/8/16s` 退避，第 6 次入 `failed` 跨宿主重启持久化保留，仅 `reset` 可清且无权清 `maintenance`/`recovery_required`）；10 分钟连续健康清退避级别；配置错/端口冲突/锁冲突直接 `failed` 零重试；退避期 `stop` 优先落盘 `desired=stopped` 后零拉起；维护期断服零普通恢复；`<root>/logs/supervisor.log` 5 MiB × 3 份脱敏轮转；
+  - **CLI 宿主管理与 WIN2 平滑交接（`packages/product/bin/win-supervisor.cjs`、`atlasfabric.cjs`）**：新增 `atlasfabric supervisor <status|logs|reset>`；Windows `start`/`status`/`stop`/`restart`/`doctor` 接入宿主管道；遇在场 WIN2 手动实例须显式 `--handoff` 排空停净后才移交宿主托管（拒绝收编未知 PID），并发双会话 `start` 由 OS 互斥仲裁最多产出一代实例；扩展 `scripts/acceptance/product-windows.ps1 -Stage WIN3` 覆盖 AC-33a–d 全量实机验收。
+
 ## [0.1.82] - 2027-01-02
 
 - Phase 7 WIN2 Windows 安全进程身份、操作系统互斥、ACL 加固、受保护命名管道控制面与手动生命周期落地（FR-32 / T-32 / AC-32a–d）：

@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pickRuntime, isWindowsRuntime, buildStartArgs, ensureRuntime, resolvePython, describePython, readActiveGeneration, detectWindowsRootAmbiguity, gatewaySourceDir, consoleIndexPath, runtimeMarkerVersion, resolveRoot } = require('./lib.cjs');
 const { buildWinPythonEnv, resolveWinCtlContext, inspectWinProcess, auditWinRootAcl, restrictWinPathAcl, winPipeCall, identityMatchesJs, createDefaultWinCtl, stopWindowsGateway } = require('./win-ctl.cjs');
+const { resolveAvailableSupervisorBin, callSupervisorCtl, checkAndPerformWin2Handoff, ensureSupervisorRunning, newRequestId } = require('./win-supervisor.cjs');
 const { listJobs, jobSnapshot } = require('./upgrade-registry.cjs');
 
 const NPM_CMD = process.platform === 'win32' ? 'npm.cmd' : 'npm';
@@ -259,6 +260,90 @@ async function startInternal(args) {
   const gwDir = py.gatewayDir || gatewaySourceDir({ binDir: __dirname, runtime, root });
   const consPath = py.consolePath || consoleIndexPath({ binDir: __dirname, runtime, root });
   const genId = py.generationId || (isWin ? (readActiveGeneration(root).id || '') : '');
+  const winCtx = isWin ? { pyPath: py.path, gwDir, generationId: genId } : null;
+
+  // Phase 7 WIN3：Windows 默认经 Go Native Supervisor 托管启动（Job Object + 崩溃退避 + 命名管道）；
+  // 若检测到 WIN2 手动实例在场，须显式 --handoff 排空停净后才交接（AC-33d）。
+  if (isWin && !args['direct-win2']) {
+    const availBin = resolveAvailableSupervisorBin({ binDir: __dirname, root });
+    const preHs = availBin
+      ? callSupervisorCtl({ binPath: availBin, root, action: 'handshake', timeoutMs: 1500 })
+      : { ok: false };
+    const handoffRes = await checkAndPerformWin2Handoff({
+      root,
+      handoff: Boolean(args.handoff),
+      supervisorRunning: Boolean(preHs.ok),
+      winCtl: createDefaultWinCtl(winCtx),
+      portInUseFn: portInUse,
+      isWin: true,
+    });
+    if (!handoffRes.ok) {
+      fail(handoffRes.exitCode || 4, JSON.stringify({
+        ok: false,
+        error: handoffRes.code,
+        detail: handoffRes.detail,
+        ...(handoffRes.pid ? { pid: handoffRes.pid } : {}),
+        ...(handoffRes.creation_time ? { creation_time: handoffRes.creation_time } : {}),
+        ...(handoffRes.port ? { port: handoffRes.port } : {}),
+      }));
+    }
+    let sup;
+    try {
+      sup = await ensureSupervisorRunning({
+        binDir: __dirname,
+        root,
+        port,
+        proxyMode: args['proxy-mode'] || '',
+        packageManifest: PACKAGE_MANIFEST,
+        winCtx,
+      });
+    } catch (e) {
+      fail(1, JSON.stringify({ ok: false, error: 'supervisor_start_failed', detail: String(e.message || e) }));
+    }
+    const startParams = { port };
+    if (args['proxy-mode']) startParams.proxy_mode = String(args['proxy-mode']);
+    const sRes = callSupervisorCtl({
+      binPath: sup.binPath,
+      root,
+      action: 'start',
+      requestId: newRequestId('start'),
+      params: startParams,
+      timeoutMs: 38000,
+    });
+    if (!sRes.ok) {
+      let ec = 1;
+      if (sRes.error === 'already_running' || sRes.error === 'lock_busy') ec = 4;
+      else if (sRes.error === 'port_conflict') ec = 3;
+      else if (sRes.error === 'config_error') ec = 2;
+      fail(ec, JSON.stringify({
+        ok: false,
+        error: sRes.error || 'supervisor_start_failed',
+        detail: sRes.detail || '',
+        ...(sRes.data ? { supervisor: sRes.data } : {}),
+      }));
+    }
+    const d = sRes.data || {};
+    return {
+      console_url: `http://${HOST}:${d.port || port}/`,
+      api_url: `http://${HOST}:${d.port || port}/v1`,
+      pid: d.child_pid,
+      creation_time: d.child_creation_time,
+      instance_id: d.child_instance_id,
+      generation_id: d.active_generation_id || genId,
+      version: d.running_version || readJson(PACKAGE_MANIFEST)?.version || null,
+      root,
+      port: d.port || port,
+      tray: false,
+      tray_available: false,
+      supervisor: true,
+      supervisor_pid: d.supervisor_pid,
+      supervisor_version: d.supervisor_version,
+      launch_generation: d.launch_generation,
+      control_pipe: 'reachable',
+      ...(handoffRes.handedOff ? { handed_off_from_win2_pid: handoffRes.previousPid } : {}),
+    };
+  }
+
   const spawnArgs = buildStartArgs({
     root,
     host: HOST,
@@ -272,7 +357,6 @@ async function startInternal(args) {
     ? buildWinPythonEnv(process.env, gwDir, { ATLASFABRIC_PACKAGE_MANIFEST: PACKAGE_MANIFEST })
     : { ...process.env, PYTHONPATH: gwDir, PYTHONSAFEPATH: '1', ATLASFABRIC_PACKAGE_MANIFEST: PACKAGE_MANIFEST };
 
-  const winCtx = isWin ? { pyPath: py.path, gwDir, generationId: genId } : null;
   let logFd = null;
   let startupLogPath = null;
   if (isWin) {
@@ -422,6 +506,59 @@ async function cmdStatus(args) {
   const root = resolveRoot(args, process.env);
   const lock = readJson(path.join(root, 'gateway.lock'));
   if (process.platform === 'win32') {
+    const supBin = resolveAvailableSupervisorBin({ binDir: __dirname, root });
+    const supStatus = supBin
+      ? callSupervisorCtl({ binPath: supBin, root, action: 'status', timeoutMs: 3000 })
+      : { ok: false };
+    if (supStatus.ok && supStatus.data) {
+      const d = supStatus.data;
+      if (d.state === 'stopped' && !d.child_pid) {
+        process.stdout.write('stopped\n');
+        return;
+      }
+      const port = Number.isInteger(args.port) ? args.port : (d.port || 9200);
+      let payload = {};
+      let engines = null;
+      if (d.state === 'running' || d.state === 'degraded') {
+        const r = await fetchOk(`http://${HOST}:${port}/api/status`, 2000);
+        if (r) payload = await r.json().catch(() => ({}));
+        try {
+          const er = await fetchOk(`http://${HOST}:${port}/api/engines`, 2000);
+          if (er) {
+            const ev = await er.json();
+            engines = Object.entries(ev.engines || {}).map(([id, e]) => ({
+              id,
+              ownership: e.ownership,
+              health: e.health,
+              spec_match: e.spec_match ?? 'unknown',
+            }));
+          }
+        } catch { engines = null; }
+      }
+      process.stdout.write(`${JSON.stringify({
+        state: d.state,
+        ...payload,
+        engines,
+        port,
+        pid: d.child_pid || null,
+        creation_time: d.child_creation_time || null,
+        instance_id: d.child_instance_id || null,
+        generation_id: d.active_generation_id || null,
+        control_pipe: 'reachable',
+        supervisor: true,
+        supervisor_pid: d.supervisor_pid,
+        supervisor_version: d.supervisor_version,
+        supervisor_state: d.state,
+        desired: d.desired,
+        launch_generation: d.launch_generation,
+        backoff_level: d.backoff_level,
+        next_retry_unix: d.next_retry_unix || null,
+        last_error_code: d.last_error_code || null,
+        root,
+      })}\n`);
+      return;
+    }
+
     if (!lock) {
       process.stdout.write('stopped\n');
       return;
@@ -522,6 +659,50 @@ async function stopInternal(args, { allowForce = true, graceMs = STOP_GRACE_MS }
   guardWindowsRootAmbiguity(args);
   const root = resolveRoot(args, process.env);
   if (process.platform === 'win32') {
+    const supBin = resolveAvailableSupervisorBin({ binDir: __dirname, root });
+    const supHs = supBin
+      ? callSupervisorCtl({ binPath: supBin, root, action: 'handshake', timeoutMs: 1500 })
+      : { ok: false };
+    if (supHs.ok) {
+      const prevSt = callSupervisorCtl({ binPath: supBin, root, action: 'status', timeoutMs: 2500 });
+      const prevPid = prevSt.data?.child_pid || null;
+      const prevCt = prevSt.data?.child_creation_time || null;
+      const prevState = prevSt.data?.state || '';
+      const sStop = callSupervisorCtl({
+        binPath: supBin,
+        root,
+        action: 'stop',
+        requestId: newRequestId('stop'),
+        params: {
+          mark_session_stopped: !args._forRestart,
+          allow_force: allowForce,
+          stop_timeout_ms: graceMs,
+        },
+        timeoutMs: Math.max(10000, graceMs + 8000),
+      });
+      if (!sStop.ok) {
+        return {
+          ok: false,
+          code: sStop.error || 'supervisor_stop_failed',
+          detail: sStop.detail || '',
+          pid: prevPid,
+          creation_time: prevCt,
+        };
+      }
+      const alreadyStopped = prevState === 'stopped' && !prevPid;
+      return {
+        ok: true,
+        alreadyStopped,
+        stopped: true,
+        pid: prevPid,
+        creation_time: prevCt,
+        port: sStop.data?.port ?? null,
+        lock_cleared: !fs.existsSync(path.join(root, 'gateway.lock')),
+        supervisor: true,
+        supervisor_state: sStop.data?.state || 'stopped',
+      };
+    }
+
     let runtime;
     try {
       runtime = pickRuntime(process.platform, process.arch);
@@ -610,8 +791,58 @@ async function cmdRestart(args) {
   const port = Number.isInteger(args.port) ? args.port : (prevLock?.port ?? prevState?.port ?? 9200);
   const graceMs = resolveStopGraceMs(args);
 
+  if (process.platform === 'win32') {
+    const supBin = resolveAvailableSupervisorBin({ binDir: __dirname, root });
+    const supHs = supBin
+      ? callSupervisorCtl({ binPath: supBin, root, action: 'handshake', timeoutMs: 1500 })
+      : { ok: false };
+    if (supHs.ok) {
+      const prevSt = callSupervisorCtl({ binPath: supBin, root, action: 'status', timeoutMs: 2500 });
+      const prevPid = prevSt.data?.child_pid ?? prevLock?.pid ?? null;
+      const prevCt = prevSt.data?.child_creation_time ?? prevLock?.creation_time ?? null;
+      const rRes = callSupervisorCtl({
+        binPath: supBin,
+        root,
+        action: 'restart',
+        requestId: newRequestId('restart'),
+        params: { port, stop_timeout_ms: graceMs },
+        timeoutMs: Math.max(40000, graceMs + 35000),
+      });
+      if (!rRes.ok) {
+        fail(1, JSON.stringify({
+          ok: false,
+          restarted: false,
+          error: rRes.error || 'supervisor_restart_failed',
+          detail: rRes.detail || '',
+          previous_pid: prevPid,
+          previous_creation_time: prevCt,
+        }));
+      }
+      const d = rRes.data || {};
+      process.stdout.write(`${JSON.stringify({
+        console_url: `http://${HOST}:${d.port || port}/`,
+        api_url: `http://${HOST}:${d.port || port}/v1`,
+        pid: d.child_pid,
+        creation_time: d.child_creation_time,
+        instance_id: d.child_instance_id,
+        generation_id: d.active_generation_id,
+        version: d.running_version,
+        root,
+        port: d.port || port,
+        tray: false,
+        supervisor: true,
+        supervisor_pid: d.supervisor_pid,
+        launch_generation: d.launch_generation,
+        restarted: true,
+        previous_pid: prevPid,
+        previous_creation_time: prevCt,
+      })}\n`);
+      return;
+    }
+  }
+
   // restart 严格先验归属、优雅排空停净旧代，任一阶段失败立即报告原状态并禁止另起第二实例（AC-32d）
-  const stopRes = await stopInternal(args, { allowForce: false, graceMs });
+  const stopRes = await stopInternal({ ...args, _forRestart: true }, { allowForce: false, graceMs });
   if (!stopRes.ok) {
     fail(1, JSON.stringify({
       ok: false,
@@ -630,6 +861,105 @@ async function cmdRestart(args) {
     previous_pid: stopRes.pid ?? prevLock?.pid ?? null,
     previous_creation_time: stopRes.creation_time ?? prevLock?.creation_time ?? null,
   })}\n`);
+}
+
+function cmdSupervisor(sub, args) {
+  if (process.platform !== 'win32') {
+    fail(2, JSON.stringify({
+      ok: false,
+      error: 'windows_only',
+      detail: 'atlasfabric supervisor 子命令仅用于 Windows Go Supervisor 托管环境',
+    }));
+  }
+  guardWindowsRootAmbiguity(args);
+  const root = resolveRoot(args, process.env);
+  const binPath = resolveAvailableSupervisorBin({ binDir: __dirname, root });
+  const statePath = path.join(root, 'state', 'supervisor-state.json');
+
+  if (sub === 'status') {
+    const res = binPath
+      ? callSupervisorCtl({ binPath, root, action: 'status', timeoutMs: 3000 })
+      : { ok: false, error: 'supervisor_binary_missing' };
+    if (res.ok && res.data) {
+      process.stdout.write(`${JSON.stringify({ ok: true, running: true, ...res.data }, null, 2)}\n`);
+      return;
+    }
+    const persisted = readJson(statePath);
+    process.stdout.write(`${JSON.stringify({
+      ok: true,
+      running: false,
+      root,
+      state: persisted?.state ?? 'stopped',
+      desired: persisted?.desired ?? 'stopped',
+      launch_generation: persisted?.launch_generation ?? 0,
+      backoff_level: persisted?.backoff_level ?? 0,
+      failure_window_count: Array.isArray(persisted?.failure_times_unix) ? persisted.failure_times_unix.length : 0,
+      last_error_code: persisted?.last_error_code ?? null,
+      maintenance_job_id: persisted?.maintenance_job_id ?? null,
+      persisted_state_present: Boolean(persisted),
+    }, null, 2)}\n`);
+    return;
+  }
+
+  if (sub === 'logs') {
+    const lines = Number.isInteger(Number(args.lines)) && Number(args.lines) > 0 ? Number(args.lines) : 50;
+    const res = binPath
+      ? callSupervisorCtl({ binPath, root, action: 'logs', params: { lines }, timeoutMs: 3000 })
+      : { ok: false };
+    if (res.ok && res.data) {
+      process.stdout.write(`${JSON.stringify({ ok: true, running: true, ...res.data }, null, 2)}\n`);
+      return;
+    }
+    const logPath = path.join(root, 'logs', 'supervisor.log');
+    let tail = [];
+    if (fs.existsSync(logPath)) {
+      const all = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter(Boolean);
+      tail = all.slice(-lines).map(redactSecrets);
+    }
+    process.stdout.write(`${JSON.stringify({ ok: true, running: false, log_path: logPath, lines: tail }, null, 2)}\n`);
+    return;
+  }
+
+  if (sub === 'reset') {
+    const res = binPath
+      ? callSupervisorCtl({ binPath, root, action: 'reset', requestId: newRequestId('reset'), timeoutMs: 5000 })
+      : { ok: false, error: 'supervisor_not_running' };
+    if (res.ok && res.data) {
+      process.stdout.write(`${JSON.stringify({ ok: true, running: true, ...res.data }, null, 2)}\n`);
+      return;
+    }
+    if (res.error === 'reset_rejected') {
+      fail(1, JSON.stringify({ ok: false, error: res.error, detail: res.detail }));
+    }
+    // 宿主未运行时离线清理持久化失败窗口（仍严禁清除 maintenance 或 recovery_required）
+    const persisted = readJson(statePath);
+    if (!persisted) {
+      process.stdout.write(`${JSON.stringify({ ok: true, running: false, state: 'stopped', detail: '无待重置故障窗口' }, null, 2)}\n`);
+      return;
+    }
+    if (persisted.state === 'maintenance' || persisted.state === 'recovery_required') {
+      fail(1, JSON.stringify({ ok: false, error: `reset_forbidden_in_${persisted.state}`, detail: `状态 ${persisted.state} 禁止由 reset 清除` }));
+    }
+    persisted.state = 'stopped';
+    persisted.desired = 'stopped';
+    persisted.backoff_level = 0;
+    persisted.failure_times_unix = [];
+    persisted.next_retry_unix = 0;
+    persisted.updated_at = new Date().toISOString();
+    const tmp = `${statePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify(persisted, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, statePath);
+    process.stdout.write(`${JSON.stringify({
+      ok: true,
+      running: false,
+      state: persisted.state,
+      last_error_code: persisted.last_error_code || null,
+      detail: '离线故障窗口已清空，等待显式 atlasfabric start',
+    }, null, 2)}\n`);
+    return;
+  }
+
+  fail(2, '用法：atlasfabric supervisor <status|logs|reset> [--root R] [--lines N]');
 }
 
 function redactProxyEnvUri(raw) {
@@ -723,6 +1053,23 @@ async function cmdDoctor(args) {
         : (winCtx ? auditWinRootAcl(winCtx, root) : { state: 'unchecked_runtime_not_prepared', secure: null, issues: [], remediation: [] }))
     : null;
 
+  const winSupDiag = (() => {
+    if (process.platform !== 'win32') return null;
+    if (!fs.existsSync(root)) return { running: false, state: 'not_created' };
+    const supBin = resolveAvailableSupervisorBin({ binDir: __dirname, root });
+    if (supBin) {
+      const st = callSupervisorCtl({ binPath: supBin, root, action: 'status', timeoutMs: 2000 });
+      if (st.ok && st.data) return { running: true, ...st.data };
+    }
+    const persisted = readJson(path.join(root, 'state', 'supervisor-state.json'));
+    return {
+      running: false,
+      state: persisted?.state ?? 'stopped',
+      desired: persisted?.desired ?? 'stopped',
+      last_error_code: persisted?.last_error_code ?? null,
+    };
+  })();
+
   const out = {
     installed_version: readJson(PACKAGE_MANIFEST)?.version ?? null,
     platform: process.platform,
@@ -737,17 +1084,18 @@ async function cmdDoctor(args) {
     default_port_in_use: await portInUse(port),
     runtime_marker_version: runtimeMarkerVersion({ root, runtime }), // Q13 T3（C2）：显式版本戳
     ...(process.platform === 'win32' ? {
-      windows_capability: 'win2_manual_lifecycle',
+      windows_capability: 'win3_go_supervisor',
       capabilities: {
         local_engine: false,
         tray: false,
-        supervisor: false,
+        supervisor: true,
         control_pipe: true,
       },
       active_generation: winActive && winActive.valid
         ? { id: winActive.id, version: winActive.version, digest: winActive.digest }
         : { valid: false, reason: winActive ? winActive.reason : 'unsupported' },
       root_acl: winRootAcl,
+      supervisor: winSupDiag,
       ...(winControlPipe ? { control_pipe: winControlPipe } : {}),
     } : {}),
   };
@@ -1199,6 +1547,7 @@ async function main() {
   if (cmd === 'doctor') return cmdDoctor(args);
   if (cmd === 'runtime' && args._.length === 1 && args._[0] === 'prepare') return cmdRuntimePrepare(args);
   if (cmd === 'runtime' && args._.length === 1 && args._[0] === 'verify') return cmdRuntimeVerify(args);
+  if (cmd === 'supervisor' && args._.length === 1) return cmdSupervisor(args._[0], args);
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'check') return cmdUpgradeCheck(args);
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'status') return cmdUpgradeStatus(args);
   if (cmd === 'upgrade' && args._.length === 1 && args._[0] === 'plan') return cmdUpgradePlan(args);
@@ -1212,7 +1561,7 @@ async function main() {
   if (cmd === 'open') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'open', ...raw], raw);
   if (cmd === 'preset') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'preset', ...raw], raw);
   if (cmd === 'scene') return cmdPythonPassthrough(['-m', 'atlasfabric_gateway', 'scene', ...raw], raw);
-  fail(2, '用法：atlasfabric <start|status|stop|restart|doctor|runtime prepare|runtime verify|init|config|preset|scene|tray|open|upgrade check|upgrade status> [--port N] [--root R] [--no-tray]'
+  fail(2, '用法：atlasfabric <start|status|stop|restart|doctor|runtime prepare|runtime verify|supervisor status|supervisor logs|supervisor reset|init|config|preset|scene|tray|open|upgrade check|upgrade status> [--port N] [--root R] [--no-tray]'
     + '\n（start 缺省随启托盘伴侣；不需要时用 --no-tray 退出；restart 核验归属并排空停净旧代后重启）'
     + '\n（upgrade status [--job <id>|--latest]：离线读取升级任务目录，断线续查同源）');
 }

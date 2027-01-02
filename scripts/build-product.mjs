@@ -129,6 +129,30 @@ for (const rt of RUNTIMES) {
       fail(`native-allowlist 已引用 af-tray-helper 但 contrib/${contribDir} 制品缺席（编译位回退未收编）`);
     }
   }
+  if (rt.name === "win32-x64") {
+    // Phase 7 WIN3：Windows Go Supervisor PE 独立 staging（仅入 win32-x64 树 + 白名单 SHA-256 锁）
+    const supSrc = path.join(ROOT, "contrib", "windows", "af-supervisor.exe");
+    const supInfoSrc = path.join(ROOT, "contrib", "windows", "af-supervisor.exe.build-info.json");
+    const allowlistPath = path.join(ROOT, "scripts", "native-allowlist.json");
+    const allow = fs.existsSync(allowlistPath)
+      ? JSON.parse(fs.readFileSync(allowlistPath, "utf8")) : {};
+    const allowKey = "vendor/atlasfabric-runtime-win32-x64/supervisor/af-supervisor.exe";
+    const allowEntry = allow[allowKey];
+    if (fs.existsSync(supSrc)) {
+      if (!allowEntry) fail("contrib/windows/af-supervisor.exe 在场但 native-allowlist 无对应条目（未审计 PE 封门）");
+      if (!fs.lstatSync(supSrc).isFile()) fail("af-supervisor.exe 须 regular file");
+      const stagedSha = createHash("sha256").update(fs.readFileSync(supSrc)).digest("hex");
+      if (stagedSha !== allowEntry.sha256) fail(`af-supervisor.exe sha256 与白名单不符: ${stagedSha}`);
+      const supDstDir = path.join(dest, "supervisor");
+      fs.mkdirSync(supDstDir, { recursive: true });
+      fs.copyFileSync(supSrc, path.join(supDstDir, "af-supervisor.exe"));
+      if (fs.existsSync(supInfoSrc)) {
+        fs.copyFileSync(supInfoSrc, path.join(supDstDir, "manifest.json"));
+      }
+    } else if (allowEntry) {
+      fail("native-allowlist 已引用 af-supervisor.exe 但 contrib/windows/af-supervisor.exe 缺席");
+    }
+  }
   // 版本戳派生（0.1.1 缺陷修复）：vendored 网关 __version__ 与 package.json 同步，
   // 否则运行时 status/控制台显示陈旧版本串（0.1.1 实测漂移为 0.1.1rc1）。
   const initPy = path.join(dest, "gateway", "atlasfabric_gateway", "__init__.py");
@@ -307,6 +331,7 @@ const mustHave = [
   "package/vendor/atlasfabric-runtime-darwin-arm64/gateway/atlasfabric_gateway/__init__.py",
   "package/vendor/atlasfabric-runtime-linux-x64/gateway/atlasfabric_gateway/__init__.py",
   "package/vendor/atlasfabric-runtime-win32-x64/gateway/atlasfabric_gateway/__init__.py",
+  "package/vendor/atlasfabric-runtime-win32-x64/supervisor/af-supervisor.exe",
 ];
 for (const m of mustHave) {
   if (!entries.includes(m)) fail(`tar 缺必需条目 ${m}`);
