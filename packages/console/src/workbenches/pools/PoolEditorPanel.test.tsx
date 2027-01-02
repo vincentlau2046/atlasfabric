@@ -172,4 +172,23 @@ describe("Q10 T1 空池删除", () => {
     renderWithDelete({ name: "fabric-new", isNew: true, def: baseDef() });
     expect(screen.queryByTestId("poledit-delete")).toBeNull();
   });
+
+  it("0.1.86 混排本地与云端但关闭跨来源回退时展示提醒，勾选后消失", async () => {
+    const user = userEvent.setup();
+    renderPanel({
+      name: "fabric-mix",
+      isNew: false,
+      def: baseDef({
+        allowed_locations: ["local", "cloud"],
+        allow_cross_location: false,
+        candidates: [
+          { id: "c-loc", priority: 1, kind: "local", model_name: "lm-1" },
+          { id: "c-cld", priority: 2, kind: "cloud", provider: "prov", model_id: "cm-1" },
+        ],
+      }),
+    });
+    expect(screen.getByTestId("poledit-cross-hint")).toHaveTextContent("跨来源回退");
+    await user.click(screen.getByTestId("poledit-cross"));
+    expect(screen.queryByTestId("poledit-cross-hint")).toBeNull();
+  });
 });

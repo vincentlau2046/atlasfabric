@@ -86,22 +86,34 @@ export interface PoolsView {
   pools: Record<string, PoolDef>;
 }
 
-export interface CatalogLocalEntry { id: string; models: string[]; }
+export interface CatalogLocalEntry {
+  id: string;
+  models: string[];
+  pool_managed?: boolean;
+  task?: string;
+}
 export interface CatalogCloudEntry {
   name: string; enabled: boolean; models: string[]; model_spec_ids: string[];
 }
 export interface CatalogProfileEntry { id: string; enabled: boolean; models: string[]; }
 export interface PoolsCatalog {
-  local: CatalogLocalEntry[];
+  local?: CatalogLocalEntry[];
+  engines?: CatalogLocalEntry[];      // 0.1.86：兼容网关 /admin/pools/catalog 的 engines/local 双键
   cloud: CatalogCloudEntry[];
   profiles?: CatalogProfileEntry[];   // S5 D4：profiles 声明进候选源
+}
+
+/** 0.1.86：本地候选目录单读口（优先 local，回落 engines，消除前后端键名失配）。 */
+export function localCatalogEntries(cat: PoolsCatalog | undefined): CatalogLocalEntry[] {
+  if (!cat) return [];
+  return cat.local ?? cat.engines ?? [];
 }
 
 /** F01：全量目录键单写口（含 profile 支；带斜杠 ID 用 lastIndexOf 拆）。 */
 export function catalogKeysOf(cat: PoolsCatalog | undefined): string[] {
   if (!cat) return [];
   return [
-    ...(cat.local ?? []).flatMap((e) => e.models.map((m) => `local:${e.id}/${m}`)),
+    ...localCatalogEntries(cat).flatMap((e) => e.models.map((m) => `local:${e.id}/${m}`)),
     ...(cat.cloud ?? []).flatMap((e) => e.models.map((m) => `cloud:${e.name}/${m}`)),
     ...(cat.profiles ?? []).flatMap((e) => e.models.map((m) => `profile:${e.id}/${m}`)),
   ];

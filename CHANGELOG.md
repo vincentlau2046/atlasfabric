@@ -4,6 +4,13 @@
 `@atlaswork/*` **0.1.x 只升 patch 位**（次/主位冻结；确需大改走 D11 出口——
 届时单次破例升 minor 须用户明示裁决）。`BREAKING` 变更顶格标记。
 
+## [0.1.86] - 2027-01-02
+
+- 本地推理 LLM 模型显式纳入模型池管理（`pool_managed`，默认 `false`，配置与运行可用态分离）：
+  - **引擎配置与校验（`engine_handlers.py` / `LocalWorkbench.tsx`）**：新增可选布尔字段 `pool_managed`（默认 `false`，仅 `task=llm` 允许开启，非 LLM 任务如 `embedding`/`rerank`/`vl` 拒绝开启）；本地推理工作台新增独立开关「纳入模型池管理（供多 Coding Agent 编排）」，仅切换该项立即生效且无需重启引擎，引擎列表同步显示「已入模型池」徽标。
+  - **模型池目录与前后端键名对齐（`server.py` / `api/pools.ts` / `CandidatePicker.tsx`）**：修复 `GET /admin/pools/catalog` 仅返 `engines` 而控制台只读 `local` 导致本地模型永远无法选入模型池的问题（后端同时返 `engines`/`local` 双键，控制台统一兼容双键读取）；目录严格仅列出已配置可启停、且显式 `pool_managed=true` 的 `task=llm` 本地引擎，**无需预先启动上线**即可在停机态被选入并编排进模型池。
+  - **运行时排除与编排引导（`pools.py` / `PoolsWorkbench.tsx` / `PoolEditorPanel.tsx`）**：引擎显式关闭 `pool_managed=false` 时保留既有 `pools.json` 不破坏配置，运行时路由与 dry-run 以明确原因码 `local_not_pool_managed` 排除并回退到下一候选；池编辑器混排本地与远端但未开「跨来源回退」时给出非阻断提示。
+
 ## [0.1.85] - 2027-01-02
 
 - Phase 7 WIN5 Windows 原子自升级、断电恢复、单次回退与干净卸载演练落地（FR-35 / T-35 / AC-35 / AC-35b / AC-35c）：

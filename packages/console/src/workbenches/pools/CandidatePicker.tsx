@@ -88,7 +88,13 @@ export function CandidatePicker(props: {
             </li>
           );
         })}
-        {visible.length === 0 && <li className="af-product__muted">无匹配候选</li>}
+        {visible.length === 0 && (
+          <li className="af-product__muted" data-testid={`${prefix}-empty-hint`}>
+            {source === "local" && sourceKeys.length === 0
+              ? "暂无可编排的本地模型——请先在「本地推理」中为适合 Coding Agent 的 LLM 引擎勾选「纳入模型池管理」（无需启动上线）。"
+              : "无匹配候选"}
+          </li>
+        )}
       </ul>
       <div className="af-conn__row">
         <span className="af-sb__hint af-product__muted">插入位置</span>

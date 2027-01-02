@@ -83,3 +83,36 @@ it("加入前展示插入后的完整顺序，更改插入位置立即更新", a
   await user.selectOptions(screen.getByTestId("candpick-insert-mode"), "first");
   expect(preview).toHaveTextContent(/cm-1.*cm-2/);
 });
+
+describe("0.1.86 本地引擎目录双键兼容与纳入指引", () => {
+  it("仅返回 engines 键（网关真实形态）时「本地」列表正常显示并可选入", async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn();
+    renderPicker({
+      catalog: {
+        engines: [{ id: "atlasinfer-qwen4", models: ["qwen4-35b-a3b-nvfp4"], pool_managed: true, task: "llm" }],
+        cloud: [],
+      },
+      existingKeys: new Set(),
+      onConfirm,
+    });
+    await user.click(screen.getByTestId("candpick-src-local"));
+    expect(screen.getByTestId("candpick-list").textContent).toContain("local:atlasinfer-qwen4/qwen4-35b-a3b-nvfp4");
+    await user.click(screen.getByTestId("candpick-item-local:atlasinfer-qwen4/qwen4-35b-a3b-nvfp4"));
+    await user.click(screen.getByTestId("candpick-confirm"));
+    expect(onConfirm).toHaveBeenCalledWith(
+      ["local:atlasinfer-qwen4/qwen4-35b-a3b-nvfp4"],
+      { mode: "append", position: 1 },
+    );
+  });
+
+  it("无已纳入模型池的本地引擎时显示可操作引导文案", async () => {
+    const user = userEvent.setup();
+    renderPicker({
+      catalog: { engines: [], cloud: [] },
+      existingKeys: new Set(),
+    });
+    await user.click(screen.getByTestId("candpick-src-local"));
+    expect(screen.getByTestId("candpick-empty-hint").textContent).toContain("纳入模型池管理");
+  });
+});

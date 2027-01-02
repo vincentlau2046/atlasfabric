@@ -623,3 +623,70 @@ describe("K02 宿主事实统一投影：页面回归", () => {
     expect(rsiCalls).toEqual([]);
   });
 });
+
+describe("0.1.86 本地引擎「纳入模型池管理」开关", () => {
+  it("默认未勾选；停机态 docker 引擎勾选保存仅写入 pool_managed=true 且不补 launch、不标需重启", async () => {
+    const puts: Array<{ engines: Record<string, Record<string, unknown>> }> = [];
+    const cfg = {
+      revision: 12,
+      engines: {
+        "atlasinfer-qwen4": {
+          type: "docker",
+          managed_adapter: "atlasinfer",
+          image: "atlasinfer:0.2.27",
+          models: ["qwen4-35b-a3b-nvfp4"],
+          port: 18092,
+          gpu_role: "exclusive",
+          task: "llm",
+        },
+        "emb-local": {
+          type: "vllm",
+          models: ["bge-m3"],
+          port: 18095,
+          gpu_role: "shared",
+          task: "embedding",
+          launch: { argv: ["vllm", "serve"] },
+        },
+      },
+    };
+    const rt = {
+      engines: {
+        "atlasinfer-qwen4": {
+          type: "docker", models: ["qwen4-35b-a3b-nvfp4"], port: 18092,
+          gpu_role: "exclusive", ownership: "stopped", pid: null, health: null,
+          error: false, sleep_supported: false, sleeping: false,
+        },
+        "emb-local": {
+          type: "vllm", models: ["bge-m3"], port: 18095,
+          gpu_role: "shared", ownership: "stopped", pid: null, health: null,
+          error: false, sleep_supported: false, sleeping: false,
+        },
+      },
+      switch_target: null,
+    };
+    stubAll({ config: cfg, runtime: rt, puts });
+    const user = userEvent.setup();
+    renderBench();
+    await screen.findByTestId("engine-detail-atlasinfer-qwen4");
+
+    const box = screen.getByTestId("param-pool-managed") as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(box.disabled).toBe(false);
+    await user.click(box);
+    expect(box.checked).toBe(true);
+    await user.click(screen.getByTestId("param-save"));
+
+    await waitFor(() => expect(puts.length).toBe(1));
+    expect(puts[0].engines["atlasinfer-qwen4"].pool_managed).toBe(true);
+    expect(puts[0].engines["atlasinfer-qwen4"].launch).toBeUndefined();
+    expect(screen.getByTestId("param-save-note").textContent).toContain("立即生效，无需重启引擎");
+
+    // 切换到非 llm（embedding）引擎：开关禁用且提示仅 task=llm 可开启
+    await user.click(screen.getByTestId("engine-item-emb-local"));
+    await screen.findByTestId("engine-detail-emb-local");
+    const embBox = screen.getByTestId("param-pool-managed") as HTMLInputElement;
+    expect(embBox.disabled).toBe(true);
+    expect(embBox.checked).toBe(false);
+    expect(screen.getByTestId("param-pool-managed-note")).toHaveTextContent("task=llm");
+  });
+});

@@ -73,6 +73,7 @@ class RuntimeView:
     # 直发可服务声明（传输分流 D-Q38-1：选中候选∈集则原形直发，否则现状桥）；
     # 读失败=空集 fail-closed（全量回桥）
     local_model_tasks: tuple = ()  # 0.1.73 P3（K09）：((model_name, task), ...) 本地模型任务分类
+    local_pool_excluded: frozenset = frozenset()  # 0.1.86：显式 pool_managed=False 的本地模型名集
 
 
 def _local_model_task(runtime: RuntimeView, model_name: str | None) -> str:
@@ -274,6 +275,9 @@ def select_pool(pool_body: dict, cand_view: dict, req: RequestRequirements,
                     or (tg_fp is not None and tg_fp in cooling)):
                 reason = "cooldown"
             elif (cand.get("kind") == "local"
+                  and cand.get("model_name") in runtime.local_pool_excluded):
+                reason = "local_not_pool_managed"
+            elif (cand.get("kind") == "local"
                   and _local_model_task(runtime, cand.get("model_name"))
                   != req.task):
                 reason = "task_mismatch"
@@ -305,7 +309,8 @@ def select_pool(pool_body: dict, cand_view: dict, req: RequestRequirements,
         # 「协议兼容但未就绪」才计入 no_ready_target 面；cross_location_disabled
         # 的候选协议兼容，只是位置被策略关掉——计入未就绪类（IF 同判）；
         # vision_unsupported 同族（Q03 T4：显式声明排除，非协议面不可服务）
-        if reason in ("local_not_ready", "task_mismatch",
+        if reason in ("local_not_ready", "local_not_pool_managed",
+                      "task_mismatch",
                       "cloud_model_missing",
                       "profile_model_missing", "cooldown",
                       "cross_location_disabled", "candidate_disabled",
@@ -358,13 +363,19 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
     engines = config.read_engines(root)["engines"] if engines is None else engines
     active: set[str] = set()
     local_tasks: dict[str, str] = {}
+    local_pool_excluded: set[str] = set()
     for eid, spec in engines.items():
         if not isinstance(spec, dict):
             continue
         eng_task = spec.get("task") or "llm"
+        explicit_pool_off = spec.get("pool_managed") is False
         for m in spec.get("models") or []:
             if isinstance(m, str) and m not in local_tasks:
                 local_tasks[m] = eng_task
+            if isinstance(m, str) and explicit_pool_off:
+                local_pool_excluded.add(m)
+        if explicit_pool_off:
+            continue
         st = (engine_states or {}).get(eid) or {}
         if st.get("ownership") != "owned":
             continue
@@ -434,7 +445,8 @@ def build_runtime_view(root, *, engine_states: dict | None = None,
                        cooling_fingerprints=cooling_fingerprints,
                        vision_known_yes=frozenset(vision_known_yes),
                        responses_native=frozenset(responses_native),
-                       local_model_tasks=tuple(sorted(local_tasks.items())))
+                       local_model_tasks=tuple(sorted(local_tasks.items())),
+                       local_pool_excluded=frozenset(local_pool_excluded))
 
 
 # ---------- 转发与回退（T4：IF pool_forward.py @35aeb10 移植，方案 R4） ----------

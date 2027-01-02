@@ -26,6 +26,10 @@ export interface EngineSpec {
   openai_native?: boolean;
   /** 0.1.72 P2：受管适配器类型。 */
   managed_adapter?: "llama_cpp_metal" | "atlasinfer";
+  /** 0.1.73 P3：本地引擎任务类型（缺省按 llm；非 llm 不得纳入模型池）。 */
+  task?: string;
+  /** 0.1.86：是否显式纳入模型池管理（供多 Coding Agent 编排；默认 false，配置与运行态分离）。 */
+  pool_managed?: boolean;
   /** 0.1.79：AtlasInfer 典配来源元数据（只读展示用，含 PR #271 防漂移字段）。 */
   preset_meta?: {
     preset_id?: string;
