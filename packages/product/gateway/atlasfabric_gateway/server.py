@@ -388,6 +388,21 @@ def _json_pairs_no_dupes(pairs):
 
 
 
+def _drain_guard(fn):
+    """写/推理入口排空守卫：先验回环，再占在途配额；draining 时拒收 503。"""
+    def _wrapped(self):
+        if not self._guard_local():
+            return
+        if not self.server.enter_request():
+            self._json(503, {"error": "server_draining", "detail": "网关正在排空停机"})
+            return
+        try:
+            return fn(self)
+        finally:
+            self.server.leave_request()
+    return _wrapped
+
+
 def _engine_host_capable() -> bool:
     """引擎域可能宿主判定（块9 O3 S2，D7② 双平台化）：Linux 系全量，或
     darwin-arm64（Apple Silicon——宿主画像见 device.py S1；Mac 包实装归 M1
@@ -1370,18 +1385,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
+        @_drain_guard
         def do_PUT(self):
-            if not self._guard_local():
-                return
-            if not self.server.enter_request():
-                self._json(503, {"error": "server_draining", "detail": "网关正在排空停机"})
-                return
-            try:
-                self._do_PUT_inner()
-            finally:
-                self.server.leave_request()
-
-        def _do_PUT_inner(self):
             path = urlsplit(self.path).path
             body = self._read_body()
             if path == "/admin/profiles":
@@ -1419,18 +1424,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
+        @_drain_guard
         def do_POST(self):
-            if not self._guard_local():
-                return
-            if not self.server.enter_request():
-                self._json(503, {"error": "server_draining", "detail": "网关正在排空停机"})
-                return
-            try:
-                self._do_POST_inner()
-            finally:
-                self.server.leave_request()
-
-        def _do_POST_inner(self):
             path = urlsplit(self.path).path
             m_pool_entry = _POOL_ENTRY_RE.match(path)
             if path == "/admin/upgrade/check":
@@ -1723,18 +1718,8 @@ def make_server(root: Path, host: str, port: int, token: str, log: RequestLog | 
             else:
                 self._json(404, {"error": "not_found", "path": path})
 
+        @_drain_guard
         def do_DELETE(self):
-            if not self._guard_local():
-                return
-            if not self.server.enter_request():
-                self._json(503, {"error": "server_draining", "detail": "网关正在排空停机"})
-                return
-            try:
-                self._do_DELETE_inner()
-            finally:
-                self.server.leave_request()
-
-        def _do_DELETE_inner(self):
             path = urlsplit(self.path).path
             if path == "/admin/cloud/providers":
                 self._handle_cloud_delete(self._read_body())
